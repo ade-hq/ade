@@ -17,6 +17,7 @@ Invoke-AdeCases ($core + @('--test', 'conformance', 'accounts_registry::catalogu
 Invoke-AdeCases ($core + @('--test', 'conformance', 'accounts_registry::claude_models::',
                          '--', '--skip', 'windows_registry_policy'))
 Invoke-AdeCases ($core + @('--lib', 'ipc::control::tests::account_plan::model_window::'))
+Invoke-AdeCases ($core + @('--lib', 'ipc::control::tests::account_plan::model_rows::'))
 Invoke-AdeCases @('-p', 'ade-platform', '--lib',
                   'windows::policy::tests::policy_value_checks_existence_and_treats_denied_as_present',
                   '--', '--exact')

@@ -60,6 +60,10 @@ impl Shells for FixtureShells {
         self.delegate.available()
     }
 
+    fn claude_registry_policy_seen(&self) -> bool {
+        self.delegate.claude_registry_policy_seen()
+    }
+
     fn base_environment(&self, refresh: bool) -> Result<BaseEnvironment, PlatformError> {
         if refresh && let Some((entered, release)) = &self.refresh_pause {
             entered.send(()).unwrap();
