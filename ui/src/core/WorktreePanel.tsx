@@ -198,13 +198,7 @@ interface Removals {
 }
 
 function WorktreeRow(
-  props: {
-    core: CoreActions;
-    worktree: Worktree;
-    /** Another folder is called the same: by ear the branch tells them apart. */
-    namesake: boolean;
-  } & RowFacts &
-    Removals,
+  props: { core: CoreActions; worktree: Worktree } & RowFacts & Removals,
 ) {
   const action = createAction(props.core);
   const answer = createAnswerView(action.error, action.running);
@@ -368,6 +362,10 @@ function WorktreeRow(
                 )}
               </Show>
               <span class="wt-row-words">{title().words}</span>
+              {/* The row looks as before: only read out. */}
+              <Show when={props.cleanup.mark(props.worktree)}>
+                {(mark) => <span class="visually-hidden">, {mark()}</span>}
+              </Show>
               <Show when={title().more > 0}>
                 {" "}
                 <span class="muted">{table.more(title().more)}</span>
@@ -397,7 +395,6 @@ function WorktreeRow(
           class="wt-row-branch"
           title={props.worktree.branch ?? undefined}
           data-named={title().words === props.worktree.branch ? "" : undefined}
-          data-namesake={props.namesake ? "" : undefined}
         >
           <Show
             when={props.worktree.branch}
@@ -459,7 +456,7 @@ function WorktreeRow(
             aria-label={text.removeLabel(
               [
                 props.cleanup.title(props.worktree),
-                props.namesake && props.worktree.branch,
+                props.cleanup.mark(props.worktree),
               ]
                 .filter(Boolean)
                 .join(", "),
@@ -579,15 +576,6 @@ function WorktreeList(
     const list = known();
     return list && byMade(list);
   });
-  const namesakes = createMemo(() => {
-    const seen = new Set<string>();
-    const again = new Set<string>();
-    for (const worktree of worktrees() ?? []) {
-      const title = props.cleanup.title(worktree);
-      (seen.has(title) ? again : seen).add(title);
-    }
-    return again;
-  });
   const [rows, setRows] = createSignal<HTMLUListElement>();
   createEffect(rows, (list) =>
     list
@@ -626,7 +614,6 @@ function WorktreeList(
                 <WorktreeRow
                   core={props.core}
                   worktree={worktree()}
-                  namesake={namesakes().has(props.cleanup.title(worktree()))}
                   people={props.people}
                   links={props.links}
                   unsaved={props.unsaved}

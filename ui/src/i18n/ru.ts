@@ -833,6 +833,8 @@ export const ru: typeof en = {
         historyEmpty: "За 30 дней ничего не убрано",
         historyMore: "Показать ещё",
         removedAt: (iso: string) => moment(iso),
+        /** After the title of a folder that has another one's. */
+        madeAt: (iso: string) => `создана ${moment(iso)}`,
         sizeUnknown: "размер неизвестен",
         by: {
           automatic: "автоматически",

@@ -52,6 +52,10 @@
   min-inline-size: 0;
 }
 
+.wt-cleanup-name .muted {
+  font-weight: 400;
+}
+
 .wt-cleanup-name > input,
 .wt-pin input {
   flex: none;

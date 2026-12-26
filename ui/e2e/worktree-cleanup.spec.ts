@@ -1382,7 +1382,7 @@ test.describe("A folder's own row", () => {
     );
 
     test(
-      "is told by ear from another one with the same title, by the branch (ADE-935)",
+      "is told by ear from another one with the same title and minute, by the branch (ADE-935)",
       { tag: "@webkit" },
       async ({ page }) => {
         // A task has one folder, so only those without a readable name share
@@ -1406,8 +1406,12 @@ test.describe("A folder's own row", () => {
             new RegExp(`No task.*${branches[name]}`),
           );
           // Nothing of it is on the screen.
-          const branch = await row.locator(".wt-row-branch").boundingBox();
-          expect(branch!.width).toBeLessThanOrEqual(1);
+          await expect(row.locator(".wt-row-branch")).toBeHidden();
+          const mark = await row
+            .getByText(branches[name], { exact: false })
+            .first()
+            .boundingBox();
+          expect(mark!.width).toBeLessThanOrEqual(1);
           await row.tap();
           await expect(
             button(
@@ -1547,6 +1551,45 @@ test.describe("A folder's own row", () => {
         expect(sent.map(({ worktree_id }) => worktree_id)).toEqual(
           (["mail-receipts", "refund-note", longFolder] as const).map(folderId),
         );
+      },
+    );
+
+    test(
+      "without a task is told from another one in the question by the time it was made (ADE-935)",
+      { tag: "@nightly-webkit" },
+      async ({ page }) => {
+        const made = {
+          "try-sandbox": new Date(2026, 2, 5, 12, 40),
+          "old-copy": new Date(2026, 2, 5, 12, 41),
+        };
+        const marks = {
+          "try-sandbox": "created Mar 5, 12:40",
+          "old-copy": "created Mar 5, 12:41",
+        };
+        const same = ["try-sandbox", "old-copy"] as const;
+        await open(page, "en", (setup) => {
+          for (const [n, name] of same.entries()) {
+            const branch = id(36, n + 1);
+            Object.assign(
+              setup.worktrees.find((item) => item.id === folderId(name))!,
+              { branch, task: branch, created_at: made[name].toISOString() },
+            );
+          }
+        });
+        await choose(page, "en");
+        for (const name of same) {
+          await expect(
+            listed(page, name).locator(".wt-cleanup-name"),
+          ).toHaveText(`No task ${marks[name]}`);
+          // The row says by ear what stands in the question.
+          await expect(toggle(ownRow(page, name))).toHaveAccessibleName(
+            new RegExp(`No task ?, ${marks[name]}`),
+          );
+        }
+        // A title of its own has nothing after it.
+        await expect(
+          listed(page, "card-form").locator(".wt-cleanup-name"),
+        ).toHaveText("WEB-1 Card form");
       },
     );
 
