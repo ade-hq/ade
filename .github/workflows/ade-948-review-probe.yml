@@ -1,0 +1,39 @@
+name: ADE-948 Claude Code notice probe
+on:
+  push:
+    branches: ["real/DXVSI/ade-948-review-probe"]
+permissions:
+  contents: read
+jobs:
+  strictness:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - name: Reproduce the five review regressions
+        run: |
+          file=ui/src/overview/strictness.ts
+          git show HEAD~2:"$file" > "$file"
+          set +e
+          bun run test:ui --reporter=verbose strictness-notice.test.ts -t 'needs a restart or message|cannot prove.*prompt delivery' > "$RUNNER_TEMP/review-red.log" 2>&1
+          result=$?
+          set -e
+          cat "$RUNNER_TEMP/review-red.log"
+          git restore -- "$file"
+          test "$result" -eq 1
+          grep -Eq 'Tests[[:space:]]+5 failed' "$RUNNER_TEMP/review-red.log"
+        env:
+          NO_COLOR: "1"
+      - name: Verify the strictness cases with the repair
+        run: bun run test:ui --reporter=verbose strictness-notice.test.ts src/overview/strictness.test.ts
