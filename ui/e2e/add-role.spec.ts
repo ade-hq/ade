@@ -545,6 +545,12 @@ function bridge(
   Object.assign(window, {
     isTauri: true,
     ADE_ADD_ROLE_REQUESTS: requests,
+    ADE_ADD_ROLE_UPDATE_LIMIT(percent: number) {
+      const account = accounts.find(({ id }) => id === mainAccount);
+      if (!account?.limits?.windows[0]) return;
+      account.limits.windows[0].used_percent = percent;
+      event("account.updated", { account });
+    },
     ...(setup.sandbox
       ? { ADE_ADD_ROLE_AGENT_START_CALLS: agentStartCalls }
       : {}),
@@ -1386,6 +1392,38 @@ for (const width of [390, 1024, 1200, 1440, 3400]) {
 }
 
 const catalogs = { en, ru: russian };
+
+test(
+  "ADE-938 single-agent limits keep the same SVG fills on a new reading",
+  {
+    tag: ["@chromium", "@nightly-webkit"],
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await openProject(page, "en", { single: true, singleOverview: "default" });
+    const limits = page.locator('[data-block="agent-limits"]');
+    const fills = limits.locator(".ov-limit-fill");
+    await expect(fills).toHaveCount(2);
+    const original = await fills.elementHandles();
+    await page.evaluate(() => {
+      (
+        window as unknown as {
+          ADE_ADD_ROLE_UPDATE_LIMIT: (percent: number) => void;
+        }
+      ).ADE_ADD_ROLE_UPDATE_LIMIT(21);
+    });
+    await expect(limits.locator(".ov-limit-value").first()).toHaveText("21%");
+    expect(
+      await fills.evaluateAll(
+        (nodes, before) =>
+          nodes.length === before.length &&
+          nodes.every((node, index) => node === before[index]),
+        original,
+      ),
+      "a new single-agent reading keeps the original fill elements",
+    ).toBe(true);
+  },
+);
 
 // ADE-631 (accounts.md 3.1): the client has accounts and none is the default. The overview said that
 // there is no account, and the person went to add one that is there.
