@@ -22,6 +22,19 @@ async function openFrame(page: Page, launch: Common_ControlLaunch) {
     approvals: [],
     sessions: [],
     consents: [],
+    dialogueTurn: null,
+    dialogueRead: {
+      state: "available",
+      client: terminal.agent!.client,
+      session_id: terminal.agent!.session.id!,
+      generation: terminal.generation,
+      items: [],
+      start: 0,
+      end: 0,
+      size: 0,
+      older: false,
+      more: false,
+    },
     waiting: {
       ...nothingWaits().waiting,
       projects: [{ ...teamProject, name: "Платежи" }],
@@ -50,6 +63,7 @@ for (const [width, height] of [[390, 844], [800, 600], [1200, 900]] as const) {
     const frame = async (page: Page, state: string) => {
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       await expect(page.getByText("Не удалось подключить терминал.", { exact: true })).toHaveCount(0);
+      await expect(page.getByText("Не удалось прочитать диалог.", { exact: true })).toHaveCount(0);
       await shot(page, {
         path: info.outputPath(`ade-929-ru-${width}-${state}.png`),
         animations: "disabled",
@@ -58,13 +72,14 @@ for (const [width, height] of [[390, 844], [800, 600], [1200, 900]] as const) {
     try {
       await openFrame(opening, { ...unverified, reason: "no_source" });
       await expect(opening.locator(".role-tab-header").filter({ visible: true })).toBeVisible();
-      await expect(opening.getByText("Ждём вывода в терминале.", { exact: true })).toHaveCount(0);
+      await expect(opening.locator(".xterm-rows")).toContainText("Работаю над задачей.");
       await expect(opening.getByText(title, { exact: true })).toHaveCount(0);
       await frame(opening, "codex-first-turn");
 
       const terminal = await openFrame(warned, unverified);
       const header = warned.locator(".role-tab-header").filter({ visible: true });
       await expect(header).toBeVisible();
+      await expect(warned.locator(".xterm-rows")).toContainText("$ claude");
       if (width === 800) await header.getByRole("button", { name: "Об агенте" }).click();
       const warning = header.locator(`.role-launch${notice}`);
       await expect(warning).toContainText(title);
