@@ -219,6 +219,17 @@ async fn said_of_tab(owner: &mut Client, project: &str, agent: &Agent) -> Value 
     tab.unwrap()["waits"]["reason"].clone()
 }
 
+/// The window of this build, which has words for the wait of a tab whose one try failed: no other
+/// connection is sent that wait.
+async fn window(core: &Core) -> Client {
+    let features: Vec<_> = crate::ipc::control::tests::FEATURES
+        .iter()
+        .copied()
+        .chain(["try_failed_wait"])
+        .collect();
+    core.hello(core.owner_pid, None, &features).await.0
+}
+
 /// The project's PM gives the agent a task. Its own tab is closed after that, so that nothing of
 /// its own starts later. Returns the task.
 async fn gets_a_task_from_the_pm(
@@ -391,7 +402,8 @@ async fn a_failed_try_still_waits_for_the_dated_reset_of_another_account() {
             looks_now(&core);
             tokio::time::sleep(Duration::from_secs(1)).await;
             assert_no_launch(&core);
-            let told = said_of_tab(&mut owner, &pair.project, &agent).await;
+            let mut window = window(&core).await;
+            let told = said_of_tab(&mut window, &pair.project, &agent).await;
             assert_ne!(told, "try_failed", "{far_after} {goes}");
             // Nobody stands above this agent: its row says it, and no letter does.
             assert_eq!(failure_letters(&core), Vec::<String>::new());
@@ -403,52 +415,8 @@ async fn a_failed_try_still_waits_for_the_dated_reset_of_another_account() {
             }
             grows_old(&core, &pair.first);
             date_goes(&core, &pair.second, far);
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            {
-                let db = core.db();
-                for (name, sql) in [
-                    (
-                        "history",
-                        "SELECT json_array(seq, kind, reason, due_at, from_generation, to_generation) FROM recovery_history ORDER BY seq",
-                    ),
-                    (
-                        "episode",
-                        "SELECT json_array(state, wait_reason, next_reset, attempts, generation, current_generation, closed_at) FROM recovery_episodes",
-                    ),
-                    (
-                        "generation",
-                        "SELECT json_array(terminal_id, n, state, end_reason, json_extract(launch, '$.adapter.binding.state'), json_extract(launch, '$.adapter.binding.role_id')) FROM generations ORDER BY terminal_id, n",
-                    ),
-                    (
-                        "mark",
-                        "SELECT json_array(terminal_id, generation, stop_reason, at_limit, resets_at) FROM recovery_marks",
-                    ),
-                    (
-                        "terminal",
-                        "SELECT json_array(id, state, generation, project_id) FROM terminals",
-                    ),
-                ] {
-                    let mut rows = db.prepare(sql).unwrap();
-                    let found: Vec<String> = rows
-                        .query_map([], |row| row.get(0))
-                        .unwrap()
-                        .collect::<Result<_, _>>()
-                        .unwrap();
-                    for row in found {
-                        eprintln!("DIAG words {name} {row}");
-                    }
-                }
-            }
-            let listed = owner
-                .req("terminal.list", json!({"project_id": pair.project}))
-                .await;
-            eprintln!("DIAG words tabs {}", ok(&listed)["terminals"]);
-            eprintln!(
-                "DIAG words recovery {}",
-                recovery(&mut owner, &pair.project, &agent).await
-            );
             let until = Instant::now() + BOUND;
-            while said_of_tab(&mut owner, &pair.project, &agent).await != "try_failed" {
+            while said_of_tab(&mut window, &pair.project, &agent).await != "try_failed" {
                 assert!(
                     Instant::now() < until,
                     "waiting for the words of the failed try"
@@ -563,7 +531,8 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit(
     let core = core(50);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
-    let (sooner, own) = (now() + RESET, now() + 3 * RESET);
+    // The status line names a reset in whole seconds.
+    let (sooner, own) = (now() + RESET, (now() + 3 * RESET) / 1000 * 1000);
     later(&core, || pair.second.reading(&core, 100, sooner));
     let on = (pair.project.as_str(), &pair.first);
     let mut agent = agent(&core, &mut owner, on, "worker").await;
@@ -573,8 +542,17 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit(
     let failure = json!({"hook_event_name":"StopFailure", "error":"rate_limit",
         "session_id":agent.launch.session});
     hook(&mut agent._peer, &terminal, "StopFailure", failure).await;
-    wait("the limit", || {
-        (adapter(&core, &terminal)?["binding"]["state"] == "at_limit").then_some(())
+    // That hook alone says no more than a short rate limit: the status line says what is used up.
+    let shown = json!({"session_id": agent.launch.session, "prompt_id": "fixture-limit",
+        "rate_limits": {"five_hour": {"used_percentage": 100, "resets_at": own / 1000}}});
+    let status = json!({"t": "ntf", "op": "adapter.report", "args": {
+        "terminal_id": terminal["id"], "generation": 1, "source": "claude_statusline",
+        "event": null, "payload": shown, "truncated": false,
+        "payload_bytes": shown.to_string().len()}});
+    agent._peer.send(&status).await;
+    wait("the used-up limit", || {
+        let binding = &adapter(&core, &terminal)?["binding"];
+        (binding["state"] == "at_limit" && binding["limit"]["kind"] == "usage_limit").then_some(())
     })
     .await;
     // Where adehq moves agents, the stop is told a minute after the limit: that minute has passed.
@@ -588,6 +566,30 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit(
             .execute(since, params![terminal["id"].as_str(), at]);
         assert_eq!(moved.unwrap(), 1);
     });
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    {
+        let db = core.db();
+        for (name, sql) in [
+            (
+                "assignment",
+                "SELECT json_array(id, purpose, ended_at, worker_ended) FROM task_assignments",
+            ),
+            (
+                "binding",
+                "SELECT json_array(terminal_id, n, state, json_extract(launch, '$.adapter.binding.state'), json_extract(launch, '$.adapter.binding.state_since'), json_extract(launch, '$.adapter.binding.limit')) FROM generations",
+            ),
+        ] {
+            let mut rows = db.prepare(sql).unwrap();
+            let found: Vec<String> = rows
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            for row in found {
+                eprintln!("DIAG words {name} {row}");
+            }
+        }
+    }
     wait("the stop on the task", || {
         let told = "SELECT 1 FROM task_assignments
                     WHERE task_id = ?1 AND json_extract(worker_ended, '$.reason') = 'at_limit'";
