@@ -1049,6 +1049,27 @@ export function RoleTabHeader(props: {
         limit: false,
         describes: false,
       };
+    // An announced time that no reading can prove: the line says that adehq tries only while it
+    // does, and otherwise that the agent did not go on, with what keeps the try back.
+    if (props.terminal.limit_try)
+      return {
+        line: text.limitTry,
+        restore: false,
+        limit: false,
+        describes: false,
+      };
+    const held = heldTry();
+    if (held) {
+      const due = strings.team.stop.limitDue(strings.team.at(held.at));
+      const why = restartObstacle(held.waits, agent().client);
+      const line = `${due.charAt(0).toLocaleUpperCase()}${due.slice(1)}.`;
+      return {
+        line: why ? `${line} ${text.notRestarted(why)}` : line,
+        restore: false,
+        limit: false,
+        describes: false,
+      };
+    }
     const reset = resetWait();
     if (reset) {
       const line = text.limitReset(currentAccountLabel(), canGoOn());
@@ -1195,6 +1216,14 @@ export function RoleTabHeader(props: {
         ),
       );
     };
+  /** Its announced time has passed, and something keeps the one try back (ADE-858). */
+  const heldTry = () => {
+    const { waits } = props.terminal;
+    const at = agent().limit?.resets_at;
+    return waits?.reason === "limit" && waits.obstacle && at
+      ? { waits, at }
+      : undefined;
+  };
   /** The limit has reset and the agent stands (recovery.md, ADE-484). */
   const resetWait = () => {
     const { waits } = props.terminal;
