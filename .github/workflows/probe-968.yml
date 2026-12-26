@@ -1,0 +1,52 @@
+name: ADE-968 a limit that is over
+on:
+  push:
+    branches: [DXVSI/probe-ade-968-limit]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "1"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  scenes:
+    name: The three scenes on ${{ matrix.at }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        at: [8fd0b0bb3471a4d2c62f48ae277442f0ccb96b71, 7d3466f6343ac44b7504b7973346231c6ac5bb36]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cp -r .github/probe-968 "$RUNNER_TEMP/case"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.at }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: The three scenes, three rounds
+        run: bash "$RUNNER_TEMP/case/run.sh" "$RUNNER_TEMP/case"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scenes-${{ matrix.at }}
+          path: out/
+          retention-days: 7
