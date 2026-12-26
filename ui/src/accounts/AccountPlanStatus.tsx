@@ -179,7 +179,8 @@ export function usePlanPreview(input: {
       if (!stillWanted()) return;
       // A single change can wait for its own reply. During a stream of changes,
       // let a completed preview through after at most one superseded reply.
-      if (latest !== asked && untrack(result) && !skippedDirtyReply) {
+      // A draft stands on the page without a reply too, so its first one is no exception.
+      if (latest !== asked && (untrack(result) || plan) && !skippedDirtyReply) {
         skippedDirtyReply = true;
         return;
       }
