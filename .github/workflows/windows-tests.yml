@@ -1,17 +1,7 @@
-name: Windows unit tests
-
-# Every part of `bun run test` on Windows, each to its end. The Windows job of
-# gate.yml stops after its first red test program, so a test that fails in a
-# later one is seen only here. scripts/ci/windows-tests.mjs compares the run
-# with scripts/ci/windows/known-failures.txt and names what is new and what is
-# gone. It is not part of the gate and holds no merge: a red run means a new
-# failure, or a run that did not reach its end, and the summary says which.
+name: ADE-901 project creation with broken Git config
 on:
-  # Once a night on main, about two hours before the gate's own nightly run.
-  schedule:
-    - cron: "23 19 * * *"
-  # By hand on any branch.
-  workflow_dispatch:
+  push:
+    branches: [DXVSI/probe-ade-901-git-config]
 
 permissions:
   contents: read
@@ -22,11 +12,11 @@ env:
 
 jobs:
   windows-tests:
-    name: Every Windows unit test
+    name: ADE-901 project creation with broken Git config
     if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
+    runs-on: ubuntu-24.04
     # The four parts may take 140; the rest is for the setup and the comparison.
-    timeout-minutes: 170
+    timeout-minutes: 55
     defaults:
       run:
         shell: bash
@@ -56,45 +46,5 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Build web assets
         run: bun run build
-      # The parts of `bun run test`, each to its end whatever failed before.
-      # Known failures leave a step green: it only keeps the log and the exit
-      # code, and the comparison judges them. A step over its time is red, and
-      # its part counts as cut off.
-      - name: Vitest
-        if: ${{ !cancelled() }}
-        timeout-minutes: 10
-        run: |
-          set +e
-          bun run test:ui --reporter=default --reporter=json --outputFile.json=../out/1-ui.json 2>&1 | tee out/1-ui.log
-          echo "${PIPESTATUS[0]}" > out/1-ui.exit
-      - name: Rust workspace
-        if: ${{ !cancelled() }}
-        timeout-minutes: 60
-        run: |
-          set +e
-          bun run test:rust --no-fail-fast 2>&1 | tee out/2-rust.log
-          echo "${PIPESTATUS[0]}" > out/2-rust.exit
-      - name: Rust loopback
-        if: ${{ !cancelled() }}
-        timeout-minutes: 50
-        run: |
-          set +e
-          bun run test:rust:loopback --no-fail-fast 2>&1 | tee out/3-loopback.log
-          echo "${PIPESTATUS[0]}" > out/3-loopback.exit
-      - name: Rust desktop
-        if: ${{ !cancelled() }}
-        timeout-minutes: 20
-        run: |
-          set +e
-          bun run test:rust:desktop-e2e --no-fail-fast 2>&1 | tee out/4-desktop.log
-          echo "${PIPESTATUS[0]}" > out/4-desktop.exit
-      - name: Compare with the known failures
-        if: always()
-        run: node scripts/ci/windows-tests.mjs out
-      - name: Keep the logs and the list of this run
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows-unit-tests
-          path: out/
-          retention-days: 7
+      - name: Read the plan and any first commit
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --test project_create a_broken_owner_git_config_is_reported_before_the_first_commit -- --exact --nocapture

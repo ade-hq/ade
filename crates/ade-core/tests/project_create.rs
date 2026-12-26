@@ -2582,3 +2582,31 @@ fn a_removal_before_the_final_write_leaves_the_creation_failed() {
     );
     assert!(core.projects().is_empty());
 }
+
+#[test]
+fn a_broken_owner_git_config_is_reported_before_the_first_commit() {
+    let setup = Setup {
+        gitconfig: Some("[user\nname = Owner\nemail = owner@example.invalid\n".to_owned()),
+        ..Setup::default()
+    };
+    let mut core = Core::start_with(&setup, None).expect("native Linux creation fixture");
+    let args = single_later("broken-config");
+    let (plan, hash) = core.plan(&args);
+    let target = core.projects.join("broken-config");
+    if plan["problems"] == json!([]) {
+        let creation = core.mutate("project.create", json!({"args":args,"plan_hash":hash}));
+        let author =
+            (creation["ok"] == true).then(|| git(&target, &["log", "-1", "--format=%an <%ae>"]));
+        panic!(
+            "broken Git config was not reported: plan {plan}; creation {creation}; author {author:?}"
+        );
+    }
+    assert!(
+        plan["problems"].as_array().unwrap().iter().any(|problem| {
+            problem["code"] == "git_failed"
+                && problem["details"]["reason"] == "git_config_unreadable"
+        }),
+        "{plan}"
+    );
+    assert!(!target.exists());
+}
