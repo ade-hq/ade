@@ -51,7 +51,7 @@ export function promptsAfterRefusal(error: unknown): ClientPrompts | undefined {
 export function createClientPrompts(input: {
   client: () => CoreClient | null | undefined;
   args: () => Asked | undefined;
-}): () => ClientPrompts | undefined {
+}) {
   const [answer, setAnswer] = createSignal<{
     key: string;
     prompts: ClientPrompts | undefined;
@@ -65,6 +65,11 @@ export function createClientPrompts(input: {
     return args && JSON.stringify(args);
   };
   let asked: string | undefined;
+  let last: {
+    core: CoreClient;
+    key: string;
+    prompts: ClientPrompts | undefined;
+  } | undefined;
   createEffect(
     () => ({ core: input.client(), key: key(), returns: returns() }),
     ({ core, key }) => {
@@ -75,7 +80,9 @@ export function createClientPrompts(input: {
       if (!core || !key) return;
       let active = true;
       const told = (prompts: ClientPrompts | undefined) => {
-        if (active) setAnswer({ key, prompts });
+        if (!active) return;
+        last = { core, key, prompts };
+        setAnswer({ key, prompts });
       };
       core.request("agent.client_prompts", JSON.parse(key) as Asked).then(
         ({ prompts }) => told(prompts),
@@ -89,8 +96,18 @@ export function createClientPrompts(input: {
       };
     },
   );
-  return () => {
-    const held = answer();
-    return held?.key === key() ? held?.prompts : undefined;
-  };
+  return Object.assign(
+    () => {
+      const held = answer();
+      return held?.key === key() ? held?.prompts : undefined;
+    },
+    {
+      last(args: Asked) {
+        return last?.core === input.client() &&
+          last?.key === JSON.stringify(args)
+          ? last
+          : undefined;
+      },
+    },
+  );
 }

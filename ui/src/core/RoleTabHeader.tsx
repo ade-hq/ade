@@ -1096,6 +1096,8 @@ export function RoleTabHeader(props: {
     };
   };
   /**
+    /** The previous answer had no extra line. Keep this opening compact. */
+    compactPermission: boolean;
    * «Сменить аккаунт» opens the move when the session can move now (it keeps
    * the session, accounts.md 5.2); otherwise «Заменить агента», whose
    * account field it focuses.
@@ -1330,20 +1332,20 @@ export function RoleTabHeader(props: {
   const permissionNote = () => savedPermissionNote(agent(), saved());
   const clientDecides = () =>
     !props.sandbox && saved().permission === "default";
-  // ADE-550: what «Как у клиента» means for the role's next start.
-  const clientPrompts = press.hold(
-    createClientPrompts({
-      client: props.controls.client,
-      args: () =>
-        clientDecides() && (menuOpen() || panel() === "permission")
-          ? {
-              client: agent().client,
-              project_id: props.controls.projectId(),
-              role_id: agent().role_id,
-            }
-          : undefined,
-    }),
-  );
+  // ADE-550: what «Как у агента» means for the role's next start.
+  const promptArgs = () => ({
+    client: agent().client,
+    project_id: props.controls.projectId(),
+    role_id: agent().role_id,
+  });
+  const readClientPrompts = createClientPrompts({
+    client: props.controls.client,
+    args: () =>
+      clientDecides() && (menuOpen() || panel() === "permission")
+        ? promptArgs()
+        : undefined,
+  });
+  const clientPrompts = press.hold(readClientPrompts);
   const permissionHint = (line: string | undefined) =>
     [
       permissionName(saved().permission),
@@ -1433,10 +1435,14 @@ export function RoleTabHeader(props: {
       setReplaced(args.expect_generation);
       props.controls.setPressedForm(agent().role_id);
       props.controls.refuseLaunch(
+    const previous = readClientPrompts.last(promptArgs());
         agent().role_id,
         { op: "agent.relaunch", args, replaces: true },
         request.refusal,
       );
+      compactPermission: Boolean(
+        previous && !clientPromptsLine(previous.prompts, client),
+      ),
       return;
     }
     if (request.interrupts) guarded(strings.handover.submit, send)();
@@ -2488,10 +2494,12 @@ export function RoleTabHeader(props: {
                     label={strings.rolePermission.label}
                     icon={<ShieldIcon />}
                     hint={permissionHint(
-                      clientPromptsLine(clientPrompts(), agent().client),
+                      menu()?.compactPermission
+                        ? undefined
+                        : clientPromptsLine(clientPrompts(), agent().client),
                     )}
                     room={
-                      clientDecides()
+                      clientDecides() && !menu()?.compactPermission
                         ? permissionHint(
                             longestClientPromptsLine(agent().client),
                           )
