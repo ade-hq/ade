@@ -1,6 +1,7 @@
 //! A key that was signed in outside adehq, so that only the client knows of it, on an account that
 //! adehq never asks for its limits. The client is asked who is signed in before the core lets an
 //! agent go on by itself (docs/contracts/accounts.md 5.3, recovery.md).
+use super::super::team_dialogue::dialogue_package;
 use super::{
     goes_on::{comes_back, idle_role, restarts_after, waits_with},
     restart::{ended, has_room, held_back},
@@ -530,4 +531,46 @@ async fn a_reset_writes_no_line_before_the_client_says_that_the_plan_pays() {
         decided(&core, &role, &["account", "sent", "delivered"]).await;
         assert_eq!(dialogue.told(), 1);
     }
+}
+
+/// Event: the person has installed no Claude Code of their own, and the agents run on the one that
+/// adehq brought for the dialogue. That one says who is signed in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_an_installed_claude_the_one_of_the_dialogue_says_who_is_signed_in() {
+    let (core, _owner, pair) = team().await;
+    // Not every build has a package for its machine.
+    let Some((package, version)) = dialogue_package(&core).await else {
+        println!("DID NOTHING");
+        return;
+    };
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    core.machine.register_program(
+        package,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                let version = format!("{version} (Claude Code)\n");
+                ctx.write_out(version.as_bytes()).unwrap();
+                return;
+            }
+            assert_eq!(args, ["auth", "status"]);
+            count.fetch_add(1, Ordering::SeqCst);
+            let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+            let status = json!({"authMethod": "api_key",
+                                "configDirectory": home.map(PathBuf::from)});
+            ctx.write_out(status.to_string().as_bytes()).unwrap();
+        }),
+    );
+    let service = core.service();
+    let row = store(&core).lock().unwrap().account(&pair.first.id);
+    let row = row.unwrap().unwrap();
+    let folder = pair.first.home.canonicalize().unwrap();
+    // The installed one comes first, and it names the plan.
+    assert_eq!(service.plan_pays_now(&row, &folder), Ok(()));
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+
+    fs::remove_file(core.root.path().join("bin/claude")).unwrap();
+    let told = service.plan_pays_now(&row, &folder);
+    assert_eq!(told, Err((false, "metered")));
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
 }
