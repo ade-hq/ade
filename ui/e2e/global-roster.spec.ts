@@ -872,7 +872,7 @@ function requests(page: Page) {
 
 test(
   "keeps the targeted launch card visible when its account answer grows it after a terminal update",
-  { tag: "@nightly-webkit" },
+  { tag: "@webkit" },
   async ({ page }) => {
     await page.setViewportSize({ width: 800, height: 600 });
     const pm = paymentRoles[0]!;
