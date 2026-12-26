@@ -3,7 +3,7 @@
 import { describe, expect, test } from "vitest";
 import type { Common_ControlApproval } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { approvalWhat } from "./approvals";
+import { approvalWhat, reapNames } from "./approvals";
 
 const text = strings.control.waiting;
 
@@ -52,6 +52,15 @@ describe("what a deletion asks for", () => {
     expect(named("dev-2, dev-3, dev-4, dev-5")).toBe(
       text.reapNamed("Developer 2, dev-3", 2),
     );
+    // The number does not break off from its word.
+    expect(named("dev-2, dev-3, dev-4, dev-5")).toMatch(
+      /ещё\u00a02|2\u00a0more/,
+    );
+    // The opened list is read by the same titles as the row.
+    expect(reapNames("dev-2, dev-3", (key) => titles[key] ?? key)).toEqual([
+      "Developer 2",
+      "dev-3",
+    ]);
   });
 
   test("keeps the old words for a reap that lists nobody", () => {
