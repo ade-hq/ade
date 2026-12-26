@@ -4327,3 +4327,69 @@ for (const preferred of [false, true]) {
     },
   );
 }
+
+for (const locale of ["ru", "en"] as const) {
+  test(
+    `ADE-938 an active account with no usage yet has no historical note in ${locale}`,
+    {
+      tag: ["@chromium", "@nightly-webkit"],
+      annotation: {
+        type: "why-languages",
+        description:
+          "Both localized usage notes must agree with the working status.",
+      },
+    },
+    async ({ page }) => {
+      const ru = locale === "ru";
+      await page.setViewportSize({ width: 1200, height: 800 });
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        locale,
+      );
+      const fixture = overviewFixture();
+      const [role] = fixture.roles ?? [];
+      const [terminal] = fixture.terminals ?? [];
+      const [active, idle] = fixture.limits.accounts;
+      if (!role || !terminal?.agent || !active || !idle)
+        throw new Error("Missing working account fixture");
+      terminal.state = "running";
+      terminal.agent.state = "running";
+      terminal.title = "PM";
+      terminal.title_user = "PM";
+      role.state = "running";
+      role.title = "PM";
+      active.place = "bound";
+      active.projects = [
+        {
+          project_id: projectId,
+          name: fixture.project.name,
+          relations: ["bound"],
+        },
+      ];
+
+      await addCoreBridge(page, coreBridge, fixture);
+      await page.goto(`/?project=${projectId}`);
+      const card = page.getByRole("region", {
+        name: ru ? "Лимиты проекта" : "Project limits",
+      });
+      await card
+        .getByRole("button", {
+          name: ru ? "Показать все (2)" : "Show all (2)",
+        })
+        .click();
+
+      const noUsage = ru
+        ? "Проект не работал на нём за последние 30 дней"
+        : "This project has not worked on it in the last 30 days";
+      await expect(
+        card.locator(`[data-account="${idle.account_id}"]`),
+      ).toContainText(noUsage);
+      const working = card.locator(`[data-account="${active.account_id}"]`);
+      await expect(working).toContainText(ru ? "Работают: PM" : "Working: PM");
+      await expect(
+        working,
+        "the live account only says the agent is working",
+      ).not.toContainText(noUsage);
+    },
+  );
+}
