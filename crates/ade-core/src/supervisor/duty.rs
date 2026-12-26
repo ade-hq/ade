@@ -1554,6 +1554,18 @@ pub(crate) fn aged(account: &str) -> i64 {
     })
 }
 
+/// Test builds only. What the next admissions on these accounts are refused with, as when something
+/// has changed since the choice.
+#[cfg(test)]
+pub(crate) static REFUSED: Mutex<Vec<(String, &'static str)>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn refusal(account: &str) -> Option<&'static str> {
+    let mut refused = REFUSED.lock().expect("refused admissions poisoned");
+    let found = refused.iter().position(|one| one.0 == account)?;
+    Some(refused.remove(found).1)
+}
+
 /// Test builds only. Each start that a recovery has admitted: the account, when, whether the
 /// announced reset of that account let it go on, and whether Claude Code was asked for it first.
 #[cfg(test)]
