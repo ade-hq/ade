@@ -8,7 +8,7 @@ cargo test --locked -p ade-core --lib --features sandbox --no-run --message-form
 BIN=$(jq -r 'select(.executable != null and .target.name == "ade_core") | .executable' "$OUT/build.json" | tail -1 | tr -d '\r')
 test -x "$BIN" || exit 1
 cd crates/ade-core || exit 1
-"$BIN" went_on limit_over an_agent_that_goes_on_before_the_announced_reset_is_not_stopped_by_its_own_limit --list 2> /dev/null | tr -d '\r' | sed -n 's/: test$//p' | sort > "$OUT/listed.txt"
+"$BIN" standing::went_on:: interrupt_tests::limit_over:: an_agent_that_goes_on_before_the_announced_reset_is_not_stopped_by_its_own_limit --list 2> /dev/null | tr -d '\r' | sed -n 's/: test$//p' | sort > "$OUT/listed.txt"
 echo "CASES $1 listed $(wc -l < "$OUT/listed.txt")"
 [[ $(wc -l < "$OUT/listed.txt") == 15 ]] || { cat "$OUT/listed.txt"; exit 1; }
 worst=0
