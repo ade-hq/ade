@@ -597,6 +597,7 @@ impl Manager {
         episode: &Episode,
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
+        began: i64,
     ) -> (Attempt, Option<i64>, Option<NextReset>) {
         let mut seen = None;
         let mut frees = Vec::new();
@@ -677,7 +678,8 @@ impl Manager {
         {
             (*reason, *until, *evidence) = ("limit", None, false);
         }
-        // The account that the wait is on has its own end among them.
+        // The account that the wait is on has its own end among them, ahead of the others: of two
+        // that come at one time the agent is tried on its own first.
         if let Attempt::Wait {
             reason: "limit" | "reading" | "gate",
             until: Some(at),
@@ -685,14 +687,17 @@ impl Manager {
             ..
         } = &attempt
         {
-            frees.push(NextReset {
+            let own = NextReset {
                 at: *at,
                 account_id: account_id.clone(),
-            });
+            };
+            frees.insert(0, own);
         }
+        // Counted from the start of the look: one that came while it was at work is due at once,
+        // and nothing names a time that has passed.
         let next = frees
             .into_iter()
-            .filter(|free| free.at > now())
+            .filter(|free| free.at > began)
             .min_by_key(|free| free.at);
         #[cfg(test)]
         self.pass_gate(&episode.role_id);

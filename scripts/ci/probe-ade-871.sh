@@ -35,8 +35,10 @@ run() {
 }
 
 reset=account_plan::room_wakes::earliest_reset::
-record="$src/tasks/record.rs"
-case_name=a_task_says_that_the_agent_starts_again
+record=$src/store/recovery.rs
+duty=$src/supervisor/duty.rs
+look=$src/pty/lifecycle/roles/recovery.rs
+
 # Clippy alone, in a job of its own that answers first.
 if [[ $PART == check ]]; then
   cargo clippy --locked -p ade-core --features sandbox --all-targets -- -D warnings
@@ -47,28 +49,32 @@ build
 for round in 1 2 3; do
   run "head-$round" "$reset"
 done
-# The two cases that timed out now and then before their limit reached the tab.
-for round in $(seq 1 15); do
-  run "head-limit-$round" "${reset}a_task_reads_the_rows_reset"
+for round in $(seq 1 10); do
+  run "head-row-$round" "${reset}a_row_names_no_reset"
 done
-
-# Every case that stops an agent or reads a task, since the served read changed.
 run head-account-plan account_plan::
 run head-tasks tasks::
-run head-store store::tests::
+run head-database store::database::
 
-# The task never says that adehq starts the agent.
-perl -pi -e 's/\Qended.starts_again = Some(true);\E//' "$record"
-grep -qF 'ended.starts_again = Some' "$record" && exit 1
+# A queued wait keeps the other account's reset for the row.
+perl -0pi -e 's/episode\.next_reset = None;(\s*\}\s*episode\.wait_reason)/$1/' "$duty"
+git diff --quiet "$duty" && exit 1
 build
-run no-starts "$case_name"
-git checkout -q HEAD -- "$record"
+run no-queued "${reset}a_reset_that_time_proves"
+git checkout -q HEAD -- "$duty"
 
-# A record that says the agent ended is read as written.
-perl -pi -e 's/^\s*\| Reason::Exited\r?\n//' "$record"
-grep -qF '| Reason::Exited' "$record" && exit 1
+# The agent's own account comes last among equal ends.
+perl -pi -e 's/frees\.insert\(0, own\);/frees.push(own);/' "$look"
+git diff --quiet "$look" && exit 1
 build
-run no-exited "$reset"
+run no-tie "${reset}of_two_resets"
+git checkout -q HEAD -- "$look"
+
+# The row reads what is stored, past the one rule.
+perl -pi -e 's/episode\.names_reset\(at\)\.cloned\(\)\)/episode.next_reset.clone())/' "$record"
+git diff --quiet "$record" && exit 1
+build
+run no-row-rule "${reset}a_row_names_no_reset"
 git checkout -q HEAD -- "$record"
 
 echo "=== $PART: bad=$bad"

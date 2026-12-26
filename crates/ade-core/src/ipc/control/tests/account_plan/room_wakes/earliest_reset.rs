@@ -150,10 +150,11 @@ async fn a_reset_that_time_proves_starts_one_agent_at_a_time() {
             tokio::time::sleep(FIRST_TURN / 3).await;
         }
         assert_no_launch(&core);
-        // The one that stands behind names the next reset that is still to come.
-        let far = recovery(&mut owner, &pair.project, second).await;
-        assert_eq!(far["waiting"], "limit", "{far}");
-        assert_eq!(far["reset_account_id"], json!(pair.second.id), "{far}");
+        // The one that stands behind says no time: it can go on long before the other reset.
+        let behind = recovery(&mut owner, &pair.project, second).await;
+        assert_eq!(behind["waiting"], "limit", "{behind}");
+        assert_eq!(behind["reset_at"], Value::Null, "{behind}");
+        assert_eq!(behind["reset_account_id"], Value::Null, "{behind}");
 
         if answers {
             let stop = json!({"hook_event_name":"Stop", "session_id":launch.session});
@@ -863,4 +864,69 @@ async fn a_wait_names_the_earliest_reset_that_the_agent_may_use() {
     lift(&core, &pair.project, &held).await;
     names(&mut owner, &pair.project, &agent, &third, soonest).await;
     assert_no_launch(&core);
+}
+
+/// An agent at the limit of the first account, while both accounts of the plan are full until one
+/// and the same time.
+async fn full_until_one_time(core: &Core, owner: &mut Client) -> (Pair, Agent, i64) {
+    let pair = Pair::claude(core, owner, false).await;
+    let reset = now() + RESET;
+    later(core, || pair.second.reading(core, 100, reset));
+    let on = (pair.project.as_str(), &pair.first);
+    let agent = agent(core, owner, on, "worker").await;
+    later(core, || pair.first.reading(core, 100, reset));
+    check_gates(core, &pair.project);
+    (pair, agent, reset)
+}
+
+/// Events: two accounts of the plan come free at one time, as resets on the hour do. The wait
+/// names the agent's own one, which is tried first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn of_two_resets_at_one_time_the_wait_names_the_agents_own_account() {
+    let core = core(50);
+    let mut owner = core.owner().await;
+    let (pair, agent, reset) = full_until_one_time(&core, &mut owner).await;
+    names(&mut owner, &pair.project, &agent, &pair.first, reset).await;
+}
+
+/// Writes what the open wait keeps, with no look at work and none to come.
+fn rewrite_wait(core: &Core, at: i64, reason: &str) {
+    let service = core.service();
+    let mut turn = None;
+    let until = Instant::now() + BOUND;
+    while turn.is_none() {
+        assert!(Instant::now() < until, "waiting for the recovery writer");
+        std::thread::sleep(Duration::from_millis(20));
+        turn = service.recovery.try_writer();
+    }
+    later(core, || {
+        let kept = "UPDATE recovery_episodes
+                    SET next_reset = json_set(next_reset, '$.at', ?1), wait_reason = ?2,
+                        due_at = ?3, checked_at = ?3
+                    WHERE closed_at IS NULL";
+        let later = now() + 6 * RESET;
+        let changed = core.db().execute(kept, params![at, reason, later]).unwrap();
+        assert_eq!(changed, 1);
+    });
+}
+
+/// Events: the reset that a wait keeps has just come, and no look has written the wait since; then
+/// the wait keeps a time to come while the project is paused. The row names neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_names_no_reset_that_has_come_and_none_during_a_pause() {
+    let core = core(50);
+    let mut owner = core.owner().await;
+    let (pair, agent, reset) = full_until_one_time(&core, &mut owner).await;
+    names(&mut owner, &pair.project, &agent, &pair.first, reset).await;
+
+    for (at, reason) in [(now(), "limit"), (reset, "project_paused")] {
+        rewrite_wait(&core, at, reason);
+        let row = recovery(&mut owner, &pair.project, &agent).await;
+        assert_eq!(row["waiting"], reason, "{row}");
+        assert_eq!(row["reset_at"], Value::Null, "{row}");
+        assert_eq!(row["reset_account_id"], Value::Null, "{row}");
+    }
+    // The same stored pair, with its time to come and nobody to wait for, is named.
+    rewrite_wait(&core, reset, "limit");
+    names(&mut owner, &pair.project, &agent, &pair.first, reset).await;
 }
