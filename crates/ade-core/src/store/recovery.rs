@@ -115,6 +115,13 @@ impl EpisodeState {
     }
 }
 
+/// When the next account that a wait could go on with comes free, and which one that is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NextReset {
+    pub at: Millis,
+    pub account_id: String,
+}
+
 /// One recovery episode, keyed by role and the generation whose qualifying end
 /// opened it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,6 +145,9 @@ pub struct Episode {
     /// The newest reading or edit of its account that the wait has seen. A later one wakes it.
     pub checked_at: Option<Millis>,
     pub due_at: Option<Millis>,
+    /// The earliest known one of the accounts that only a reached bound keeps out, as the last
+    /// look of the wait found it.
+    pub next_reset: Option<NextReset>,
     pub deadline_at: Millis,
     pub op_id: Option<String>,
     pub target_generation: Option<u64>,
@@ -627,7 +637,13 @@ impl Store {
         else {
             return Ok(None);
         };
-        let failed = !episode.says_its_own_wait()
+        // While some account of the plan has a time to come, the wait says that and not the failure.
+        let dated = episode
+            .next_reset
+            .as_ref()
+            .is_some_and(|next| next.at > crate::supervisor::now());
+        let failed = !dated
+            && !episode.says_its_own_wait()
             && self
                 .try_failed(&episode.role_id, episode.current_generation)?
                 .is_some();
@@ -658,6 +674,10 @@ impl Store {
             .flatten();
         // The look that follows a failed try brings no start by itself, so no time is shown for it.
         let timeless = waiting.as_deref() == Some("try_failed");
+        let next_reset = open
+            .as_ref()
+            .filter(|episode| episode.state == EpisodeState::Waiting && !for_sign_in(episode))
+            .and_then(|episode| episode.next_reset.clone());
         Ok(Some(RoleRecovery {
             on_reboot: policy.on_reboot,
             on_reset: policy.on_reset,
@@ -683,6 +703,8 @@ impl Store {
                 .and_then(|episode| episode.due_at)
                 .map(timestamp),
             deadline_at: open.as_ref().map(|episode| timestamp(episode.deadline_at)),
+            reset_at: next_reset.as_ref().map(|next| timestamp(next.at)),
+            reset_account_id: next_reset.map(|next| next.account_id),
             last,
             restarted_at: self.last_restart(role)?.map(timestamp),
             waiting_account_id: open
@@ -791,9 +813,9 @@ fn put_episode(connection: &Connection, episode: &Episode) -> Result<(), StoreEr
              current_generation, cause, state, revision, attempts, session_client, session_id,
              account_id, wait_reason, wait_due_at, wait_started_at, probe, due_at, deadline_at,
              op_id, target_generation, confirmed_at, reason, mail_id, notice_id, notified_at,
-             opened_at, closed_at, checked_at)
+             opened_at, closed_at, checked_at, next_reset)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-             ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
+             ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
          ON CONFLICT (id) DO UPDATE SET current_generation = excluded.current_generation,
              state = excluded.state, attempts = excluded.attempts,
              session_client = excluded.session_client, session_id = excluded.session_id,
@@ -804,7 +826,7 @@ fn put_episode(connection: &Connection, episode: &Episode) -> Result<(), StoreEr
              confirmed_at = excluded.confirmed_at, reason = excluded.reason,
              mail_id = excluded.mail_id, notice_id = excluded.notice_id,
              notified_at = excluded.notified_at, closed_at = excluded.closed_at,
-             checked_at = excluded.checked_at",
+             checked_at = excluded.checked_at, next_reset = excluded.next_reset",
         params![
             episode.id,
             episode.project_id,
@@ -835,6 +857,11 @@ fn put_episode(connection: &Connection, episode: &Episode) -> Result<(), StoreEr
             episode.opened_at,
             episode.closed_at,
             episode.checked_at,
+            episode
+                .next_reset
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
         ],
     )?;
     Ok(())
@@ -946,6 +973,10 @@ fn episode(row: &Row<'_>) -> Result<Episode, StoreError> {
         probe: row.get("probe")?,
         checked_at: row.get("checked_at")?,
         due_at: row.get("due_at")?,
+        next_reset: row
+            .get::<_, Option<String>>("next_reset")?
+            .map(|text| serde_json::from_str(&text))
+            .transpose()?,
         deadline_at: row.get("deadline_at")?,
         op_id: row.get("op_id")?,
         target_generation: optional("target_generation")?,

@@ -27,7 +27,7 @@ use crate::{
     pty::{RecoveryAttempt as Attempt, SESSION_OPEN},
     store::{
         AccountRecord, AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord,
-        HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
+        HistoryRow, NextReset, RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
     },
     tasks::ended::{account_follows, failed_try, failed_try_waits, one_try_failed, reset_follows},
     wire::{
@@ -56,6 +56,9 @@ const PROBE_DELAYS_MS: [i64; 3] = [60_000, 300_000, 900_000];
 /// A dated wait still looks at the account this often, so a reading that shows
 /// room early can wake recovery sooner.
 pub(crate) const DATED_RECHECK_MS: i64 = 900_000;
+/// How long a proved session that has shown no answer holds back the other starts on an account
+/// whose reset is proven only by time.
+const FIRST_TURN_MS: i64 = if cfg!(test) { 3_000 } else { 120_000 };
 const HISTORY_LIMIT: u32 = 100;
 const HISTORY_MAX: u32 = 500;
 
@@ -75,6 +78,9 @@ pub(crate) struct Duty {
     closed: Mutex<HashSet<Option<String>>>,
     /// The accounts that a start was admitted on in the running pass.
     taken: Mutex<HashSet<String>>,
+    /// The waits that stand behind another agent's first turn on an account, by episode: the
+    /// account and its reset. Lost with this instance; the probe of the wait looks then.
+    queued: Mutex<HashMap<String, (String, i64)>>,
     ready: AtomicBool,
     running: Mutex<()>,
     /// The proved generations whose line is still on its way (recovery.md, going on with the
@@ -92,6 +98,7 @@ impl Default for Duty {
             scan: AtomicBool::new(false),
             closed: Mutex::default(),
             taken: Mutex::default(),
+            queued: Mutex::default(),
             ready: AtomicBool::new(false),
             running: Mutex::new(()),
             going_on: Mutex::default(),
@@ -127,6 +134,22 @@ impl Duty {
     pub(crate) fn taken(&self, account: &str) -> bool {
         let taken = self.taken.lock().expect("recovery starts poisoned");
         taken.contains(account)
+    }
+
+    fn queue(&self, episode: &str, account: &str, since: i64) {
+        let mut queued = self.queued.lock().expect("recovery queue poisoned");
+        queued.insert(episode.to_owned(), (account.to_owned(), since));
+    }
+
+    pub(crate) fn unqueue(&self, episode: &str) {
+        let mut queued = self.queued.lock().expect("recovery queue poisoned");
+        queued.remove(episode);
+    }
+
+    /// Whether the last look of this wait found that another agent has its account's turn.
+    pub(crate) fn queued(&self, episode: &str) -> Option<(String, i64)> {
+        let queued = self.queued.lock().expect("recovery queue poisoned");
+        queued.get(episode).cloned()
     }
 
     fn retry_delay(&self, attempts: u32) -> i64 {
@@ -240,8 +263,11 @@ pub(crate) fn tick(service: &Arc<Service>) {
                 at >= episode.deadline_at
             }
             EpisodeState::Waiting => {
-                episode.due_at.is_none_or(|due| due <= at)
-                    || newer_evidence(service, &store.lock().expect("store poisoned"), &episode)
+                episode.due_at.is_none_or(|due| due <= at) || {
+                    let guard = store.lock().expect("store poisoned");
+                    newer_evidence(service, &guard, &episode)
+                        || turn_came(service, &guard, &episode)
+                }
             }
             EpisodeState::Starting | EpisodeState::Verifying | EpisodeState::Watching => true,
             _ => false,
@@ -298,6 +324,14 @@ fn newer_evidence(service: &Service, store: &Store, episode: &Episode) -> bool {
         .any(|other| {
             other.changed_at() > checked && service.start_verdict(other) != LimitVerdict::Full
         })
+}
+
+/// Whether the agent whose first turn this wait stands behind has shown how it went.
+fn turn_came(service: &Service, store: &Store, episode: &Episode) -> bool {
+    let Some((account, since)) = service.recovery.queued(&episode.id) else {
+        return false;
+    };
+    !matches!(turn_on(service, store, &account, since), Ok(Turn::Taken))
 }
 
 /// The accounts that the project's plan names, the default ones and the overflow.
@@ -719,6 +753,7 @@ fn open(
         probe: 0,
         checked_at: None,
         due_at: Some(at),
+        next_reset: None,
         deadline_at: deadline,
         op_id: None,
         target_generation: None,
@@ -856,7 +891,7 @@ fn advance(
         By::Core => (Uuid::now_v7().to_string(), None),
         By::Duty { role, receipt } => (receipt.request.op_id.to_string(), Some((*role, *receipt))),
     };
-    let (result, seen) = service
+    let (result, seen, next) = service
         .pty
         .recover_role(service, store, &episode, &op_id, duty);
     if matches!(result, Attempt::Later) {
@@ -906,6 +941,7 @@ fn advance(
                 current,
                 (*reason, *until, *evidence, account.clone()),
                 (began, seen, episode.due_at),
+                next,
                 at,
             )?;
             drop(guard);
@@ -1093,6 +1129,7 @@ fn schedule_wait(
     mut episode: Episode,
     (reason, until, evidence, account): (&'static str, Option<i64>, bool, Option<String>),
     (began, seen, read): (i64, Option<i64>, Option<i64>),
+    next: Option<NextReset>,
     at: i64,
 ) -> Result<()> {
     // A wait for a sign-in shows no time. It keeps the known end of another account all the same:
@@ -1132,6 +1169,21 @@ fn schedule_wait(
             .min(PROBE_DELAYS_MS.len() as u32);
         at.saturating_add(PROBE_DELAYS_MS[step].max(service.accounts.limits.min_interval_ms))
     };
+    // A look that had to leave something for later has not heard the accounts: the end that the
+    // wait knows stays.
+    let unheard = matches!(
+        reason,
+        "busy" | "transition_in_progress" | "repository" | "plan_changed"
+    );
+    episode.next_reset = next.or_else(|| {
+        let known = episode.next_reset.take();
+        known.filter(|known| unheard && known.at > began)
+    });
+    // The look comes by the earliest end of any account that the agent may go on with.
+    let due = match &episode.next_reset {
+        Some(next) if next.at > began => due.min(next.at),
+        _ => due,
+    };
     episode.wait_reason = Some(reason.into());
     episode.wait_due_at = shown(until).or(behind);
     // What the attempt saw, not when it ended: a reading can come in between.
@@ -1166,6 +1218,7 @@ fn schedule_wait(
     // be said for a day.
     if reason == "reading"
         && episode.wait_due_at.is_none_or(|due| due <= at)
+        && episode.next_reset.as_ref().is_none_or(|next| next.at <= at)
         && time_try_spent(service, store, &episode)?
     {
         tell_try_failed(service, store, &mut episode, at)?;
@@ -1487,6 +1540,14 @@ pub(crate) fn reset_proof(
     if tried_since(store, episode, account, since)? {
         return Ok(ResetProof::Spent);
     }
+    match turn_on(service, store, account, since)? {
+        Turn::Free => {}
+        Turn::Refused => return Ok(ResetProof::Spent),
+        Turn::Taken => {
+            service.recovery.queue(&episode.id, account, since);
+            return Ok(ResetProof::Not);
+        }
+    }
     let named = |at: Option<&str>| at.is_some_and(|at| parse_limit_timestamp(at) == Some(since));
     let mark = store.recovery_mark(&episode.terminal_id, episode.generation)?;
     let announced = mark.resets_at == Some(since)
@@ -1513,6 +1574,49 @@ pub(crate) fn cannot_be_asked(row: &AccountRecord) -> bool {
         return false;
     }
     claude_usage::unaskable(row).is_some()
+}
+
+/// What the starts on an account since its reset leave of it. A reset proven only by time gives one
+/// start at a time, over every project.
+enum Turn {
+    Free,
+    /// A started agent has not answered yet.
+    Taken,
+    /// A started agent met the limit, and no new time was told.
+    Refused,
+}
+
+fn turn_on(service: &Service, store: &Store, account: &str, since: i64) -> Result<Turn> {
+    let at = now();
+    let mut turn = Turn::Free;
+    for (terminal, n) in store.starts_on(account, since)? {
+        let Some(adapter) = store.claude_generation(&terminal, n)? else {
+            continue;
+        };
+        if adapter.met_limit {
+            return Ok(Turn::Refused);
+        }
+        let Some(launched) = store.generation(&terminal, n)? else {
+            continue;
+        };
+        // One that ended without an answer failed for a reason of its own.
+        if adapter.answered_at.is_some() || launched.ended_at.is_some() {
+            continue;
+        }
+        let session = &adapter.binding.session;
+        let proved = (session.verification == AdapterVerification::Verified)
+            .then(|| session.bound_at.clone().flatten())
+            .flatten()
+            .and_then(|bound| parse_limit_timestamp(&bound))
+            .map(|bound| bound.max(launched.started_at));
+        let proved_by = launched
+            .started_at
+            .saturating_add(service.recovery.confirm_ms);
+        if at < proved.unwrap_or(proved_by).saturating_add(FIRST_TURN_MS) {
+            turn = Turn::Taken;
+        }
+    }
+    Ok(turn)
 }
 
 /// Whether a start of this agent on the account has begun since `since`.
@@ -1575,6 +1679,63 @@ pub(crate) fn left_proven_by_time(
         .unwrap_or(bound.reset);
     let proof = reset_proof(service, store, episode, &bound.account, since)?;
     Ok(matches!(proof, ResetProof::Time { .. }).then_some(bound.account))
+}
+
+/// The accounts of the plan that nobody can ask and whose reset is proven by time for this agent,
+/// other than the session's own: the choice of another account takes each as it stands after that
+/// time.
+pub(crate) fn proven_by_time(
+    service: &Service,
+    store: &Store,
+    episode: &Episode,
+    own: &str,
+) -> Result<Vec<String>> {
+    // The account that a move left has a time of its own on record.
+    let left = left_bound(store, episode)?.map(|bound| bound.account);
+    let mut proven: Vec<String> = left_proven_by_time(service, store, episode)?
+        .into_iter()
+        .collect();
+    let project = &episode.project_id;
+    for row in other_accounts(store, project, own) {
+        if left.as_ref() == Some(&row.account.id) {
+            continue;
+        }
+        let Some(since) = reached_until(service, store, project, &row)? else {
+            continue;
+        };
+        let proof = reset_proof(service, store, episode, &row.account.id, since)?;
+        if matches!(proof, ResetProof::Time { .. }) {
+            proven.push(row.account.id);
+        }
+    }
+    Ok(proven)
+}
+
+/// When what the stored reading showed as reached ends: its used-up windows, else a share, a
+/// ceiling or a maximum of this project that was reached when it was taken.
+fn reached_until(
+    service: &Service,
+    store: &Store,
+    project: &str,
+    row: &AccountRecord,
+) -> Result<Option<i64>> {
+    let Some(reading) = &row.account.limits else {
+        return Ok(None);
+    };
+    let limits = &service.accounts.limits;
+    if let Some(closed) = limits.closed_until(reading) {
+        return Ok(Some(closed));
+    }
+    let Some(read) = parse_limit_timestamp(&reading.read_at) else {
+        return Ok(None);
+    };
+    let reached = gate::start_blockers(store, row, Some(project), read, limits.fresh_ms)?;
+    let ends = reached
+        .into_iter()
+        .filter(|(reason, _)| !reason.ends_with("_unknown"))
+        .map(|(_, reset)| reset)
+        .collect::<Option<Vec<_>>>();
+    Ok(ends.and_then(|ends| ends.into_iter().max()))
 }
 
 /// Whether some window of the stored reading has ended: what the record says of it is over.

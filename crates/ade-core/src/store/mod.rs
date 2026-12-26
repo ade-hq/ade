@@ -50,7 +50,8 @@ pub use moves::{CarriedFile, Departure, MoveRecord};
 pub(crate) use operations::{DAY, TERMINAL_LIFETIME, USAGE_LIFETIME};
 pub(crate) use pick::AccountStay;
 pub(crate) use recovery::{
-    Episode, EpisodeState, HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, held_limit,
+    Episode, EpisodeState, HistoryRow, NextReset, RecoveryMail, RecoveryPolicy, RecoveryWrite,
+    held_limit,
 };
 pub(crate) use restoration::desktop_pending_daily;
 pub use restoration::{pending_daily_restore, restore, restore_daily};

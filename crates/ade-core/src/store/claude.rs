@@ -450,6 +450,28 @@ impl Store {
         )?)
     }
 
+    /// The generations begun since `since` that ran on the account.
+    pub(crate) fn starts_on(
+        &self,
+        account: &str,
+        since: i64,
+    ) -> Result<Vec<(String, u64)>, StoreError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT terminal_id, n FROM generations WHERE started_at >= ?2
+             AND json_extract(launch, '$.account_id') = ?1",
+        )?;
+        let rows = statement.query_map(params![account, since], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        rows.map(|row| {
+            let (terminal, n) = row?;
+            let n = u64::try_from(n)
+                .map_err(|_| StoreError::InvalidData("a generation number is negative"))?;
+            Ok((terminal, n))
+        })
+        .collect()
+    }
+
     pub(crate) fn claude_account(
         &self,
         terminal: &str,

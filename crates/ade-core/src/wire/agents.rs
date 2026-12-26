@@ -642,6 +642,12 @@ pub struct RoleRecovery {
     pub waiting: Option<String>,
     pub next_check_at: Option<Timestamp>,
     pub deadline_at: Option<Timestamp>,
+    /// The earliest known time at which an account that the waiting agent may go on with comes
+    /// free, and that account. Both or neither, and only while the recovery waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_account_id: Option<Uuid7>,
     pub last: Option<RecoveryLast>,
     /// When adehq last restarted the role by itself because it stood after a limit reset.
     #[serde(default, skip_serializing_if = "Option::is_none")]

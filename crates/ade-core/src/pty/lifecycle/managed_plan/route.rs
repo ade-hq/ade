@@ -658,7 +658,7 @@ impl Press {
                         excluded: excluded.clone(),
                         refresh: !preview,
                         own: own.clone(),
-                        proven: None,
+                        proven: Vec::new(),
                         unasked: self.gates == Gates::Asked,
                     },
                     self.asked.clone(),
@@ -805,7 +805,7 @@ pub(in crate::pty::lifecycle) fn again(
         excluded,
         refresh: true,
         own: None,
-        proven: None,
+        proven: Vec::new(),
         unasked: asked,
     };
     // It goes on with the decision the replacement was admitted with.

@@ -11,6 +11,7 @@ import { ru } from "../src/i18n/ru";
 import { expectColumns } from "./support/columns";
 import { shot } from "./support/core-build";
 import {
+  accounts,
   addControlCore,
   ago,
   ahead,
@@ -55,6 +56,12 @@ const recovery = (own: Partial<Common_RoleRecovery>): Common_RoleRecovery => ({
   ...own,
 });
 
+/** An account of the plan with a name as long as people give them. */
+const longName = {
+  ...accounts[accounts.length - 1]!,
+  label: "Claude, резервный для ночных смен и выходных дней",
+};
+
 const cases = [
   {
     name: "starting",
@@ -62,9 +69,14 @@ const cases = [
     color: "--text-muted",
   },
   {
-    // The longest line: the time has its day.
+    // The longest line: the time has its day, and the account a long name.
     name: "waiting",
-    own: recovery({ waiting: "limit", next_check_at: ahead(60 * 48) }),
+    own: recovery({
+      waiting: "limit",
+      next_check_at: ahead(5),
+      reset_at: ahead(60 * 48),
+      reset_account_id: longName.id,
+    }),
     color: "--warn",
   },
   {
@@ -191,6 +203,9 @@ async function openCore(page: Page, own: Common_RoleRecovery, url: string) {
         : role,
     ),
     recovery: { [workerRole]: own },
+    ...(own.reset_account_id && {
+      accounts: [...accounts.slice(0, -1), longName],
+    }),
     ...setup,
   });
   await page.goto(url);
@@ -333,3 +348,58 @@ test(
     });
   },
 );
+
+for (const size of [
+  { width: 390, height: 844 },
+  { width: 800, height: 600 },
+])
+  for (const language of ["ru", "en"] as const)
+    for (const [day, minutes] of [
+      ["today", 2],
+      ["another-day", 60 * 48],
+    ] as const)
+      test(
+        `a wait that names its account, ${day}, ${language}-${String(size.width)}`,
+        {
+          annotation: [
+            {
+              type: "why-widths",
+              description:
+                "the narrowest phone and the smallest window, where the line wraps",
+            },
+            {
+              type: "why-languages",
+              description: "the lines differ in length",
+            },
+          ],
+        },
+        async ({ page }, info) => {
+          await page.setViewportSize(size);
+          await page.addInitScript(
+            (value) => localStorage.setItem("ade.ui.language.v1", value),
+            language,
+          );
+          await openCore(
+            page,
+            recovery({
+              waiting: "limit",
+              next_check_at: ahead(1),
+              reset_at: ahead(minutes),
+              reset_account_id: longName.id,
+            }),
+            `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+          );
+          const state = page.locator(
+            ".project-panel-terminals .role-tab-header .role-tab-state",
+          );
+          await expect(state).toContainText(longName.label);
+          expect(await cutWords(state)).toEqual([]);
+          await expectColumns(page);
+          await shot(page, {
+            path: info.outputPath(
+              `ade-871-${day}-${language}-${String(size.width)}.png`,
+            ),
+            animations: "disabled",
+          });
+        },
+      );

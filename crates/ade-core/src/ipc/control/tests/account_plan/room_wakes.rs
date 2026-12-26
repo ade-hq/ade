@@ -8,6 +8,8 @@ use super::{
 };
 use crate::pty::tests_hook;
 
+mod earliest_reset;
+
 /// Farther than any case waits: only a look that something brought comes this soon.
 const RESET: i64 = 10 * 60 * 1000;
 

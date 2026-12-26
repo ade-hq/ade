@@ -2084,6 +2084,50 @@ mod tests {
         assert_stored_rows(&backups[0], 37, &old);
     }
 
+    /// A recovery that waited before the update goes on with every value it had, and names no next
+    /// reset until it has looked again.
+    #[test]
+    fn a_v38_wait_keeps_its_values_and_names_no_next_reset() {
+        use rusqlite::types::Value;
+
+        const EPISODE: &str = "SELECT id, role_id, state, attempts, account_id, wait_reason,
+             wait_due_at, probe, checked_at, due_at, deadline_at, opened_at, closed_at
+             FROM recovery_episodes";
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+        let paths = platform.paths.as_ref();
+        let older = populated_profile_store(paths, 38);
+        older
+            .execute_batch(
+                "INSERT INTO role_recovery (role_id, on_reboot, on_reset, on_crash, armed_at,
+                     authority, revision, updated_at)
+                 VALUES ('r', 0, 1, 0, 1, 'ade', 1, 1);
+                 INSERT INTO recovery_episodes (id, project_id, role_id, terminal_id, generation,
+                     current_generation, cause, state, revision, attempts, account_id,
+                     wait_reason, wait_due_at, probe, checked_at, due_at, deadline_at, opened_at)
+                 VALUES ('e', 'p', 'r', 't', 1, 1, 'reset', 'waiting', 1, 1, 'original',
+                     'limit', 5000000000000, 2, 3, 4000000000000, 6000000000000, 1);",
+            )
+            .unwrap();
+        let before = profile_rows(&older, EPISODE);
+        drop(older);
+        let guard = platform.lifetime.acquire_instance().unwrap();
+
+        let store = Store::open(paths, &guard).unwrap();
+        assert_eq!(store.status().unwrap().schema_version, Some(39));
+        assert_eq!(profile_rows(&store.connection, EPISODE), before);
+        assert_eq!(
+            profile_rows(
+                &store.connection,
+                "SELECT next_reset FROM recovery_episodes"
+            ),
+            vec![vec![Value::Null]]
+        );
+        let shown = store.role_recovery_view("r").unwrap().unwrap();
+        assert_eq!(shown.waiting.as_deref(), Some("limit"));
+        assert_eq!((shown.reset_at, shown.reset_account_id), (None, None));
+    }
+
     #[test]
     fn a_populated_v36_store_keeps_usage_with_unknown_execution_location() {
         use rusqlite::types::Value;

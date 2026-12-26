@@ -86,9 +86,7 @@ const promises = [text.next(at(5)), text.later];
 
 describe("the core tries again by itself", () => {
   test.each([
-    "limit",
     "reading",
-    "gate",
     "repository",
     "busy",
     "settling",
@@ -101,6 +99,41 @@ describe("the core tries again by itself", () => {
       tone: "warn",
       note: words.waitingFor(words.waiting[reason]!),
     });
+  });
+
+  // A reset ends these waits, and a look before it is no try.
+  test.each(["limit", "gate"])(
+    "a wait on %s with no known reset names no time",
+    (reason) => {
+      expect(shown(waits(reason))).toEqual({
+        state: text.later,
+        tone: "warn",
+        note: words.waitingFor(words.waiting[reason]!),
+      });
+    },
+  );
+
+  test.each([
+    ["today", at(70)],
+    ["another day", at(48 * 60)],
+  ])("a known reset %s is named with its account", (_day, reset) => {
+    nameAccounts((id) => (id === "spare" ? "Claude, spare" : undefined));
+    for (const reason of ["limit", "gate", "reading", "account_held"]) {
+      const own = { ...waits(reason), reset_at: reset };
+      expect(shown({ ...own, reset_account_id: "spare" }).state, reason).toBe(
+        text.back(reset, "Claude, spare"),
+      );
+      // An account that is not in the list here has no name to say.
+      expect(shown({ ...own, reset_account_id: "gone" }).state, reason).toBe(
+        text.back(reset),
+      );
+    }
+    nameAccounts(() => undefined);
+  });
+
+  test("a reset that has passed is not named", () => {
+    const own = { ...waits("limit"), reset_at: at(-1) };
+    expect(shown(own).state).toBe(text.later);
   });
 
   test.each([null, at(-1)])("without a time to come (%s)", (next) => {
@@ -116,7 +149,7 @@ describe("the core tries again by itself", () => {
     const seen: string[] = [];
     const dispose = createRoot((end) => {
       createEffect(
-        () => shown(waits("limit", at(7))).state,
+        () => shown({ ...waits("limit"), reset_at: at(7) }).state,
         (state) => {
           seen.push(state);
         },
@@ -126,15 +159,15 @@ describe("the core tries again by itself", () => {
     flush();
     vi.advanceTimersByTime(7 * 60_000 - 1);
     flush();
-    expect(seen).toEqual([text.next(at(7))]);
+    expect(seen).toEqual([text.back(at(7))]);
     vi.advanceTimersByTime(1);
     flush();
-    expect(seen).toEqual([text.next(at(7)), text.later]);
+    expect(seen).toEqual([text.back(at(7)), text.later]);
     dispose();
   });
 
   test("a time too far for one timer does not come at once", () => {
-    shown(waits("limit", at(40 * 24 * 60)));
+    shown({ ...waits("limit"), reset_at: at(40 * 24 * 60) });
     vi.advanceTimersByTime(1_000);
     expect(vi.getTimerCount()).toBe(1);
   });

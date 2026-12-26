@@ -2740,6 +2740,14 @@
         "waiting_account_id": {
           "description": "The account whose sign-in the waiting recovery needs, present only with waiting: sign_in.",
           "$ref": "#/$defs/Uuid7"
+        },
+        "reset_at": {
+          "description": "The earliest known time at which an account that the waiting agent may go on with comes free (recovery.md). Present with reset_account_id, only while the recovery waits.",
+          "$ref": "#/$defs/Timestamp"
+        },
+        "reset_account_id": {
+          "description": "The account that comes free at reset_at.",
+          "$ref": "#/$defs/Uuid7"
         }
       },
       "additionalProperties": false

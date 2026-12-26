@@ -7912,7 +7912,12 @@ export const en = {
         starting: "adehq is starting the agent again",
         next: (at: string) =>
           `adehq will start the agent again, next try: ${moment(at)}`,
-        /** The time of the next try has come. */
+        /** When an account that the agent may go on with comes free, and which one. */
+        back: (iso: string, account?: string) =>
+          account
+            ? `adehq will start the agent again ${at(iso)} on the account “${account}”`
+            : `adehq will start the agent again ${at(iso)}`,
+        /** The time of the next try has come, or a reset ends the wait and none is known. */
         later: "adehq will start the agent again",
         /** The same beside the agent's mark in the list of projects. */
         short: "adehq will start it again",

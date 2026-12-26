@@ -10,8 +10,18 @@ import { strings } from "../strings";
 
 export type ComesBack =
   | { kind: "starting" }
-  /** The core tries again by itself; `at` is null once that time has come. */
-  | { kind: "waiting"; at: string | null; reason: string | null }
+  /**
+   * The core tries again by itself. `reset` is the earliest time still to come at which an
+   * account the agent may go on with comes free, and `account` its name. `at` is the time of
+   * the next look, for the waits that no reset ends; null once it has come.
+   */
+  | {
+      kind: "waiting";
+      at: string | null;
+      reason: string | null;
+      reset: string | null;
+      account?: string;
+    }
   /** No try succeeds before somebody has acted; `account` names whose sign-in. */
   | { kind: "held"; reason: string; account?: string }
   | { kind: "failed"; reason: string | null }
@@ -44,6 +54,9 @@ function waitedAccount(recovery: Common_RoleRecovery): string | undefined {
   const id = recovery.waiting_account_id;
   return id ? accountLabel(id) : undefined;
 }
+
+/** The waits that a reset ends: a look before it is no try, so its time is not said. */
+const endsByReset = new Set(["limit", "gate"]);
 
 /** Ends of a recovery that leave the agent down though nobody stopped it. */
 const calledOff = new Set(["policy_off", "authority_changed", "core_restart"]);
@@ -104,9 +117,17 @@ export function comesBack(
       return reason ? { kind: "held", reason } : undefined;
     if (reason && personActs.has(reason))
       return { kind: "held", reason, account: waitedAccount(recovery) };
-    const at = toCome(next);
-    return at || reason
-      ? { kind: "waiting", at, reason }
+    const reset = toCome(recovery.reset_at ?? null);
+    const at = reset || endsByReset.has(reason ?? "") ? null : toCome(next);
+    const id = recovery.reset_account_id;
+    return reset || at || reason
+      ? {
+          kind: "waiting",
+          at,
+          reason,
+          reset,
+          account: reset && id ? accountLabel(id) : undefined,
+        }
       : { kind: "starting" };
   }
   // An outcome from before the last start or stop says nothing about this one.
@@ -148,6 +169,7 @@ export function comesBackLabel(back: ComesBack): string | undefined {
   const words = strings.control.recovery;
   switch (back.kind) {
     case "waiting":
+      if (back.reset) return words.comesBack.back(back.reset, back.account);
       return back.at ? words.comesBack.next(back.at) : words.comesBack.later;
     case "held":
       return waitsFor(back.reason, back.account) ?? words.states.waiting;

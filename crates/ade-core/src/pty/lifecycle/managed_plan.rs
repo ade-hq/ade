@@ -10,7 +10,7 @@ use crate::{
         Selection, Snapshot,
     },
     store::{
-        AccountRecord, AccountStay, TerminalRecord,
+        AccountRecord, AccountStay, NextReset, TerminalRecord,
         account_plan::{AccountPlanSource, EffectiveAccountPlan},
     },
     supervisor::duty,
@@ -83,6 +83,46 @@ fn passes_or_unread(reason: &str) -> bool {
 /// each use can move the end of its reserve on a little: without this every end would bring a try.
 fn next_try() -> i64 {
     now().saturating_add(crate::supervisor::duty::DATED_RECHECK_MS)
+}
+
+/// The accounts of a refused choice that only reached bounds with a known end keep out, and when
+/// each can take the work again. A number that is merely old does not hide the end: the look at
+/// that time asks for a new one.
+fn free_by_bounds(candidates: &[Candidate]) -> Vec<NextReset> {
+    let reached = |reason: &str| {
+        passes(reason)
+            || matches!(
+                reason,
+                "vendor_limit_reached"
+                    | "share_reached"
+                    | "ceiling_reached"
+                    | "overflow_maximum_exceeded"
+                    | "stopped_at_limit"
+            )
+    };
+    let mut frees: Vec<NextReset> = Vec::new();
+    for item in candidates {
+        let Some(account) = &item.account_id else {
+            continue;
+        };
+        let ends: Option<Vec<i64>> = item
+            .blockers
+            .iter()
+            .filter(|blocker| blocker.reason != "limits_unknown")
+            .map(|blocker| match blocker.lifts {
+                pick::Lifts::At(until) if reached(blocker.reason) => Some(until),
+                _ => None,
+            })
+            .collect();
+        let Some(at) = ends.and_then(|ends| ends.into_iter().max()) else {
+            continue;
+        };
+        frees.push(NextReset {
+            at,
+            account_id: account.clone(),
+        });
+    }
+    frees
 }
 
 /// When an account that only such blockers keep out can take the work again.
@@ -183,7 +223,7 @@ struct Criteria {
     inputs: Inputs,
     models: Vec<AccountModels>,
     excluded: BTreeSet<String>,
-    proven: Option<Proven>,
+    proven: Vec<Proven>,
     /// Accounts that nobody can ask and that this choice judges so (`Snapshot::waive`).
     unasked: Vec<Proven>,
 }
@@ -354,15 +394,22 @@ impl Criteria {
     ) -> Result<Decision> {
         let (at, fresh_ms) = (inputs.at, inputs.fresh_ms);
         let mut snapshot = Snapshot::read(store, inputs).map_err(store_failure)?;
-        if let Some(proven) = &self.proven
-            && let Some(account) = snapshot
+        for proven in &self.proven {
+            let Some(account) = snapshot
                 .accounts
                 .iter_mut()
                 .find(|row| row.id == proven.account)
-            && let Some(mut row) = store.account(&proven.account).map_err(store_failure)?
-            && row.account.limits.as_ref().map(|reading| &reading.read_at)
-                == proven.read_at.as_ref()
-        {
+            else {
+                continue;
+            };
+            let Some(mut row) = store.account(&proven.account).map_err(store_failure)? else {
+                continue;
+            };
+            if row.account.limits.as_ref().map(|reading| &reading.read_at)
+                != proven.read_at.as_ref()
+            {
+                continue;
+            }
             row.account.limits.clone_from(&proven.reading);
             let project = Some(self.request.project_id.as_str());
             account.gates = gate::checks(store, &row, project, at, fresh_ms)
@@ -1198,8 +1245,8 @@ pub(super) fn choose(
     cwd: &Path,
     (excluded, asked): (BTreeSet<String>, Option<Asked>),
 ) -> Result<Pick> {
-    let choice = (excluded, asked, None);
-    choose_after_reset(service, db, plan, request, review, cwd, choice)
+    let choice = (excluded, asked, Vec::new());
+    choose_after_reset(service, db, plan, request, review, cwd, choice, None)
 }
 
 /// `choose` for a start that somebody asked for (`Criteria::or_unasked`).
@@ -1216,14 +1263,15 @@ pub(super) fn choose_asked(
         excluded,
         refresh: true,
         own: None,
-        proven: None,
+        proven: Vec::new(),
         unasked: true,
     };
-    choose_with(service, db, plan, request, review, cwd, (scan, asked))
+    choose_with(service, db, plan, request, review, cwd, (scan, asked), None)
 }
 
-/// The same, where `proven` is an account whose reset is proven by time: it is judged as it stands
-/// after that reset (`duty::as_after_reset`).
+/// The same, where the `proven` accounts are those whose reset is proven by time: each is judged as
+/// it stands after that reset (`duty::as_after_reset`). `frees` takes the known ends of a refusal.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn choose_after_reset(
     service: &Service,
     db: &SharedStore,
@@ -1231,18 +1279,29 @@ pub(super) fn choose_after_reset(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (excluded, asked, proven): (BTreeSet<String>, Option<Asked>, Option<&str>),
+    (excluded, asked, proven): (BTreeSet<String>, Option<Asked>, Vec<String>),
+    frees: Option<&mut Vec<NextReset>>,
 ) -> Result<Pick> {
     let scan = Scan {
         excluded,
         refresh: true,
         own: None,
-        proven: proven.map(str::to_owned),
+        proven,
         unasked: false,
     };
-    choose_with(service, db, plan, request, review, cwd, (scan, asked))
+    choose_with(
+        service,
+        db,
+        plan,
+        request,
+        review,
+        cwd,
+        (scan, asked),
+        frees,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn choose_with(
     service: &Service,
     db: &SharedStore,
@@ -1251,14 +1310,17 @@ fn choose_with(
     review: Option<pick::ReviewInput>,
     cwd: &Path,
     (mut scan, asked): (Scan, Option<Asked>),
+    frees: Option<&mut Vec<NextReset>>,
 ) -> Result<Pick> {
     let own = scan.own.take();
-    let proven = scan.proven.take();
+    let proven = std::mem::take(&mut scan.proven);
     let falls_back = scan.unasked;
     let (policy, mut criteria) = prepare(service, db, plan, request, review, cwd, scan)?;
     let mut store = db.lock().expect("store poisoned");
-    if let Some(account) = proven {
-        criteria.proven = Proven::of(service, &store, account)?;
+    for account in proven {
+        criteria
+            .proven
+            .extend(Proven::of(service, &store, account)?);
     }
     if read(&store, &criteria.request.project_id)?.as_ref() != Some(&criteria.plan) {
         return Err(changed());
@@ -1272,7 +1334,7 @@ fn choose_with(
         })?;
     }
     let mut made = Made::now(&store, &criteria, decision, asked)?;
-    if let Some(proven) = &criteria.proven {
+    for proven in &criteria.proven {
         proven.unnumbered(&mut made.decision);
     }
     for one in criteria.unasked.iter().filter(|one| one.past_reset) {
@@ -1296,6 +1358,9 @@ fn choose_with(
         }
         pick::Outcome::Refused { .. } => {
             history::refused(service, &mut store, &criteria, &made);
+            if let Some(frees) = frees {
+                frees.extend(free_by_bounds(&decision.candidates));
+            }
             let chosen = criteria.request.chosen_client();
             Err(no_room(decision, chosen, own.as_ref()))
         }
@@ -1306,7 +1371,7 @@ struct Scan {
     excluded: BTreeSet<String>,
     refresh: bool,
     own: Option<OwnAccount>,
-    proven: Option<String>,
+    proven: Vec<String>,
     /// Whether it may fall back to an account that nobody can ask.
     unasked: bool,
 }
@@ -1551,7 +1616,7 @@ fn prepare(
         request,
         models,
         excluded: scan.excluded,
-        proven: None,
+        proven: Vec::new(),
         unasked: Vec::new(),
     };
     Ok((policy, criteria))
@@ -1877,7 +1942,7 @@ pub(crate) fn preview(
         excluded: active_id.into_iter().map(str::to_owned).collect(),
         refresh: false,
         own: None,
-        proven: None,
+        proven: Vec::new(),
         unasked: false,
     };
     let (policy, mut criteria) = prepare(service, db, plan, request, review, cwd.as_path(), scan)?;
@@ -2159,7 +2224,7 @@ pub(super) fn start_hint(
             excluded: BTreeSet::new(),
             refresh: false,
             own: None,
-            proven: None,
+            proven: Vec::new(),
             unasked: true,
         },
     )?;

@@ -85,6 +85,7 @@ impl Generation {
             .is_some_and(|submit| submit <= refusal.at)
         {
             self.limit_refusal = Some(refusal);
+            self.met_limit = true;
             self.proves_refusal(at);
         }
     }

@@ -7952,7 +7952,12 @@ export const ru: typeof en = {
         starting: "adehq запускает агента снова",
         next: (at: string) =>
           `adehq запустит агента снова, следующая попытка: ${moment(at)}`,
-        /** The time of the next try has come. */
+        /** When an account that the agent may go on with comes free, and which one. */
+        back: (iso: string, account?: string) =>
+          account
+            ? `adehq запустит агента снова ${at(iso)} на аккаунте «${account}»`
+            : `adehq запустит агента снова ${at(iso)}`,
+        /** The time of the next try has come, or a reset ends the wait and none is known. */
         later: "adehq запустит агента снова",
         /** The same beside the agent's mark in the list of projects. */
         short: "adehq запустит снова",

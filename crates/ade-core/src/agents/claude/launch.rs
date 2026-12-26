@@ -566,6 +566,8 @@ impl LaunchPlan {
                 first_prompt_submit: None,
                 last_prompt_submit: None,
                 last_stop: None,
+                answered_at: None,
+                met_limit: false,
                 before_notice: None,
                 notice_limit: None,
                 turn: Default::default(),

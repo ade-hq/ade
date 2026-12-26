@@ -297,6 +297,13 @@ pub struct Generation {
     /// When the latest turn ended with a `Stop` (control.md 7.1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) last_stop: Option<i64>,
+    /// The first time the model answered it: a tool call, a request for one, or the end of a turn
+    /// (recovery.md, "Limits and resets").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) answered_at: Option<i64>,
+    /// A turn of it was refused at a limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) met_limit: bool,
     /// The last prompt and the last `Stop` from before the turns that the client began itself.
     /// `None` when the latest turn was not one of those, and in a state an older core stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -419,6 +426,8 @@ impl Generation {
             first_prompt_submit: None,
             last_prompt_submit: None,
             last_stop: None,
+            answered_at: None,
+            met_limit: false,
             before_notice: None,
             notice_limit: None,
             turn: Default::default(),
@@ -596,6 +605,9 @@ impl Generation {
                 self.limit_refusal = None;
             }
         }
+        if hook && matches!(event, Some("PostToolUse" | "PermissionRequest" | "Stop")) {
+            self.answered_at.get_or_insert(at);
+        }
         // Before the truncated reports are dropped: a long last message cuts
         // a `Stop` down to its name, and the turn is over all the same.
         if hook && event == Some("Stop") {
@@ -759,6 +771,7 @@ impl Generation {
             Some("StopFailure") => {
                 let error = report.payload.get("error").and_then(Value::as_str);
                 if error == Some("rate_limit") {
+                    self.met_limit = true;
                     self.binding.limit = Some(AdapterLimit {
                         kind: AdapterLimitKind::RateLimit,
                         resets_at: None,

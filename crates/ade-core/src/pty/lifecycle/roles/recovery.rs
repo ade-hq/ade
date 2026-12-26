@@ -10,7 +10,7 @@ use crate::{
     ipc::receipts::Receipt,
     pick::{Hold, PolicyError, Purpose},
     store::{
-        AccountRecord, Episode, EpisodeState, HistoryRow, RecoveryPolicy, RecoveryWrite,
+        AccountRecord, Episode, EpisodeState, HistoryRow, NextReset, RecoveryPolicy, RecoveryWrite,
         account_plan::EffectiveAccountPlan,
     },
     supervisor::duty::{self, MAX_ATTEMPTS},
@@ -588,7 +588,8 @@ impl Manager {
     /// Check a due waiting episode under the project order and, when every
     /// check passes, admit and spawn the exact resume in the same tab. `duty`
     /// is the assigned integrated duty that asked, with its receipt. Beside the
-    /// outcome stands the newest change of the role's own account that it rests on.
+    /// outcome stands the newest change of the role's own account that it rests on, and the
+    /// earliest known time at which an account of the refused choice comes free.
     pub(crate) fn recover_role(
         &self,
         service: &Arc<Service>,
@@ -596,16 +597,20 @@ impl Manager {
         episode: &Episode,
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
-    ) -> (Attempt, Option<i64>) {
+    ) -> (Attempt, Option<i64>, Option<NextReset>) {
         let mut seen = None;
-        let mut done = self.recover_role_inner(service, store, episode, op_id, duty, &mut seen);
+        let mut frees = Vec::new();
+        service.recovery.unqueue(&episode.id);
+        let mut done =
+            self.recover_role_inner(service, store, episode, op_id, duty, &mut seen, &mut frees);
         // No lock is held while the package is downloaded, so every check is made again.
         if done.as_ref().is_err_and(managed_package::is_missing)
             && managed_package::prepare(service).is_ok()
         {
             #[cfg(test)]
             self.pass_gate(&episode.role_id);
-            done = self.recover_role_inner(service, store, episode, op_id, duty, &mut seen);
+            done = self
+                .recover_role_inner(service, store, episode, op_id, duty, &mut seen, &mut frees);
         }
         let attempt = match done {
             Ok(attempt) => {
@@ -659,10 +664,39 @@ impl Manager {
                 Attempt::GiveUp(reason)
             }
         };
-        let attempt = or_sign_in(store, episode, attempt, &mut seen);
+        let mut attempt = or_sign_in(store, episode, attempt, &mut seen);
+        // Another agent has the account's turn: the tab goes on saying that it waits for the limit,
+        // with no time, and the writer looks again when that turn has shown how it went.
+        if service.recovery.queued(&episode.id).is_some()
+            && let Attempt::Wait {
+                reason: reason @ ("limit" | "reading" | "gate"),
+                until,
+                evidence,
+                ..
+            } = &mut attempt
+        {
+            (*reason, *until, *evidence) = ("limit", None, false);
+        }
+        // The account that the wait is on has its own end among them.
+        if let Attempt::Wait {
+            reason: "limit" | "reading" | "gate",
+            until: Some(at),
+            account: Some(account_id),
+            ..
+        } = &attempt
+        {
+            frees.push(NextReset {
+                at: *at,
+                account_id: account_id.clone(),
+            });
+        }
+        let next = frees
+            .into_iter()
+            .filter(|free| free.at > now())
+            .min_by_key(|free| free.at);
         #[cfg(test)]
         self.pass_gate(&episode.role_id);
-        (attempt, seen)
+        (attempt, seen, next)
     }
 
     /// The role is stopped, and a hold keeps it from its own account or from every other one:
@@ -698,6 +732,7 @@ impl Manager {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn recover_role_inner(
         &self,
         service: &Arc<Service>,
@@ -706,11 +741,15 @@ impl Manager {
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
         seen: &mut Option<i64>,
+        frees: &mut Vec<NextReset>,
     ) -> Result<Attempt> {
         let mut heard = Heard::default();
         loop {
-            let attempt =
-                self.recover_role_once(service, store, episode, op_id, duty, seen, &mut heard)?;
+            // Only the last pass has heard everything it asked for.
+            frees.clear();
+            let attempt = self.recover_role_once(
+                service, store, episode, op_id, duty, seen, &mut heard, frees,
+            )?;
             let Some(question) = heard.open.take() else {
                 return Ok(attempt);
             };
@@ -730,6 +769,7 @@ impl Manager {
         duty: Option<(&str, &Receipt)>,
         seen: &mut Option<i64>,
         heard: &mut Heard,
+        frees: &mut Vec<NextReset>,
     ) -> Result<Attempt> {
         let operations = self.project_role_operations(&episode.project_id);
         let mut order = Some(operations.lock().expect("role operations poisoned"));
@@ -767,7 +807,9 @@ impl Manager {
             .filter(|_| episode.attempts + 1 >= duty::MAX_ATTEMPTS);
         if left.is_some() {
             drop(order.take());
-            match self.recover_on_successor(service, store, &exact, episode, op_id, duty, spare)? {
+            match self
+                .recover_on_successor(service, store, &exact, episode, op_id, duty, spare, frees)?
+            {
                 None
                 | Some(Attempt::Wait {
                     reason: OVERLOADED, ..
@@ -823,8 +865,8 @@ impl Manager {
                 return Ok(otherwise);
             }
             drop(order.take());
-            let other =
-                self.recover_on_successor(service, store, &exact, episode, op_id, duty, spare)?;
+            let other = self
+                .recover_on_successor(service, store, &exact, episode, op_id, duty, spare, frees)?;
             Ok(match other {
                 Some(other) => otherwise.or_overloaded(other),
                 None => otherwise,
@@ -1160,6 +1202,7 @@ impl Manager {
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
         spare: Option<&duty::LeftBound>,
+        frees: &mut Vec<NextReset>,
     ) -> Result<Option<Attempt>> {
         use super::super::{handovers, managed_plan};
         let Some(plan) = &exact.plan else {
@@ -1206,14 +1249,15 @@ impl Manager {
             let request = managed_plan::successor(&db, &exact.role, kind, &exact.source)?;
             (asked, request)
         };
-        // The account that a move left, where nobody can ask it and its reset is proven by time.
+        // The accounts that nobody can ask and whose reset is proven by time.
         let by_time = {
             let db = store.lock().expect("store poisoned");
-            duty::left_proven_by_time(service, &db, episode).map_err(store_failure)?
+            duty::proven_by_time(service, &db, episode, &exact.source).map_err(store_failure)?
         };
         let mut unanswered = false;
         let mut fetch = managed_package::Fetch::default();
         loop {
+            let mut refused_frees = Vec::new();
             let pick = match managed_plan::choose_after_reset(
                 service,
                 store,
@@ -1221,7 +1265,8 @@ impl Manager {
                 request.clone(),
                 review.clone(),
                 exact.location.cwd.as_path(),
-                (excluded.clone(), Some(asked.clone()), by_time.as_deref()),
+                (excluded.clone(), Some(asked.clone()), by_time.clone()),
+                Some(&mut refused_frees),
             ) {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
@@ -1233,6 +1278,7 @@ impl Manager {
                         .filter_map(|skip| parse_limit_timestamp(skip.until.as_deref()?))
                         .min();
                     self.recovery_waits_for_hold(service, store, episode, skipped)?;
+                    frees.append(&mut refused_frees);
                     // An account was left out only because its Codex said nothing this time.
                     if unanswered {
                         return Ok(Some(Attempt::busy(&exact.source)));
@@ -1273,7 +1319,7 @@ impl Manager {
             if duty.is_none() && service.recovery.taken(&account.account.id) {
                 return Ok(Some(Attempt::Later));
             }
-            let proven = by_time.as_deref() == Some(account.account.id.as_str());
+            let proven = by_time.contains(&account.account.id);
             let admission = Admission {
                 episode: episode.clone(),
                 op_id: op_id.into(),
