@@ -226,6 +226,7 @@ type FixtureOptions = {
   bothQwenProfilesChanged?: boolean;
   holdReview?: boolean;
   holdConfirm?: boolean;
+  catalogueGate?: Promise<void>;
   confirmError?: "conflict" | "timeout";
 };
 
@@ -460,6 +461,7 @@ function fixtureCore(options: FixtureOptions) {
         });
         break;
       case "account.model_options": {
+        if (options.catalogueGate) await options.catalogueGate;
         let error: string | undefined;
         if (selected?.id === freshId) error = "auth_required";
         if (selected?.id === accountId) {
@@ -1119,6 +1121,69 @@ for (const language of ["en", "ru"] as const) {
       .toBeLessThan(1);
     await expect(noteField).toHaveValue("Keep");
   });
+
+  test(
+    `${language} phone replacement keeps the focused note in view after a late catalogue`,
+    {
+      annotation: [
+        {
+          type: "why-engines",
+          description:
+            "Chromium reproduced the clipping and WebKit drives the iPhone and desktop sheet.",
+        },
+        {
+          type: "why-languages",
+          description:
+            "The translated account and note hints wrap to different heights.",
+        },
+      ],
+    },
+    async ({ context, page }) => {
+      for (const scrollAway of [false, true]) {
+        const phone = scrollAway ? await context.newPage() : page;
+        let releaseCatalogue: (() => void) | undefined;
+        const catalogueGate = new Promise<void>((resolve) => {
+          releaseCatalogue = resolve;
+        });
+        const backend = await fixture(phone, { catalogueGate });
+        const { form } = await open(phone, language, 390);
+        await form.getByRole("radio", { name: text.fresh }).check();
+        const noteField = form.getByRole("textbox", { name: text.note });
+        await noteField.click();
+        await expect.poll(backend.catalogueReads).toBeGreaterThan(0);
+        await phone.evaluate(() => {
+          const viewport = window.visualViewport!;
+          Object.defineProperty(viewport, "height", {
+            configurable: true,
+            get: () => 508,
+          });
+          viewport.dispatchEvent(new Event("resize"));
+        });
+        await expectClearOfFooter(noteField);
+        if (scrollAway) {
+          const box = (await noteField.boundingBox())!;
+          await phone.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+          await phone.mouse.wheel(0, -2400);
+          await expect(noteField).not.toBeInViewport();
+        }
+
+        releaseCatalogue!();
+        await expect(form.locator(".model-catalog-footer")).toBeVisible();
+        await expect(form.locator(".legacy-account-hint")).toBeVisible();
+        await expect(
+          form.getByRole("button", { name: text.replace, exact: true }),
+        ).toBeEnabled();
+        await expect(noteField).toBeFocused();
+        if (scrollAway) {
+          await expect(noteField).not.toBeInViewport();
+        } else {
+          await expectClearOfFooter(noteField);
+          await noteField.pressSequentially("Keep");
+          await expect(noteField).toHaveValue("Keep");
+        }
+      }
+    },
+  );
 
   test(`${language} desktop replacement keeps its scroll when the window changes`, async ({
     page,
