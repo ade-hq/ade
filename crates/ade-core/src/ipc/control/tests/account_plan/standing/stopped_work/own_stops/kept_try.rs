@@ -1,5 +1,6 @@
-//! The one try that is kept for the account that a move left is behind the reset of that account,
-//! whatever asks the recovery to look before it (docs/contracts/recovery.md, "Automatic recovery").
+//! The one try that is kept for the account that a move left is behind the reset of that account:
+//! until then adehq starts nothing by itself, whatever asks the recovery to look
+//! (docs/contracts/recovery.md, "Automatic recovery").
 use super::*;
 
 /// Every pass of the recovery that the last change can wake is over, and no try runs.
@@ -17,32 +18,70 @@ async fn looked(core: &Core) {
     }
 }
 
-/// Event: the three tries are spent, and before the reset of the left account the recovery looks
-/// again and again: the account where the agent stands is read three times, the left one is read
-/// once and is as full as it was, and a look is asked for, as an edit of the plan asks for one.
-/// Nothing starts.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn nothing_starts_before_the_reset_of_the_account_that_was_left() {
-    let (core, pair, _worker, reset, starts) = tries_spent_on_the_second_account().await;
-    let before = starts.lock().unwrap().len();
-    let current = || pair.second.reading(&core, 10, reset);
-    let left = || pair.first.reading(&core, 100, reset);
-    let asked = || looks_again(&core);
-    let wakes: [&dyn Fn(); 5] = [&current, &current, &current, &left, &asked];
-    let mut began = Vec::new();
-    for wake in wakes {
-        under_lock(&core, wake);
-        looked(&core).await;
-        began.push(starts.lock().unwrap().len() - before);
-        eprintln!("ran: starts since the tries were spent {began:?}");
-    }
-    assert!(now() < reset, "looked before the reset");
-    assert_eq!(began, [0; 5], "{}", whole_record(&core));
-    assert_eq!(waiting(&core), (2, Some("limit".into()), Some(reset)));
+/// The person changes the project's plan on its screen: the second account gets a share.
+async fn edits_the_plan(core: &Core, pair: &Pair) {
+    let mut owner = directory_test_picker(core).await;
+    let asked = json!({"project_id": pair.project});
+    let shown = owner.req("account.plan.get", asked).await;
+    let allowed = [(&pair.first, 50), (&pair.second, 95)].map(|(account, share)| {
+        json!({"account_id": account.id, "client": account.client, "spend_cap": null,
+            "limit_share_percent": null, "five_hour_share_percent": share})
+    });
+    let plan = json!({"auto_move": true, "allowed": allowed, "overflow": []});
+    let saved = json!({"project_id": pair.project, "revision": ok(&shown)["revision"],
+        "plan": plan});
+    ok(&owner.req("account.plan.set", saved).await);
 }
 
-/// Event: before its announced reset the left account is read and shows room. The kept try is made
-/// at once, on that account.
+/// Event: the three tries are spent, and before the reset of the left account the recovery looks
+/// again and again: the account where the agent stands is read three times, the left one is read
+/// once and is as full as it was, and the person changes the plan. Nothing starts, and the row
+/// still says when the next try is. Then the person starts the agent, which goes at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_person_starts_the_agent_before_the_reset_of_the_account_that_was_left() {
+    let (core, pair, worker, reset, starts) = tries_spent_on_the_second_account().await;
+    let before = starts.lock().unwrap().len();
+    let started = |began: &mut Vec<usize>| {
+        began.push(starts.lock().unwrap().len() - before);
+        eprintln!("ran: starts since the tries were spent {began:?}");
+    };
+    let mut began = Vec::new();
+    for (account, percent) in [
+        (&pair.second, 10),
+        (&pair.second, 10),
+        (&pair.second, 10),
+        (&pair.first, 100),
+    ] {
+        under_lock(&core, || account.reading(&core, percent, reset));
+        looked(&core).await;
+        started(&mut began);
+    }
+    edits_the_plan(&core, &pair).await;
+    looked(&core).await;
+    started(&mut began);
+    assert!(now() < reset, "looked before the reset");
+    assert_eq!(began, [0; 5], "{}", whole_record(&core));
+    let mut owner = core.owner().await;
+    let asked = json!({"project_id": pair.project});
+    let listed = owner.req("role.list", asked).await;
+    let id = &worker.started["role"]["id"];
+    let mut roles = ok(&listed)["roles"].as_array().unwrap().iter();
+    let row = &roles.find(|role| &role["id"] == id).unwrap()["recovery"];
+    assert_eq!(row["waiting"], "limit", "{row}");
+    assert_eq!(row["next_check_at"], timestamp(reset), "{row}");
+    works_again(&core);
+    let current = "SELECT current_generation FROM recovery_episodes WHERE closed_at IS NULL";
+    let current: u64 = core.db().query_row(current, [], |row| row.get(0)).unwrap();
+    let order =
+        json!({"role_id": id, "expect_generation": current, "session": "resume", "grace_ms": 0});
+    ok(&owner
+        .mutation("agent.relaunch", order, Uuid::now_v7())
+        .await);
+    assert!(now() < reset, "the person did not wait for the reset");
+}
+
+/// Event: before its announced reset the left account is read and shows room. The try that is kept
+/// is made at once, on that account.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn room_on_the_left_account_before_its_reset_brings_the_kept_try_there() {
     let (core, pair, _worker, reset, starts) = tries_spent_on_the_second_account().await;
@@ -54,10 +93,7 @@ async fn room_on_the_left_account_before_its_reset_brings_the_kept_try_there() {
     .await;
     assert!(now() < reset, "made before the reset");
     let made = starts.lock().unwrap()[before].clone();
-    assert_eq!(
-        made,
-        Some(pair.first.home.clone()),
-        "{}",
-        whole_record(&core)
-    );
+    eprintln!("ran: the kept try started on {made:?}");
+    let left = Some(pair.first.home.clone());
+    assert_eq!(made, left, "{}", whole_record(&core));
 }
