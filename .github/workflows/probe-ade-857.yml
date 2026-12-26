@@ -14,16 +14,15 @@ env:
 
 jobs:
   probe:
-    name: Probe ${{ matrix.part }}
+    name: Probe ${{ matrix.part }} ${{ matrix.product }}
     if: github.repository == 'ade-hq/ade'
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.part == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {part: linux, runner: ubuntu-24.04}
-          - {part: macos, runner: macos-15}
+        part: [linux, macos]
+        product: [head, no-bound, no-mend]
     defaults:
       run:
         shell: bash
@@ -72,4 +71,5 @@ jobs:
         timeout-minutes: 55
         env:
           PART: ${{ matrix.part }}
+          PRODUCT: ${{ matrix.product }}
         run: bash scripts/ci/probe-ade-857.sh

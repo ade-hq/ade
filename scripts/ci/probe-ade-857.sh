@@ -33,19 +33,21 @@ forced() {
   done
 }
 
-build
-forced head
-for round in 1 2 3; do run "head-module-$round" "$module"; done
+change() {
+  cp "$moves" moves.kept
+  perl -pi -e "$1" "$moves"
+  if cmp -s "$moves" moves.kept; then echo "nothing changed: $1"; exit 1; fi
+}
 
-cp "$moves" moves.kept
-perl -pi -e 's/store\(silent \|\| answered, /store(silent, /' "$moves"
-cmp -s "$moves" moves.kept && exit 1
+if [[ $PRODUCT != head ]]; then
+  change 's/store\(silent \|\| answered, /store(silent, /'
+fi
+if [[ $PRODUCT == no-mend ]]; then
+  change 's/if answered && !chose_again \{/if false \&\& answered \&\& !chose_again {/'
+fi
+git diff -- "$moves"
 build
-forced no-bound
-
-cp "$moves" moves.one
-perl -pi -e 's/if answered && !chose_again \{/if false \&\& answered \&\& !chose_again {/' "$moves"
-cmp -s "$moves" moves.one && exit 1
-build
-forced no-mend
-for round in 1 2 3; do run "no-mend-module-$round" "$module"; done
+forced "$PRODUCT"
+if [[ $PRODUCT != no-bound ]]; then
+  for round in 1 2 3; do run "$PRODUCT-module-$round" "$module"; done
+fi
