@@ -1,7 +1,7 @@
 
 import { shot } from "./support/core-build";
 
-for (const [width, height] of [[390, 844], [800, 600]] as const) {
+for (const [width, height] of [[390, 844], [800, 600], [1200, 900]] as const) {
   test(`ADE-929 Russian frames at ${width}`, { tag: "@webkit" }, async ({ browser }, info) => {
     const context = await browser.newContext({ viewport: { width, height } });
     const opening = await context.newPage();

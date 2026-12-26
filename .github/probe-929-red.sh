@@ -2,7 +2,7 @@
 set -euo pipefail
 
 report=artifacts/review
-candidate=c721fc963e9b1e5c6a131345864744aae858f5ac
+candidate=3b4dd11384773a7be5a9e1aa9b66b04bdc6dc69d
 base=da6df61f6d8591cc6db7afcbded3d71a13398a94
 case_file=ui/e2e/launch-notice.spec.ts
 limit_file=ui/e2e/limit-reset.spec.ts
@@ -62,7 +62,7 @@ else
   trap 'git restore --source=HEAD -- ui/src "$case_file" "$fixture"' EXIT
   bun run build
   browser_cases chromium chromium "$case_file" || checks=1
-  grep -Eq '^[[:space:]]+2 passed' "$report/chromium.log" || checks=1
+  grep -Eq '^[[:space:]]+3 passed' "$report/chromium.log" || checks=1
   browser_cases chromium limit-rechecks "$limit_file" --grep 'an agent at its limit has started|the restart is a button without the pointer on it' || checks=1
   grep -Eq '^[[:space:]]+9 passed' "$report/limit-rechecks.log" || checks=1
 
@@ -124,7 +124,7 @@ PY
   cat .github/probe-929-frames.ts >> "$case_file"
   browser_cases webkit webkit "$case_file" --grep 'ADE-929 Russian frames' || checks=1
   find artifacts/browser -name 'ade-929-ru-*.png' -exec cp {} "$report/frames/" \;
-  for width in 390 800; do
+  for width in 390 800 1200; do
     for state in codex-first-turn no-report confirmed; do
       test -s "$report/frames/ade-929-ru-$width-$state.png" || checks=1
     done
@@ -136,7 +136,7 @@ PY
   if browser_cases chromium chromium-before "$case_file"; then
     checks=1
   fi
-  grep -Eq '^[[:space:]]+2 failed' "$report/chromium-before.log" || checks=1
+  grep -Eq '^[[:space:]]+3 failed' "$report/chromium-before.log" || checks=1
   find artifacts/browser -name error-context.md -exec cp --parents {} "$report/" \;
 fi
 exit "$checks"
