@@ -74,6 +74,8 @@ pub(super) enum Start {
     ByHand,
     /// The core moves a role there by itself.
     Automatic,
+    /// Nobody pressed for a start whose room is judged elsewhere: who pays now?
+    Unpressed,
     /// A role goes on under the account it had.
     Again,
     /// A start that rests on an announced time alone, with no reading that proves it (ADE-835).
@@ -694,17 +696,20 @@ impl Service {
         start: Start,
     ) -> Result<Live> {
         let stored = || Live::SignIn(row.account.sign_in.clone());
+        // No numbers and no stored word speak for a client that has named a key: it is asked like
+        // the target of a move until it names the plan again.
+        let denied = self.accounts.proofs.denied(row);
+        let start = match start {
+            Start::Again | Start::Unpressed if denied => Start::Automatic,
+            start => start,
+        };
         let waited_turn = || {
             self.claude_turn(row).or_else(|| {
                 let gone = !self.holds_claude(row, HELD);
                 gone.then(|| self.claude_turn(row))?
             })
         };
-        // A client that has named a key is asked again for every start: no numbers speak for it.
-        let denied = start == Start::Again && self.accounts.proofs.denied(row);
-        if start == Start::ByTime
-            || denied
-            || start != Start::ByHand && claude_usage::told_since_refused(row)
+        if start == Start::ByTime || start != Start::ByHand && claude_usage::told_since_refused(row)
         {
             let live = waited_turn().map(|turn| self.live_status(row, cwd, turn));
             return Ok(live.unwrap_or(Live::NoAnswer));
@@ -717,7 +722,6 @@ impl Service {
         // the next one would say the same.
         let told = |row: &AccountRecord| {
             start == Start::Again
-                && !self.accounts.proofs.denied(row)
                 && (self.claude_proved(row) || self.accounts.answers.read(row, |_| ()).is_some())
         };
         if told(row) {
@@ -749,8 +753,10 @@ impl Service {
             }
             Asked::Said(Some(Said::Fresh), turn) => turn,
             // The client has ended without a word that adehq knows, and the next time can be no
-            // better. It still says who is signed in, and whether there is room was judged before.
-            Asked::Said(None, turn) if start == Start::Again => turn.or_else(waited_turn),
+            // better. The role goes on by the stored sign-in, as any start does.
+            Asked::Said(None, _) if matches!(start, Start::Again | Start::Unpressed) => {
+                return Ok(stored());
+            }
             // The service refuses the numbers for some minutes after several starts in a row. The
             // stored ones say whether there is room, and without room nothing more is asked.
             Asked::Said(Some(Said::Named), turn) if self.claude_room(&row.account.id)? => turn,
