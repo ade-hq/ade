@@ -1756,6 +1756,53 @@ async fn an_aged_answer_starts_nothing_on_the_way_back() {
     }
 }
 
+/// Event: the launch on the account that was left is refused as it is admitted, since a reading, the
+/// plan or the account has changed after the choice. No try was made, so the recovery waits and the
+/// next look chooses anew.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_admission_on_the_way_back_is_no_end_of_the_recovery() {
+    for &way in unasked_ways() {
+        eprintln!("ran: body of a refused admission, way back, {way:?}");
+        let (core, pair, worker, reset) = ready_for_the_way_back(way).await;
+        client_says(&pair.first, "claude.ai");
+        let tried = waiting(&core).0;
+        let refused = &crate::supervisor::duty::REFUSED;
+        for (turn, why) in ["reading", "plan_changed", "account"]
+            .into_iter()
+            .enumerate()
+        {
+            refused.lock().unwrap().push((pair.first.id.clone(), why));
+            let looked = if turn == 0 {
+                reset_comes(&core, reset)
+            } else {
+                under_lock(&core, || {
+                    looks_again(&core);
+                    now()
+                })
+            };
+            // The look has written what came of it: a later time to look, or the end.
+            let judged = format!(
+                "recovery_episodes WHERE (state = 'waiting' AND due_at > {looked})
+                 OR closed_at IS NOT NULL"
+            );
+            wait("the judgement of a refused admission", || {
+                let taken = !refused
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|one| one.0 == pair.first.id);
+                (taken && counted_rows(&core, &judged) > 0).then_some(())
+            })
+            .await;
+            tells(&core, why);
+            assert_eq!(waiting(&core).0, tried, "{way:?}: {why}");
+            assert!(core.launches.try_recv().is_err(), "{way:?}: {why}");
+        }
+        under_lock(&core, || looks_again(&core));
+        assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+    }
+}
+
 /// The way back of the plan's own sign-in, to be run many times.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_way_back_control() {
