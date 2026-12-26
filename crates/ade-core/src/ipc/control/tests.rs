@@ -554,6 +554,16 @@ impl Core {
 impl Drop for Core {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take() {
+            if thread::panicking() {
+                // The case is red already. Another panic while it unwinds would end the whole
+                // program, and with it what every other case has to say.
+                let stopped = self.lifetime.stop(BOUND);
+                eprintln!("the case is red; its core stopped: {stopped:?}");
+                if matches!(stopped, Ok(Stopped::Graceful | Stopped::NotRunning)) {
+                    eprintln!("the case is red; its core ended: {:?}", thread.join());
+                }
+                return;
+            }
             if self.lifetime.stop(BOUND).unwrap() == Stopped::Forced {
                 // The stop waited out its whole bound: something still holds the service.
                 assert!(thread::panicking(), "the core did not stop by itself");
