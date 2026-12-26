@@ -81,10 +81,10 @@ const DEFAULT_SIZE: Size = Size {
 };
 const MONITOR_INTERVAL: Duration = Duration::from_millis(50);
 const RECORD_INTERVAL: Duration = Duration::from_secs(10);
-/// How long a tab waits after a failed adapter update, from its end. Where another program holds
-/// the database, the update has waited for it under the core's store lock, and one tab that tried
-/// again at once would keep that lock from everybody else.
-const REFUSED_PAUSE: Duration = Duration::from_secs(1);
+/// How long a tab waits after a write that the store refused, from the end of it. Where another
+/// program holds the database, the write has waited for it under the core's store lock, and one tab
+/// that tried again at once would keep that lock from everybody else.
+pub(super) const REFUSED_PAUSE: Duration = Duration::from_secs(1);
 const EXIT_DRAIN: Duration = Duration::from_secs(2);
 pub(super) type SharedStore = Arc<Mutex<Store>>;
 
@@ -1114,6 +1114,7 @@ impl Manager {
             returns: Mutex::default(),
             ending: Mutex::default(),
             told: Mutex::default(),
+            owed_reports: Mutex::default(),
             sign_in_account,
         });
         row.state = State::Running;
@@ -2267,6 +2268,10 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                 {
                     return None;
                 }
+                // Its reports come before anything that is decided by them, and before the end.
+                let heard = service
+                    .pty
+                    .write_owed_reports(&service, &store, &session, &process, false);
                 let owed = process
                     .ending
                     .lock()
@@ -2274,7 +2279,8 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     .as_ref()
                     .map(|ending| ending.again);
                 if let Some(again) = owed {
-                    if Instant::now() >= again
+                    if heard
+                        && Instant::now() >= again
                         && finish(&service, &store, &session, process, exit.as_ref(), _fence)
                     {
                         return None;
@@ -2288,9 +2294,10 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                         limit_tries,
                     ));
                 }
-                if service
-                    .pty
-                    .try_return_stop(&service, &store, &session, &process)
+                if heard
+                    && service
+                        .pty
+                        .try_return_stop(&service, &store, &session, &process)
                 {
                     return None;
                 }
@@ -2389,12 +2396,12 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                     .expect("OpenCode monitor poisoned")
                     .as_ref()
                     .is_some_and(crate::agents::opencode::monitor::Monitor::failed_locally);
-                if local_failed
+                let over = local_failed
                     || process.writer.unsettled()
                     || exit
                         .as_ref()
-                        .is_some_and(|(deadline, _)| time >= *deadline || session.ring.is_closed())
-                {
+                        .is_some_and(|(deadline, _)| time >= *deadline || session.ring.is_closed());
+                if over && heard {
                     if finish(&service, &store, &session, process, exit.as_ref(), _fence) {
                         return None;
                     }

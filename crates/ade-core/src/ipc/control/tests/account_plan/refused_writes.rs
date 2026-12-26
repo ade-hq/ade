@@ -173,3 +173,46 @@ async fn an_end_that_is_written_on_a_later_try_still_knows_the_limit() {
         .query_row(mark, [agent.tab()], |row| row.get(0));
     assert_eq!(mark, Ok(1));
 }
+
+/// Event: a turn begins and ends while another program holds the database. The client's hooks say
+/// so once each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reports_beside_a_held_store_are_taken_once_each_and_in_order() {
+    const HELD_BACK: &str = "adapter.report.refused.store_unavailable";
+    const TAKEN: &str = "adapter.report.accepted";
+    let mut agent = Agent::new().await;
+    let prompt = |text: &str| json!({"prompt": text});
+    agent
+        .reports("UserPromptSubmit", prompt("Fix the build"))
+        .await;
+    wait("the turn", || (agent.state() == "running").then_some(())).await;
+    let taken = traces(&agent.core, TAKEN).len();
+
+    let held = agent.core.db();
+    held.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    agent.reports("UserPromptSubmit", prompt("And push")).await;
+    agent.reports("Stop", json!({})).await;
+    wait("both reports to be refused", || {
+        (traces(&agent.core, HELD_BACK).len() >= 2).then_some(())
+    })
+    .await;
+    assert_eq!(agent.state(), "running");
+    // A try of the tab's own while the store is still held takes neither.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(traces(&agent.core, TAKEN).len(), taken);
+    let let_go = timestamp(now());
+    held.execute_batch("ROLLBACK;").unwrap();
+
+    // The other way round, the agent would be at work.
+    wait("the end of the turn", || {
+        (agent.state() == "waiting_input").then_some(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(agent.state(), "waiting_input");
+    assert_eq!(traces(&agent.core, TAKEN).len(), taken + 2);
+    let binding = adapter(&agent.core, &agent.started["terminal"]).unwrap()["binding"].clone();
+    // The turn ended when the client said so, not when the store heard of it.
+    let since = binding["state_since"].as_str().unwrap();
+    assert!(since < let_go.as_str(), "{since}, let go at {let_go}");
+}

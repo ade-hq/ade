@@ -182,6 +182,46 @@ struct Running {
     /// The end that the store has not taken yet.
     ending: Mutex<Option<lifecycle::Ending>>,
     told: Mutex<lifecycle::Told>,
+    owed_reports: Mutex<OwedReports>,
+}
+
+/// Reports of the tab's agent that a held store refused, oldest first, each with the time it came.
+/// The client sends none of them again.
+struct OwedReports {
+    reports: std::collections::VecDeque<(
+        ReportArgs,
+        Option<crate::homes::codex_process::ProcessStamp>,
+        i64,
+    )>,
+    again: std::time::Instant,
+}
+
+impl Default for OwedReports {
+    fn default() -> Self {
+        Self {
+            reports: Default::default(),
+            again: std::time::Instant::now(),
+        }
+    }
+}
+
+/// An agent at work reports a few times a second, so this is a minute or more. Then the oldest goes.
+const OWED_REPORTS: usize = 256;
+
+impl Running {
+    fn owe_report(
+        &self,
+        report: &ReportArgs,
+        peer: Option<crate::homes::codex_process::ProcessStamp>,
+        at: i64,
+    ) {
+        let mut owed = self.owed_reports.lock().expect("PTY reports poisoned");
+        if owed.reports.len() == OWED_REPORTS {
+            owed.reports.pop_front();
+        }
+        owed.reports.push_back((report.clone(), peer, at));
+        owed.again = std::time::Instant::now() + lifecycle::REFUSED_PAUSE;
+    }
 }
 
 struct CodexTurn {
@@ -390,36 +430,107 @@ impl Manager {
             .as_ref()
             .map(|session| session.lifecycle.lock().expect("PTY lifecycle poisoned"));
         let running = session.as_ref().and_then(|session| session.running());
-        let agent = running.as_ref().and_then(|running| running.agent.as_ref());
+        let at = now();
+        // A report before this one is still owed, and this one comes after it.
+        if let (Some(session), Some(process)) = (&session, &running)
+            && report.generation == process.generation
+            && !self.write_owed_reports(service, &store, session, process, true)
+        {
+            process.owe_report(report, peer, at);
+            return ReportOutcome::StoreUnavailable;
+        }
+        match self.take_report(
+            service,
+            &store,
+            (session.as_deref(), running.as_deref()),
+            (report, peer, None),
+        ) {
+            Ok(outcome) => outcome,
+            Err(cause) => {
+                if cause.busy()
+                    && let Some(process) = &running
+                {
+                    process.owe_report(report, peer, at);
+                }
+                ReportOutcome::StoreUnavailable
+            }
+        }
+    }
+
+    /// Writes the reports that a held store has refused, in their order. False while it still
+    /// refuses one. The watch of the tab does not ask again at once; the next report does. The
+    /// caller holds the tab's lifecycle.
+    fn write_owed_reports(
+        &self,
+        service: &Arc<Service>,
+        store: &Mutex<Store>,
+        session: &Session,
+        process: &Running,
+        at_once: bool,
+    ) -> bool {
+        let mut owed = process.owed_reports.lock().expect("PTY reports poisoned");
+        if !at_once && std::time::Instant::now() < owed.again {
+            return owed.reports.is_empty();
+        }
+        while let Some((report, peer, at)) = owed.reports.front() {
+            let taken = self.take_report(
+                service,
+                store,
+                (Some(session), Some(process)),
+                (report, *peer, Some(*at)),
+            );
+            let outcome = match taken {
+                Err(cause) if cause.busy() => {
+                    owed.again = std::time::Instant::now() + lifecycle::REFUSED_PAUSE;
+                    return false;
+                }
+                Err(_) => ReportOutcome::StoreUnavailable,
+                Ok(outcome) => outcome,
+            };
+            service.record_adapter_report(Some(&report.terminal_id), outcome);
+            owed.reports.pop_front();
+        }
+        true
+    }
+
+    /// One report of the tab's agent. One that is written late came at `owed`. The caller holds the
+    /// tab's lifecycle.
+    fn take_report(
+        &self,
+        service: &Arc<Service>,
+        store: &Mutex<Store>,
+        (session, running): (Option<&Session>, Option<&Running>),
+        (report, peer, owed): (
+            &ReportArgs,
+            Option<crate::homes::codex_process::ProcessStamp>,
+            Option<i64>,
+        ),
+    ) -> std::result::Result<ReportOutcome, StoreError> {
+        let id = &report.terminal_id;
+        let agent = running.and_then(|running| running.agent.as_ref());
         let mut gates = None;
         let mut notify_owner = true;
         let role_report = {
             let mut store = store.lock().expect("store poisoned");
-            let terminal = match store.terminal(id) {
-                Ok(Some(terminal)) => terminal,
-                Ok(None) => return ReportOutcome::UnknownTerminal,
-                Err(_) => return ReportOutcome::StoreUnavailable,
+            let at = owed.unwrap_or_else(now);
+            let Some(terminal) = store.terminal(id)? else {
+                return Ok(ReportOutcome::UnknownTerminal);
             };
             if terminal.generation != report.generation {
-                return ReportOutcome::ForeignGeneration;
+                return Ok(ReportOutcome::ForeignGeneration);
             }
             if terminal.state != State::Running
-                || running
-                    .as_ref()
-                    .is_none_or(|running| running.generation != report.generation)
+                || running.is_none_or(|running| running.generation != report.generation)
             {
-                return ReportOutcome::Ended;
+                return Ok(ReportOutcome::Ended);
             }
-            let role_client = match store.role_generation_client(id, report.generation) {
-                Ok(client) => client,
-                Err(_) => return ReportOutcome::StoreUnavailable,
-            };
+            let role_client = store.role_generation_client(id, report.generation)?;
             let client = role_client
                 .unwrap_or_else(|| agent.and_then(crate::notifications::Agent::installed_client));
             match client {
-                None => return ReportOutcome::HookNotInstalled,
+                None => return Ok(ReportOutcome::HookNotInstalled),
                 Some(client) if client != report.source.client() => {
-                    return ReportOutcome::WrongClient;
+                    return Ok(ReportOutcome::WrongClient);
                 }
                 Some(_) => {}
             }
@@ -427,7 +538,7 @@ impl Manager {
             // process of the tab; a nested `codex` in its tool shell, or a wrapper shape, is
             // dropped and changes nothing.
             if report.source == AdapterReportSource::CodexHook
-                && running.as_ref().is_none_or(|process| {
+                && running.is_none_or(|process| {
                     crate::homes::codex_process::admit_report(
                         process.codex_native.get().copied(),
                         peer,
@@ -440,33 +551,28 @@ impl Manager {
                     ) != crate::homes::codex_process::Admission::Admitted
                 })
             {
-                return ReportOutcome::Accepted;
+                return Ok(ReportOutcome::Accepted);
             }
             let mut codex =
                 if role_client.is_some() && report.source.client() == AccountClient::Codex {
-                    match store.claude_generation(id, report.generation) {
-                        Ok(state) => state,
-                        Err(_) => return ReportOutcome::StoreUnavailable,
-                    }
+                    store.claude_generation(id, report.generation)?
                 } else {
                     None
                 };
             // The admitted native hook binds the session and shows approvals (homes.md 3.3).
             if report.source == AdapterReportSource::CodexHook
-                && let Some(process) = &running
+                && let Some(process) = running
                 && let Some(state) = codex.as_mut()
             {
                 if !state.profile.current() {
-                    return ReportOutcome::Accepted;
+                    return Ok(ReportOutcome::Accepted);
                 }
                 let before = state.binding.session.clone();
-                if crate::agents::codex_binding::observe(state, report, now()) {
+                if crate::agents::codex_binding::observe(state, report, at) {
                     if !state.profile.current() {
-                        return ReportOutcome::Accepted;
+                        return Ok(ReportOutcome::Accepted);
                     }
-                    if store.save_claude(id, state).is_err() {
-                        return ReportOutcome::StoreUnavailable;
-                    }
+                    store.save_claude(id, state)?;
                     if !same_codex_binding(&before, &state.binding.session) {
                         *process.turn_end.lock().expect("PTY turn poisoned") = None;
                         process.invalidate_codex_return_stop();
@@ -474,9 +580,25 @@ impl Manager {
                     process.adapter_dirty.store(true, Ordering::Release);
                 }
             }
-            // Reuse the completion report already used by the account gates.
-            if let Some(process) = &running {
-                let at = now();
+            let claude = if role_client.is_some()
+                && matches!(
+                    report.source.client(),
+                    AccountClient::ClaudeCode
+                        | AccountClient::QwenCode
+                        | AccountClient::Antigravity
+                )
+                && let Some(process) = running
+            {
+                let came = (report, at, owed.is_some());
+                Some(Self::observe_claude_report(
+                    service, &mut store, process, came, &mut gates,
+                )?)
+            } else {
+                None
+            };
+            // Reuse the completion report already used by the account gates. The store has it by now, so
+            // what follows counts it once.
+            if let Some(process) = running {
                 process.last_task_report.store(at, Ordering::Release);
                 if role_client.is_some() {
                     service.warnings.report(report, at);
@@ -490,13 +612,12 @@ impl Manager {
                     .get("type")
                     .and_then(serde_json::Value::as_str)
                     == Some("agent-turn-complete")
-                && let Some(process) = &running
+                && let Some(process) = running
             {
                 notify_owner = false;
                 if let Some(adapter) = &codex
                     && let Some(binding) = codex_completion(report, adapter)
                 {
-                    let at = now();
                     process.end_turn(at, binding);
                     if adapter.profile.current() {
                         process.launch_evidence(report, at);
@@ -512,22 +633,10 @@ impl Manager {
                     ));
                 }
             }
-            if role_client.is_some()
-                && matches!(
-                    report.source.client(),
-                    AccountClient::ClaudeCode
-                        | AccountClient::QwenCode
-                        | AccountClient::Antigravity
-                )
-                && let Some(process) = &running
-            {
-                match Self::observe_claude_report(service, &mut store, process, report, &mut gates)
-                {
-                    Ok(ClaudeReport::Admitted) => {}
-                    Ok(ClaudeReport::DisplayOnly) => return ReportOutcome::Accepted,
-                    Ok(ClaudeReport::Rejected) => return ReportOutcome::UnverifiedSession,
-                    Err(_) => return ReportOutcome::StoreUnavailable,
-                }
+            match claude {
+                Some(ClaudeReport::DisplayOnly) => return Ok(ReportOutcome::Accepted),
+                Some(ClaudeReport::Rejected) => return Ok(ReportOutcome::UnverifiedSession),
+                Some(ClaudeReport::Admitted) | None => {}
             }
             role_client.is_some()
         };
@@ -540,11 +649,11 @@ impl Manager {
         if notify_owner
             && let Some(agent) = agent
             && (role_report || agent.installed_client() == Some(report.source.client()))
-            && let Some(session) = &session
+            && let Some(session) = session
         {
             agent.report(service, report, session.ring.head());
         }
-        ReportOutcome::Accepted
+        Ok(ReportOutcome::Accepted)
     }
 
     pub(crate) fn compaction_context(
@@ -677,7 +786,7 @@ impl Manager {
         service: &Service,
         store: &mut Store,
         process: &Running,
-        report: &ReportArgs,
+        (report, at, late): (&ReportArgs, i64, bool),
         gates: &mut Option<GateScope>,
     ) -> std::result::Result<ClaudeReport, StoreError> {
         let Some(mut state) = store.claude_generation(&report.terminal_id, report.generation)?
@@ -694,7 +803,6 @@ impl Manager {
         if let Some(at) = process.writer.last_write() {
             state.input(at);
         }
-        let at = now();
         let accepted = state.report(report, at);
         if !state.profile.current() {
             return Ok(ClaudeReport::DisplayOnly);
@@ -702,14 +810,19 @@ impl Manager {
         open_wait::note_wait(service, store, &mut state, report)?;
         let verified = state.binding.session.verification == AdapterVerification::Verified;
         let effects = state.take_effects();
-        // A long prompt cuts its report down to the name, and the line went out all the same.
-        if accepted || report.truncated {
-            let stood = process.writer.line_stands();
-            process.writer.line_report(report);
-            if process.writer.line_stands() != stood {
-                process.adapter_dirty.store(true, Ordering::Release);
+        // A long prompt cuts its report down to the name, and the line went out all the same. It is
+        // said once the store has the report, or a refused one would say it twice. What was typed
+        // after a late one is a line of its own.
+        let line = || {
+            let typed = late && process.writer.last_write().is_some_and(|typed| typed > at);
+            if (accepted || report.truncated) && !typed {
+                let stood = process.writer.line_stands();
+                process.writer.line_report(report);
+                if process.writer.line_stands() != stood {
+                    process.adapter_dirty.store(true, Ordering::Release);
+                }
             }
-        }
+        };
         if before.binding.session.verification == AdapterVerification::Verified
             && (!verified || state.binding.session.id != before.binding.session.id)
         {
@@ -731,6 +844,7 @@ impl Manager {
         }
         if state != before {
             if !state.profile.current() {
+                line();
                 return Ok(ClaudeReport::DisplayOnly);
             }
             store.save_claude(&report.terminal_id, &state)?;
@@ -741,6 +855,7 @@ impl Manager {
                 process.adapter_dirty.store(true, Ordering::Release);
             }
         }
+        line();
         // Antigravity never confirms idle, so its `Stop` is the moment to look (accounts.md 4.4).
         let ended = state.binding.client == AccountClient::Antigravity
             && before.turn.reported_end().is_none()

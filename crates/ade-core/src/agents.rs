@@ -787,7 +787,7 @@ impl Service {
         self.record_adapter_report(Some(&args.terminal_id), outcome);
     }
 
-    fn record_adapter_report(&self, terminal: Option<&str>, outcome: ReportOutcome) {
+    pub(crate) fn record_adapter_report(&self, terminal: Option<&str>, outcome: ReportOutcome) {
         self.adapter_reports.record(outcome);
         self.platform.trace.emit(
             terminal.unwrap_or("ade-core"),
