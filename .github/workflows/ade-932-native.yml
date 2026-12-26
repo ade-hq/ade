@@ -1,0 +1,50 @@
+name: ADE-932 windows selected cases
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-932-windows-green"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  selected:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build the web assets embedded in the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Compile the selected core test targets
+        run: cargo test --locked -p ade-core --features test-loopback --lib --test ade_cli --no-run
+      - name: Run only the dispatch regression cases
+        run: |
+          result=0
+          cargo test --locked -p ade-core --features test-loopback --lib ipc::control::tests::account_plan::dispatch_wake -- --nocapture || result=1
+          cargo test --locked -p ade-core --features test-loopback --test ade_cli task_commands::dispatch_during_a_turn_prints_that_the_task_is_waiting -- --exact --nocapture || result=1
+          echo "The CLI case's delegated-scope guard returns before assertions outside Linux."
+          bun run test:ui task-actions.test.ts -t '^dispatch shows the general refusal for an unfamiliar idle reason$' || result=1
+          exit "$result"
