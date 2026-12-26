@@ -6272,8 +6272,8 @@ export const en = {
         `Project limit: ${percentOf(percent)} (${period})`,
       spareIs: (percent: number, period: string) =>
         `Used while the account has used at most ${percentOf(percent)} (${period})`,
-      spareOver: (percent: number, reset: string | null) =>
-        `More than ${percentOf(percent)} of the account is used, so adehq does not use it now${reset ? `. Resets ${moment(reset)}` : ""}.`,
+      spareOver: (percent: number, period: string, reset: string | null) =>
+        `More than ${percentOf(percent)} of the account is used (${period}), so adehq does not use it now${reset ? `. Resets ${moment(reset)}` : ""}.`,
       showAll: (count: number) => `Show all (${numbers.format(count)})`,
       showLess: "Show only the ones that matter now",
       moves: (names: readonly string[]) =>

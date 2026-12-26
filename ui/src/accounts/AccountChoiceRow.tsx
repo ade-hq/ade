@@ -168,11 +168,12 @@ export function AccountChoiceRow(props: {
     if (!row.maximum) return [words.spareNote];
     const { max_percent, window } = row.maximum;
     const gate = answered("overflow_maximum", max_percent);
+    const name = period(window).toLowerCase();
     return [
       words.spareNote,
       gate?.state === "at"
-        ? words.spareOver(max_percent, gate.resets_at)
-        : words.spareIs(max_percent, period(window).toLowerCase()),
+        ? words.spareOver(max_percent, name, gate.resets_at)
+        : words.spareIs(max_percent, name),
       ...(gate?.state === "unknown" ? [text.noWindow] : []),
     ];
   };

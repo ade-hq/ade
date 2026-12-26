@@ -6329,8 +6329,8 @@ export const ru: typeof en = {
         `Предел проекта: ${percentOf(percent)} (${period})`,
       spareIs: (percent: number, period: string) =>
         `Берётся, пока у аккаунта израсходовано не больше ${percentOf(percent)} (${period})`,
-      spareOver: (percent: number, reset: string | null) =>
-        `На аккаунте израсходовано больше ${percentOf(percent)}, поэтому сейчас adehq его не берёт${reset ? `. Сброс ${moment(reset)}` : ""}.`,
+      spareOver: (percent: number, period: string, reset: string | null) =>
+        `На аккаунте израсходовано больше ${percentOf(percent)} (${period}), поэтому сейчас adehq его не берёт${reset ? `. Сброс ${moment(reset)}` : ""}.`,
       showAll: (count: number) => `Показать все (${numbers.format(count)})`,
       showLess: "Показать только нужные",
       moves: (names: readonly string[]) =>
