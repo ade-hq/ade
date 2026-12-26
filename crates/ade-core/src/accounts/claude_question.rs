@@ -576,10 +576,16 @@ impl Service {
         self.require_account_home(row)?;
         self.require_account_home(&current)?;
         // Only an answer that proves the sign-in has a list. It counts also where the account has
-        // no sign-in stored yet, as when it is added.
+        // no sign-in stored yet, as when it is added. A list can also come after its check has
+        // stored what the numbers proved: it counts for a signed-in account with no sign-in
+        // command ended since.
         if let Some(list) = answer.list.take()
             && current.account.kind == row.account.kind
-            && current.account.sign_in == row.account.sign_in
+            && (current.account.sign_in == row.account.sign_in
+                || current.account.sign_in.state == SignInState::SignedIn
+                    && answer
+                        .read_at
+                        .is_some_and(|given| !self.accounts.proofs.before_login(&current, given)))
         {
             let lists = &self.accounts.model_catalogs.lists;
             lists.keep(self.platform.paths.as_ref(), &current, list, now());
