@@ -76,6 +76,10 @@ pub(crate) struct SessionLease {
 }
 
 impl PreparedLaunch {
+    pub(crate) fn carried_limit(&self) -> Option<&CarriedLimit> {
+        self.state.carried_limit.as_ref()
+    }
+
     /// Adds a note found after the launch was prepared and before it is written.
     pub(crate) fn add_note(&mut self, note: AdapterNote) -> Result<(), StoreError> {
         self.state.binding.notes.push(note);
@@ -333,6 +337,13 @@ impl Store {
         state.profile.require_current()?;
         let account = plan.recorded["account_id"].as_str();
         state.carried_limit = self.limit_still_stood_at(terminal, &state, account)?;
+        if matches!(
+            state.binding.client,
+            AccountClient::Codex | AccountClient::Antigravity
+        ) {
+            // These clients first report their session when a turn starts.
+            state.takes_up_limit(now());
+        }
         state.turn.told_unread = self.unread_told_before(terminal, &state)?;
         let mut recorded = plan.recorded.clone();
         recorded["adapter"] = serde_json::to_value(&state)?;
@@ -386,24 +397,48 @@ impl Store {
         launch: &Generation,
         account: Option<&str>,
     ) -> Result<Option<CarriedLimit>, StoreError> {
-        let binding = &launch.binding;
-        if binding.client != AccountClient::ClaudeCode
-            || binding.session_mode != AdapterSessionMode::Resume
-        {
+        if launch.binding.session_mode != AdapterSessionMode::Resume {
             return Ok(None);
         }
+        self.limit_left_by_session(
+            terminal,
+            launch.generation,
+            &launch.binding.session,
+            account,
+        )
+    }
+
+    pub(crate) fn limit_left_by_session(
+        &self,
+        terminal: &str,
+        generation: u64,
+        binding: &AdapterSession,
+        account: Option<&str>,
+    ) -> Result<Option<CarriedLimit>, StoreError> {
+        let reading = if binding.client == AccountClient::ClaudeCode {
+            None
+        } else {
+            account
+                .map(|id| self.account(id))
+                .transpose()?
+                .flatten()
+                .and_then(|row| row.account.limits)
+        };
+        let read_reset = |since| {
+            reading
+                .as_ref()
+                .and_then(|reading| crate::agents::standing::read_reset(reading, since))
+        };
         let mut by_person = false;
         let mut resets_at = None;
-        for n in (1..launch.generation).rev() {
+        for n in (1..generation).rev() {
             let (Some(row), Some(past)) = (
                 self.generation(terminal, n)?,
                 self.claude_generation(terminal, n)?,
             ) else {
                 return Ok(None);
             };
-            if past.binding.client != binding.client
-                || past.binding.session.id != binding.session.id
-            {
+            if past.binding.client != binding.client || past.binding.session.id != binding.id {
                 return Ok(None);
             }
             // The same that keeps the recovery away (duty.rs, `classify`).
@@ -414,22 +449,54 @@ impl Store {
                     && !self.ended_by_move(&row)?);
             let bound = self.claude_account(terminal, n)?;
             let same = bound.is_some_and(|bound| Some(bound.account_id.as_str()) == account);
+            let codex = past.binding.client == AccountClient::Codex;
+            let ended = if codex {
+                crate::agents::codex_binding::own_turn_ended_at(&past)
+            } else {
+                past.turn.end.as_ref().map(|end| end.at)
+            };
+            if n + 1 == generation
+                && same
+                && row.ended_at.is_none()
+                && past.binding.state == AdapterState::AtLimit
+            {
+                if let Some(carried) = past.carried() {
+                    return Ok(Some(carried.clone()));
+                }
+                let since = crate::wire::accounts::parse_limit_timestamp(&past.binding.state_since);
+                return Ok(since.and_then(|since| {
+                    let resets_at = past
+                        .limit_reset(i64::MIN)
+                        .or_else(|| read_reset(ended.unwrap_or(since)))?;
+                    Some(CarriedLimit {
+                        generation: n,
+                        since,
+                        resets_at,
+                        by_person,
+                    })
+                }));
+            }
             if same {
                 resets_at = resets_at.or(mark.resets_at);
             }
+            // A Codex launch can record its turn's end in the rollout without a prompt hook.
+            let codex_turn = codex && ended.is_some();
             // One that saw no turn leaves the session where it stood.
-            if !past.began_turn() {
+            if !past.began_turn() && !codex_turn {
                 continue;
             }
             if !same || past.ended_in != Some(AdapterState::AtLimit) {
                 return Ok(None);
             }
-            let since = past.turn.end.as_ref().map(|end| end.at).or(row.ended_at);
-            return Ok(resets_at.zip(since).map(|(resets_at, since)| CarriedLimit {
-                generation: n,
-                since,
-                resets_at,
-                by_person,
+            let since = ended.or(row.ended_at);
+            return Ok(since.and_then(|since| {
+                let resets_at = resets_at.or_else(|| read_reset(since))?;
+                Some(CarriedLimit {
+                    generation: n,
+                    since,
+                    resets_at,
+                    by_person,
+                })
             }));
         }
         Ok(None)

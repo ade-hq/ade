@@ -303,6 +303,17 @@ fn bound_at(state: &Generation) -> Option<i64> {
     parse_limit_timestamp(at)
 }
 
+/// A saved turn end belongs to this generation only if it follows its binding.
+pub(crate) fn own_turn_ended_at(state: &Generation) -> Option<i64> {
+    let bound = bound_at(state)?;
+    state
+        .turn
+        .end
+        .as_ref()
+        .map(|end| end.at)
+        .filter(|at| *at >= bound)
+}
+
 /// Whether the last turn is known to have ended by itself in this generation; `None` when the
 /// generation reported no session: Codex does so with the first message, so it saw no turn. The
 /// rollout outlives the process, so this also answers for an ended generation.
@@ -367,10 +378,13 @@ pub(crate) fn follow_hook_review(state: &mut Generation, open: Option<bool>, at:
         return;
     }
     match (open, state.binding.state) {
-        (Some(true), AdapterState::Starting | AdapterState::Unknown) => {
+        (Some(true), AdapterState::Starting | AdapterState::Unknown | AdapterState::AtLimit) => {
             state.state(AdapterState::WaitingApproval, at);
         }
-        (Some(false), AdapterState::WaitingApproval) => state.state(AdapterState::Unknown, at),
+        (Some(false), AdapterState::WaitingApproval) => {
+            state.state(AdapterState::Unknown, at);
+            state.takes_up_limit(at);
+        }
         _ => {}
     }
 }
@@ -388,8 +402,20 @@ pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> Option<i64> {
         .began
         .filter(|began| bound_at(state).is_some_and(|bound| *began > bound) && *began <= at);
     if follows_rollout(state, &rollout) {
+        let carried = state.carried().is_some();
+        if carried || rollout.shown == AdapterState::AtLimit {
+            let recorded = parse_limit_timestamp(&rollout.recorded);
+            if bound_at(state).is_none_or(|bound| recorded.is_none_or(|at| at < bound)) {
+                return began;
+            }
+        }
+        if carried {
+            state.binding.limit = None;
+            state.carried_limit = None;
+            state.binding.state_since = crate::supervisor::timestamp(at);
+        }
         follow_turn(state, &rollout);
-        if rollout.shown != state.binding.state {
+        if carried || rollout.shown != state.binding.state {
             state.state(rollout.shown, at);
         }
     }

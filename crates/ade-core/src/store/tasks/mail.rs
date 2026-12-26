@@ -515,6 +515,33 @@ impl Store {
         )
     }
 
+    pub(crate) fn has_unread_dispatch(&self, role: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM messages m
+             JOIN task_assignments a ON a.id = json_extract(m.notice, '$.assignment_id')
+             JOIN tasks t ON t.id = a.task_id
+             WHERE m.to_role_id = ?1 AND m.state = 'queued' AND m.kind = 'notice'
+               AND json_extract(m.notice, '$.event') = 'dispatched'
+               AND a.role_id = ?1 AND a.ended_at IS NULL AND t.state = 'open')",
+            [role],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(crate) fn role_waits_for_answer(&self, role: &str) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            concat!(
+                "SELECT EXISTS (SELECT 1 FROM messages m
+                 WHERE m.from_role_id = ?1 AND m.state <> 'failed' AND ",
+                super::raised::open_question!(),
+                " AND (m.task_id IS NULL OR EXISTS (SELECT 1 FROM tasks t
+                       WHERE t.id = m.task_id AND t.state = 'open')))"
+            ),
+            [role],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Recipients of unread notices from generations that were still open at `since`.
     pub(crate) fn unread_notice_recipients(
         &self,

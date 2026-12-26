@@ -44,7 +44,7 @@ use crate::{
             AdapterSession, AdapterSessionMode, AdapterVerification, ApplyPermissionDefaultArgs,
             ApplyPermissionDefaultResult, RecoveryCause, RecoveryHistoryKind, RecoverySource,
             RelaunchArgs, RolePermission, RoleProfile, RoleProfileInput, SandboxMode,
-            SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs,
+            SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs, UnreadDispatchAfterReset,
         },
         common::{CoreState, Principal, PrincipalKind},
         control::{ControlKeep, ControlRole, ControlSet, KeepArgs, RoleResult, SetControlArgs},
@@ -115,6 +115,7 @@ pub(super) struct RoleLaunch {
     sent: Option<HistoryRow>,
     /// How to work, for a role whose client cannot take it with this launch.
     told: Option<NewMail>,
+    held_dispatch_for_reset: bool,
 }
 
 impl RoleLaunch {
@@ -195,6 +196,59 @@ impl RoleLaunch {
             checked: None,
         }
     }
+
+    fn approve_replacement(
+        &self,
+        service: &Arc<Service>,
+        store: &Store,
+        approval: &LaunchApproval,
+    ) -> Result<Checked> {
+        let terms = approval.terms(store, &self.role, &self.row)?;
+        let checked = service
+            .approvals
+            .check(service, store, &approval.request, terms.clone())?;
+        LaunchApproval::require_planned_account(&terms, self.account.as_ref())?;
+        self.preflight_replacement(
+            service,
+            store,
+            terms.subject.terms.sandbox.unwrap_or_default(),
+        )?;
+        Ok(checked)
+    }
+
+    /// Ask the launch checks while an idle-dispatch source is still alive.
+    pub(super) fn check_idle_dispatch(
+        &self,
+        service: &Arc<Service>,
+        store: &Store,
+        principal: &Principal,
+    ) -> Result<()> {
+        let approval = self.approval.as_ref().ok_or_else(internal)?;
+        self.check_model(service, store, principal)?;
+        if let Some(binding) = &self.account {
+            let account = store
+                .account(&binding.account_id)
+                .map_err(store_failure)?
+                .ok_or_else(|| not_found("account", &binding.account_id))?;
+            service.require_account_home(&account)?;
+            gate::refuse_held(store, &binding.account_id)?;
+            let limits = &service.accounts.limits;
+            if let Some(refusal) = gate::asked_refusal(
+                limits,
+                store,
+                &account,
+                self.row.project_id.as_deref(),
+                now(),
+                limits.fresh_ms,
+            )
+            .map_err(store_failure)?
+            {
+                return Err(refusal);
+            }
+        }
+        self.approve_replacement(service, store, approval)?;
+        Ok(())
+    }
 }
 
 pub(super) struct TaskStart {
@@ -226,6 +280,14 @@ pub(super) struct LaunchOptions<'a> {
     /// What Codex said a resume of this role goes on with, read before the source of a move was
     /// stopped. Without it the plan step asks.
     pub(super) codex_rights: Option<&'a ResumeRights>,
+}
+
+pub(super) fn read_dispatch_mail(store: &Store, role: &str) -> Result<Option<String>> {
+    if !store.has_unread_dispatch(role).map_err(store_failure)? {
+        return Ok(None);
+    }
+    let count = store.role_queued_mail(role).map_err(store_failure)?.len() as u64;
+    Ok(Some(crate::agents::open_wait::read_mail(count)))
 }
 
 fn refuse_handover_arguments(args: &RelaunchArgs) -> Result<()> {
@@ -286,7 +348,12 @@ fn relaunchable(
     receipt: &Receipt,
     args: &RelaunchArgs,
     approval_id: Option<&str>,
-) -> Result<(AdapterRole, TerminalRecord, Option<AdapterSession>)> {
+) -> Result<(
+    AdapterRole,
+    TerminalRecord,
+    Option<AdapterSession>,
+    Option<u64>,
+)> {
     let principal = &receipt.request.principal;
     let resumes = args.session == AdapterSessionMode::Resume;
     crate::ipc::control::grants::check_role_mutation(
@@ -318,14 +385,29 @@ fn relaunchable(
         sandbox_preflight(service, preference.mode, store, row.worktree_id.as_deref())?;
     }
     if !resumes {
-        return Ok((role, row, None));
+        return Ok((role, row, None, None));
     }
-    let binding = verified_binding(&role)?.clone();
+    let (binding, pristine) = match verified_binding(&role) {
+        Ok(binding) => (binding.clone(), None),
+        Err(refusal)
+            if (!by_core(principal) || args.go_on.is_some())
+                && args.prompt.is_none()
+                && args.account_id.is_none()
+                && !args.by_plan
+                && args.wait_ms.unwrap_or(0) == 0 =>
+        {
+            let Some(idle) = service.pty.pristine_resume(service, store, &row, &role)? else {
+                return Err(refusal);
+            };
+            (idle.binding, Some(idle.position))
+        }
+        Err(refusal) => return Err(refusal),
+    };
     if args.client.is_some_and(|client| client != binding.client) {
         return Err(invalid("/args/client"));
     }
     check_lease(store, &role, &row, &binding, true)?;
-    Ok((role, row, Some(binding)))
+    Ok((role, row, Some(binding), pristine))
 }
 
 fn client_required(message: &str) -> Failure {
@@ -1881,11 +1963,18 @@ impl Manager {
             }
             if promotion.is_none() && route::concerns(&store, args)? {
                 // The route asks vendors, so what no account changes is refused before it.
-                let (_, row, _) = relaunchable(service, &store, receipt, args, approval_id)?;
+                let (_, row, _, pristine) =
+                    relaunchable(service, &store, receipt, args, approval_id)?;
                 let session = self.session(&row)?;
                 super::moves::refuse_moving(&session)?;
-                let gates = if core { Gates::Strict } else { Gates::Asked };
-                route::Press::relaunch(service, &store, receipt, args, gates)?
+                if pristine.is_some() {
+                    // A bare resume of a pristine process goes back to its own account.
+                    // Keep the caller's arguments so relaunchable can check the evidence again.
+                    None
+                } else {
+                    let gates = if core { Gates::Strict } else { Gates::Asked };
+                    route::Press::relaunch(service, &store, receipt, args, gates)?
+                }
             } else {
                 None
             }
@@ -1908,12 +1997,14 @@ impl Manager {
         };
         let pick = route.as_ref().and_then(|route| route.pick.clone());
         let mut reset = None;
-        let (mut role, row, location, resume, project_record) = {
+        let mut pristine_account = None;
+        let (mut role, row, location, resume, project_record, pristine) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
-            let (role, row, binding) = relaunchable(service, &store, receipt, args, approval_id)?;
+            let (role, row, binding, pristine) =
+                relaunchable(service, &store, receipt, args, approval_id)?;
             if promotion.is_some() {
                 promotion::check_target(&store, &role, &row, self.session(&row)?.as_ref())?;
             }
@@ -1926,6 +2017,9 @@ impl Manager {
                     return Err(not_resumable("missing_account"));
                 }
                 if let Some(source) = source {
+                    if pristine.is_some() {
+                        pristine_account = Some(source.clone());
+                    }
                     // The accounts of Codex share one history: the plain relaunch below resumes
                     // there, and only the other clients carry it.
                     let shares = route.is_some() && binding.client == AccountClient::Codex;
@@ -1957,7 +2051,10 @@ impl Manager {
                     let (target, _) = crate::accounts::select(
                         &store,
                         &ResolveArgs {
-                            account_id: args.account_id.clone(),
+                            account_id: args
+                                .account_id
+                                .clone()
+                                .or_else(|| pristine_account.clone()),
                             client: args.client.unwrap_or(role.client),
                             role_id: Some(role.id.clone()),
                             project_id: Some(role.project_id.clone()),
@@ -1990,7 +2087,7 @@ impl Manager {
             };
             let location = role_location(service, &store, &project, &role_cwd(&row))?;
             let project_record = role_project_record(&store, &project)?;
-            (role, row, location, resume, project_record)
+            (role, row, location, resume, project_record, pristine)
         };
         let client = args
             .client
@@ -2045,8 +2142,20 @@ impl Manager {
         } else {
             (None, None)
         };
-        let line = reset.map(|_| continuation::launch_line(RecoveryCause::Reset));
-        let prompt = if promotion.is_some() {
+        let line = if reset.is_some() {
+            let store = store.lock().expect("store poisoned");
+            let line = continuation::launch_line(RecoveryCause::Reset);
+            Some(
+                if store.has_unread_dispatch(&role.id).map_err(store_failure)? {
+                    continuation::with_unread_dispatch(line)
+                } else {
+                    line
+                },
+            )
+        } else {
+            None
+        };
+        let mut prompt = if promotion.is_some() {
             let lead = crate::agents::introductions::lead();
             Some(
                 task_start
@@ -2056,6 +2165,11 @@ impl Manager {
         } else {
             args.prompt.clone().or(line)
         };
+        let read_mail = promotion.is_none() && !core && resume.is_some() && prompt.is_none();
+        if read_mail && role.local.is_some() {
+            let store = store.lock().expect("store poisoned");
+            prompt = read_dispatch_mail(&store, &role.id)?;
+        }
         let add_promotion_terms = |approval: &mut LaunchApproval| {
             if promotion.is_some() {
                 approval
@@ -2088,7 +2202,9 @@ impl Manager {
                 .approvals
                 .check(service, &db, &approval.request, terms)?;
         }
-        let mut launch = plan_start(
+        let relaunch_account = args.account_id.as_ref().or(pristine_account.as_ref());
+        let mut mail_prompt = None;
+        let mut launch = plan_launch(
             service,
             role,
             row,
@@ -2096,7 +2212,7 @@ impl Manager {
             &project_record,
             LaunchOptions {
                 managed: mode,
-                account_id: args.account_id.as_deref(),
+                account_id: relaunch_account.map(String::as_str),
                 registered_role: true,
                 prompt: prompt.as_deref(),
                 resume: resume.as_ref(),
@@ -2107,7 +2223,9 @@ impl Manager {
             },
             None,
             task_start.as_ref().map(|start| &start.args),
+            (read_mail && prompt.is_none()).then_some(&mut mail_prompt),
         )?;
+        let prompt = prompt.or(mail_prompt);
         if resume.is_some() {
             launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
         }
@@ -2117,6 +2235,9 @@ impl Manager {
         )?;
         launch.choice = choice;
         launch.client_choice = client_choice;
+        if pristine_account.is_some() {
+            launch.saves_account = false;
+        }
         if let Some(route) = &route {
             launch.saves_account = false;
             launch.non_metered = route.non_metered;
@@ -2129,8 +2250,13 @@ impl Manager {
         launch.save_profile = args.profile;
         launch.sandbox_override = args.sandbox;
         launch.task_start = task_start;
-        let mut approval =
-            launch.approval_check(receipt, approval_id, args.account_id.clone(), true, prompt);
+        let mut approval = launch.approval_check(
+            receipt,
+            approval_id,
+            relaunch_account.cloned(),
+            true,
+            prompt,
+        );
         if promotion.is_some() {
             if launch.account.as_ref().map(|account| &account.account_id)
                 != args.account_id.as_ref()
@@ -2181,15 +2307,29 @@ impl Manager {
             )
             .map(|_| ())
         };
+        let check_resume = |store: &Store, launch: &RoleLaunch| -> Result<()> {
+            let Some(expected) = &resume else {
+                return Ok(());
+            };
+            if let Some(position) = pristine {
+                let role = live_role(store, &launch.role.id)?;
+                let current = terminal(store, &launch.row.id)?;
+                expect_generation(current.generation, Some(args.expect_generation))?;
+                let idle = self
+                    .pristine_resume(service, store, &current, &role)?
+                    .filter(|idle| idle.position == position && idle.binding == *expected)
+                    .ok_or_else(|| not_resumable("unverified"))?;
+                check_resume_binding(service, store, &role, &idle.binding, &launch.plan)?;
+                check_lease(store, &role, &current, expected, true)
+            } else {
+                check_waiting_resume(service, store, Some((launch, expected)))
+            }
+        };
         let progress = progress("relaunching");
         {
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             let mut store = store.lock().expect("store poisoned");
-            check_waiting_resume(
-                service,
-                &store,
-                resume.as_ref().map(|expected| (&launch, expected)),
-            )?;
+            check_resume(&store, &launch)?;
             check_go_on(&store, &launch)?;
             launch.check_model(service, &store, &receipt.request.principal)?;
             // The authority and its revision again under the launch fence.
@@ -2200,17 +2340,7 @@ impl Manager {
                 args.recovery_revision,
                 args.session == AdapterSessionMode::Resume,
             )?;
-            let terms = approval.terms(&store, &launch.role, &launch.row)?;
-            let checked =
-                service
-                    .approvals
-                    .check(service, &store, &approval.request, terms.clone())?;
-            LaunchApproval::require_planned_account(&terms, launch.account.as_ref())?;
-            launch.preflight_replacement(
-                service,
-                &store,
-                terms.subject.terms.sandbox.unwrap_or_default(),
-            )?;
+            let checked = launch.approve_replacement(service, &store, &approval)?;
             let decision = (launch.account_pick.as_ref())
                 .and_then(|pick| pick.admitted(None, launch.row.generation));
             let changes = history::changes(decision.as_ref());
@@ -2230,6 +2360,7 @@ impl Manager {
                 store,
                 &session,
                 args.wait_ms.unwrap_or(0),
+                pristine.is_some(),
                 |store| {
                     if promotion.is_some() {
                         let current = live_role(store, &args.role_id)?;
@@ -2243,11 +2374,7 @@ impl Manager {
                         let process = session.running();
                         position.set(process.map(|one| one.writer.owner_input().position));
                     }
-                    check_waiting_resume(
-                        service,
-                        store,
-                        resume.as_ref().map(|expected| (&launch, expected)),
-                    )?;
+                    check_resume(store, &launch)?;
                     check_pause(service, store, &receipt.request.principal, &project)?;
                     launch.check_model(service, store, &receipt.request.principal)?;
                     if let Some(pick) = &launch.account_pick {
@@ -2267,6 +2394,14 @@ impl Manager {
             )?;
             let replacing = session.replace_running(store);
             launch.replaces_running = replacing.is_some();
+            if let Some(position) = pristine.filter(|_| !core)
+                && !session
+                    .running()
+                    .filter(|process| process.generation == args.expect_generation)
+                    .is_some_and(|process| process.writer.stop_for_dispatch(position, None))
+            {
+                return Err(not_resumable("unverified"));
+            }
             if let Some(position) = position.get() {
                 self.stop_to_restart(service, store, &session, position)?;
             } else {
@@ -2731,6 +2866,7 @@ impl Manager {
             past,
             sent,
             told,
+            held_dispatch_for_reset,
         } = launch;
         pty_size(row.size)?;
         let task = task_start
@@ -2749,6 +2885,7 @@ impl Manager {
         let mut progress = progress("spawning");
         let prepared;
         let assignment_id;
+        let unread_dispatch_after_reset;
         let save_sandbox;
         let mode;
         let unless_banned;
@@ -2927,6 +3064,33 @@ impl Manager {
             prepared = store
                 .prepare_claude_launch(&row.id, &plan)
                 .map_err(store_failure)?;
+            unread_dispatch_after_reset =
+                if let Some(limit) = prepared.carried_limit().filter(|_| held_dispatch_for_reset) {
+                    let by_itself = matches!(
+                        role.client,
+                        AccountClient::ClaudeCode | AccountClient::Codex
+                    ) && !limit.by_person
+                        && !paused(service, &store, &role.project_id)?
+                        && store
+                            .recovery_policy(&role.id)
+                            .map_err(store_failure)?
+                            .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset))
+                        && account
+                            .as_ref()
+                            .map(|binding| store.account(&binding.account_id))
+                            .transpose()
+                            .map_err(store_failure)?
+                            .flatten()
+                            .is_some_and(|record| {
+                                crate::accounts::moves::metered_refusal(&record).is_none()
+                            });
+                    Some(UnreadDispatchAfterReset {
+                        by_itself,
+                        at: Some(timestamp(limit.resets_at)),
+                    })
+                } else {
+                    None
+                };
             role.worktree_id.clone_from(&row.worktree_id);
             if let Some(id) = &role.worktree_id
                 && store
@@ -3027,7 +3191,7 @@ impl Manager {
                         {
                             return Err(crate::tasks::chain::conflict("changed"));
                         }
-                        Ok(queued.view)
+                        Ok((queued.view, queued.idle_input.is_some()))
                     })
                     .transpose()?;
                 let mut planned = task_dispatch_for_start(
@@ -3044,20 +3208,22 @@ impl Manager {
                 if planned.prompt != start.prompt {
                     return Err(crate::tasks::chain::conflict("changed"));
                 }
-                if let Some(mut queued) = queued {
+                if let Some((mut queued, idle)) = queued {
                     if queued.attempt != planned.attempt {
                         return Err(crate::tasks::chain::conflict("changed"));
                     }
-                    crate::tasks::chain::notice(
-                        &mut planned.mutation,
-                        Some(TaskHolder::Role {
-                            role_id: role.id.clone(),
-                        }),
-                        crate::wire::tasks::TaskNoticeEvent::Dispatched,
-                        &planned.id,
-                        None,
-                        planned.prompt.clone(),
-                    );
+                    if !idle {
+                        crate::tasks::chain::notice(
+                            &mut planned.mutation,
+                            Some(TaskHolder::Role {
+                                role_id: role.id.clone(),
+                            }),
+                            crate::wire::tasks::TaskNoticeEvent::Dispatched,
+                            &planned.id,
+                            None,
+                            planned.prompt.clone(),
+                        );
+                    }
                     queued.state = crate::wire::tasks::TaskDispatchQueueState::Admitted;
                     queued.reason = None;
                     queued.assignment_id = Some(planned.id.clone());
@@ -3205,6 +3371,7 @@ impl Manager {
                 trust_project,
                 sign_in_account: None,
                 assignment_id,
+                unread_dispatch_after_reset,
                 handover: handover.map(|row| super::handovers::SpawnCommit {
                     row,
                     role,
@@ -3240,9 +3407,12 @@ impl Manager {
         store: &SharedStore,
         session: &'a Session,
         wait_ms: u32,
+        pristine: bool,
         recheck: impl Fn(&Store) -> Result<()>,
     ) -> Result<MutexGuard<'a, ()>> {
-        let _pending = session.pending_stop();
+        // The pristine path takes the lifecycle lock immediately and rechecks that nobody else
+        // has already requested a stop. Its writer position fences the stop below that check.
+        let _pending = (!pristine).then(|| session.pending_stop());
         let deadline = Instant::now() + Duration::from_millis(wait_ms.into());
         loop {
             self.check_stopping()?;
@@ -3503,6 +3673,22 @@ pub(super) fn plan_role(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn plan_start(
     service: &Service,
+    role: AdapterRole,
+    row: TerminalRecord,
+    location: Location,
+    project: &ProjectRecord,
+    options: LaunchOptions<'_>,
+    past: Option<&past::Selection>,
+    starts: Option<&crate::wire::tasks::TaskAssignArgs>,
+) -> Result<RoleLaunch> {
+    plan_launch(
+        service, role, row, location, project, options, past, starts, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_launch(
+    service: &Service,
     mut role: AdapterRole,
     mut row: TerminalRecord,
     location: Location,
@@ -3510,6 +3696,7 @@ pub(super) fn plan_start(
     options: LaunchOptions<'_>,
     past: Option<&past::Selection>,
     starts: Option<&crate::wire::tasks::TaskAssignArgs>,
+    mail_prompt: Option<&mut Option<String>>,
 ) -> Result<RoleLaunch> {
     let unregistered = past.is_some() && options.account_id.is_none();
     if role.local.is_some() {
@@ -3669,11 +3856,44 @@ pub(super) fn plan_start(
         }
         check_transcript(&home, session)?;
     }
-    let kept_wait = options
-        .prompt
+    let mut held_dispatch_for_reset = false;
+    let mail_prompt = if let (Some(output), Some(binding)) = (mail_prompt, options.resume) {
+        let store = service.store_handle().ok_or_else(internal)?;
+        let store = store.lock().expect("store poisoned");
+        let mail = read_dispatch_mail(&store, &role.id)?;
+        if mail.is_some() {
+            let limit = store
+                .limit_left_by_session(&row.id, row.generation, binding, Some(&account.account_id))
+                .map_err(store_failure)?;
+            if let Some(limit) = limit {
+                // The explicit resume is the person's try after the announced time. Account
+                // admission still decides whether this launch can take place.
+                let can_continue = limit.resets_at <= now()
+                    || store
+                        .account(&account.account_id)
+                        .map_err(store_failure)?
+                        .and_then(|account| account.account.limits)
+                        .is_some_and(|reading| {
+                            crate::agents::standing::proves_reset(&reading, limit.resets_at)
+                        });
+                held_dispatch_for_reset = !can_continue;
+                if can_continue {
+                    let line = continuation::launch_line(RecoveryCause::Reset);
+                    *output = Some(continuation::with_unread_dispatch(line));
+                }
+            } else {
+                *output = mail;
+            }
+        }
+        output.as_deref()
+    } else {
+        None
+    };
+    let prompt = options.prompt.or(mail_prompt);
+    let kept_wait = prompt
         .filter(|_| crate::agents::open_wait::keeps(&role, managed))
         .map(continuation::launch_with_wait);
-    let prompt = kept_wait.as_deref().or(options.prompt);
+    let prompt = kept_wait.as_deref().or(prompt);
     let forwarder = crate::agents::own_program::forwarder(service)?;
     let mut codex_hook_data = None;
     if scenario.is_none() && role.client == AccountClient::Codex {
@@ -3906,6 +4126,7 @@ pub(super) fn plan_start(
         past: None,
         sent: None,
         told,
+        held_dispatch_for_reset,
     })
 }
 
@@ -4351,7 +4572,17 @@ pub(super) fn check_current_resume(
     if binding.id != expected.id || binding.client != expected.client {
         return Err(not_resumable("unverified"));
     }
-    let row = role_terminal(store, &role)?;
+    check_resume_binding(service, store, &role, binding, plan)
+}
+
+pub(super) fn check_resume_binding(
+    service: &Service,
+    store: &Store,
+    role: &AdapterRole,
+    binding: &AdapterSession,
+    plan: &LaunchPlan,
+) -> Result<()> {
+    let row = role_terminal(store, role)?;
     let account = resume_source(store, &row, binding)?;
     resume_registration(service, store, account.as_deref(), binding.client)?;
     let planned_account = plan.recorded["account_id"]

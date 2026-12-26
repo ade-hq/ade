@@ -22,8 +22,8 @@ pub(crate) struct CarriedLimit {
 }
 
 impl Generation {
-    /// The session is proved and has got no message: it stands where the earlier generation stood.
-    pub(super) fn takes_up_limit(&mut self, at: i64) {
+    /// Show the saved limit while the resumed generation has had no message.
+    pub(crate) fn takes_up_limit(&mut self, at: i64) {
         let Some(carried) = self.carried_limit.clone() else {
             return;
         };
