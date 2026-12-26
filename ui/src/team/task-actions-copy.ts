@@ -43,6 +43,8 @@ const en = {
   refused: "Refused by the core",
   retryDispatch:
     "Check the task and refresh eligible agents before trying again.",
+  dispatchNotIdle:
+    "The agent could not take the task. Check its tab and dispatch the task again.",
   dispatchUnread: (name: string) =>
     `Task assigned, but ${name} will not read it on its own.`,
   dispatchRestart: (restart: string) =>
@@ -115,6 +117,8 @@ const ru: typeof en = {
   notAdmitted: "Ядро не приняло запрос. Перед повтором обновите данные задачи.",
   refused: "Ядро отклонило запрос",
   retryDispatch: "Проверьте задачу и обновите список подходящих агентов.",
+  dispatchNotIdle:
+    "Агент не смог принять задачу. Проверьте его вкладку и передайте задачу снова.",
   dispatchUnread: (name) =>
     `Задача назначена, но агент ${name} сам её не прочитает.`,
   dispatchRestart: (restart) =>
@@ -164,6 +168,7 @@ export function errorText(error: Common_Error): string {
 
 export function dispatchError(error: Common_Error): string {
   const words = taskActionCopy();
+  if (error.code === "not_idle") return words.dispatchNotIdle;
   const reason = error.details.reason;
   if (
     error.code === "account_unusable" &&
