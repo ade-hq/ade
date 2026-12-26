@@ -1661,7 +1661,7 @@ impl Manager {
             let db = store.lock().expect("store poisoned");
             let mut proposed = row.clone();
             proposed.worktree_id.clone_from(&location.worktree);
-            let terms = approval.terms(&db, &role, &proposed)?;
+            let terms = approval.terms(service, &db, &role, &proposed)?;
             service
                 .approvals
                 .check(service, &db, &approval.request, terms)?;
@@ -2026,7 +2026,7 @@ impl Manager {
             let db = store.lock().expect("store poisoned");
             let mut proposed = row.clone();
             proposed.worktree_id.clone_from(&location.worktree);
-            let terms = approval.terms(&db, &role, &proposed)?;
+            let terms = approval.terms(service, &db, &role, &proposed)?;
             service
                 .approvals
                 .check(service, &db, &approval.request, terms)?;
@@ -2131,7 +2131,7 @@ impl Manager {
                 args.recovery_revision,
                 args.session == AdapterSessionMode::Resume,
             )?;
-            let terms = approval.terms(&store, &launch.role, &launch.row)?;
+            let terms = approval.terms(service, &store, &launch.role, &launch.row)?;
             let checked =
                 service
                     .approvals
@@ -2811,7 +2811,7 @@ impl Manager {
                     approval.recheck(service, &store, &role, &row)?;
                     None
                 } else {
-                    let terms = approval.terms(&store, &role, &row)?;
+                    let terms = approval.terms(service, &store, &role, &row)?;
                     let checked = service.approvals.check(
                         service,
                         &store,
