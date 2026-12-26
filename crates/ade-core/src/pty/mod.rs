@@ -774,6 +774,19 @@ impl Manager {
         {
             *gates = Some(GateScope::Account(account));
         }
+        if accepted
+            && verified
+            && state.profile.current()
+            && state.binding.limit != before.binding.limit
+            && let Some(account) = service.record_claude_refusal(
+                store,
+                &report.terminal_id,
+                report.generation,
+                state.binding.limit.as_ref(),
+            )?
+        {
+            *gates = Some(GateScope::Account(account));
+        }
         Ok(if accepted && verified && state.profile.current() {
             process.launch_evidence(report, at);
             process.return_stop_report(report, &state);

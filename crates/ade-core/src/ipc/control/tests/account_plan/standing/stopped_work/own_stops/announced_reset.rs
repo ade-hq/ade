@@ -775,3 +775,76 @@ async fn a_try_that_runs_into_its_limit_gets_no_other_try_by_the_old_time() {
         );
     }
 }
+
+async fn observed_the_lead_starts_its_own_worker() {
+    for verb in ["agent.start", "agent.relaunch"] {
+        let core = recovering();
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let (seated, lead_launch) = core
+            .launch(&mut owner, &pair.project, &pair.second.id, "lead", "lead")
+            .await;
+        let mut lead = Lead::of(&core, &pair.project, &seated, &lead_launch).await;
+        let (mut hand, _) = core.capability(&lead_launch).await;
+        let first = json!({"project_id": pair.project, "role": {"key": "worker", "title": "worker"},
+            "client": "claude_code", "account_id": pair.first.id, "cwd": {"kind": "project"},
+            "control": {"set": "worker"}});
+        let answer = hand.mutation("agent.start", first, Uuid::now_v7()).await;
+        eprintln!("835L {verb} the lead's first start {answer}");
+        let started = ok(&answer).clone();
+        let launch = last_launch(&core);
+        let work = lead.gives(&started).await;
+        let terminal = started["terminal"].clone();
+        counted(&launch);
+        let mut peer = verified_claude(&core, &terminal, &launch, false).await;
+        idle(&core, &mut peer, &terminal, &launch).await;
+        recovers_after_a_reset(&mut owner, &started["role"]["id"]).await;
+        of_an_organisation(&pair.first, true);
+        let reset = far_reset();
+        under_lock(&core, || {
+            pair.first.reading(&core, 60, reset);
+            pair.second.reading(&core, 100, now() + 300 * MINUTE);
+        });
+        let share = [(&pair.first, Some(50)), (&pair.second, None)];
+        plan(&core, &pair.project, &share, &[], true);
+        check_gates(&core, &pair.project);
+        stopped(&core, &terminal).await;
+        wait("the notice", || {
+            (!work.told(&core).is_empty()).then_some(())
+        })
+        .await;
+        let starts = ends_at_its_start(&core, Some(2));
+        past_reset(&core, reset, || {}).await;
+        one_try(&core, &starts, &pair.first).await;
+        two_looks(&core).await;
+        eprintln!("835L {verb} letters {:?}", letters(&core));
+        eprintln!("835L {verb} record {}", work.ended(&core));
+        let listed = owner
+            .req("terminal.list", json!({"project_id": pair.project}))
+            .await;
+        let tabs = ok(&listed)["terminals"].as_array().unwrap();
+        let tab = tabs.iter().find(|tab| tab["id"] == terminal["id"]).unwrap();
+        let args = if verb == "agent.start" {
+            json!({"project_id": pair.project, "role": {"key": "worker", "title": "worker"},
+                "cwd": {"kind": "project"}, "prompt": "go on"})
+        } else {
+            json!({"role_id": started["role"]["id"], "expect_generation": tab["generation"],
+                "session": "resume"})
+        };
+        let answer = hand.mutation(verb, args, Uuid::now_v7()).await;
+        eprintln!("835L {verb} answer {answer}");
+        two_looks(&core).await;
+        eprintln!("835L {verb} starts={:?}", starts.lock().unwrap());
+        let listed = owner
+            .req("terminal.list", json!({"project_id": pair.project}))
+            .await;
+        let tabs = ok(&listed)["terminals"].as_array().unwrap();
+        let tab = tabs.iter().find(|tab| tab["id"] == terminal["id"]).unwrap();
+        eprintln!(
+            "835L {verb} first session {} tab {}",
+            launch.session, tab["agent"]
+        );
+        eprintln!("835L {verb} record after {}", work.ended(&core));
+        eprintln!("835L {verb} letters after {:?}", letters(&core));
+    }
+}
