@@ -77,6 +77,8 @@ pub(crate) struct Duty {
     taken: Mutex<HashSet<String>>,
     ready: AtomicBool,
     running: Mutex<()>,
+    #[cfg(test)]
+    probe_seen: Mutex<HashSet<(String, &'static str)>>,
     /// The proved generations whose line is still on its way (recovery.md, going on with the
     /// work). They end with this instance, so nothing of this is saved.
     pub(super) going_on: Mutex<Vec<GoingOn>>,
@@ -94,6 +96,8 @@ impl Default for Duty {
             taken: Mutex::default(),
             ready: AtomicBool::new(false),
             running: Mutex::new(()),
+            #[cfg(test)]
+            probe_seen: Mutex::default(),
             going_on: Mutex::default(),
         }
     }
@@ -248,7 +252,11 @@ pub(crate) fn tick(service: &Arc<Service>) {
         };
         if due {
             stepped = true;
-            if step(service, &store, episode).is_err() {
+            #[cfg(test)]
+            let role = episode.role_id.clone();
+            if let Err(_error) = step(service, &store, episode) {
+                #[cfg(test)]
+                probe_step(service, &role, "ade892.step_error", None, Some(&_error));
                 service.trace("recovery.step_failed");
             }
         }
@@ -1680,6 +1688,36 @@ fn finish_recovered(
     })])
 }
 
+#[cfg(test)]
+fn probe_step(
+    service: &Service,
+    role: &str,
+    stage: &'static str,
+    reason: Option<&str>,
+    error: Option<&StoreError>,
+) {
+    if !service
+        .recovery
+        .probe_seen
+        .lock()
+        .expect("probe trace poisoned")
+        .insert((role.to_owned(), stage))
+    {
+        return;
+    }
+    let reason = reason.unwrap_or("");
+    let detail = match error {
+        Some(StoreError::Sqlite(error)) => format!("{error} [{:?}]", error.sqlite_error()),
+        Some(error) => error.to_string(),
+        None => String::new(),
+    };
+    service.platform.trace.emit(
+        &format!("{role}|{reason} {detail}"),
+        None,
+        ade_platform::Stage::Core(stage),
+    );
+}
+
 /// Close the episode as failed with the PM notice and the owner's outcome in
 /// one transaction; the owner's delivery follows the commit.
 fn finish_failed(
@@ -1690,6 +1728,24 @@ fn finish_failed(
     mut history: Vec<HistoryRow>,
     at: i64,
 ) -> Result<()> {
+    #[cfg(test)]
+    probe_step(
+        service,
+        &episode.role_id,
+        "ade892.finish_failed",
+        Some(reason),
+        None,
+    );
+    macro_rules! finishing {
+        ($stage:literal, $operation:expr) => {{
+            let result = $operation;
+            #[cfg(test)]
+            if let Err(error) = &result {
+                probe_step(service, &episode.role_id, $stage, Some(reason), Some(error));
+            }
+            result?
+        }};
+    }
     episode.state = EpisodeState::Failed;
     episode.reason = Some(reason.into());
     episode.closed_at = Some(at);
@@ -1697,13 +1753,16 @@ fn finish_failed(
     let mut failed = HistoryRow::of(episode, RecoveryHistoryKind::Failed, at);
     failed.reason = Some(reason.into());
     history.push(failed);
-    let mail = pm_notice(
-        store,
-        episode,
-        TaskNoticeEvent::RecoveryFailed,
-        at,
-        &mut history,
-    )?;
+    let mail = finishing!(
+        "ade892.finish_failed.pm_notice",
+        pm_notice(
+            store,
+            episode,
+            TaskNoticeEvent::RecoveryFailed,
+            at,
+            &mut history
+        )
+    );
     let notice = Uuid::now_v7().to_string();
     episode.notice_id = Some(notice.clone());
     let mut owner = HistoryRow::of(episode, RecoveryHistoryKind::OwnerNotice, at);
@@ -1711,7 +1770,10 @@ fn finish_failed(
     owner.op_id = Some(notice);
     history.push(owner);
     service.trace("recovery.failed");
-    let work = open_work(store, &episode.role_id)?;
+    let work = finishing!(
+        "ade892.finish_failed.open_work",
+        open_work(store, &episode.role_id)
+    );
     // Once, when the PM gave out the work itself.
     let given = work
         .as_ref()
@@ -1723,7 +1785,10 @@ fn finish_failed(
                 project_id: episode.project_id.clone(),
                 to,
                 event: TaskNoticeEvent::RecoveryFailed,
-                text: outcome_text(store, episode, TaskNoticeEvent::RecoveryFailed)?,
+                text: finishing!(
+                    "ade892.finish_failed.outcome_text",
+                    outcome_text(store, episode, TaskNoticeEvent::RecoveryFailed)
+                ),
                 at,
             })
         })
@@ -1746,7 +1811,7 @@ fn finish_failed(
         role: &episode.role_id,
         at,
     });
-    store.apply(&changes)?;
+    finishing!("ade892.finish_failed.store_apply", store.apply(&changes));
     // A hold that stands without the recovery still has its end.
     account_follows(service, store, &episode.terminal_id);
     if let Some((task, _)) = work {

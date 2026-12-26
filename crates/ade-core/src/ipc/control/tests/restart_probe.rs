@@ -36,8 +36,9 @@ pub(super) fn install(core: &mut Core) {
                  (new.id, CAST(unixepoch('subsec') * 1000 AS INTEGER));
              END;
              CREATE TRIGGER probe_episode_update AFTER UPDATE ON recovery_episodes BEGIN
-               INSERT OR REPLACE INTO probe_episode_writes VALUES
-                 (new.id, CAST(unixepoch('subsec') * 1000 AS INTEGER));
+               UPDATE probe_episode_writes
+                 SET at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+                 WHERE id = new.id;
              END;",
         )
         .unwrap();
@@ -134,11 +135,30 @@ pub(super) fn snapshot(core: &Core) {
     }
     for event in trace {
         if let Stage::Core(stage) = event.stage {
+            let (id, detail) = event.tag.split_once('|').unwrap_or((&event.tag, ""));
             let role = roles
                 .iter()
-                .find(|row| row.id == event.tag)
+                .find(|row| row.id == id)
                 .map_or("", |row| row.key.as_str());
-            eprintln!("ADE-892 trace +{}ms {stage} {role}", event.at.as_millis());
+            let detail = if stage.starts_with("ade892.") {
+                detail
+                    .split_whitespace()
+                    .map(|word| {
+                        if word.contains(['/', '\\', '@']) {
+                            "<redacted>"
+                        } else {
+                            word
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            } else {
+                String::new()
+            };
+            eprintln!(
+                "ADE-892 trace +{}ms {stage} {role} {detail}",
+                event.at.as_millis()
+            );
         }
     }
 }

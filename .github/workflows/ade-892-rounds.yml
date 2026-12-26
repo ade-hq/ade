@@ -13,6 +13,7 @@ env:
 
 jobs:
   rounds:
+    needs: preflight
     name: Linux restart rounds (${{ matrix.lane }})
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
@@ -24,36 +25,44 @@ jobs:
     env:
       LINUX_PACKAGES: build keyring user-bus sandbox
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
       # Restored here and saved only by gate.yml on main (see there).
-      - name: Name the package cache entry
+      - &package-key
+        name: Name the package cache entry
         id: packages
         shell: bash
         run: bash scripts/ci/hosted-setup.sh package-key $LINUX_PACKAGES
-      - name: Restore the Ubuntu packages
+      - &ubuntu-cache
+        name: Restore the Ubuntu packages
         continue-on-error: true
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ade-packages
           key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
           restore-keys: ${{ steps.packages.outputs.list }}-
-      - name: Install pinned Bun, the build libraries, the keyring and a user bus
+      - &install-system
+        name: Install pinned Bun, the build libraries, the keyring and a user bus
         shell: bash
         run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
-      - name: Restore the Bun download cache
+      - &bun-cache
+        name: Restore the Bun download cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-      - name: Install locked dependencies
+      - &install-deps
+        name: Install locked dependencies
         run: bun install --frozen-lockfile
-      - name: Restore the Cargo download cache
+      - &cargo-cache
+        name: Restore the Cargo download cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -61,10 +70,12 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - name: Build web assets
+      - &build-web
+        name: Build web assets
         run: bun run build
       # A disk that stands still for seconds turns sound tests red; the numbers are in the script.
-      - name: Keep the files of the Rust tests in memory
+      - &test-tmpfs
+        name: Keep the files of the Rust tests in memory
         shell: bash
         run: bash scripts/ci/tests-in-memory.sh
       - name: Run loopback tasks with the restart case beside it
@@ -134,3 +145,33 @@ jobs:
           echo "ADE-892 totals rounds=$rounds passed=$passed failed=$failed invalid=$invalid stock_exit=$load_status"
           grep '^test result:' "$load_log" || true
           (( rounds > 0 && failed == 0 && invalid == 0 && load_status == 0 ))
+
+  preflight:
+    name: Linux restart probe preflight
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      LINUX_PACKAGES: build keyring user-bus sandbox
+    steps:
+      - *checkout
+      - *node
+      - *package-key
+      - *ubuntu-cache
+      - *install-system
+      - *bun-cache
+      - *install-deps
+      - *cargo-cache
+      - *build-web
+      - *test-tmpfs
+      - name: Prove the instrumented case passes once
+        shell: bash
+        env:
+          ADE_892_GREEN: '1'
+        run: |
+          set -euo pipefail
+          test_name=ipc::control::tests::account_plan::standing::goes_on::a_restart_brings_back_no_agent_that_waited_at_a_bound
+          log="$RUNNER_TEMP/ade-892-preflight.log"
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
+            --exact "$test_name" --show-output | tee "$log"
+          grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"
