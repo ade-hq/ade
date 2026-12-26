@@ -63,6 +63,23 @@ test("after the last question it sends the person to the start", () => {
   expect(waitsForTry(tab)).toBe(true);
 });
 
+test("a second silent account of another program stays in the list", () => {
+  const names = (tab: Common_Terminal) =>
+    noticeSkips(tab).map((skip) => skip.account_id);
+  const codex = (until?: string) => ({
+    ...silent(until),
+    account_id: "codex",
+    unanswered: { client: "codex", since: local(14, 0) },
+  });
+  const later = waiting(codex(local(14, 10)), silent(next));
+  expect(notice(later)).toBe(role.moveAsksAgain("Claude Code", next));
+  expect(names(later)).toEqual(["full", "codex"]);
+  // Nobody asks either of them any more, and the line speaks of the first.
+  const over = waiting(silent(), codex());
+  expect(notice(over)).toBe(role.moveUnanswered("Claude Code"));
+  expect(names(over)).toEqual(["full", "codex"]);
+});
+
 test("another account that is free sooner has the line", () => {
   const sooner = { account_id: "c", reason: "slowed", until: local(14, 2) };
   const tab = waiting(silent(next), sooner);

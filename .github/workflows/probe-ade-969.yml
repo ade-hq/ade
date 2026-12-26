@@ -22,7 +22,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {part: tokens, runner: ubuntu-24.04}
+          - {part: mend_head, runner: ubuntu-24.04}
+          - {part: mend_red, runner: ubuntu-24.04}
+          - {part: mend_window, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash

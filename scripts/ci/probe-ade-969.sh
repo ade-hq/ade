@@ -76,6 +76,13 @@ told() {
     grep -aA6 "panicked at" run.log | cut -c1-1500
   done
 }
+night() {
+  cargo test --locked -p ade-core --features sandbox --lib -- --nocapture --test-threads=1 "$1" > run.log 2>&1
+  status=$?; echo "$1: exit $status"; if ((status)); then failed=1; fi
+  grep -aA14 -E '^error(\[|: could not compile)' run.log | head -60
+  grep -aE "^no room|^room:|^at the stop|^test |^test result" run.log | cut -c1-700
+  grep -aA6 "panicked at" run.log | cut -c1-1500
+}
 case $PART in
 ended_head)
   for round in 1 2 3; do echo "=== round $round"; told "${ended[@]}"; done
@@ -107,6 +114,28 @@ token_red2)
   without "$own" 'Some(live) if whose == Whose::AgentsOwn && names_a_token(row, &live) => Ok(()),' 'Some(live) if names_a_token(row, &live) => Ok(()),'
   told a_token_carries_the_agents_own_session an_automatic_move_takes_nobody
   echo "ANYONE failed=$failed"; failed=0
+  ;;
+mend_head)
+  # The new case three times, and the other cases of the silent client beside it.
+  for round in 1 2 3; do echo "=== round $round"; night a_reserve_that_ended_in_the_same_night; done
+  night silent_sign_in::
+  echo "HEAD failed=$failed"
+  ;;
+mend_red)
+  without crates/ade-core/src/pty/lifecycle/managed_plan.rs 'silence::Due::Stops | silence::Due::Over if changed => {}' 'silence::Due::Stops if changed => {}'
+  night a_reserve_that_ended_in_the_same_night
+  echo "WITHOUT THE LINE failed=$failed"; failed=0
+  ;;
+mend_window)
+  bun run test:ui silent-sign-in kept-reserve moves > ui.log 2>&1 || failed=1
+  sed 's/\x1b\[[0-9;]*m//g' ui.log | tail -30
+  echo "HEAD failed=$failed"
+  git checkout -q 3507fcbfe35ff731a38d5e7943f2196e29a3e71b -- ui/src/core/moves.ts
+  bun run test:ui silent-sign-in > ui.log 2>&1; echo "exit $?"
+  sed 's/\x1b\[[0-9;]*m//g' ui.log | grep -E "✗|×|FAIL|AssertionError|^ +[-+] |Tests|silent-sign-in.test.ts:" | head -30
+  git checkout -q HEAD -- ui
+  bun run test:ui > ui.log 2>&1 || failed=1
+  sed 's/\x1b\[[0-9;]*m//g' ui.log | tail -8
   ;;
 tokens)
   cases=(a_lead_starts_no_other_agent_where_a_token no_session_begins_after_a_stop_where_a_token)
