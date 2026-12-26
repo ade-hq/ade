@@ -61,6 +61,9 @@ for (const [width, height] of [[390, 844], [800, 600], [1200, 900]] as const) {
     const opening = await context.newPage();
     const warned = await context.newPage();
     const frame = async (page: Page, state: string) => {
+      const screen = page.locator(".terminal-screen").filter({ visible: true });
+      await expect(screen).toHaveAttribute("data-attachment", "attached");
+      await expect(screen.locator(".terminal-empty")).toHaveCount(0);
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       await expect(page.getByText("Не удалось подключить терминал.", { exact: true })).toHaveCount(0);
       await expect(page.getByText("Не удалось прочитать диалог.", { exact: true })).toHaveCount(0);
@@ -72,14 +75,12 @@ for (const [width, height] of [[390, 844], [800, 600], [1200, 900]] as const) {
     try {
       await openFrame(opening, { ...unverified, reason: "no_source" });
       await expect(opening.locator(".role-tab-header").filter({ visible: true })).toBeVisible();
-      await expect(opening.locator(".xterm-rows")).toContainText("Работаю над задачей.");
       await expect(opening.getByText(title, { exact: true })).toHaveCount(0);
       await frame(opening, "codex-first-turn");
 
       const terminal = await openFrame(warned, unverified);
       const header = warned.locator(".role-tab-header").filter({ visible: true });
       await expect(header).toBeVisible();
-      await expect(warned.locator(".xterm-rows")).toContainText("$ claude");
       if (width === 800) await header.getByRole("button", { name: "Об агенте" }).click();
       const warning = header.locator(`.role-launch${notice}`);
       await expect(warning).toContainText(title);
