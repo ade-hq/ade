@@ -564,6 +564,153 @@ for (const { client, name, installed, language, line } of clientChecks) {
   );
 }
 
+async function openSignInForViewport(
+  page: Page,
+  width: number,
+  height: number,
+  holdTerminal = true,
+) {
+  let releaseTerminal!: () => void;
+  const keepLoading = new Promise<void>((resolve) => {
+    releaseTerminal = resolve;
+  });
+  if (holdTerminal) {
+    await page.route(/\/assets\/view-[^/]+\.js$/, async (route) => {
+      await keepLoading;
+      await route.continue();
+    });
+  }
+  page.on("console", (message) => {
+    if (message.text().startsWith("ADE-885 heading"))
+      console.log(`${width}×${height} ${message.text()}`);
+  });
+  await page.setViewportSize({ width, height });
+  await page.addInitScript(() => {
+    localStorage.setItem("ade.ui.language.v1", "ru");
+    window.ADE_RENDERER = "dom";
+    document.addEventListener("focusin", (event) => {
+      const heading = event.target;
+      if (
+        !(heading instanceof HTMLElement) ||
+        !heading.matches(".account-sign-in > h5")
+      )
+        return;
+      const screen = heading.parentElement?.querySelector(".terminal-screen");
+      console.info(
+        "ADE-885 heading focused",
+        heading.getBoundingClientRect().top,
+        "screen top",
+        screen?.getBoundingClientRect().top ?? "not laid out",
+      );
+    });
+  });
+  await addCoreBridge(page, coreBridge, {
+    account: {
+      ...account,
+      label: "Рабочий",
+      sign_in: { ...account.sign_in, state: "signed_out" },
+    },
+    epoch,
+  });
+  await page.goto("/?section=settings&settings=accounts");
+  const row = page.locator("#account-" + account.id);
+  const more = row.getByRole("button", { name: "Действия: Рабочий" });
+  await more.click();
+  await row.getByRole("button", { name: "Войти", exact: true }).click();
+  const panel = row.getByRole("region", { name: "Терминал входа: Рабочий" });
+  const heading = panel.getByRole("heading");
+  const screen = panel.locator(".terminal-screen");
+  await expect(heading).toBeFocused();
+  if (holdTerminal) await expect(screen).toHaveCount(0);
+  return { heading, screen, more, releaseTerminal };
+}
+
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+] as const) {
+  test(`sign-in reveals a late terminal at ${width}×${height}`, async ({
+    page,
+  }, info) => {
+    const { heading, screen, releaseTerminal } = await openSignInForViewport(
+      page,
+      width,
+      height,
+    );
+    releaseTerminal();
+    await expect(screen).toHaveAttribute("data-attachment", "attached");
+    console.log(
+      `ADE-885 attached at ${width}×${height}`,
+      await screen.boundingBox(),
+    );
+    await expect(screen).toBeInViewport({ ratio: 0.99 });
+    await expect(heading).toBeInViewport({ ratio: 1 });
+    await expect(heading).toBeFocused();
+    const output = screen.locator(".xterm-rows");
+    await expect(output).toContainText("Sign-in output from the program");
+    if (info.project.name === "webkit")
+      await shot(page, { path: info.outputPath(`ade-885-${width}.png`) });
+
+    await page.keyboard.press("PageUp");
+    await expect(screen).not.toBeInViewport();
+    await page.keyboard.press("PageDown");
+    await expect(output).toBeInViewport();
+    await expect(output).toContainText("Sign-in output from the program");
+  });
+}
+
+test(
+  "a sign-in terminal already in view does not move the page",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { heading, screen } = await openSignInForViewport(
+      page,
+      1440,
+      1200,
+      false,
+    );
+    const top = await heading.evaluate(
+      (element) => element.getBoundingClientRect().top,
+    );
+    await expect(screen).toHaveAttribute("data-attachment", "attached");
+    console.log("ADE-885 wide attached", await screen.boundingBox());
+    await expect(screen).toBeInViewport({ ratio: 0.99 });
+    await expect
+      .poll(() =>
+        heading.evaluate((element) => element.getBoundingClientRect().top),
+      )
+      .toBeCloseTo(top, 0);
+  },
+);
+
+for (const action of ["scroll", "move focus"] as const) {
+  test(
+    `a late sign-in terminal does not move the page after the person chose to ${action}`,
+    { tag: "@webkit" },
+    async ({ page }) => {
+      const { heading, screen, more, releaseTerminal } =
+        await openSignInForViewport(page, 390, 844);
+      const headingTop = () =>
+        heading.evaluate((element) => element.getBoundingClientRect().top);
+      if (action === "scroll") {
+        const before = await headingTop();
+        await page.keyboard.press("PageUp");
+        await expect.poll(headingTop).toBeGreaterThan(before + 100);
+        await expect(heading).toBeFocused();
+      } else {
+        await more.focus();
+        await expect(more).toBeFocused();
+      }
+      const top = await headingTop();
+      releaseTerminal();
+      await expect(screen).toHaveAttribute("data-attachment", "attached");
+      await expect.poll(headingTop).toBeCloseTo(top, 0);
+      await expect(screen).not.toBeInViewport();
+      if (action === "move focus") await expect(more).toBeFocused();
+    },
+  );
+}
+
 const signedInResult = "Вход выполнен, можно запускать агентов.";
 const checkingResult = "Проверяем вход";
 const incompleteResult = "Вход не завершён";
