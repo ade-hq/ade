@@ -596,6 +596,14 @@ impl Service {
         Some(told.unwrap_or_else(|| unknown(at)))
     }
 
+    /// Whether the program that answers `claude auth status` is not there at all. With no
+    /// environment to look in, that is not known.
+    pub(super) fn claude_missing(&self) -> bool {
+        let client = AccountClient::ClaudeCode;
+        let base = self.platform.shells.base_environment(false);
+        base.is_ok_and(|base| detection::missing(&self.platform, client, &base.env))
+    }
+
     fn claude_status_command(&self, row: &AccountRecord, cwd: Option<&Path>) -> Option<LaunchSpec> {
         let home = row.canonical.as_path();
         self.check_account_home(row).ok()?;
