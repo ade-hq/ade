@@ -573,7 +573,15 @@ impl Client {
     }
 
     async fn req(&mut self, op: &str, args: Value) -> Value {
-        self.call(op, args, None).await
+        let press = op == crate::press_log::PRESS;
+        if press {
+            crate::press_log::stamp("sent");
+        }
+        let answer = self.call(op, args, None).await;
+        if press {
+            crate::press_log::stamp("read");
+        }
+        answer
     }
 
     async fn mutation(&mut self, op: &str, args: Value, id: Uuid) -> Value {

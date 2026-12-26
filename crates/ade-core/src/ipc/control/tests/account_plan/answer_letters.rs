@@ -564,8 +564,12 @@ async fn a_held_store_is_tried_with_one_letter_and_at_the_stop_with_all() {
     cut_off(&team.core, second).await;
     cut_off(&team.core, first).await;
     let held = holds(&team.core);
+    let shared = team.core.service().store_handle().unwrap();
+    let waits = shared.lock().unwrap().note_waits();
     team.decides(&one, "approve").await;
     team.decides(&two, "approve").await;
+    say("old case, first", 0, &waits);
+    say("old case, second", 1, &waits);
     let service = team.core.service();
     {
         let shared = service.store_handle().unwrap();
@@ -686,6 +690,79 @@ impl Team {
     }
 }
 
+/// Probe: the press of this number, step by step, and every wait of the core's connection beside it.
+fn say(case: &str, press: usize, waits: &crate::store::NotedWaits) {
+    let steps = crate::press_log::steps();
+    let nth = |name: &str| {
+        let mut seen = (0..steps.len()).filter(|at| steps[*at].1 == name);
+        seen.nth(press).unwrap()
+    };
+    let (sent, read) = (nth("sent"), nth("read"));
+    let (pressed, answered) = (steps[sent].0, steps[read].0);
+    let since = |at: Instant| {
+        let early = pressed.saturating_duration_since(at).as_millis();
+        i128::try_from(at.saturating_duration_since(pressed).as_millis()).unwrap()
+            - i128::try_from(early).unwrap()
+    };
+    let way: Vec<_> = steps[sent..=read]
+        .iter()
+        .map(|(at, step)| format!("{step} {}", since(*at)))
+        .collect();
+    let mut line = format!(
+        "\nPROBE {case} press {} ms: {}",
+        since(answered),
+        way.join(", ")
+    );
+    for wait in waits.lock().unwrap().iter() {
+        if wait.to <= pressed || wait.from >= answered {
+            continue;
+        }
+        let by = wait.by.to_string();
+        let has = |part: &str| by.contains(part);
+        let who = if has("Approvals::decide") || has("Approvals>::decide") {
+            "press"
+        } else if has("mail_tick") && has("approvals") {
+            "mail pass, letter"
+        } else if has("mail_tick") {
+            "mail pass"
+        } else if has("store_cursor") {
+            "tab pass, cursor"
+        } else {
+            "other"
+        };
+        let mut names: Vec<&str> = Vec::new();
+        for frame in by.lines().filter(|line| line.contains("ade_core::")) {
+            let name = frame.rsplit("ade_core::").next().unwrap();
+            let own = !name.contains("note_waits")
+                && !name.contains("lock_waiter")
+                && !name.contains("closure");
+            if own && !names.contains(&name) && names.len() < 8 {
+                names.push(name);
+            }
+        }
+        let sleeps: Vec<_> = wait
+            .sleeps
+            .iter()
+            .map(|(asked, real)| format!("{asked}:{}", real.as_millis()))
+            .collect();
+        let asked: u64 = wait.sleeps.iter().map(|(asked, _)| asked).sum();
+        let slept: Duration = wait.sleeps.iter().map(|(_, real)| real).sum();
+        line += &format!(
+            "\nPROBE-WAIT {case} {who} from {} to {}: {} ms for {asked} asked, {} sleeps took {} ms, processor {} us [{}] {}",
+            since(wait.from),
+            since(wait.to),
+            wait.to.duration_since(wait.from).as_millis(),
+            wait.sleeps.len(),
+            slept.as_millis(),
+            wait.cpu.1 - wait.cpu.0,
+            sleeps.join(" "),
+            names.join(" < "),
+        );
+    }
+    line.push('\n');
+    std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).unwrap();
+}
+
 /// Event: another program holds the database for seconds, and a person presses a button.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_store_gathers_no_mail_passes_before_a_press() {
@@ -700,6 +777,7 @@ async fn a_held_store_gathers_no_mail_passes_before_a_press() {
     assert!(decided.get("letter").is_none(), "{decided}");
     let service = team.core.service();
     let shared = service.store_handle().unwrap();
+    let waits = shared.lock().unwrap().note_waits();
 
     // The case has the core's store in the place of a pass that waits for the other program, and
     // counts the passes that queued up behind it. They are told apart from later ones because the
@@ -740,6 +818,7 @@ async fn a_held_store_gathers_no_mail_passes_before_a_press() {
     let decided = team.decides(&two, "approve").await;
     let took = Instant::now().saturating_duration_since(pass.await.unwrap());
     say_press(took);
+    say("count", 1, &waits);
     assert!(took < PRESS_BOUND, "the press took {took:?}");
     assert!(decided.get("letter").is_none(), "{decided}");
     team.silent().await;
@@ -761,6 +840,8 @@ async fn a_press_is_answered_in_time_while_another_program_holds_the_store() {
     cut_off(&team.core, first).await;
     team.tab_is_through().await;
     let held = holds(&team.core);
+    let shared = team.core.service().store_handle().unwrap();
+    let waits = shared.lock().unwrap().note_waits();
     // Its letter is owed from here on, so each pass of the mail waits for the other program.
     team.decides(&one, "approve").await;
     tokio::time::sleep(TICKS_FALL_DUE).await;
@@ -768,6 +849,7 @@ async fn a_press_is_answered_in_time_while_another_program_holds_the_store() {
     let decided = team.decides(&two, "approve").await;
     let took = pressed.elapsed();
     say_press(took);
+    say("timed", 1, &waits);
     assert!(took < PRESS_BOUND, "the press took {took:?}");
     assert!(decided.get("letter").is_none(), "{decided}");
     team.silent().await;

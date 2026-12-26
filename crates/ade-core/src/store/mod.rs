@@ -44,6 +44,8 @@ pub use arguments::hash_arguments;
 pub(crate) use claude::{PreparedLaunch, saved_session};
 pub(crate) use cleanup::{CloseRecord, FolderTasks};
 pub use creations::{CreationRecord, Journal, Substep};
+#[cfg(test)]
+pub(crate) use database::NotedWaits;
 pub(crate) use handovers::HandoverAccount;
 pub use handovers::{DEFAULT_NOTE_TIMEOUT_MS, HandoverRecord, HandoverRequestRecord, HandoverSide};
 pub use moves::{CarriedFile, Departure, MoveRecord};

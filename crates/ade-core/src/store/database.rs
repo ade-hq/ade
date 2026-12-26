@@ -119,6 +119,43 @@ impl Store {
         i64::try_from(self.lock_wait.as_millis()).expect("the busy timeout")
     }
 
+    /// Probe: waits with the handler of the open, and notes each wait.
+    #[cfg(test)]
+    pub(crate) fn note_waits(&mut self) -> NotedWaits {
+        let noted = NotedWaits::default();
+        let (notes, sleeps) = (noted.clone(), noted.clone());
+        let mut waiter = lock_waiter(WRITE_LOCK_WAIT, Instant::now, move |asked: Duration| {
+            let slept = Instant::now();
+            thread::sleep(asked);
+            let slept = slept.elapsed();
+            let asked = u64::try_from(asked.as_millis()).unwrap();
+            let mut sleeps = sleeps.lock().unwrap();
+            sleeps.last_mut().unwrap().sleeps.push((asked, slept));
+        });
+        self.connection
+            .busy_handler(Some(move |count: i32| {
+                if count == 0 {
+                    let cpu = crate::press_log::cpu();
+                    let from = Instant::now();
+                    notes.lock().unwrap().push(NotedWait {
+                        from,
+                        to: from,
+                        sleeps: Vec::new(),
+                        cpu: (cpu, cpu),
+                        by: std::backtrace::Backtrace::force_capture(),
+                    });
+                }
+                let again = waiter(count);
+                let mut notes = notes.lock().unwrap();
+                let last = notes.last_mut().unwrap();
+                last.to = Instant::now();
+                last.cpu.1 = crate::press_log::cpu();
+                again
+            }))
+            .expect("a busy handler");
+        noted
+    }
+
     /// For cases, in the place of the timeout: when SQLite asks whether a statement of the calling
     /// thread waits for a lock, `held` is closed, which ends its write, and the statement is tried
     /// again. The channel says that SQLite asked.
@@ -139,6 +176,20 @@ impl Store {
         told
     }
 }
+
+/// Probe: one refused write, from SQLite's first question to its last.
+#[cfg(test)]
+pub(crate) struct NotedWait {
+    pub(crate) from: std::time::Instant,
+    pub(crate) to: std::time::Instant,
+    /// Asked for in milliseconds, and how long it lasted.
+    pub(crate) sleeps: Vec<(u64, Duration)>,
+    pub(crate) cpu: (i64, i64),
+    pub(crate) by: std::backtrace::Backtrace,
+}
+
+#[cfg(test)]
+pub(crate) type NotedWaits = std::sync::Arc<std::sync::Mutex<Vec<NotedWait>>>;
 
 fn open(
     paths: &dyn Paths,
