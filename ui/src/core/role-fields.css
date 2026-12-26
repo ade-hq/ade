@@ -61,7 +61,7 @@
   display: flex;
 }
 
-.role-field-row .dropdown .dropdown-value {
+.role-field-row .dropdown[data-has-footer] .dropdown-value {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
