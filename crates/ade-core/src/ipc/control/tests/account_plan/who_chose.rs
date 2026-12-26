@@ -271,3 +271,70 @@ async fn an_agent_back_on_an_account_shows_no_decision_and_no_switch_of_its_earl
         assert!(answer["outcome"].is_null(), "{answer}");
     }
 }
+
+/// Event: a move fails, and somebody has signed the account that the agent left in with a key
+/// outside adehq since. The agent does not return on that key, nor while the client does not say
+/// who is signed in: it stays stopped, and the move says why. With the plan it returns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_move_returns_no_agent_on_a_key_that_only_the_client_knows() {
+    for (method, reason) in [
+        ("api_key", Some("paid_key")),
+        ("silent", Some("sign_in_unknown")),
+        ("claude.ai", None),
+    ] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        // The settings of an organisation: adehq never asks there for the limits.
+        fs::write(pair.first.home.join("remote-settings.json"), "{}").unwrap();
+        let role = at_its_limit(&core, &mut owner, &pair).await;
+        move_by_hand(&mut owner, &role, &pair.second).await;
+        let target = last_launch(&core);
+        assert_resume(&target, &pair.second, &role.launch);
+        fs::write(pair.first.home.join("auth-method"), method).unwrap();
+        let asked = pair.first.home.join("asked");
+        fs::write(&asked, "").unwrap();
+        // The client goes on in the file of the account it left, so the move is not proven.
+        let current = json!({"terminal":{"id":role.terminal()["id"], "generation":2}});
+        let mut proof = report(&current, &target.session, &transcript(&role.launch));
+        proof["args"]["payload"]["source"] = json!("resume");
+        proof["args"]["payload_bytes"] = json!(proof["args"]["payload"].to_string().len());
+        let (mut peer, _) = core.hello(target.pid, None, FEATURES).await;
+        peer.send(&proof).await;
+        if reason.is_none() {
+            let (back, _proof) = verified(&core, &role, 3, true).await;
+            assert_resume(&back, &pair.first, &role.launch);
+        }
+        wait("the move to settle", || {
+            (move_states(&core, role.terminal()) == ["failed"]).then_some(())
+        })
+        .await;
+        let started = usize::from(terminal_generation(&core, role.terminal(), 3).is_some());
+        let questions = fs::read(&asked).unwrap().len();
+        let (outcome, failure): (String, String) = core
+            .db()
+            .query_row("SELECT outcome, failure FROM account_moves", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        let failure: Value = serde_json::from_str(&failure).unwrap();
+        eprintln!(
+            "ran: a failed move, the client says {method}: {started} started, asked {questions}, \
+             {outcome}, {failure}"
+        );
+        assert_eq!(started, usize::from(reason.is_none()), "{method}");
+        let ended = if reason.is_some() {
+            "old_lost"
+        } else {
+            "rolled_back"
+        };
+        assert_eq!(outcome, ended, "{method}");
+        assert_eq!(
+            failure["details"]["old_account"],
+            json!(reason),
+            "{failure}"
+        );
+        assert_eq!(questions, 1, "{method}");
+        assert_no_launch(&core);
+    }
+}
