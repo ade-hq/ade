@@ -2,7 +2,7 @@
 // stand at the top, the agents they started lie folded under them, all but those
 // that need the person, and nobody but the person folds or unfolds. The core is
 // the bridge of `control-core.ts`.
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Result } from "../src/ipc/wire";
 import type {
   Common_AdapterRole,
@@ -143,6 +143,34 @@ const fold = (page: Page) =>
 
 /** What the fold line under the lead says, its button and its numbers. */
 const line = (page: Page) => page.locator(".row-fold", { has: fold(page) });
+
+/** Which of these parts of a row its edges cut off at the end of the line. */
+const cutOff = (each: Locator, parts: string[]) =>
+  each.evaluate(
+    (row, parts) =>
+      parts.filter((part) => {
+        const shown = row.querySelector(part);
+        if (!shown || shown.getClientRects().length === 0) return false;
+        let { right } = shown.getBoundingClientRect();
+        // A name may end in an ellipsis; a notice and a badge may not.
+        if (part !== ".agent-row-name") {
+          const words = document.createRange();
+          words.selectNodeContents(shown);
+          right = Math.max(right, words.getBoundingClientRect().right);
+        }
+        for (let at = shown; at !== row; at = at.parentElement!) {
+          const { display, overflowX } = getComputedStyle(at);
+          if (
+            display !== "contents" &&
+            overflowX !== "visible" &&
+            right > at.getBoundingClientRect().right + 0.5
+          )
+            return true;
+        }
+        return false;
+      }),
+    parts,
+  );
 
 /** The top of every row and fold line, in order, from the list's own top. */
 const layout = (page: Page) =>
@@ -499,7 +527,11 @@ test(
     const heldAtTime = agent("Вернётся к задаче через час", (each) =>
       ended(each, "exited"),
     );
-    const goesOn = (each: Member, serial: number): Common_TaskDetail => {
+    const holds = (
+      each: Member,
+      serial: number,
+      goesOn = false,
+    ): Common_TaskDetail => {
       const holder = { kind: "role", role_id: each.role.id } as const;
       const task = everythingWaits().waiting.tasks[0]!;
       const own = id(939, serial);
@@ -508,7 +540,7 @@ test(
         id: own,
         key: `${task.key}${String(serial)}`,
         step: "worker",
-        status: "waiting",
+        status: goesOn ? "waiting" : "working",
         holder: { holder, purpose: "work", assignment_id: id(938, serial) },
         assignments: [
           {
@@ -525,12 +557,14 @@ test(
             same_maker_id: null,
             state: "open",
             end: null,
-            worker_ended: {
-              reason: "exited",
-              evidence: "process_exit",
-              at: ago(1),
-              goes_on: true,
-            },
+            worker_ended: goesOn
+              ? {
+                  reason: "exited",
+                  evidence: "process_exit",
+                  at: ago(1),
+                  goes_on: true,
+                }
+              : null,
             generations: [],
             started_at: ago(60),
           },
@@ -560,7 +594,7 @@ test(
       generation: unverified.generation,
     }));
     silent.role.control!.launch = unverified;
-    const blind = agent("Без хуков", (each) => ({
+    const blind = agent("Без хуков у шлюза возвратов и чеков", (each) => ({
       agent: { ...each.terminal.agent!, notes: ["hooks_disabled"] },
     }));
     const needs = [
@@ -599,7 +633,7 @@ test(
       [pm, lead, ...rest.slice(0, 2), ...needs, ...rest.slice(2)],
       1400,
       390,
-      [goesOn(heldNoTime, 1), goesOn(heldAtTime, 2)],
+      [holds(heldNoTime, 1, true), holds(heldAtTime, 2, true), holds(blind, 3)],
       undefined,
       {
         [heldNoTime.role.id]: comesBackWhen({}),
@@ -626,31 +660,20 @@ test(
           row(page, each),
           `${each.role.title} at ${String(width)}`,
         ).toHaveCount(0);
-      // Where the state does not say it, the notice does, and is whole.
-      for (const notice of [
-        row(page, silent).locator(".agent-row-launch"),
-        row(page, blind).locator(".hook-status-chip"),
-      ])
+      // Where the state does not say it, the notice does. It is whole, and so
+      // are the name's place and the badge, if the row shows one.
+      for (const [each, notice] of [
+        [silent, ".agent-row-launch"],
+        [blind, ".hook-status-chip"],
+      ] as const)
         expect(
-          await notice.evaluate((each) => {
-            const box = document.createRange();
-            box.selectNodeContents(each);
-            const { right } = box.getBoundingClientRect();
-            const rooms = [];
-            for (
-              let at: Element = each;
-              !at.matches(".agent-row");
-              at = at.parentElement!
-            )
-              if (
-                getComputedStyle(at).display !== "contents" &&
-                getComputedStyle(at).overflowX !== "visible"
-              )
-                rooms.push(at.getBoundingClientRect().right);
-            return right - Math.min(...rooms);
-          }),
-          `the notice at ${String(width)}`,
-        ).toBeLessThanOrEqual(0.5);
+          await cutOff(row(page, each), [
+            notice,
+            ".agent-row-name",
+            ".role-set",
+          ]),
+          `${each.role.title} at ${String(width)}`,
+        ).toEqual([]);
     }
     // The row is one button: who hears it instead of seeing it hears the notice.
     await expect(row(page, silent)).toContainText(ru.control.role.unverified);
