@@ -641,8 +641,16 @@ async fn codex_after_a_turn_warns_and_resume_starts_the_existing_assignment() {
     prove_codex(&core, &latest["terminal"], &resumed, true).await;
     codex_turn(&core, &account, &latest, &resumed, "task_started").await;
     let detail = task_detail(&mut team.owner, &task_id).await;
-    assert_eq!(detail["assignments"].as_array().unwrap().len(), 1);
-    assert_eq!(detail["assignments"][0]["id"], assignment);
+    let work: Vec<_> = detail["assignments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["purpose"] == "work")
+        .collect();
+    assert_eq!(work.len(), 1, "{detail}");
+    assert_eq!(work[0]["id"], assignment);
+    assert!(terminal_generation(&core, &worker["terminal"], 2).is_some());
+    assert!(launches.try_recv().is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

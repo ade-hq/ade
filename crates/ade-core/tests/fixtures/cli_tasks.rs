@@ -1053,7 +1053,15 @@ fn report_review_and_commit_merge_commands() {
     let mut owner = core.owner();
     let (repo, project, account, brief) = prepare(&root, &mut owner);
     let pm = start_owner(&mut owner, &project, &account, "pm", "pm");
+    fs::write(root.temp.path().join("worker.active"), "").unwrap();
     let worker = start_owner(&mut owner, &project, &account, "worker", "worker");
+    poll(|| {
+        let tabs = owner.call("terminal.list", json!({"project_id":project}), None);
+        tabs["terminals"].as_array()?.iter().find_map(|tab| {
+            (tab["id"] == worker["terminal"]["id"] && tab["agent"]["state"] == "running")
+                .then_some(())
+        })
+    });
     let source = brief.to_str().unwrap();
     let findings = root.temp.path().join("findings.json");
     fs::write(&findings, "not JSON").unwrap();
@@ -2415,6 +2423,10 @@ fn printed_resume_delivers_the_existing_assignment(client: &str, planned: bool) 
     let mut owner = core.owner();
     let (_, project, claude, _) = prepare(&root, &mut owner);
     start_owner(&mut owner, &project, &claude, "pm", "pm");
+    let mut db =
+        rusqlite::Connection::open(root.platform.paths.dirs().state.join("ade.sqlite3")).unwrap();
+    db.busy_timeout(BOUND).unwrap();
+    let codex_session = Uuid::now_v7().to_string();
     let (key, worker) = if client == "claude_code" {
         let key = "dispatch-claude";
         (
@@ -2427,7 +2439,7 @@ fn printed_resume_delivers_the_existing_assignment(client: &str, planned: bool) 
         fs::create_dir_all(&home).unwrap();
         fs::write(
             root.temp.path().join("dispatch-codex-session"),
-            Uuid::now_v7().to_string(),
+            &codex_session,
         )
         .unwrap();
         let account = owner.call(
@@ -2460,6 +2472,43 @@ fn printed_resume_delivers_the_existing_assignment(client: &str, planned: bool) 
             .unwrap()
             .clone()
     };
+    if client == "codex" {
+        // The script writes the rollout; native Codex hook authentication is covered
+        // in dispatch_wake. Seed only the already-run source's verified ID here.
+        poll(|| {
+            let tab = observed(&mut owner);
+            let notes = tab["agent"]["notes"].as_array()?;
+            (tab["agent"]["state"] == "unknown" && notes.iter().any(|note| note == "hooks_pending"))
+                .then_some(())
+        });
+        let at = (chrono::Utc::now() - chrono::TimeDelta::seconds(5)).to_rfc3339();
+        let binding = json!({"client":"codex","id":codex_session,"bound_by":"launch",
+            "bound_at":at,"verification":"verified","resumable":false});
+        let tx = db.transaction().unwrap();
+        assert_eq!(
+            tx.execute(
+                "UPDATE generations SET launch = json_set(launch,
+                 '$.adapter.binding.session', json(?2), '$.adapter.leased_sessions', json(?3))
+                 WHERE terminal_id = ?1 AND n = 1",
+                rusqlite::params![
+                    terminal.as_str(),
+                    binding.to_string(),
+                    json!([codex_session]).to_string()
+                ],
+            )
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            tx.execute(
+                "UPDATE roles SET session = ?2 WHERE id = ?1",
+                rusqlite::params![worker["role"]["id"].as_str(), binding.to_string()]
+            )
+            .unwrap(),
+            1
+        );
+        tx.commit().unwrap();
+    }
     let first = poll(|| {
         let tab = observed(&mut owner);
         (tab["agent"]["state"] == "waiting_input"
@@ -2473,6 +2522,15 @@ fn printed_resume_delivers_the_existing_assignment(client: &str, planned: bool) 
             json!({"account_id":claude,"overage":"none"}),
             None,
         );
+        let now = chrono::Utc::now();
+        let resets_at = (now + chrono::TimeDelta::hours(1)).to_rfc3339();
+        let reading = json!({"source":"claude_statusline","read_at":now.to_rfc3339(),"verdict":"room",
+            "windows":[{"name":"five_hour","used_percent":10,"reached":false,
+                "window_minutes":300,"resets_at":resets_at}]});
+        db.execute(
+            "INSERT OR REPLACE INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![claude, reading.to_string(), now.timestamp_millis()],
+        ).unwrap();
         let runtime = runtime();
         let stream = runtime
             .block_on(root.platform.ipc.connect(BOUND))
@@ -2549,7 +2607,9 @@ fn printed_resume_delivers_the_existing_assignment(client: &str, planned: bool) 
     assert!(prompt.contains("ade mail inbox"), "{prompt}");
     let next = poll(|| {
         let next = observed(&mut owner);
-        (next["generation"] == 2 && next["agent"]["session"]["verification"] == "verified")
+        (next["generation"] == 2
+            && next["state"] == "running"
+            && (client == "codex" || next["agent"]["session"]["verification"] == "verified"))
             .then_some(next)
     });
     assert_eq!(
@@ -2579,4 +2639,120 @@ fn the_printed_codex_resume_starts_the_assignment() {
     if delegated("task_commands::the_printed_codex_resume_starts_the_assignment") {
         printed_resume_delivers_the_existing_assignment("codex", false);
     }
+}
+
+#[test]
+fn an_idle_dispatch_reports_the_queue_before_the_worker_can_return() {
+    if !delegated("task_commands::an_idle_dispatch_reports_the_queue_before_the_worker_can_return")
+    {
+        return;
+    }
+    let root = Root::new();
+    let core = start_core(&root, None);
+    let mut owner = core.owner();
+    let (_, project, account, brief) = prepare(&root, &mut owner);
+    let worker = "dispatch-queued";
+    start_owner(&mut owner, &project, &account, "pm", "pm");
+    let started = start_owner(&mut owner, &project, &account, worker, "worker");
+    let is_worker = |tab: &&Value| tab["id"] == started["terminal"]["id"];
+    poll(|| {
+        let tabs = owner.call("terminal.list", json!({"project_id":project}), None);
+        let tab = tabs["terminals"].as_array()?.iter().find(is_worker)?;
+        (tab["agent"]["state"] == "waiting_input"
+            && tab["agent"]["idle_confirmed_at"].is_string()
+            && tab["agent"]["session"]["resumable"] == true)
+            .then_some(())
+    });
+    owner.call(
+        "control.overage.set",
+        json!({"project_id":project,"account_id":account,"allowed":false}),
+        None,
+    );
+    tab(
+        &root,
+        "pm",
+        &[
+            "task",
+            "create",
+            "--title",
+            "Queue proof",
+            "--kind",
+            "research",
+            "--key",
+            "ALPHA-1",
+        ],
+        0,
+    );
+    let id = Uuid::now_v7().to_string();
+    let request = [
+        "task", "dispatch", "ALPHA-1", "--to", worker, "--for", "work", "--op-id", &id,
+    ];
+    let queued = tab_json(&root, "pm", &request, 0);
+    let operation = &queued["queued_dispatch"]["op_id"];
+    assert_eq!(
+        queued["queued_dispatch"]["state"],
+        "queued",
+        "idle dispatch must return a pending operation: {queued}"
+    );
+    assert!(operation.is_string(), "{queued}");
+    assert!(queued.get("assignment_id").is_none(), "{queued}");
+    let approval = pending(&mut owner, &project);
+    let plain = tab(&root, "pm", &request, 0);
+    let output = plain["stdout"].as_str().unwrap();
+    assert!(
+        output.contains("Queued ALPHA-1 for dispatch-queued"),
+        "{plain}"
+    );
+    assert!(
+        output.contains("the owner has to approve the start"),
+        "{plain}"
+    );
+
+    let returned = [
+        "--ready",
+        "--summary",
+        "Queue proof",
+        "--report",
+        brief.to_str().unwrap(),
+        "--all-done",
+    ];
+    let mut without_key = vec!["task", "return"];
+    without_key.extend(returned);
+    let usage = tab(&root, worker, &without_key, 2);
+    assert!(
+        usage["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("Give a task key unless this role holds exactly one work or review task"),
+        "{usage}"
+    );
+    let mut with_key = vec!["task", "return", "ALPHA-1"];
+    with_key.extend(returned);
+    let early = tab(&root, worker, &with_key, 1);
+    assert!(
+        early["stderr"]
+            .as_str()
+            .unwrap()
+            .contains("not_holder: The caller does not hold the task for this operation"),
+        "{early}"
+    );
+
+    decision(&mut owner, &approval["id"], "approve");
+    let detail = poll(|| {
+        let detail = tab_json(&root, "pm", &["task", "show", "ALPHA-1"], 0);
+        let queued = detail["task"]["queued_dispatches"]
+            .as_array()?
+            .iter()
+            .find(|one| &one["op_id"] == operation)?;
+        assert!(
+            matches!(queued["state"].as_str(), Some("queued" | "admitted")),
+            "{queued}"
+        );
+        (queued["state"] == "admitted").then(|| queued.clone())
+    });
+    assert!(detail["assignment_id"].is_string(), "{detail}");
+    let prompt = poll(|| fs::read_to_string(root.temp.path().join("dispatch-queued.brief")).ok());
+    assert!(prompt.contains("ALPHA-1"), "{prompt}");
+    let done = tab_json(&root, worker, &without_key, 0);
+    assert!(done["task"]["report_id"].is_string(), "{done}");
 }
