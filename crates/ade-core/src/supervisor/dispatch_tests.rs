@@ -340,9 +340,6 @@ impl SocketGit {
     }
 
     fn with_trace_sinks(trace_sinks: Vec<Arc<dyn TraceSink>>) -> Option<Self> {
-        if std::env::consts::OS != "linux" {
-            return None;
-        }
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().canonicalize().unwrap();
         let mut config = FakeConfig::new(&root);

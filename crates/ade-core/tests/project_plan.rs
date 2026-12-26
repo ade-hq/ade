@@ -145,9 +145,6 @@ impl PlanCore {
         git: bool,
         seed: impl FnOnce(&Path, &mut Store, &Platform),
     ) -> Option<Self> {
-        if std::env::consts::OS != "linux" {
-            return None;
-        }
         let scratch = tempfile::tempdir().unwrap();
         let base = scratch.path().canonicalize().unwrap();
         let home = base.join("home");

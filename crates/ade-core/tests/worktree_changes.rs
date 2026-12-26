@@ -115,9 +115,6 @@ struct Core {
 impl Core {
     /// A project whose last commit has these files.
     fn start(files: &[(&str, &str)]) -> Option<Self> {
-        if std::env::consts::OS != "linux" {
-            return None;
-        }
         let scratch = tempfile::tempdir().unwrap();
         let base = scratch.path().canonicalize().unwrap();
         let home = base.join("home");

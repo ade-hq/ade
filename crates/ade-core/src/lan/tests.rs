@@ -773,10 +773,6 @@ fn a_page_under_another_host_name_cannot_open_the_protocol() {
 
 #[test]
 fn a_worktree_listing_the_device_queued_before_its_revoke_changes_no_registry() {
-    // The machine's Git and processes, as the dispatch tests' SocketGit: Linux only.
-    if std::env::consts::OS != "linux" {
-        return;
-    }
     let core = Core::with_git();
     let mut owner = core.owner();
     let port = lan_port();

@@ -41,10 +41,6 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Option<Self> {
-        // This fixture exercises the native Linux process supervisor and tools.
-        if std::env::consts::OS != "linux" {
-            return None;
-        }
         let scratch = tempfile::tempdir().unwrap();
         let safe_root = scratch.path().canonicalize().unwrap();
         let suffix = &Uuid::now_v7().simple().to_string()[16..];
