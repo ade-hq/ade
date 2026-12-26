@@ -14,11 +14,11 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  linux:
-    name: Linux format, Clippy, core library
+  clippy:
+    name: Linux format and Clippy
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 35
     defaults:
       run:
         shell: bash
@@ -34,7 +34,7 @@ jobs:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: node scripts/check-public.mjs
-      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bash scripts/ci/hosted-setup.sh bun build
       - run: bun install --frozen-lockfile
       - &cargo
         name: Restore the Cargo download cache
@@ -53,20 +53,36 @@ jobs:
           node scripts/check-policy.mjs
       - run: bun run build
       - name: Clippy
-        id: clippy
         run: bun run lint:rust
+
+  linux:
+    name: Linux core library
+    needs: clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - *checkout
+      - *node
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - *cargo
+      - run: bun run build
       - run: bash scripts/ci/tests-in-memory.sh
       - name: Core library
-        timeout-minutes: 25
+        id: library
+        timeout-minutes: 30
         run: bun run test:rust:library
       - name: Core library, control
-        if: ${{ !cancelled() && steps.clippy.outcome == 'success' }}
-        timeout-minutes: 25
+        if: ${{ !cancelled() && (steps.library.outcome == 'success' || steps.library.outcome == 'failure') }}
+        timeout-minutes: 30
         run: bun run test:rust:library:control
 
   web:
     name: Types, Vitest, frames
-    needs: linux
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -101,7 +117,7 @@ jobs:
 
   red:
     name: Linux red halves
-    needs: linux
+    needs: clippy
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -146,7 +162,7 @@ jobs:
 
   windows:
     name: Windows core library
-    needs: linux
+    needs: clippy
     if: github.repository == 'ade-hq/ade'
     runs-on: windows-2025
     timeout-minutes: 90
