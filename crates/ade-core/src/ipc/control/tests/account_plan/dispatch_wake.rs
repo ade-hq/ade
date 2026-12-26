@@ -620,3 +620,53 @@ async fn a_question_on_a_closed_task_does_not_block_the_next_dispatch() {
     );
     launched(&launches, &first.session, "the next task did not launch");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dispatch_for_lead_starts_an_idle_lead_with_the_task() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let account = Account::create_codex(&mut team.owner, "codex-lead").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let started = team
+        .owner
+        .mutation(
+            "agent.start",
+            json!({"project_id":team.project,"role":{"key":"codex-lead","title":"Codex lead"},
+            "client":"codex","account_id":account.id,"model":"gpt-6.2-sol","effort":"high",
+            "cwd":{"kind":"project"},"control":{"set":"lead"},"prompt":"Fixture brief"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let lead = ok(&started);
+    let first = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&account, &first);
+    prove_codex(&core, &lead["terminal"], &first, false).await;
+    wait("the lead has a resumable rollout", || {
+        (adapter(&core, &lead["terminal"])?["binding"]["session"]["resumable"] == true)
+            .then_some(())
+    })
+    .await;
+    let (idle, _) = team.resume(lead, &launches).await;
+    let created = team
+        .owner
+        .mutation(
+            "task.create",
+            json!({"project_id":team.project,"title":"Assign to another lead","kind":"routine"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let args = json!({"task_id":ok(&created)["task"]["id"],"purpose":"lead","note":BRIEF,
+        "to":{"kind":"role","role_id":idle["role"]["id"]}});
+    let response = dispatch(&mut team.owner, args).await;
+    assert_eq!(
+        response["result"]["queued_dispatch"]["purpose"], "lead",
+        "a task for an idle lead must use the dispatch queue: {response}"
+    );
+    launched(
+        &launches,
+        &first.session,
+        "the lead did not resume with the task",
+    );
+    assert_no_letter(&core, &idle);
+}

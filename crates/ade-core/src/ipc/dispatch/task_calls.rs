@@ -1171,7 +1171,7 @@ impl Service {
                         && let Some(terminal) = store.terminal(id).map_err(|_| internal())?
                     {
                         if store
-                            .idle_dispatch_queued(&role.id, terminal.generation)
+                            .idle_dispatch_queued(&role.id, terminal.generation, task_id)
                             .map_err(|_| internal())?
                         {
                             return Err(chain::conflict("changed"));
