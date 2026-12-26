@@ -152,6 +152,7 @@ for (const [width, height] of [
         await expect(
           header.getByRole("dialog").getByRole("alert"),
         ).toContainText(text.busy);
+        await expect(page.getByRole("alert")).toHaveCount(1);
         await expect(saving).toHaveCount(0);
         await expect(choice).toBeEnabled();
         await expect(choice).toHaveText(text.before);

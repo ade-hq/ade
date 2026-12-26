@@ -6,6 +6,8 @@ use super::{holds::store, *};
 use crate::pty::tests_hook;
 
 const REFUSED: &str = "terminal.finalize_failed";
+const HELD_BACK: &str = "adapter.report.refused.store_unavailable";
+const TAKEN: &str = "adapter.report.accepted";
 
 /// When the core has traced this, oldest first.
 fn traces(core: &Core, marker: &str) -> Vec<Duration> {
@@ -75,6 +77,32 @@ impl Agent {
         payload["hook_event_name"] = json!(event);
         payload["session_id"] = json!(self.launch.session);
         hook(&mut self.peer, &self.started["terminal"], event, payload).await;
+    }
+
+    /// The client draws its status line.
+    async fn shows(&mut self, mut payload: Value) {
+        payload["session_id"] = json!(self.launch.session);
+        let terminal = &self.started["terminal"];
+        let status = json!({"t": "ntf", "op": "adapter.report", "args": {
+            "terminal_id": terminal["id"], "generation": terminal["generation"],
+            "source": "claude_statusline", "event": null, "payload": payload,
+            "truncated": false, "payload_bytes": payload.to_string().len(),
+        }});
+        self.peer.send(&status).await;
+    }
+
+    async fn held_back(&self, times: usize) {
+        wait("a report to be refused", || {
+            (traces(&self.core, HELD_BACK).len() >= times).then_some(())
+        })
+        .await;
+    }
+
+    /// Whether the store says that the ended generation stood at its limit.
+    fn ended_at_limit(&self) -> rusqlite::Result<i64> {
+        let mark = "SELECT at_limit FROM recovery_marks WHERE terminal_id = ?1 AND generation = 1";
+        let db = self.core.db();
+        db.query_row(mark, [self.tab()], |row| row.get(0))
     }
 
     fn state(&self) -> Value {
@@ -166,20 +194,88 @@ async fn an_end_that_is_written_on_a_later_try_still_knows_the_limit() {
     assert_eq!(agent.state(), "ended", "the first write went through");
     change(&agent.core, "DROP TRIGGER refused;");
     assert_eq!(agent.ended().await.0, "exited");
-    let mark = "SELECT at_limit FROM recovery_marks WHERE terminal_id = ?1 AND generation = 1";
-    let mark: rusqlite::Result<i64> = agent
-        .core
-        .db()
-        .query_row(mark, [agent.tab()], |row| row.get(0));
-    assert_eq!(mark, Ok(1));
+    assert_eq!(agent.ended_at_limit(), Ok(1));
+}
+
+/// Event: an agent comes to its limit beside a held database, and a person stops it as soon as the
+/// database is free. The tab itself looks at what it owes a second later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_stop_comes_after_what_the_agent_has_reported() {
+    let mut agent = Agent::new().await;
+    agent
+        .reports("UserPromptSubmit", json!({"prompt": "Fix the build"}))
+        .await;
+    wait("the turn", || (agent.state() == "running").then_some(())).await;
+    let held = agent.core.db();
+    held.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    agent
+        .reports("StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    agent.held_back(1).await;
+    held.execute_batch("ROLLBACK;").unwrap();
+    let stop = stop(&agent.started);
+    let stopped = agent
+        .owner
+        .mutation("agent.stop", stop, Uuid::now_v7())
+        .await;
+    ok(&stopped);
+    assert_eq!(agent.end().unwrap().0, "closed");
+    assert_eq!(agent.ended_at_limit(), Ok(1));
+}
+
+/// Event: the disk is full when an agent quits, and has room again later. No other program holds the
+/// database, so the core asks less and less often, and does not give up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_that_the_store_refuses_by_itself_is_tried_less_and_less_often() {
+    let agent = Agent::new().await;
+    refuse_ends(&agent.core);
+    agent.quits();
+    let refused = agent.refused(3).await;
+    for (tried, least) in refused.windows(2).zip([1, 2]) {
+        let pause = tried[1] - tried[0];
+        assert!(pause >= Duration::from_secs(least), "tried after {pause:?}");
+    }
+    assert_eq!(traces(&agent.core, "terminal.end_refused").len(), 1);
+    change(&agent.core, "DROP TRIGGER refused;");
+    assert_eq!(agent.ended().await.0, "exited");
+}
+
+/// Event: another program takes the database between the two writes of one report: the account's
+/// limits, which the client's status line shows once for an answer, and the agent's own state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_status_line_refused_between_its_two_writes_leaves_both_in_the_store() {
+    let mut agent = Agent::new().await;
+    let taken = traces(&agent.core, TAKEN).len();
+    let held = agent.core.db();
+    let between = tests_hook::park_report_of(agent.tab());
+    let window = json!({"used_percentage": 40, "resets_at": now() / 1000 + 3600});
+    agent
+        .shows(json!({
+            "prompt_id": "turn", "context_window": {"used_percentage": 30},
+            "rate_limits": {"five_hour": window},
+        }))
+        .await;
+    assert!(between.parks_within(BOUND), "waiting for the first write");
+    held.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    between.open();
+    agent.held_back(1).await;
+    held.execute_batch("ROLLBACK;").unwrap();
+
+    wait("the report to be taken", || {
+        (traces(&agent.core, TAKEN).len() > taken).then_some(())
+    })
+    .await;
+    let state = adapter(&agent.core, &agent.started["terminal"]).unwrap();
+    assert_eq!(state["context_used_percent"], 30, "{state}");
+    let used = "SELECT json_extract(reading, '$.windows[0].used_percent') FROM account_readings";
+    let used: rusqlite::Result<i64> = agent.core.db().query_row(used, [], |row| row.get(0));
+    assert_eq!(used, Ok(40));
 }
 
 /// Event: a turn begins and ends while another program holds the database. The client's hooks say
 /// so once each.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reports_beside_a_held_store_are_taken_once_each_and_in_order() {
-    const HELD_BACK: &str = "adapter.report.refused.store_unavailable";
-    const TAKEN: &str = "adapter.report.accepted";
     let mut agent = Agent::new().await;
     let prompt = |text: &str| json!({"prompt": text});
     agent

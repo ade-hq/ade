@@ -50,7 +50,7 @@ use crate::{
     store::{
         Change, Completion, EndReason, GenerationRecord, GenerationState, OperationLookup,
         OperationProgress, OperationScope, OperationTarget, Store, TerminalRecord, UnitKind,
-        saved_session,
+        met_held, saved_session,
     },
     supervisor::{Service, now, project_view},
     wire::{
@@ -86,6 +86,10 @@ const RECORD_INTERVAL: Duration = Duration::from_secs(10);
 /// it under the core's store lock, and one that tried again at once would keep that lock from
 /// everybody else.
 pub(crate) const REFUSED_PAUSE: Duration = Duration::from_secs(1);
+/// The pause between two tries for the end of a tab doubles up to this one where no other program is
+/// to blame. The tries go on, since a full disk passes too, and a tab whose end is not in the store
+/// stands as running.
+const LONGEST_END_PAUSE: Duration = Duration::from_secs(60);
 const EXIT_DRAIN: Duration = Duration::from_secs(2);
 pub(super) type SharedStore = Arc<Mutex<Store>>;
 
@@ -1568,16 +1572,24 @@ impl Manager {
         let kept = process.ending.lock().expect("PTY end poisoned").take();
         let mut ending =
             kept.unwrap_or_else(|| self.end_processes(service, store, session, &process, exit));
-        let result = self.write_end(
-            service,
-            store,
-            session,
-            process.clone(),
-            &mut ending,
-            stop_receipt,
-        );
+        let (result, held) = met_held(|| {
+            ending.at.get_or_insert_with(now);
+            if !self.hear_out(service, store, session, &process) {
+                return Err(internal());
+            }
+            self.write_end(
+                service,
+                store,
+                session,
+                process.clone(),
+                &mut ending,
+                stop_receipt,
+            )
+        });
         if result.is_err() {
-            ending.again = Instant::now() + REFUSED_PAUSE;
+            if ending.refused(held) {
+                service.trace("terminal.end_refused");
+            }
             *process.ending.lock().expect("PTY end poisoned") = Some(ending);
         }
         result
@@ -1651,6 +1663,7 @@ impl Manager {
             limited: None,
             captured: None,
             again: Instant::now(),
+            pause: None,
         }
     }
 
@@ -1877,6 +1890,10 @@ impl Manager {
                 let store = &store;
                 scope.spawn(move || {
                     let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+                    // The drain below asks whether the agent stands at a limit.
+                    if let Some(process) = session.running() {
+                        self.hear_out(service, store, &session, &process);
+                    }
                     // recovery.md: the orderly drain's intent, saved before
                     // the process ends, for the next start to consume once. A
                     // window close is the owner's stop: its restore plan decides.
@@ -2845,13 +2862,29 @@ pub(super) struct Ending {
     end: End,
     reason: EndReason,
     final_seq: u64,
-    /// Of the first try.
+    /// Of the first try, also when that one got no further than an owed report.
     at: Option<i64>,
     /// Read once: the adapter's own end, a write of its own, clears the limit.
     limited: Option<Option<i64>>,
     /// Read once: this takes the outgoing agent's note out of its folder.
     captured: Option<Option<crate::store::HandoverRecord>>,
     again: Instant,
+    /// The last pause, unless a held store was the reason for it.
+    pause: Option<Duration>,
+}
+
+impl Ending {
+    /// Sets the next try. True for the first one in a row that the store refused although nobody
+    /// holds it.
+    fn refused(&mut self, held: bool) -> bool {
+        let last = self.pause.take();
+        if !held {
+            let longer = last.map_or(REFUSED_PAUSE, |last| (last * 2).min(LONGEST_END_PAUSE));
+            self.pause = Some(longer);
+        }
+        self.again = Instant::now() + self.pause.unwrap_or(REFUSED_PAUSE);
+        !held && last.is_none()
+    }
 }
 
 fn stop_generation(process: &Running, grace: Duration) -> End {

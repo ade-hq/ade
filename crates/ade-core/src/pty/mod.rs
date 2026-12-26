@@ -211,6 +211,7 @@ const OWED_REPORTS: usize = 256;
 impl Running {
     fn owe_report(
         &self,
+        service: &Service,
         report: &ReportArgs,
         peer: Option<crate::homes::codex_process::ProcessStamp>,
         at: i64,
@@ -218,6 +219,7 @@ impl Running {
         let mut owed = self.owed_reports.lock().expect("PTY reports poisoned");
         if owed.reports.len() == OWED_REPORTS {
             owed.reports.pop_front();
+            service.trace("adapter.report.owed_dropped");
         }
         owed.reports.push_back((report.clone(), peer, at));
         owed.again = std::time::Instant::now() + lifecycle::REFUSED_PAUSE;
@@ -436,7 +438,7 @@ impl Manager {
             && report.generation == process.generation
             && !self.write_owed_reports(service, &store, session, process, true)
         {
-            process.owe_report(report, peer, at);
+            process.owe_report(service, report, peer, at);
             return ReportOutcome::StoreUnavailable;
         }
         match self.take_report(
@@ -450,7 +452,7 @@ impl Manager {
                 if cause.busy()
                     && let Some(process) = &running
                 {
-                    process.owe_report(report, peer, at);
+                    process.owe_report(service, report, peer, at);
                 }
                 ReportOutcome::StoreUnavailable
             }
@@ -491,6 +493,21 @@ impl Manager {
             owed.reports.pop_front();
         }
         true
+    }
+
+    /// Writes what the agent has reported before the core ends its tab: a report that comes after the
+    /// end counts for nothing. False while a held store refuses one. The caller holds the tab's
+    /// lifecycle.
+    fn hear_out(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        process: &Running,
+    ) -> bool {
+        let service = service.self_weak.get().and_then(std::sync::Weak::upgrade);
+        service
+            .is_none_or(|service| self.write_owed_reports(&service, store, session, process, true))
     }
 
     /// One report of the tab's agent. One that is written late came at `owed`. The caller holds the
@@ -590,9 +607,16 @@ impl Manager {
                 && let Some(process) = running
             {
                 let came = (report, at, owed.is_some());
-                Some(Self::observe_claude_report(
-                    service, &mut store, process, came, &mut gates,
-                )?)
+                let seen =
+                    Self::observe_claude_report(service, &mut store, process, came, &mut gates);
+                // The account's limits may be in the store although the agent's state is not. The
+                // next try finds nothing new in them.
+                if seen.is_err()
+                    && let Some(scope) = gates.take()
+                {
+                    self.check_gates(service, scope);
+                }
+                Some(seen?)
             } else {
                 None
             };
@@ -842,35 +866,14 @@ impl Manager {
                 state.binding.notes.push(AdapterNote::UsageUnreadable);
             }
         }
-        if state != before {
-            if !state.profile.current() {
-                line();
-                return Ok(ClaudeReport::DisplayOnly);
-            }
-            store.save_claude(&report.terminal_id, &state)?;
-            if state.binding != before.binding
-                || state.context_used_percent != before.context_used_percent
-                || state.turn.background() != before.turn.background()
-            {
-                process.adapter_dirty.store(true, Ordering::Release);
-            }
+        if state != before && !state.profile.current() {
+            line();
+            return Ok(ClaudeReport::DisplayOnly);
         }
-        line();
-        // Antigravity never confirms idle, so its `Stop` is the moment to look (accounts.md 4.4).
-        let ended = state.binding.client == AccountClient::Antigravity
-            && before.turn.reported_end().is_none()
-            && state.turn.reported_end().is_some();
-        // Only a status line after it says that nothing but the open wait is left (tasks.md 3.3).
-        let only_waits = state.binding.client == AccountClient::Antigravity
-            && !before.turn.listens()
-            && state.turn.listens();
-        if ended
-            || only_waits
-            || before.binding.idle_confirmed_at.is_none()
-                && state.binding.idle_confirmed_at.is_some()
-        {
-            *gates = Some(GateScope::Terminal(report.terminal_id.clone()));
-        }
+        // What the report says of the account is written before the agent's state. Each of these
+        // writes can be repeated, and each is made for what the report changes in that state: a
+        // report that a held store has refused halfway is taken again whole, and has to find the
+        // state from before it.
         // Qwen Code's account evidence (adapters.md 6.4), for the verified binding's own account.
         if accepted && verified && state.profile.current() {
             for effect in effects {
@@ -913,6 +916,34 @@ impl Manager {
             )?
         {
             *gates = Some(GateScope::Account(account));
+        }
+        #[cfg(test)]
+        tests_hook::between_writes(&report.terminal_id);
+        if state != before {
+            store.save_claude(&report.terminal_id, &state)?;
+            if state.binding != before.binding
+                || state.context_used_percent != before.context_used_percent
+                || state.turn.background() != before.turn.background()
+            {
+                process.adapter_dirty.store(true, Ordering::Release);
+            }
+        }
+        line();
+        // Antigravity never confirms idle, so its `Stop` is the moment to look (accounts.md 4.4).
+        let ended = state.binding.client == AccountClient::Antigravity
+            && before.turn.reported_end().is_none()
+            && state.turn.reported_end().is_some();
+        // Only a status line after it says that nothing but the open wait is left (tasks.md 3.3).
+        let only_waits = state.binding.client == AccountClient::Antigravity
+            && !before.turn.listens()
+            && state.turn.listens();
+        if gates.is_none()
+            && (ended
+                || only_waits
+                || before.binding.idle_confirmed_at.is_none()
+                    && state.binding.idle_confirmed_at.is_some())
+        {
+            *gates = Some(GateScope::Terminal(report.terminal_id.clone()));
         }
         Ok(if accepted && verified && state.profile.current() {
             process.launch_evidence(report, at);
@@ -2169,6 +2200,7 @@ pub(crate) mod tests_hook {
     static REDRAW: Mutex<Option<(u16, u64)>> = Mutex::new(None);
     static SETTLE: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
     static INSTALL: Mutex<Option<(String, Arc<Gate>)>> = Mutex::new(None);
+    static REPORTS: Mutex<Vec<(String, Arc<Gate>)>> = Mutex::new(Vec::new());
     static LAUNCH: Mutex<Option<(String, Lease)>> = Mutex::new(None);
     static RECORD_START: Mutex<Option<(String, Lease)>> = Mutex::new(None);
 
@@ -2254,6 +2286,25 @@ pub(crate) mod tests_hook {
         let gate = Arc::new(Gate::default());
         *RESIZE.lock().expect("gate poisoned") = Some((cols, gate.clone()));
         gate
+    }
+
+    /// Parks the next report of this terminal's agent between its two writes, under the store's lock.
+    pub(crate) fn park_report_of(terminal: &str) -> Arc<Gate> {
+        let gate = Arc::new(Gate::default());
+        let mut reports = REPORTS.lock().expect("gate poisoned");
+        reports.push((terminal.to_owned(), gate.clone()));
+        gate
+    }
+
+    pub(super) fn between_writes(terminal: &str) {
+        let gate = {
+            let mut reports = REPORTS.lock().expect("gate poisoned");
+            let at = reports.iter().position(|(id, _)| id == terminal);
+            at.map(|at| reports.swap_remove(at).1)
+        };
+        if let Some(gate) = gate {
+            gate.park();
+        }
     }
 
     pub(crate) fn wait_for_resize_redraw(cols: u16, seq: u64) {
