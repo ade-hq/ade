@@ -1,0 +1,68 @@
+name: ADE-936 review findings red probe
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-936-review-findings]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  red:
+    name: Worktree CLI cases before the review fixes
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check for private content
+        run: node scripts/check-public.mjs
+      - name: Prepare the hosted Linux runner
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build the assets required by the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/ci/tests-in-memory.sh
+      - name: Verify each review finding on the reviewed commit
+        shell: bash
+        run: |
+          check_red() {
+            local case="worktree_create::$1"
+            local log="$RUNNER_TEMP/$1.log"
+            set +e
+            cargo test --locked -p ade-core --features test-loopback,sandbox --test ade_cli "$case" -- --exact --nocapture 2>&1 | tee "$log"
+            local status=${PIPESTATUS[0]}
+            set -e
+            test "$status" -eq 101
+            grep -F "test $case ... FAILED" "$log"
+            grep -F "$2" "$log"
+          }
+          check_red a_kept_numbered_branch_advances_to_the_next_folder_and_branch 'ade: branch_exists: Branch already exists'
+          check_red a_free_folder_with_a_kept_branch_explains_how_to_resume 'Branch already exists'
+          check_red a_free_folder_with_an_explicit_branch_explains_how_to_resume 'Branch already exists'
+          check_red a_folder_taken_during_approval_does_not_request_another_card 'approval card count:'
+      - name: Verify denial already ends the command
+        shell: bash
+        run: |
+          case=worktree_create::a_denied_request_stays_denied_if_the_folder_is_taken
+          log="$RUNNER_TEMP/ade-936-denial.log"
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test ade_cli "$case" -- --exact --nocapture 2>&1 | tee "$log"
+          test "$(grep -cF "test $case ... ok" "$log")" -eq 2
