@@ -135,7 +135,9 @@ test("Codex says that its own sandbox goes too", async () => {
   const { fullAccessLines } = await load("en");
   expect(fullAccessLines("claude_code")).toHaveLength(1);
   const [general, codex, ...more] = fullAccessLines("codex");
-  expect(general).toBe(fullAccessLines("qwen_code")[0]);
+  expect(general).toBe(
+    fullAccessLines("qwen_code")[0]!.replace("Qwen Code", "Codex"),
+  );
   expect(codex).toContain("Codex's own sandbox");
   expect(more).toEqual([]);
 });

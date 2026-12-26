@@ -47,7 +47,7 @@ const labels = {
     agents: "Агенты",
     overview: "Обзор",
     add: "Добавить роль",
-    client: "Клиент",
+    client: "Программа агента",
     account: "Аккаунт",
     openStart: "Запустить агента",
     answer: "Ответить Codex о хуках adehq",
@@ -68,7 +68,7 @@ const labels = {
   en: {
     agents: "Agents",
     add: "Add role",
-    client: "Client",
+    client: "Agent program",
     account: "Account",
     openStart: "Start the agent",
     answer: "Answer Codex about adehq's hooks",
