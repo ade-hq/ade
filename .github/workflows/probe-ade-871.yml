@@ -22,11 +22,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {part: join-windows, runner: windows-2025, ref: 28bd69ac0570666fb6d0dad8521924f045678047}
-          - {part: join-linux, runner: ubuntu-24.04, ref: 28bd69ac0570666fb6d0dad8521924f045678047}
-          - {part: base-windows, runner: windows-2025, ref: 0d84f89ad1ece93874e02bd365cca79aacded5ca}
-          - {part: before-windows, runner: windows-2025, ref: 5e4e79d7a887cca29e4d6a66156018f28cc07d9c}
-          - {part: after-windows, runner: windows-2025, ref: b11d89cec729c172fa648b44be47fc1fad793771}
+          - {part: join-macos, runner: macos-15, ref: 28bd69ac0570666fb6d0dad8521924f045678047}
     defaults:
       run:
         shell: bash
