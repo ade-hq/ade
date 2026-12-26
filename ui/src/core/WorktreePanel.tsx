@@ -274,6 +274,9 @@ function WorktreeRow(
       data-location={props.worktree.location}
       data-path={props.worktree.path}
       data-worktree={props.worktree.id}
+      // Only a link that leads to this folder gives the row itself the focus
+      // (ProjectPage): then the path and who was here are what it came for.
+      onFocus={() => setOpen(true)}
     >
       <button
         type="button"
@@ -316,7 +319,7 @@ function WorktreeRow(
             </Show>
           </span>
           <span class="wt-row-why" title={why().join(" ")}>
-            {why()[0] ?? "\u00a0"}
+            {why().join(" ") || "\u00a0"}
           </span>
         </span>
         <span class="wt-row-branch" title={props.worktree.branch ?? undefined}>
