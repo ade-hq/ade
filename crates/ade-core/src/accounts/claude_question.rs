@@ -27,7 +27,7 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
-            AccountLimitWindow, AccountSignIn, HomeLocation, LimitSource, LimitVerdict,
+            AccountLimitWindow, AccountSignIn, HomeLocation, LimitSource, LimitVerdict, Payer,
             ReadLimitsResult, SignInSource, SignInState, parse_limit_timestamp,
         },
         usage::UsageNoneWhy,
@@ -136,9 +136,9 @@ pub(super) fn still_lost(stored: &AccountSignIn, told: AccountSignIn) -> Account
 pub(crate) struct Proofs {
     given: Mutex<HashMap<String, (FileId, i64)>>,
     logins: Mutex<HashMap<String, (FileId, i64)>>,
-    /// The accounts whose client last named another sign-in than the plan's, or none. Numbers prove
-    /// nothing there until it names the plan again.
-    denied: Mutex<HashMap<String, FileId>>,
+    /// What the client last named where that was another sign-in than the plan's, or none. Numbers
+    /// prove nothing there until it names the plan again.
+    denied: Mutex<HashMap<String, (FileId, AccountSignIn)>>,
 }
 
 impl Proofs {
@@ -152,21 +152,32 @@ impl Proofs {
             .insert(id.clone(), (row.file_id.clone(), at));
     }
 
-    /// What the client said when it was asked who is signed in.
-    fn told(&self, row: &AccountRecord, live: &AccountSignIn) {
+    /// What the client said when it was asked who is signed in, whoever asked and for whatever.
+    pub(super) fn told(&self, row: &AccountRecord, live: &AccountSignIn) {
         let plan =
             live.state == SignInState::SignedIn && live.method.as_deref() == Some("claude.ai");
+        let id = &row.account.id;
         let mut denied = self.denied.lock().expect("proofs poisoned");
         if plan {
-            denied.remove(&row.account.id);
+            denied.remove(id);
         } else {
-            denied.insert(row.account.id.clone(), row.file_id.clone());
+            denied.insert(id.clone(), (row.file_id.clone(), live.clone()));
         }
     }
 
-    fn denied(&self, row: &AccountRecord) -> bool {
+    pub(super) fn denied(&self, row: &AccountRecord) -> Option<AccountSignIn> {
         let denied = self.denied.lock().expect("proofs poisoned");
-        denied.get(&row.account.id) == Some(&row.file_id)
+        let (folder, live) = denied.get(&row.account.id)?;
+        (*folder == row.file_id).then(|| live.clone())
+    }
+
+    /// Whether the client has named a key since it last named the plan, whatever is stored.
+    pub(crate) fn names_a_key(&self, row: &AccountRecord) -> bool {
+        self.denied(row).is_some_and(|live| {
+            let mut account = row.account.clone();
+            account.sign_in = live;
+            account.payer() == Payer::Key
+        })
     }
 
     fn before_login(&self, row: &AccountRecord, given: i64) -> bool {
@@ -695,13 +706,17 @@ impl Service {
         cwd: &Path,
         start: Start,
     ) -> Result<Live> {
-        let stored = || Live::SignIn(row.account.sign_in.clone());
-        // No numbers and no stored word speak for a client that has named a key: it is asked like
-        // the target of a move until it names the plan again.
+        // No numbers and no stored word speak for a client that has named a key: until it names the
+        // plan again it is asked like the target of a move, and where it is not asked, its own word
+        // stands.
         let denied = self.accounts.proofs.denied(row);
         let start = match start {
-            Start::Again | Start::Unpressed if denied => Start::Automatic,
+            Start::Again | Start::Unpressed if denied.is_some() => Start::Automatic,
             start => start,
+        };
+        let stored = || {
+            let known = denied.as_ref().unwrap_or(&row.account.sign_in);
+            Live::SignIn(known.clone())
         };
         let waited_turn = || {
             self.claude_turn(row).or_else(|| {
@@ -746,6 +761,20 @@ impl Service {
         } else {
             self.ask_claude(row, turn, Ask::Beside, Models::NotAsked)?
         };
+        let again = matches!(start, Start::Again | Start::Unpressed);
+        // This version has run in the folder and is not asked again, as its answers cannot be read.
+        let ran = |why| {
+            matches!(
+                why,
+                UsageNoneWhy::ProbeBlocked
+                    | UsageNoneWhy::ClaudeModelCall
+                    | UsageNoneWhy::ClaudeCaptureIncomplete
+            )
+        };
+        let asked = match asked {
+            Asked::Unable(why, turn) if again && ran(why) => Asked::Said(None, Some(turn)),
+            asked => asked,
+        };
         let turn = match asked {
             Asked::Said(Some(Said::Nobody | Said::Refused), _) => return Ok(Live::Nobody),
             Asked::Said(Some(Said::Named | Said::Fresh), _) if start == Start::Again => {
@@ -753,9 +782,13 @@ impl Service {
             }
             Asked::Said(Some(Said::Fresh), turn) => turn,
             // The client has ended without a word that adehq knows, and the next time can be no
-            // better. The role goes on by the stored sign-in, as any start does.
-            Asked::Said(None, _) if matches!(start, Start::Again | Start::Unpressed) => {
-                return Ok(stored());
+            // better. It has run in the folder, so it can say who is signed in. Without that too the
+            // role goes on by the stored sign-in, as any start does.
+            Asked::Said(None, turn) if again => {
+                let live = (turn.or_else(waited_turn)).map(|turn| self.live_status(row, cwd, turn));
+                return Ok(live
+                    .filter(|live| matches!(live, Live::SignIn(_)))
+                    .unwrap_or_else(stored));
             }
             // The service refuses the numbers for some minutes after several starts in a row. The
             // stored ones say whether there is room, and without room nothing more is asked.
@@ -774,10 +807,7 @@ impl Service {
     fn live_status(&self, row: &AccountRecord, cwd: &Path, turn: Turn) -> Live {
         let told = self.claude_status(row, false, Some(cwd), turn);
         match told.filter(|answer| answer.state != SignInState::Unknown) {
-            Some(live) => {
-                self.accounts.proofs.told(row, &live);
-                Live::SignIn(live)
-            }
+            Some(live) => Live::SignIn(live),
             None => Live::NoAnswer,
         }
     }
@@ -821,6 +851,12 @@ impl Service {
                 | Asked::Said(Some(Said::Fresh | Said::Nobody), Some(turn)) => turn,
                 Asked::Said(Some(Said::Refused), _) => {
                     return Ok(Some(ended(&row.account.sign_in, true, at)));
+                }
+                // It names the plan of the folder, and has named a key since: which one is it?
+                Asked::Said(Some(Said::Named | Said::Organisation), Some(turn))
+                    if self.accounts.proofs.denied(row).is_some() =>
+                {
+                    turn
                 }
                 Asked::Said(Some(Said::Named | Said::Organisation), turn) => {
                     return Ok((counts || turn.is_some()).then(|| by_answer(at)));

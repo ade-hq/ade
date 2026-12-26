@@ -260,6 +260,8 @@ impl Case {
     }
 }
 
+const UNREAD: &str = "unread ";
+
 /// A Claude whose sign-in is `answer`.
 fn fake_claude(core: &mut Core, answer: Answer) {
     let (send, launches) = mpsc::channel();
@@ -269,6 +271,9 @@ fn fake_claude(core: &mut Core, answer: Answer) {
         Arc::new(move |ctx: ProcCtx, args| {
             let words: Vec<_> = args.iter().map(String::as_str).collect();
             let told = *answer.lock().unwrap();
+            // A client whose limits nobody can read, and which still says who is signed in.
+            let unread = told.is_some_and(|told| told.starts_with(UNREAD));
+            let told = told.map(|told| told.trim_start_matches(UNREAD));
             match words.as_slice() {
                 ["--version"] => ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap(),
                 ["auth", "status"] => {
@@ -282,7 +287,7 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }
                 _ if claude_answers::asked(&args) => match told {
-                    Some(_) => claude_answers::answer_with(
+                    Some(_) if !unread => claude_answers::answer_with(
                         &ctx,
                         claude_answers::Limits {
                             given: now(),
@@ -290,7 +295,7 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                             seven_day: None,
                         },
                     ),
-                    None => ctx.write_out(b"unreadable\n").unwrap(),
+                    _ => ctx.write_out(b"unreadable\n").unwrap(),
                 },
                 _ => {
                     let session = args

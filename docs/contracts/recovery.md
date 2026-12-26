@@ -181,7 +181,7 @@ The core looks at a standing role once a second. It takes the first obstacle tha
 | `off` | the switch "After limit reset" is off, or no authority is set | «перезапуск после сброса лимита выключен в настройках роли» | "restart after a limit reset is off in the role's settings" |
 | `unsupported` | the client is neither Claude Code nor Codex | «этот клиент нельзя перезапустить с сообщением» | "this client cannot be restarted with a message" |
 | `unverified` | the session's binding is not verified | «сессия не подтверждена» | "the session is not confirmed" |
-| `metered` | the account is no subscription, or it has overage or may have it | «аккаунт может тратить сверх плана» | "the account can spend past its plan" |
+| `metered` | the account is no subscription, or it has overage or may have it | «работа на этом аккаунте может стоить денег» | "work on this account can cost money" |
 | `account_held` | a hold is on the account | «аккаунт на паузе» | "the account is on hold" |
 | `home` | the account's folder fails its check | «папка аккаунта недоступна» | "the account's folder is not usable" |
 | `already_restarted` | the role was already sent the line after this reset | «после этого сброса его уже перезапускали» | "it was already restarted after this reset" |

@@ -1160,7 +1160,7 @@ export const en = {
       account_unusable: "This account is currently unavailable",
       move_in_progress: "This role is already moving to another account",
       no_move_target: "This account cannot take the session now",
-      metered_target: "This account may charge beyond its limit",
+      metered_target: "Work on this account can cost money",
       move_not_supported: "This session cannot be moved now",
       client_not_installed: "The agent program is not installed",
       path_not_found: "Folder not found",
@@ -1391,7 +1391,7 @@ export const en = {
       signed_out: "The chosen account is signed out.",
       left_on_limit:
         "The role already left this account at its limit, and the limit has not reset yet.",
-      metered: "The chosen account may charge for usage over its limit.",
+      metered: "Work on this account can cost money.",
       reading_full: "The chosen account has no limit left.",
       ceiling_reached: "The chosen account reached its ceiling.",
       share_reached: "The project used up its limit on this account.",
@@ -1872,7 +1872,7 @@ export const en = {
           "This role already left this account at its limit, and the limit has not reset yet.",
         reading_full: "This account has no limit left.",
         reading_unknown: "Could not tell how much limit this account has left.",
-        metered: "This account may charge beyond its limit.",
+        metered: "Work on this account can cost money.",
       } as Partial<Record<string, string>>,
       autoMoveSkipped: {
         billing_route_unknown: "Subscription billing could not be verified.",
@@ -2677,7 +2677,7 @@ export const en = {
           ? `${program} cannot be restarted with a message`
           : "the agent program cannot be restarted with a message",
       unverified: "the session is not confirmed",
-      metered: "the account can spend past its plan",
+      metered: "work on this account can cost money",
       account_held: "the account is on hold",
       home: "the account's folder is not usable",
       already_restarted: "it was already restarted after this reset",
