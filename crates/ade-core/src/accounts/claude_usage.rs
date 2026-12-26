@@ -120,19 +120,17 @@ pub(super) fn list_follow_up(early: bool) -> FollowUp {
 /// Whether a policy of an organisation is seen for this folder: its files on this machine, or what
 /// the service has saved in the folder. On Windows it also checks the registry. A source that
 /// cannot be looked for counts as seen.
-fn policy_seen(home: &Path, program_files: Option<&OsStr>) -> bool {
+fn policy_seen(home: &Path, program_files: Option<&OsStr>, registry_policy: bool) -> bool {
+    if registry_policy {
+        return true;
+    }
     let machine = match host_os() {
         HostOs::Linux => PathBuf::from("/etc/claude-code"),
         HostOs::Macos => PathBuf::from("/Library/Application Support/ClaudeCode"),
-        HostOs::Windows => {
-            if ade_platform::claude_registry_policy_seen() {
-                return true;
-            }
-            match program_files {
-                Some(root) => Path::new(root).join("ClaudeCode"),
-                None => return true,
-            }
-        }
+        HostOs::Windows => match program_files {
+            Some(root) => Path::new(root).join("ClaudeCode"),
+            None => return true,
+        },
     };
     ![
         machine.join("managed-settings.json"),
@@ -152,17 +150,12 @@ fn policy_seen(home: &Path, program_files: Option<&OsStr>) -> bool {
 }
 
 /// Whether settings that an organisation manages can be in force in this folder.
-pub(super) fn managed(home: &Path, platform: &Platform) -> bool {
-    // Only Windows needs the variable, and elsewhere reading the environment costs a shell.
-    let program_files = (host_os() == HostOs::Windows)
-        .then(|| {
-            let base = platform.shells.base_environment(false).ok()?;
-            base.env
-                .get(OsStr::new("ProgramFiles"))
-                .map(ToOwned::to_owned)
-        })
-        .flatten();
-    policy_seen(home, program_files.as_deref())
+pub(super) fn managed(home: &Path, platform: &Platform, launch: Option<&Environment>) -> bool {
+    policy_seen(
+        home,
+        launch.and_then(|env| env.get(OsStr::new("ProgramFiles"))),
+        platform.shells.claude_registry_policy_seen(),
+    )
 }
 
 /// Why Claude Code is never asked in this folder, whoever is signed in there.
@@ -178,7 +171,7 @@ pub(crate) fn unaskable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     let askable = row.account.kind == AccountKind::Subscription
         && home_state(home) == HomeState::Ok
         // Safe mode and disableAllHooks can leave managed hooks active.
-        && !policy_seen(home, None);
+        && !policy_seen(home, None, false);
     (!askable).then_some(UsageNoneWhy::ProbeNotEligible)
 }
 

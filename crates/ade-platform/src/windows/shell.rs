@@ -138,6 +138,10 @@ impl Shells for WinShells {
         .collect())
     }
 
+    fn claude_registry_policy_seen(&self) -> bool {
+        crate::claude_registry_policy_seen()
+    }
+
     fn base_environment(&self, _refresh: bool) -> Result<BaseEnvironment, PlatformError> {
         Ok(match super::env::from_profile() {
             Ok(env) => BaseEnvironment {
