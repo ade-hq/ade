@@ -1,7 +1,7 @@
-name: ADE-901 native creation
+name: ADE-901 native Git configuration
 on:
   push:
-    branches: [DXVSI/probe-ade-901-project-native]
+    branches: [DXVSI/probe-ade-901-git-config-native]
 
 permissions:
   contents: read
@@ -12,7 +12,7 @@ env:
 
 jobs:
   windows-tests:
-    name: ADE-901 native creation on ${{ matrix.runner }}
+    name: ADE-901 native Git configuration on ${{ matrix.runner }}
     if: github.repository == 'ade-hq/ade'
     strategy:
       fail-fast: false

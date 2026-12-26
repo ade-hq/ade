@@ -138,13 +138,17 @@ impl Core {
     }
 
     fn call(&mut self, op: &str, args: Value, write: bool) -> Value {
+        let reply = self.request(op, args, write);
+        assert_eq!(reply["ok"], true, "{op}: {reply}");
+        reply["result"].clone()
+    }
+
+    fn request(&mut self, op: &str, args: Value, write: bool) -> Value {
         let mut frame = json!({"t":"req", "id":1, "op":op, "args":args});
         if write {
             frame["op_id"] = json!(Uuid::now_v7());
         }
-        let reply = self.runtime.block_on(exchange(self.stream.as_mut(), frame));
-        assert_eq!(reply["ok"], true, "{op}: {reply}");
-        reply["result"].clone()
+        self.runtime.block_on(exchange(self.stream.as_mut(), frame))
     }
 }
 
@@ -313,6 +317,161 @@ fn an_owner_creates_and_clones_under_a_native_unicode_path_and_adds_sibling_work
         assert!(sibling.join(".git").is_file(), "{worktree}");
         assert_eq!(git(&sibling, &["rev-parse", "HEAD"]), head);
         eprintln!("native worktree ready for {key}");
+    }
+    core.stop();
+}
+
+fn identity_fixture() -> (tempfile::TempDir, Platform, Core, PathBuf) {
+    let directory = if host_os() == HostOs::Macos {
+        tempfile::tempdir_in("/tmp").unwrap()
+    } else {
+        tempfile::tempdir().unwrap()
+    };
+    let root = directory.path();
+    let suffix = Uuid::now_v7().simple().to_string()[20..].to_owned();
+    let platform = fixture_platform(root, &suffix);
+    let projects = root.join("projects");
+    fs::create_dir_all(&projects).unwrap();
+    fs::create_dir_all(platform.paths.home()).unwrap();
+    fs::create_dir_all(&platform.paths.dirs().config).unwrap();
+    fs::write(
+        platform.paths.dirs().config.join("config.toml"),
+        format!("config_version = 1\nprojects_root = {}\n", json!(projects)),
+    )
+    .unwrap();
+    let mut core = Core::start(&platform, root, &suffix);
+    let end = Instant::now() + BOUND;
+    loop {
+        let status = core.call("core.status", json!({}), false);
+        if status["core"]["state"] == "ready" {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "the core did not become ready: {status}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    (directory, platform, core, projects)
+}
+
+fn identity_args(key: &str) -> Value {
+    json!({
+        "name":"Owner project", "key": key, "code":{"kind":"new"}, "agent_mode":"single",
+        "roles":[{"key":"agent", "title":"Agent", "client":"claude_code", "start":"later"}]
+    })
+}
+
+fn assert_config_problem(
+    core: &mut Core,
+    paths: &dyn ade_platform::Paths,
+    projects: &Path,
+    config: &Path,
+    line: Option<u64>,
+) {
+    let args = identity_args("configured");
+    let plan = core.call("project.plan", json!({"args":args}), false);
+    let problem = &plan["plan"]["problems"][0];
+    assert_eq!(problem["code"], "git_failed", "{plan}");
+    assert_eq!(problem["details"]["reason"], "git_config_unreadable");
+    let file = Path::new(problem["details"]["file"].as_str().unwrap());
+    assert_eq!(
+        paths.canonicalize(file).unwrap(),
+        paths.canonicalize(config).unwrap()
+    );
+    assert_eq!(problem["details"]["line"].as_u64(), line);
+    assert!(plan["plan"]["identity"].is_null(), "{plan}");
+    let reply = core.request(
+        "project.create",
+        json!({"args":args,"plan_hash":plan["plan_hash"]}),
+        true,
+    );
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"]["admitted"], false, "{reply}");
+    assert_eq!(reply["error"]["code"], "git_failed", "{reply}");
+    assert_eq!(reply["error"]["details"]["reason"], "git_config_unreadable");
+    assert!(!projects.join("configured").exists());
+    assert!(!plan.to_string().contains("fixture-config-value"));
+    assert!(!reply.to_string().contains("fixture-config-value"));
+}
+
+#[test]
+fn a_malformed_owner_git_config_names_the_file_and_line_before_creation() {
+    let (_directory, platform, mut core, projects) = identity_fixture();
+    let config = platform.paths.home().join(".gitconfig");
+    fs::write(&config, "[user\nfixture-config-value\n").unwrap();
+    assert_config_problem(
+        &mut core,
+        platform.paths.as_ref(),
+        &projects,
+        &config,
+        Some(1),
+    );
+    core.stop();
+}
+
+#[test]
+fn a_malformed_included_git_config_names_the_included_file() {
+    let (_directory, platform, mut core, projects) = identity_fixture();
+    let home = platform.paths.home();
+    fs::write(
+        home.join(".gitconfig"),
+        "[include]\npath = included.gitconfig\n",
+    )
+    .unwrap();
+    let config = home.join("included.gitconfig");
+    fs::write(&config, "# owner config\n[user\nfixture-config-value\n").unwrap();
+    assert_config_problem(
+        &mut core,
+        platform.paths.as_ref(),
+        &projects,
+        &config,
+        Some(2),
+    );
+    core.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_owner_git_config_names_the_file_before_creation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_directory, platform, mut core, projects) = identity_fixture();
+    let config = platform.paths.home().join(".gitconfig");
+    fs::write(&config, "[user]\nname = Owner\n").unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(
+        fs::read(&config).unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert_config_problem(&mut core, platform.paths.as_ref(), &projects, &config, None);
+    core.stop();
+}
+
+#[test]
+fn an_unset_git_identity_still_uses_the_fallback_pair() {
+    let (_directory, platform, mut core, projects) = identity_fixture();
+    let config = platform.paths.home().join(".gitconfig");
+    assert!(!config.exists());
+    for key in ["no-config", "no-email"] {
+        if key == "no-email" {
+            fs::write(&config, "[user]\nname = Owner\n").unwrap();
+        }
+        let args = identity_args(key);
+        let plan = core.call("project.plan", json!({"args":args}), false);
+        assert_eq!(plan["plan"]["problems"], json!([]), "{plan}");
+        let identity = json!({"name":"ADE","email":"ade@example.invalid"});
+        assert_eq!(plan["plan"]["identity"], identity, "{plan}");
+        let created = core.call(
+            "project.create",
+            json!({"args":args,"plan_hash":plan["plan_hash"]}),
+            true,
+        );
+        assert_eq!(created["creation"]["state"], "done", "{created}");
+        assert_eq!(
+            git(&projects.join(key), &["log", "-1", "--format=%an <%ae>"]),
+            "ADE <ade@example.invalid>"
+        );
     }
     core.stop();
 }
