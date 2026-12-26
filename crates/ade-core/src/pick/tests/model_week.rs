@@ -26,11 +26,13 @@ fn with_fable(used: f64) -> AccountLimitReading {
 
 fn setup() -> Setup {
     let mut setup = Setup::new(Kind::Implementation);
-    let table = json!([
-        option("claude_code", FABLE, 4, Some("high")),
-        option("claude_code", OPUS, 4, Some("high")),
-    ]);
-    setup.table("implementation", table);
+    let table = [FABLE, OPUS].map(|model| {
+        let mut row = option("claude_code", model, 4, Some("high"));
+        row["while_lasts"] = json!(true);
+        row
+    });
+    setup.table("implementation", json!(table));
+    setup.policy["owner"]["allow_fable"] = json!(true);
     setup
 }
 
@@ -54,13 +56,12 @@ fn the_pace_of_one_models_week_does_not_slow_the_others() {
     let mut setup = setup();
     setup.hold(&[CLAUDE_2]);
     let account = setup.account(CLAUDE_1);
-    account.reading = Some(with_fable(80.0));
-    account.history = [(4, 20.0), (2, 50.0)]
-        .map(|(hours, used)| AccountLimitReading {
-            read_at: timestamp(NOW - hours * HOUR),
-            ..with_fable(used)
-        })
-        .into();
+    // From 22% to 40% in six hours, and 72 hours are left.
+    account.reading = Some(with_fable(40.0));
+    account.history = vec![AccountLimitReading {
+        read_at: timestamp(NOW - 6 * HOUR),
+        ..with_fable(22.0)
+    }];
     let paces = |decision: &Decision, model: &str| {
         let mut items = decision.candidates.iter();
         let found = items
