@@ -86,22 +86,21 @@ fn invalid_account(reason: &str) -> Error<ErrorCode> {
     )
 }
 
-/// Before an agent's own press, outside the store lock: a client that never said who pays for the
-/// account is asked once. Without an answer the press is asked of the person (`launch_reasons`).
+/// Before an agent's own press, outside the store lock: the client says who pays for the account
+/// (`Service::ask_before_start`). Where it never said so and gives no answer, the press is asked of
+/// the person (`launch_reasons`).
 pub(crate) fn ask_who_pays(
     service: &Service,
     store: &Mutex<Store>,
     principal: &Principal,
     selection: &ResolveArgs,
-) {
+) -> Result<(), Error<ErrorCode>> {
     if matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone) {
-        return;
+        return Ok(());
     }
     // A selection that fails is the launch's to refuse.
     let selected = crate::accounts::select(&store.lock().expect("store poisoned"), selection);
-    if let Ok((id, _)) = selected {
-        service.ask_who_pays(&id);
-    }
+    selected.map_or(Ok(()), |(id, _)| service.ask_before_start(&id))
 }
 
 /// The same for the account of a role that exists.
@@ -111,7 +110,7 @@ pub(crate) fn ask_who_pays_for(
     principal: &Principal,
     role: &str,
     (client, account): (Option<AccountClient>, Option<&str>),
-) {
+) -> Result<(), Error<ErrorCode>> {
     let found = store.lock().expect("store poisoned").role(role);
     if let Ok(Some(role)) = found {
         let selection = ResolveArgs {
@@ -120,8 +119,9 @@ pub(crate) fn ask_who_pays_for(
             role_id: Some(role.id),
             project_id: Some(role.project_id),
         };
-        ask_who_pays(service, store, principal, &selection);
+        return ask_who_pays(service, store, principal, &selection);
     }
+    Ok(())
 }
 
 /// The current account kind, its client's last answer and policy decide whether the owner must be

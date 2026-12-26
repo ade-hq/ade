@@ -28,13 +28,19 @@ use std::{
 };
 use uuid::Uuid;
 
-/// How often a task that waits in the queue is tried while Codex does not answer (adapters.md
-/// 2.1.2). Then the one who gave the task is told, as after any other refusal.
+/// How often a task that waits in the queue is tried while Codex, or Claude Code asked who is signed
+/// in, does not answer (adapters.md 2.1.2, accounts.md 5.3). Then the one who gave the task is told, as after any other refusal.
 const ASKED_AT_MOST: u32 = 10;
 /// In delays of a failed recovery attempt: a minute between two tries.
 const ASK_AGAIN_AFTER: i64 = 6;
 
-/// A queued task whose Codex gave no answer.
+/// Claude Code did not say who is signed in to the account (`Service::ask_before_start`).
+fn unverified(error: &super::Failure) -> bool {
+    error.retryable
+        && (error.details.get("reason")).is_some_and(|reason| reason == "billing_unverified")
+}
+
+/// A queued task whose client gave no answer.
 #[derive(Clone, Copy)]
 pub(in crate::pty) struct Unanswered {
     times: u32,
@@ -80,7 +86,8 @@ impl Manager {
             let Ok(Some(entry)) = entry else { continue };
             if let Err(error) = self.resume_dispatch(service, &shared, &entry) {
                 let times = asked.map_or(1, |asked| asked.times + 1);
-                if codex_rights::unanswered(&error) && times < ASKED_AT_MOST {
+                if (codex_rights::unanswered(&error) || unverified(&error)) && times < ASKED_AT_MOST
+                {
                     let pause = service.recovery.retry_ms.saturating_mul(ASK_AGAIN_AFTER);
                     let pause = Duration::from_millis(pause.unsigned_abs());
                     let again_at = Instant::now() + pause;
@@ -131,7 +138,7 @@ impl Manager {
             &entry.principal,
             role,
             (None, None),
-        );
+        )?;
         let operations = self.project_role_operations(&project_id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = roles::repository_turn(service, shared, &project_id)?;
