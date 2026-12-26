@@ -277,6 +277,9 @@ const GAVE_AN_ORGANISATION: &str = "claude-named-an-organisation";
 /// The client has no new numbers, only those of two hours ago, and does not say who is signed in.
 const OLD_NUMBERS: &str = "old numbers";
 
+/// In the account's folder: how this one is signed in, whatever the others answer.
+const CLAUDE_SIGNED_IN_WITH: &str = "claude-signed-in-with";
+
 /// A Claude whose sign-in is `answer`.
 fn fake_claude(core: &mut Core, answer: Answer) {
     let (send, launches) = mpsc::channel();
@@ -304,6 +307,10 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                         return;
                     };
                     let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                    let of_this = home.and_then(|home| {
+                        fs::read_to_string(Path::new(home).join(CLAUDE_SIGNED_IN_WITH)).ok()
+                    });
+                    let method = of_this.as_deref().unwrap_or(method);
                     let status = json!({"authMethod": method,
                                         "configDirectory": home.map(PathBuf::from)});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();

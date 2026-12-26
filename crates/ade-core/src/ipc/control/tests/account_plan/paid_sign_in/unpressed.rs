@@ -1,7 +1,7 @@
 //! Starts that nobody pressed: the client is asked right before each of them who pays (accounts.md
 //! 5.3). The stored reading shows room and is a minute old, and the person has signed the account in
 //! with a key outside adehq since. Only the client knows it.
-use super::*;
+use super::{all_accounts::works_on_all, *};
 
 const MINUTE: i64 = 60_000;
 
@@ -220,6 +220,127 @@ async fn a_lead_starts_no_other_agent_where_a_token_pays_by_now() {
         let started = &answer["result"]["terminal"];
         assert!(started.is_null(), "nobody was started there: {started}");
         case.refused(&answer, now_stands);
+    }
+}
+
+/// A lead on the first of two accounts, in a project on all of them. The other one is used up.
+async fn a_lead_on_its_own_account() -> (Case, Client) {
+    leads(Case::new(AccountClient::ClaudeCode).await).await
+}
+
+async fn leads(mut case: Case) -> (Case, Client) {
+    let (_, process) = (case.core)
+        .launch(&mut case.owner, &case.project, &case.own.id, "pm", "pm")
+        .await;
+    let lead = case.core.capability(&process).await.0;
+    works_on_all(&case.core, &case.project);
+    case.other.reading(&case.core, 100, now() + HOUR);
+    (case, lead)
+}
+
+/// The press of an agent that names no account.
+async fn starts_another(lead: &mut Client, project: &str) -> Value {
+    let args = json!({"project_id": project, "client": "claude_code",
+        "role": {"key": "another", "title": "another"}, "cwd": {"kind": "project"},
+        "control": {"set": "worker"}});
+    lead.mutation("agent.start", args, Uuid::now_v7()).await
+}
+
+const TOKEN: Stands = ("subscription", "none", Some("oauth_token"));
+
+/// Event: a person works on the token of their subscription, in a project on all accounts, and their
+/// lead starts another agent. The agent goes where the lead already works, and only while the client
+/// names the token at that moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lead_on_a_token_starts_another_agent_on_its_own_account_only() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody is asked there.
+        return;
+    }
+    // The core has heard of the token before, or only the client knows of it.
+    for (stored, numbered) in [(true, true), (true, false), (false, true)] {
+        for now_stands in [Now::Token, Now::Key, Now::Silent] {
+            let (case, mut lead) = a_lead_on_its_own_account().await;
+            case.since_the_reading(&case.own, now_stands);
+            let by_plan = ("subscription", "none", Some("claude.ai"));
+            let row = if stored { TOKEN } else { by_plan };
+            if numbered {
+                stands(&case.core, &case.own, row);
+            } else {
+                let answer = *case.answer.lock().unwrap();
+                case.without_numbers(row, answer).await;
+            }
+            let answer = starts_another(&mut lead, &case.project).await;
+            println!("stored {stored}, a number {numbered}, {now_stands:?}: {answer}");
+            if now_stands == Now::Token {
+                assert_account(ok(&answer), &case.own);
+                assert_home(&case.launched(), &case.own);
+            } else {
+                case.refused(&answer, now_stands);
+            }
+        }
+    }
+}
+
+/// Event: the same lead, whose account is the first of the project's and has room. The other one is
+/// signed in as the plan has it and has room too: the new agent goes there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lead_on_a_token_starts_another_agent_on_an_ordinary_account_with_room() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody is asked there.
+        return;
+    }
+    for stored in [true, false] {
+        let (case, mut lead) = a_lead_on_its_own_account().await;
+        case.since_the_reading(&case.own, Now::Token);
+        if stored {
+            stands(&case.core, &case.own, TOKEN);
+        }
+        fs::write(case.other.home.join(CLAUDE_SIGNED_IN_WITH), "claude.ai").unwrap();
+        case.other.reading(&case.core, 20, now() + HOUR);
+        let answer = starts_another(&mut lead, &case.project).await;
+        println!("stored {stored}, room elsewhere: {answer}");
+        assert_account(ok(&answer), &case.other);
+        assert_home(&case.launched(), &case.other);
+    }
+}
+
+/// Event: the same lead begins a new session of an agent that is there already. That is no start of
+/// another agent, and the token refuses it as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lead_on_a_token_begins_no_new_session_of_an_agent_there() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody is asked there.
+        return;
+    }
+    let mut case = Case::new(AccountClient::ClaudeCode).await;
+    let role = case.working().await;
+    let (case, mut lead) = leads(case).await;
+    case.since_the_reading(&case.own, Now::Token);
+    let answer = role.relaunch(&mut lead, 1, json!({})).await;
+    println!("a new session: {answer}");
+    case.refused(&answer, Now::Token);
+    assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
+}
+
+/// Event: the same lead, and the token is that of the other account, which has room. The lead's own
+/// account is used up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lead_starts_nobody_on_the_token_of_another_account() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody is asked there.
+        return;
+    }
+    for stored in [true, false] {
+        let (case, mut lead) = a_lead_on_its_own_account().await;
+        case.since_the_reading(&case.other, Now::Token);
+        if stored {
+            stands(&case.core, &case.other, TOKEN);
+        }
+        case.own.reading(&case.core, 100, now() + HOUR);
+        let answer = starts_another(&mut lead, &case.project).await;
+        println!("stored {stored}: {answer}");
+        case.refused(&answer, Now::Token);
     }
 }
 

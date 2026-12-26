@@ -1669,6 +1669,7 @@ impl Manager {
             let cwd = location.cwd.as_path();
             let mut excluded = std::collections::BTreeSet::new();
             let mut unanswered = None;
+            let mut token = false;
             let pick = loop {
                 let choice = (asker.clone(), excluded.clone(), asked.clone());
                 let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
@@ -1689,7 +1690,14 @@ impl Manager {
                         if crate::accounts::moves::no_answer(&cause) {
                             unanswered = Some(super::managed_plan::payer_unanswered(&id));
                         }
-                        excluded.insert(id);
+                        // Once: the next choice knows of the token and keeps to its rule.
+                        if !token
+                            && super::managed_plan::token_named(service, store, &pick, &asker)?
+                        {
+                            token = true;
+                        } else {
+                            excluded.insert(id);
+                        }
                     }
                 }
             };
@@ -1887,7 +1895,7 @@ impl Manager {
                     .or_else(|| past.as_ref().map(|s| &s.binding)),
                 gated: true,
                 gates_judged: false,
-                gates,
+                gates: (account_pick.as_ref()).map_or(gates, |pick| pick.gates(gates)),
                 codex_rights: None,
             },
             past.as_ref(),
