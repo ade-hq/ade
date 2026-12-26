@@ -501,6 +501,43 @@ async fn a_yes_whose_letter_was_never_written_is_told_once_that_it_expired() {
     team.told(1).await;
 }
 
+/// Event: another program held the database at the press and lets go once the yes has ended, and
+/// the mail tick gets the store before the timer of that end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tick_before_the_timer_of_an_ended_yes_tells_only_that_it_expired() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "approval_pending_ms = 4000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut team = Team::on(core).await;
+    let (command, approval) = team.asks("lead").await;
+    let held = holds(&team.core);
+    drop(command);
+    team.decides(&approval, "approve").await;
+    wait("the refused letter", || {
+        (traced(&team.core, "approval.letter_failed") > 0).then_some(())
+    })
+    .await;
+    let service = team.core.service();
+    let seen = {
+        let shared = service.store_handle().unwrap();
+        // Neither the timer nor the mail tick passes while the core's store is held here.
+        let store = shared.lock().unwrap();
+        held.execute_batch("ROLLBACK;").unwrap();
+        // Past the end of the yes.
+        std::thread::sleep(Duration::from_millis(4500));
+        service.approvals.retry(&service, &store);
+        letters(&team.core, team.role())
+    };
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let expired = "The owner's yes for agent.start (lead) expired unused.";
+    assert!(seen[0].starts_with(expired), "{seen:?}");
+    // The timer passes now, and has nothing left to tell.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    team.told(1).await;
+}
+
 /// How often the core has traced this so far.
 fn traced(core: &Core, marker: &str) -> usize {
     let trace = core.trace.0.lock().unwrap();
