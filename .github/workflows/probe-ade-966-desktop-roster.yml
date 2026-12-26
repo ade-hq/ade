@@ -1,0 +1,94 @@
+name: ADE-966 desktop roster diagnosis
+on:
+  push:
+    branches: ["DXVSI/probe-ade-966-desktop-roster"]
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Roster at 800 px (${{ matrix.version.name }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 39
+    strategy:
+      fail-fast: false
+      matrix:
+        version:
+          - name: group-76
+            sha: 84736bbce4cc8a07af251d2a88636f89472e1698
+          - name: group-76-without-memo
+            sha: 84736bbce4cc8a07af251d2a88636f89472e1698
+          - name: group-75
+            sha: 7d3466f6343ac44b7504b7973346231c6ac5bb36
+    env:
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: cp scripts/ci/probe-roster-desktop.mjs "$RUNNER_TEMP/"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.version.sha }}
+          persist-credentials: false
+      - run: node scripts/check-public.mjs
+      - name: Reverse only the memo for the comparison
+        if: matrix.version.name == 'group-76-without-memo'
+        run: |
+          sed -i -e 's/createEffect, createMemo, onSettled/createEffect, onSettled/' \
+            -e 's/createMemo(() => {/() => {/' \
+            -e 's/^    }),$/    },/' ui/src/team/roster-target.ts
+      - run: node "$RUNNER_TEMP/probe-roster-desktop.mjs"
+      - id: packages
+        run: bash scripts/ci/hosted-setup.sh package-key build display keyring locales user-bus
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
+          restore-keys: ${{ steps.packages.outputs.list }}-
+      - run: bash scripts/ci/hosted-setup.sh bun build display keyring locales user-bus
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun install --frozen-lockfile && bun run build
+      - name: Run three fresh task-path pairs
+        run: |
+          result=0
+          for round in 1 2 3; do
+            echo "Roster probe round $round"
+            run=0
+            bash scripts/desktop-e2e.sh scenarios || run=$?
+            echo "Roster probe round $round exit $run"
+            mkdir -p "artifacts/probe-$round"
+            if [[ -d artifacts/desktop-e2e ]]; then
+              mv artifacts/desktop-e2e "artifacts/probe-$round/"
+            fi
+            if ((run != 0)); then result=1; fi
+          done
+          exit "$result"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: roster-${{ matrix.version.name }}
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
