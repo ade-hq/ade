@@ -575,6 +575,15 @@ impl Approvals {
         self.post(service, &store, false);
     }
 
+    /// The role whose command asked for this approval. Takes no store lock.
+    pub(crate) fn asker(&self, id: &str) -> Option<String> {
+        let entries = self.entries.lock().expect("approvals poisoned");
+        match &entries.get(id)?.key.caller {
+            ControlReceiptRequester::Role { role_id } => Some(role_id.clone()),
+            _ => None,
+        }
+    }
+
     fn quoted(&self, id: &str, command: &str) {
         if let Some(entry) = self.entries.lock().expect("approvals poisoned").get_mut(id) {
             entry.command = Some(command.to_owned());
