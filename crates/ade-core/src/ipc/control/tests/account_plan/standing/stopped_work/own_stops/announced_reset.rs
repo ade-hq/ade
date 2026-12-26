@@ -1037,11 +1037,10 @@ async fn signs_in(core: &Core, account: &Account, method: Option<&str>) {
     } else {
         // The client names no method from here on either.
         fs::write(account.home.join("auth-method"), "untold").unwrap();
-        under_lock(core, || {
-            let untold = "UPDATE accounts SET sign_in = json_remove(sign_in, '$.method')
-                          WHERE id = ?1";
-            assert_eq!(core.db().execute(untold, [&account.id]).unwrap(), 1);
-        });
+        let untold = "UPDATE accounts SET sign_in = json_remove(sign_in, '$.method')
+                      WHERE id = ?1";
+        let changed = under_lock(core, || core.db().execute(untold, [&account.id]));
+        assert_eq!(changed.unwrap(), 1);
     }
     let asked = "SELECT kind, overage, json_extract(sign_in, '$.method')
                  FROM accounts WHERE id = ?1";
@@ -1143,15 +1142,17 @@ fn never_asked_by(core: &Core, account: &Account, way: Unasked) {
             let told = "UPDATE account_readings
                         SET reading = json_set(reading, '$.source', 'claude_statusline')
                         WHERE account_id = ?1";
-            under_lock(core, || {
-                assert_eq!(core.db().execute(told, [&account.id]).unwrap(), 1);
-            });
+            let changed = under_lock(core, || core.db().execute(told, [&account.id]));
+            assert_eq!(changed.unwrap(), 1);
             let service = core.service();
             let handle = service.store_handle().unwrap();
-            let mut db = handle.lock().unwrap();
-            let mut row = db.account(&account.id).unwrap().unwrap();
             let why = crate::wire::usage::UsageNoneWhy::ClaudePlanUnsupported;
-            db.save_claude_limit_failure(&mut row, why, now()).unwrap();
+            let saved = {
+                let mut db = handle.lock().unwrap();
+                let row = db.account(&account.id).ok().flatten();
+                row.map(|mut row| db.save_claude_limit_failure(&mut row, why, now()))
+            };
+            saved.expect("the account").unwrap();
         }
     }
     assert_eq!(stored_reset(core, account), reset, "{way:?}");
@@ -1293,7 +1294,6 @@ async fn a_key_is_no_way_back_by_the_time() {
             );
             tells(&core, "before");
             let before = admitted(&core).len();
-            let since = now();
             let came = past_reset(&core, reset, || {}).await;
             eprintln!("ran: the reset came at {came}");
             if method == Some("claude.ai") {
@@ -1306,7 +1306,7 @@ async fn a_key_is_no_way_back_by_the_time() {
                 )
                 .await;
                 tells(&core, "after");
-                all_rest_on_the_time(&core, before);
+                taken_back_by_the_time(&core, before, &pair.first);
                 continue;
             }
             let launch = last_launch(&core);
@@ -1320,7 +1320,7 @@ async fn a_key_is_no_way_back_by_the_time() {
             }
             two_looks(&core).await;
             tells(&core, "after");
-            all_rest_on_the_time(&core, before);
+            left_alone(&core, before, &pair.first);
             assert!(core.launches.try_recv().is_err(), "{method:?}");
         }
     }
@@ -1428,12 +1428,25 @@ fn admitted(core: &Core) -> Vec<(String, i64, bool, bool)> {
     all.into_iter().filter(|one| ours(&one.0)).collect()
 }
 
-/// The starts admitted since there were `before` of them all rest on the announced time: each went
-/// on by the reset of its own account, or asked Claude Code first as a try by the time does.
+/// Of the starts admitted since there were `before` of them, the account that was left has one by
+/// its announced time. Claude Code was asked before each.
 #[track_caller]
-fn all_rest_on_the_time(core: &Core, before: usize) {
+fn taken_back_by_the_time(core: &Core, before: usize, left: &Account) {
     let made = admitted(core).split_off(before);
-    assert!(made.iter().all(|one| one.2 || one.3), "{made:?}");
+    assert!(made.iter().all(|one| one.3), "{made:?}");
+    assert!(made.iter().any(|one| one.0 == left.id && one.2), "{made:?}");
+}
+
+/// Of the starts admitted since there were `before` of them, none is on the account that was left
+/// and none goes by an announced time. Claude Code was asked before each.
+#[track_caller]
+fn left_alone(core: &Core, before: usize, left: &Account) {
+    let made = admitted(core).split_off(before);
+    assert!(made.iter().all(|one| one.3), "{made:?}");
+    assert!(
+        made.iter().all(|one| one.0 != left.id && !one.2),
+        "{made:?}"
+    );
 }
 
 /// The tries on the second account are spent, and the first is never asked in this way.
@@ -1464,7 +1477,7 @@ async fn a_key_signed_in_outside_adehq_is_no_way_back() {
             "ran: signed in outside, {way:?}: a start on {home:?}, asked {first} and {second}"
         );
         tells(&core, "after");
-        all_rest_on_the_time(&core, before);
+        left_alone(&core, before, &pair.first);
         assert_resume(&launch, &pair.second, &worker.launch);
         assert_eq!(first, 1, "{way:?}");
     }
@@ -1619,19 +1632,25 @@ async fn a_key_on_both_accounts_known_only_to_the_clients_starts_nothing() {
 /// another client can read the talk: it reads the last generation alone, and only a told session.
 /// The report of the first start, which did tell it, is taken over.
 fn the_last_try_told_its_session(core: &Core, terminal: &Value) {
-    under_lock(core, || {
-        let taken = "UPDATE generations SET launch = json_set(launch,
-                       '$.adapter.binding.session',
-                       json(json_extract(first.launch, '$.adapter.binding.session')),
-                       '$.adapter.confirmation',
-                       json(json_extract(first.launch, '$.adapter.confirmation')))
-                     FROM (SELECT launch FROM generations WHERE terminal_id = ?1
-                           ORDER BY n LIMIT 1) AS first
-                     WHERE terminal_id = ?1
-                       AND n = (SELECT max(n) FROM generations WHERE terminal_id = ?1)";
-        let terminal = terminal["id"].as_str().unwrap();
-        assert_eq!(core.db().execute(taken, [terminal]).unwrap(), 1);
-    });
+    let taken = "UPDATE generations SET launch = json_set(generations.launch,
+                   '$.adapter.binding.session', told.launch -> '$.adapter.binding.session',
+                   '$.adapter.confirmation', told.launch -> '$.adapter.confirmation')
+                 FROM (SELECT launch FROM generations WHERE terminal_id = ?1
+                       ORDER BY n LIMIT 1) AS told
+                 WHERE generations.terminal_id = ?1
+                   AND generations.n =
+                     (SELECT max(n) FROM generations WHERE terminal_id = ?1)";
+    let terminal = terminal["id"].as_str().unwrap();
+    let changed = under_lock(core, || core.db().execute(taken, [terminal]));
+    // Judged without the lock: a panic under it takes the whole run of cases with it.
+    assert_eq!(changed.unwrap(), 1);
+    let db = core.db();
+    let all = "SELECT n || ' ' || ifnull(end_reason, '-') || ' ' || ifnull(launch -> '$.adapter', 'none')
+               FROM generations WHERE terminal_id = ?1 ORDER BY n";
+    let mut rows = db.prepare(all).unwrap();
+    for row in rows.query_map([terminal], |row| row.get::<_, String>(0)).unwrap() {
+        eprintln!("PROBE generation {}", row.unwrap());
+    }
 }
 
 /// Event: a key pays for the account that was left, and a Codex account is in the plan beside the two:
@@ -1741,7 +1760,7 @@ async fn the_way_back_control() {
         eprintln!("ran: the reset came at {came}");
         let launch = last_launch(&core);
         tells(&core, "control");
-        all_rest_on_the_time(&core, before);
+        taken_back_by_the_time(&core, before, &pair.first);
         assert_resume(&launch, &pair.first, &worker.launch);
         two_looks(&core).await;
         let asked = questions(&pair.first);

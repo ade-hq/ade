@@ -1339,8 +1339,12 @@ impl Manager {
                 exact.location.cwd.as_path(),
                 (excluded.clone(), Some(asked.clone()), by_time.as_deref()),
             ) {
-                Ok(pick) => Arc::new(pick),
+                Ok(pick) => {
+                    eprintln!("PROBE successor pick={} excluded={excluded:?}", pick.selected.account_id);
+                    Arc::new(pick)
+                }
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
+                    eprintln!("PROBE successor none excluded={excluded:?} {:?}", cause.details);
                     let mut skipped = Vec::new();
                     managed_plan::move_skips(&cause, &excluded, &Default::default(), &mut skipped);
                     let free = skipped
@@ -1368,6 +1372,7 @@ impl Manager {
                 .map_err(store_failure)?
                 .is_some()
             {
+                eprintln!("PROBE set aside {}", pick.selected.account_id);
                 excluded.insert(pick.selected.account_id.clone());
                 continue;
             }
@@ -1377,6 +1382,7 @@ impl Manager {
                 Package::There => {}
                 Package::Fetched => continue,
                 Package::Missing => {
+                    eprintln!("PROBE package missing {}", pick.selected.account_id);
                     excluded.insert(pick.selected.account_id.clone());
                     continue;
                 }
@@ -1556,6 +1562,10 @@ impl Manager {
             if terminal(&db, &exact.row.id)?.generation != exact.row.generation {
                 return Ok(Some(Attempt::Cancel("superseded")));
             }
+            eprintln!(
+                "PROBE launch refused on {}: {:?} {:?} {}",
+                account.account.id, cause.code, cause.details, cause.message
+            );
             // The next look asks again, and the account stays in the choice.
             if answer_aged(&cause) {
                 return Ok(Some(Attempt::busy(&exact.source)));
