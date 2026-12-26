@@ -12,6 +12,7 @@ mod introduction;
 mod keep_model;
 mod kept_client;
 mod kept_reserve;
+mod last_look;
 mod mail_wake;
 mod model_rows;
 mod named_model;
