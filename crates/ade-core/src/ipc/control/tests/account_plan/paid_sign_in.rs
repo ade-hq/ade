@@ -704,6 +704,8 @@ async fn a_restart_of_the_computer_starts_nobody_where_a_key_pays() {
             Some(by_plan),
             After::ComesBack,
         ),
+        // With fresh numbers there is room, so only the question who pays keeps the agent down.
+        (("subscription", "none", Some(key)), Some(key), After::Ends),
         (("api_key", "none", Some(by_plan)), None, After::Ends),
         (("subscription", "none", Some(key)), None, After::Ends),
     ] {
@@ -712,8 +714,14 @@ async fn a_restart_of_the_computer_starts_nobody_where_a_key_pays() {
             let role = case.working().await;
             reboot_policy(&mut case.owner, &role.started).await;
             plan(&case.core, &case.project, &[(&case.own, None)], &[], moves);
-            if row == ("subscription", "none", Some(by_plan)) {
+            if answer.is_some() {
+                *case.answer.lock().unwrap() = answer;
                 stands(&case.core, &case.own, row);
+                let known = "SELECT count(*) FROM account_readings WHERE account_id = ?1";
+                let known: i64 = (case.core.db())
+                    .query_row(known, [&case.own.id], |row| row.get(0))
+                    .unwrap();
+                assert_eq!(known, 1, "the numbers of the account are there");
             } else {
                 case.without_numbers(row, answer).await;
             }
@@ -733,7 +741,13 @@ async fn a_restart_of_the_computer_starts_nobody_where_a_key_pays() {
                 continue;
             }
             let mut owner = case.core.owner().await;
-            let last = wait_recovery(&mut owner, &case.project, &started, "failed").await;
+            let last = tokio::select! {
+                biased;
+                launch = wait("a start or the end of the recovery", || {
+                    case.core.launches.try_recv().ok()
+                }) => panic!("the core started {} where a key pays: {row:?}", launch.session),
+                last = wait_recovery(&mut owner, &case.project, &started, "failed") => last,
+            };
             assert_eq!(last["reason"], "billing_route", "{last}");
             assert_said(&case.core, &case.own, row);
             let args = json!({"project_id": case.project});
