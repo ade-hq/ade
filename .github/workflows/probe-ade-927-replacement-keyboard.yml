@@ -1,0 +1,59 @@
+name: ADE-927 replacement keyboard diagnosis
+on:
+  push:
+    branches: ["DXVSI/probe-ade-927-replacement-keyboard"]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: before
+            sha: c783c5967fefbf05687a331c46f731a63bcb7cfd
+          - label: after
+            sha: bdc63939517e04af896bedfc2153f5f4f23a767b
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install browser tools
+        run: |
+          bash scripts/ci/hosted-setup.sh bun
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Run the original case and hold a catalogue in a second case
+        shell: bash
+        env:
+          PRODUCT_SHA: ${{ matrix.sha }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/replacement-keyboard" "$PRODUCT_SHA"
+          cd "$RUNNER_TEMP/replacement-keyboard"
+          spec=ui/e2e/profile-recovery.spec.ts
+          sed -i '/^type FixtureOptions = {/a\  catalogueGate?: Promise<void>;' "$spec"
+          sed -i '/^      case "account.model_options": {/a\        if (options.catalogueGate) await options.catalogueGate;' "$spec"
+          cat "$GITHUB_WORKSPACE/scripts/ci/ade-927-replacement-keyboard.ts.inc" >> "$spec"
+          bun install --frozen-lockfile
+          bun run build
+          mkdir -p artifacts
+          bun run e2e:browser --project=chromium --reporter=list --trace=retain-on-failure "$spec" \
+            --grep 'phone replacement stays above the keyboard' 2>&1 | tee artifacts/replacement-keyboard.log
+      - name: Upload cases and measured boxes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-927-replacement-keyboard-${{ matrix.label }}
+          path: ${{ runner.temp }}/replacement-keyboard/artifacts/
+          if-no-files-found: error
+          retention-days: 7
