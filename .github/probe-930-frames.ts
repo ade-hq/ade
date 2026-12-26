@@ -5,13 +5,13 @@ import { leadRole, teamProject } from "./support/control-core";
 async function openMailFrame(
   page: Page,
   terminal: Common_Terminal,
-  seat: "lead" | "worker",
+  seat: "pm" | "lead" | "worker",
   language: "ru" | "en" = "ru",
 ) {
-  const title = language === "en" ? "Lead" : seat === "lead" ? "Лид" : "Исполнитель";
+  const title = language === "en" ? "Lead" : seat === "pm" ? "Руководитель проекта" : seat === "lead" ? "Лид" : "Исполнитель";
   const lead = roles.find((role) => role.id === leadRole)!;
   const worker = roles.find((role) => role.id === workerRole)!;
-  const active = seat === "lead" ? lead : worker;
+  const active = seat === "worker" ? worker : lead;
   const tab = {
     ...terminal,
     title,
@@ -34,6 +34,7 @@ async function openMailFrame(
         state: tab.agent.state,
         control: {
           ...active.control!,
+          set: seat,
           launch: {
             generation: tab.generation,
             state: "brief_running",
@@ -149,3 +150,32 @@ for (const language of ["ru", "en"] as const) {
     }
   });
 }
+
+test("ADE-930 stopped PM roster frame at 800", { tag: "@webkit" }, async ({ browser }, info) => {
+  const context = await browser.newContext({ viewport: { width: 800, height: 600 } });
+  const page = await context.newPage();
+  const ended: Common_Terminal = {
+    ...queued,
+    state: "exited",
+    agent: { ...queued.agent!, state: "ended" },
+    exit: {
+      status: { kind: "unix_code", code: 0 },
+      reason: "closed",
+      forced: false,
+      at: ago(1),
+    },
+  };
+  try {
+    await openMailFrame(page, ended, "pm");
+    await page.goto(`/?project=${teamId}&tab=agents`);
+    await expect(page.getByText("Руководитель проекта", { exact: true })).toBeVisible();
+    await expect(page.getByRole("img", { name: "1 непрочитанное сообщение", exact: true })).toBeVisible();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await shot(page, {
+      path: info.outputPath("ade-930-ru-800-stopped-pm-roster.png"),
+      animations: "disabled",
+    });
+  } finally {
+    await context.close();
+  }
+});

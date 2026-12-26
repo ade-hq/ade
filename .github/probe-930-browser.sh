@@ -2,7 +2,7 @@
 set -euo pipefail
 
 report=artifacts/review
-candidate=$(git rev-parse HEAD^)
+candidate=61da09ab68bedcaafa145dd4b7de146b53eca645
 before=48e7f75d0f106d4871f504bf29780d5a8e9dab31
 cases=ui/e2e/unread-audience.spec.ts
 fixture=ui/e2e/support/control-core.ts
@@ -80,8 +80,8 @@ path.write_text(code.replace(before, stand + before))
 PY
 
 cat .github/probe-930-frames.ts >> "$cases"
-browser_cases webkit webkit --grep "ADE-930 (Russian unread frames|stopped Dialogue frame|the whole idle state)" || checks=1
-grep -Eq '^[[:space:]]+8 passed' "$report/webkit.log" || checks=1
+browser_cases webkit webkit --grep "ADE-930 (Russian unread frames|stopped Dialogue frame|stopped PM roster frame|the whole idle state)" || checks=1
+grep -Eq '^[[:space:]]+9 passed' "$report/webkit.log" || checks=1
 find artifacts/browser -name 'ade-930-*.png' -exec cp {} "$report/frames/" \;
 for width in 390 800 1024 1200 1440; do
   for state in lead-working lead-unread worker-routed; do
@@ -91,6 +91,7 @@ done
 for language in ru en; do
   test -s "$report/frames/ade-930-$language-800-stopped-dialogue.png" || checks=1
 done
+test -s "$report/frames/ade-930-ru-800-stopped-pm-roster.png" || checks=1
 git restore --source=HEAD -- "$cases" "$fixture"
 
 git restore --source="$before" -- ui/src
