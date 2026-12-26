@@ -9,13 +9,13 @@ use super::{
 use crate::{
     ipc::{Caller, error, internal},
     store::{
-        EpisodeState, Millis, Store, StoreError,
+        EpisodeState, Store,
         tasks::{TaskJournalEntry, TaskRecord, millis, step},
     },
     strictness::{self, Link, Steps},
     supervisor::timestamp,
     wire::{
-        common::{ErrorCode, Uuid7},
+        common::ErrorCode,
         control::ControlSet,
         tasks::{
             TaskActor, TaskAssignment, TaskAssignmentState, TaskBoard, TaskCiState, TaskCreateArgs,
@@ -51,28 +51,9 @@ pub(crate) fn find(
     Ok(task)
 }
 
-/// What the row of the role's waiting agent names, for the record of its stop: the time, and the
-/// account where that is another one than the stopped agent's (recovery.md, "Limits and resets").
-pub(crate) fn rows_reset(
-    store: &Store,
-    role: &str,
-) -> Result<Option<(Millis, Option<Uuid7>)>, StoreError> {
-    let Some(episode) = store
-        .open_episode(role)?
-        .filter(|episode| episode.state == EpisodeState::Waiting)
-    else {
-        return Ok(None);
-    };
-    let Some(next) = episode.names_reset(crate::supervisor::now()) else {
-        return Ok(None);
-    };
-    let stopped = store.claude_account(&episode.terminal_id, episode.generation)?;
-    let same = stopped.is_some_and(|stopped| stopped.account_id == next.account_id);
-    Ok(Some((next.at, (!same).then(|| next.account_id.clone()))))
-}
-
 /// Whoever reads the task of an agent that a limit or a bound holds gets what its row says while
-/// adehq brings it back. The stored record keeps its own reset, which the later notice is told from.
+/// adehq brings it back: the time, and the account where that is another one than the stopped
+/// agent's (recovery.md, "Limits and resets"). The stored record keeps what the stop itself said.
 fn reads_as_the_row(store: &Store, assignment: &mut TaskAssignment) -> Result<(), TaskFault> {
     use TaskWorkerEndedReason as Reason;
     let TaskHolder::Role { role_id } = &assignment.holder else {
@@ -80,37 +61,42 @@ fn reads_as_the_row(store: &Store, assignment: &mut TaskAssignment) -> Result<()
     };
     let open = assignment.state == TaskAssignmentState::Open;
     let Some(ended) = assignment.worker_ended.as_mut().filter(|ended| {
-        open && ended.goes_on == Some(true)
-            && matches!(
-                ended.reason,
-                Reason::AtLimit | Reason::GateStop | Reason::NoAccount
-            )
+        open && matches!(
+            ended.reason,
+            Reason::AtLimit | Reason::GateStop | Reason::NoAccount | Reason::LimitReset
+        )
     }) else {
         return Ok(());
     };
-    let waits = store
+    let waiting = store
         .open_episode(role_id)
         .map_err(|_| internal())?
-        .is_some_and(|episode| episode.state == EpisodeState::Waiting);
-    if !waits {
-        return Ok(());
-    }
+        .filter(|episode| episode.state == EpisodeState::Waiting);
     let now = crate::supervisor::now();
-    match rows_reset(store, role_id).map_err(|_| internal())? {
-        Some((at, account)) => {
-            ended.until = Some(timestamp(at));
-            ended.until_account_id = account;
-            ended.wait_over = None;
-        }
-        // The row names no time: neither one that has passed nor another account's stands.
-        None if ended.until_account_id.is_some()
-            || (ended.until.as_deref()).is_some_and(|at| millis(at).is_ok_and(|at| at <= now)) =>
+    let named = waiting
+        .as_ref()
+        .and_then(|episode| Some((episode, episode.names_reset(now)?)));
+    let Some((episode, next)) = named else {
+        // No row yet, no tab left, or a row without a time: a time that has passed does not stand
+        // in for it. One that was waited out says so itself.
+        let passed = |at: &str| millis(at).is_ok_and(|at| at <= now);
+        if ended.goes_on == Some(true)
+            && ended.wait_over != Some(true)
+            && ended.until.as_deref().is_some_and(passed)
         {
             ended.until = None;
-            ended.until_account_id = None;
         }
-        None => {}
-    }
+        return Ok(());
+    };
+    let stopped = store
+        .claude_account(&episode.terminal_id, episode.generation)
+        .map_err(|_| internal())?;
+    let same = stopped.is_some_and(|stopped| stopped.account_id == next.account_id);
+    ended.until = Some(timestamp(next.at));
+    ended.until_account_id = (!same).then(|| next.account_id.clone());
+    ended.goes_on = Some(true);
+    ended.wait_over = None;
+    ended.try_failed = None;
     Ok(())
 }
 

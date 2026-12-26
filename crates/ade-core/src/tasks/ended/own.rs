@@ -405,55 +405,6 @@ pub(crate) fn one_try_failed(
     })
 }
 
-/// The one try did not start and another account of the plan has a reset to come: the record of the
-/// stop takes the time and the account that the row names, and says that adehq starts the agent.
-pub(crate) fn one_try_waits(service: &Service, store: &mut Store, episode: &Episode) {
-    if marks_waiting(service, store, episode).is_err() {
-        service.trace("tasks.failed_try_record_failed");
-    }
-}
-
-fn marks_waiting(service: &Service, store: &mut Store, episode: &Episode) -> Result<(), TaskFault> {
-    use TaskWorkerEndedReason as Reason;
-    let Some((at, account)) =
-        record::rows_reset(store, &episode.role_id).map_err(|_| internal())?
-    else {
-        return Ok(());
-    };
-    let (terminal, n) = (&episode.terminal_id, episode.current_generation);
-    for id in store
-        .task_open_for_role(&episode.role_id)
-        .map_err(|_| internal())?
-    {
-        let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
-        let assignments = chain::assignments(store, &task)?;
-        let told = assignments
-            .iter()
-            .filter(|one| held_by(one, &episode.role_id, terminal, n))
-            .find_map(|one| Some((one, one.worker_ended.as_ref()?)));
-        let Some((assignment, ended)) = told.filter(|(_, ended)| {
-            matches!(
-                ended.reason,
-                Reason::GateStop | Reason::AtLimit | Reason::NoAccount | Reason::LimitReset
-            )
-        }) else {
-            continue;
-        };
-        let waits = TaskWorkerEnded {
-            until: Some(timestamp(at)),
-            until_account_id: account.clone(),
-            goes_on: Some(true),
-            wait_over: None,
-            try_failed: None,
-            ..ended.clone()
-        };
-        if waits != *ended {
-            write(service, store, &task, assignment, Some(waits))?;
-        }
-    }
-    Ok(())
-}
-
 /// A person has to act before any start: the record of the stop asks for none meanwhile. The mark
 /// of the failed try stays, and says it again once the recovery waits for a reading.
 pub(crate) fn failed_try_waits(service: &Service, store: &mut Store, episode: &Episode) {

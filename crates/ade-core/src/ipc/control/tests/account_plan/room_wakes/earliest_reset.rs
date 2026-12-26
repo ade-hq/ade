@@ -259,22 +259,29 @@ async fn letters_reach(core: &Core, count: usize) -> Vec<String> {
     .await
 }
 
-/// What the record of the stop says of its time, its account and a failed try.
-fn record_of(core: &Core, task: &str) -> Value {
-    let sql = "SELECT json_array(json_extract(worker_ended, '$.until'),
-                   json_extract(worker_ended, '$.until_account_id'),
-                   json_extract(worker_ended, '$.try_failed'))
-               FROM task_assignments WHERE task_id = ?1 AND ended_at IS NULL";
-    let said: String = core.db().query_row(sql, [task], |row| row.get(0)).unwrap();
-    serde_json::from_str(&said).unwrap()
-}
-
 /// The record of the stop as whoever reads the task gets it.
 async fn read_end(client: &mut Client, task: &str) -> Value {
     let read = client
         .req("task.get", json!({"task": {"task_id": task}}))
         .await;
     ok(&read)["task"]["assignments"][0]["worker_ended"].clone()
+}
+
+/// What the task says of the stop: its time, its account, whether adehq goes on, a failed try.
+async fn said_by_task(client: &mut Client, task: &str) -> Value {
+    let ended = read_end(client, task).await;
+    json!([
+        ended["until"],
+        ended["until_account_id"],
+        ended["goes_on"],
+        ended["try_failed"]
+    ])
+}
+
+/// The time and the account that the agent's row names.
+async fn said_by_row(owner: &mut Client, project: &str, agent: &Agent) -> Value {
+    let shown = recovery(owner, project, agent).await;
+    json!([shown["reset_at"], shown["reset_account_id"]])
 }
 
 /// The other account names no reset any more.
@@ -314,13 +321,29 @@ async fn fails_beside_a_date(
     names(owner, &pair.project, &agent, &pair.first, reset).await;
     cannot_be_asked(&[&pair.first, &pair.second]);
     comes(core, reset);
+    the_try_fails(core, &pair, &agent).await;
+    (pair, agent, far, task)
+}
+
+/// The start on the agent's own account ends before its session shows. Returns once the wait is
+/// back.
+async fn the_try_fails(core: &Core, pair: &Pair, agent: &Agent) {
     assert_resume(&last_launch(core), &pair.first, &agent.launch);
-    ends(core, agent.started["terminal"]["id"].as_str().unwrap()).await;
-    wait("the wait after the try that failed", || {
-        wait_of(core, &agent).filter(|row| row.2 >= 1)
+    let tab = agent.started["terminal"]["id"].as_str().unwrap();
+    wait("the try in its tab", || {
+        // The start holds the store until the tab has its process.
+        later(core, || {
+            let state = "SELECT state FROM terminals WHERE id = ?1";
+            let state: String = core.db().query_row(state, [tab], |row| row.get(0)).unwrap();
+            (state == "running").then_some(())
+        })
     })
     .await;
-    (pair, agent, far, task)
+    ends(core, tab).await;
+    wait("the wait after the try that failed", || {
+        wait_of(core, agent).filter(|row| row.2 >= 1)
+    })
+    .await;
 }
 
 /// Longer than a near reset by days.
@@ -369,15 +392,16 @@ async fn a_failed_try_still_waits_for_the_dated_reset_of_another_account() {
 }
 
 /// Events: the same failed try while the agent has a task from the project's PM. The PM hears once,
-/// also across a restart of the core, when adehq starts the agent again and on which account, and
-/// the record of the stop names the same two. When that account names no reset any more, the PM
-/// hears that the one try failed.
+/// also across a restart of the core, when adehq starts the agent again and on which account; the
+/// agent's row and the task say the same two, the task from the first request after the restart.
+/// When that account names no reset any more, the row and the task name none, and the PM hears that
+/// the one try failed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_pm_is_told_once_when_the_agent_starts_again_and_on_which_account() {
     for far_after in [2 * RESET, DAYS] {
         let mut core = core(50);
         let mut owner = core.owner().await;
-        let (pair, _agent, far, task) =
+        let (pair, agent, far, task) =
             fails_beside_a_date(&core, &mut owner, far_after, true).await;
         let task = task.unwrap();
 
@@ -393,16 +417,20 @@ async fn the_pm_is_told_once_when_the_agent_starts_again_and_on_which_account() 
              will start it again {when} on the account “second”."
         );
         assert_eq!(letters_reach(&core, 1).await, std::slice::from_ref(&dated));
-        let named = json!([timestamp(far), pair.second.id, null]);
-        assert_eq!(record_of(&core, &task), named);
+        let named = json!([timestamp(far), pair.second.id, true, null]);
+        assert_eq!(said_by_task(&mut owner, &task).await, named);
+        let row = json!([timestamp(far), pair.second.id]);
+        assert_eq!(said_by_row(&mut owner, &pair.project, &agent).await, row);
 
         drop(owner);
         core.restart();
         let mut owner = core.owner().await;
+        assert_eq!(said_by_task(&mut owner, &task).await, named);
         looks_now(&core);
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(failure_letters(&core), std::slice::from_ref(&dated));
-        assert_eq!(record_of(&core, &task), named);
+        assert_eq!(said_by_task(&mut owner, &task).await, named);
+        assert_eq!(said_by_row(&mut owner, &pair.project, &agent).await, row);
 
         date_goes(&core, &pair.second, far);
         let letters = letters_reach(&core, 2).await;
@@ -413,18 +441,46 @@ async fn the_pm_is_told_once_when_the_agent_starts_again_and_on_which_account() 
             ) && !letters[1].contains("adehq will start"),
             "{letters:?}"
         );
-        assert_eq!(record_of(&core, &task), json!([null, null, 1]));
-        let ended = read_end(&mut owner, &task).await;
-        assert_eq!(ended["try_failed"], true, "{ended}");
-        assert_eq!(ended.get("until"), None, "{ended}");
-        assert_eq!(ended.get("until_account_id"), None, "{ended}");
+        let failed = json!([null, null, null, true]);
+        assert_eq!(said_by_task(&mut owner, &task).await, failed);
+        let row = said_by_row(&mut owner, &pair.project, &agent).await;
+        assert_eq!(row, json!([null, null]));
         drop(owner);
     }
 }
 
+/// Events: the agent's own account has room again before the reset that the wait names, the start
+/// there does not come up, and the next try is ten minutes off. The row no longer names that reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_try_that_fails_drops_the_reset_that_the_wait_named_before_it() {
+    let config = "recovery_confirm_ms = 60000\nrecovery_watch_ms = 200\n\
+                  recovery_retry_ms = 600000\nrecovery_tick_ms = 50\n";
+    let settings = Some(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let core = Core::start_fixture(FakeContainment::Cgroup, config, settings);
+    core.service().pty.test_queue_turn_gates();
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    later(&core, || pair.second.reading(&core, 100, now() + DAYS));
+    let on = (pair.project.as_str(), &pair.first);
+    let agent = agent(&core, &mut owner, on, "worker").await;
+    let reset = now() + RESET;
+    later(&core, || pair.first.reading(&core, 100, reset));
+    check_gates(&core, &pair.project);
+    names(&mut owner, &pair.project, &agent, &pair.first, reset).await;
+
+    later(&core, || pair.first.reading(&core, 20, now() + RESET));
+    looks_now(&core);
+    the_try_fails(&core, &pair, &agent).await;
+
+    let row = said_by_row(&mut owner, &pair.project, &agent).await;
+    assert_eq!(row, json!([null, null]));
+    assert_no_launch(&core);
+}
+
 /// Events: the agent's client says that its own limit is reached and its process ends, while the
-/// other account of the plan comes free first. The record of the stop keeps the reset of the
-/// vendor's limit; whoever reads the task gets the time and the account that the row names.
+/// other account of the plan comes free first. Whoever reads the task gets the time and the account
+/// that the row names, and then the agent's own reset once the other account names none. No letter
+/// about a failed try goes out, and once no wait is there a time that has passed is not said.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit() {
     let core = core(50);
@@ -447,8 +503,6 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit(
     ends(&core, terminal["id"].as_str().unwrap()).await;
     names(&mut owner, &pair.project, &agent, &pair.second, sooner).await;
 
-    let stored = record_of(&core, &task);
-    assert_eq!(stored[0], json!(timestamp(own)), "{stored}");
     let ended = read_end(&mut owner, &task).await;
     assert_eq!(ended["reason"], "at_limit", "{ended}");
     assert_eq!(ended["until"], json!(timestamp(sooner)), "{ended}");
@@ -461,6 +515,22 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit(
     let ended = read_end(&mut owner, &task).await;
     assert_eq!(ended["until"], json!(timestamp(own)), "{ended}");
     assert_eq!(ended.get("until_account_id"), None, "{ended}");
+    assert_eq!(failure_letters(&core), Vec::<String>::new());
+
+    // The wait is closed, and the time that the stop named has passed.
+    later(&core, || {
+        let db = core.db();
+        let closed = "UPDATE recovery_episodes SET closed_at = ?1 WHERE closed_at IS NULL";
+        assert_eq!(db.execute(closed, [now()]).unwrap(), 1);
+        let moved =
+            "UPDATE task_assignments SET worker_ended = json_set(worker_ended, '$.until', ?1)
+                     WHERE task_id = ?2 AND ended_at IS NULL";
+        let passed = timestamp(now() - 60_000);
+        assert_eq!(db.execute(moved, [&passed, &task]).unwrap(), 1);
+    });
+    let ended = read_end(&mut owner, &task).await;
+    assert_eq!(ended["reason"], "at_limit", "{ended}");
+    assert_eq!(ended.get("until"), None, "{ended}");
 }
 
 /// Event: the announced reset of an account that the agent never ran on passes, and nobody can ask
