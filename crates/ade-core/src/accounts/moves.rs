@@ -556,6 +556,11 @@ impl Service {
         start: Start,
     ) -> std::result::Result<(), (bool, &'static str)> {
         self.recovery_route_stands(row, cwd, billing)?;
+        eprintln!(
+            "PROBE route asks for {} by_time={}",
+            row.account.id,
+            start == Start::ByTime
+        );
         let live = match row.account.client {
             AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
                 Ok(Live::SignIn(live)) => Some((live, "claude.ai")),
@@ -579,6 +584,11 @@ impl Service {
             )),
             _ => None,
         };
+        eprintln!(
+            "PROBE route heard {:?}",
+            live.as_ref()
+                .map(|(live, _)| (live.state, live.method.clone()))
+        );
         if let Some((live, method)) = live {
             match live.state {
                 SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
