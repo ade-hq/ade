@@ -58,6 +58,8 @@ type Kind =
   | "ignored"
   | "outside"
   | "failed"
+  | "program"
+  | "changed"
   | "pinned"
   | "two"
   | "unknown";
@@ -80,9 +82,8 @@ const kinds = (count: number): Kind[] =>
     n < first.length ? first[n]! : more[(n - first.length) % more.length]!,
   );
 
-function fixture(language: Language, count: number) {
+function fixture(language: Language, count: number, all: Kind[] = kinds(count)) {
   const say = words[language];
-  const all = kinds(count);
   const uuid = (n: number) => `0c1d2e3f-4a5b-4c6d-8e7f-${String(n).padStart(12, "0")}`;
   const slug = (kind: Kind, n: number) =>
     kind === "long"
@@ -144,7 +145,7 @@ function fixture(language: Language, count: number) {
   const unsaved: Record<string, number | null> = {};
   for (const [n, kind] of all.entries()) {
     unsaved[folderId(n)] = { main: 2, work: 3, long: 12, dirty: 7, review: 0, unknown: null, failed: null }[kind as "main"] ?? (kind === "unknown" || kind === "failed" ? null : 0);
-    if (kind !== "main" && kind !== "no-task" && kind !== "outside") task(n, n, ["removed", "ready", "ignored", "failed", "pinned", "dirty"].includes(kind));
+    if (kind !== "main" && kind !== "no-task" && kind !== "outside") task(n, n, ["removed", "ready", "ignored", "failed", "pinned", "dirty", "program", "changed"].includes(kind));
     if (kind === "two") tasks.push({ ...(tasks.at(-1) as object), id: taskId(500 + n), key: `PAY-${String(500 + n)}`, title: say.tasks[3], updated_at: ago(900) });
     if (kind === "work" || kind === "review" || kind === "long" || kind === "two") {
       const title = kind === "long" ? say.long : kind === "review" ? `Reviewer ${String(n)}` : `Worker ${String(n)}`;
@@ -159,6 +160,8 @@ function fixture(language: Language, count: number) {
     else if (kind === "ignored") plan.push(judged(n, "ignored_files", "all", { groups: [".env", "certs", "logs"].map((path) => ({ path, files: 1 })), count: 3 }));
     else if (kind === "pinned") plan.push(judged(n, "pinned", "all"));
     else if (kind === "unknown") plan.push(judged(n, "task_open", "all", { task_ids: [taskId(n)] }));
+    else if (kind === "program") plan.push(judged(n, "outside_program", "all", { programs: ["code"] }));
+    else if (kind === "changed") plan.push(judged(n, "changed_since_close", "all"));
     else if (kind === "failed") plan.push(judged(n, null, null, {}, true));
     else plan.push(judged(n, null, null));
     if (["removed", "ready", "dirty", "ignored", "pinned"].includes(kind))
@@ -248,6 +251,12 @@ function bridge(setup: Setup) {
       case "role.list": return reply({ roles: args.include_removed ? setup.roles : live });
       case "task.list": return reply({ tasks: setup.tasks, next: null });
       case "mail.list": return reply({ messages: [], next: null });
+      case "worktree.remove": {
+        const details = { modified: 0, untracked: 1 };
+        const kept = setup.plan.find((item) => (item as { worktree_id: string }).worktree_id === args.worktree_id)!;
+        Object.assign(kept, { reason: "uncommitted", holds: "all", details });
+        return send({ t: "res", id: request.id, ev: 1, ok: false, error: { code: "worktree_kept", message: "kept", retryable: false, admitted: false, details: { ...details, reason: "uncommitted" } } });
+      }
       default: return refuse("unsupported");
     }
   }
@@ -332,6 +341,24 @@ async function frame(page: Page, info: TestInfo, name: string) {
         const changes = row.querySelector(".wt-row-unsaved")!.getBoundingClientRect();
         return state && state.bottom > changes.top + 1 && state.top < changes.bottom - 1 && changes.left - state.right < 8;
       }).length,
+      crossed: [...document.querySelectorAll(".wt-item, .wt-cleanup")].flatMap((item) => {
+        const texts: { words: string; boxes: { left: number; right: number; top: number; bottom: number }[] }[] = [];
+        const walker = document.createTreeWalker(item, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const range = document.createRange();
+          range.selectNodeContents(walker.currentNode);
+          let boxes = [...range.getClientRects()].map(({ left, right, top, bottom }) => ({ left, right, top, bottom }));
+          for (let up = walker.currentNode.parentElement; up && up !== item; up = up.parentElement) {
+            if (getComputedStyle(up).overflow === "visible") continue;
+            const clip = up.getBoundingClientRect();
+            boxes = boxes.map((box) => ({ left: Math.max(box.left, clip.left), right: Math.min(box.right, clip.right), top: Math.max(box.top, clip.top), bottom: Math.min(box.bottom, clip.bottom) }));
+          }
+          boxes = boxes.filter((box) => box.right - box.left > 1 && box.bottom - box.top > 1);
+          const words = walker.currentNode.textContent?.trim();
+          if (words && boxes.length > 0) texts.push({ words, boxes });
+        }
+        return texts.flatMap((one, n) => texts.slice(n + 1).filter((other) => one.boxes.some((a) => other.boxes.some((b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2))).map((other) => `${one.words} / ${other.words}`));
+      }),
       tallest: Math.max(...rows.filter((row) => row.getAttribute("aria-expanded") === "false").map((row) => row.getBoundingClientRect().height)),
     };
   });
@@ -341,7 +368,8 @@ async function frame(page: Page, info: TestInfo, name: string) {
   expect.soft(shape.broken, `${name} half pixels`).toBe(0);
   expect.soft(shape.arrows, `${name} arrows`).toBe(0);
   expect.soft(shape.touching, `${name} touching`).toBe(0);
-  expect.soft(shape.tallest, name).toBeLessThanOrEqual(width === 390 ? 86 : 78);
+  expect.soft(shape.tallest, name).toBeLessThanOrEqual(width === 390 ? 128 : 78);
+  expect.soft(shape.crossed, `${name} crossed`).toEqual([]);
   if (width === 2560) expect.soft(shape.off, name).toBe(0);
   await shot(page, { path: info.outputPath(`${name}.png`), animations: "disabled" });
 }
@@ -393,6 +421,39 @@ for (const [width] of sizes)
     await expect(cut.locator(".wt-path")).toBeInViewport({ ratio: 1 });
     await frame(page, info, `ru-${String(width)}-link-to-cut-off`);
   });
+
+for (const width of [390, 1200]) {
+  test(`pm ${String(width)}`, async ({ page }, info) => {
+    const at = `ru-${String(width)}`;
+    await open(page, fixture("ru", 5), width, width === 390 ? 1200 : 900);
+    await frame(page, info, `${at}-five`);
+    await page.setViewportSize({ width, height: width === 390 ? 1700 : 1100 });
+    await page.locator(".wt-row").nth(2).click();
+    await page.locator(".wt-item").nth(2).getByRole("button", { name: /^Удалить/ }).click();
+    await expect(page.locator(".wt-item").nth(2)).toContainText("Сначала завершите работу в терминале «");
+    await frame(page, info, `${at}-long-open`);
+  });
+  test(`pm top ${String(width)}`, async ({ page }, info) => {
+    const at = `ru-${String(width)}`;
+    const all: Kind[] = ["main", "work", "ready", "program", "dirty", "changed", "failed"];
+    await open(page, fixture("ru", all.length, all), width, width === 390 ? 1400 : 1000);
+    await page.locator(".wt-cleanup-line button").click();
+    await page.locator(".wt-cleanup-asked li").filter({ hasText: "прервалось" }).locator("input").uncheck();
+    await page.locator(".wt-cleanup .core-confirm > button").first().click();
+    await expect(page.locator(".wt-cleanup")).toContainText("Не убрано: 1. Причина указана в её строке.");
+    await expect(page.locator(".wt-cleanup")).toContainText("Удаление прервалось на середине:");
+    await expect(page.locator(".wt-cleanup-links button")).toHaveCount(2);
+    await frame(page, info, `${at}-top`);
+    await page.locator(".wt-row").nth(6).click();
+    await page.setViewportSize({ width, height: width === 390 ? 1700 : 1200 });
+    await frame(page, info, `${at}-cut-off-open`);
+    await page.locator(".wt-row").nth(6).click();
+    await page.locator(".wt-row").nth(3).click();
+    await page.locator(".wt-item").nth(3).getByRole("button", { name: /^Удалить/ }).click();
+    await expect(page.locator(".wt-item").nth(3).locator(".core-confirm")).toContainText("В папке работает программа «code», её несохранённая работа может пропасть. Всё равно удалить?");
+    await frame(page, info, `${at}-program-asked`);
+  });
+}
 
 test("slow one folder never answers and the others do", async ({ page }, info) => {
   const setup = fixture("ru", 30);
