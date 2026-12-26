@@ -414,61 +414,71 @@ async function open(page: Page, scene: Scene): Promise<Locator> {
       as_of: now,
       fresh_ms: 600_000,
       next_change_at: null,
-      accounts: accounts
-        .filter(({ kind }) => kind === "subscription")
-        .map(({ id, client, label }, index) => ({
-          account_id: id,
-          client,
-          label,
-          kind: "subscription",
-          is_default: false,
-          sign_in: "signed_in",
-          place: "saved",
-          projects: [
-            {
-              project_id: teamProject.id,
-              name: teamProject.name,
-              relations: working.some((one) => one.id === id)
-                ? ["bound", "used"]
-                : ["saved"],
-              share: {
-                attributed_percent: 17,
-                limit_percent: null,
-                gate: {
-                  state: "none",
-                  percent: 17,
-                  window: "seven_day",
-                  resets_at: null,
-                },
+      accounts: accounts.map(({ id, client, label, kind }, index) => ({
+        account_id: id,
+        client,
+        label,
+        kind,
+        is_default: false,
+        sign_in: "signed_in",
+        place: "saved",
+        projects: [
+          {
+            project_id: teamProject.id,
+            name: teamProject.name,
+            relations: working.some((one) => one.id === id)
+              ? ["bound", "used"]
+              : ["saved"],
+            share: {
+              attributed_percent: 17,
+              limit_percent: null,
+              gate: {
+                state: "none",
+                percent: 17,
+                window: "seven_day",
+                resets_at: null,
               },
             },
-          ],
-          reading: {
-            state: "fresh",
-            source: "codex_app_server",
-            read_at: now,
-            completeness: "complete",
-            headline: "seven_day",
-            windows: [
-              {
-                name: "seven_day",
-                class: "week",
-                used_percent: 10 + index * 7,
-                reached: false,
-                resets_at: later(90),
-                window_minutes: 10_080,
-                ends_at: later(90),
-                ends_by: "reset",
-                state: "current",
-              },
-            ],
           },
-        })),
+        ],
+        reading:
+          kind === "api_key"
+            ? { state: "none", why: "no_reading" }
+            : {
+                state: "fresh",
+                source: "codex_app_server",
+                read_at: now,
+                completeness: "complete",
+                headline: "seven_day",
+                windows: [
+                  {
+                    name: "seven_day",
+                    class: "week",
+                    used_percent: 10 + index * 7,
+                    reached: false,
+                    resets_at: later(90),
+                    window_minutes: 10_080,
+                    ends_at: later(90),
+                    ends_by: "reset",
+                    state: "current",
+                  },
+                ],
+              },
+      })),
     } as Result<"usage.limits">,
     read: {
       revision: scene.plan ? 3 : 0,
       mode: scene.plan ? "managed" : "legacy",
-      plan: scene.plan ?? null,
+      // The core names the accounts of now beside «all».
+      plan:
+        scene.plan?.accounts === "all"
+          ? {
+              ...scene.plan,
+              allowed: accounts
+                .filter(({ kind }) => kind === "subscription")
+                .map((account) => row(account)),
+            }
+          : (scene.plan ?? null),
       roles: team.map(({ id, title }) => ({ id, title })),
       limits: [],
     },
@@ -512,7 +522,7 @@ test("@chromium a project without a choice shows the new block alone, and its ol
   const block = await open(page, { oldLimit: 40 });
   await expect(page.locator(".project-accounts")).toHaveCount(0);
   await expect(page.locator(".account-plan")).toHaveCount(1);
-  await expect(page.getByRole("spinbutton")).toHaveCount(0);
+  await expect(block.getByRole("spinbutton")).toHaveCount(0);
   await expect(block).toContainText(words.now);
   await expect(block).toContainText(words.nowLimit(40));
   await expect(block.getByRole("radio")).toHaveCount(0);
@@ -672,7 +682,7 @@ test("@chromium one line over the list asks about extra charges, and the answers
   await expect(block).not.toContainText(words.unchecked);
 });
 
-test("@chromium a save whose answer was lost is said as saved once the page reads it", async ({
+test("@chromium a save whose connection broke leaves what the core has saved on the page", async ({
   page,
 }) => {
   const block = await open(page, {
@@ -681,9 +691,8 @@ test("@chromium a save whose answer was lost is said as saved once the page read
   });
   await tick(block, home).check();
   await save(block).click();
-  await expect(block.getByText(words.saved, { exact: true })).toBeVisible();
-  await expect(tick(block, home)).toBeChecked();
   await expect(save(block)).toHaveCount(0);
+  await expect(tick(block, home)).toBeChecked();
   await expect(block.getByRole("alert")).toHaveCount(0);
   expect(await saves(page)).toHaveLength(1);
 });

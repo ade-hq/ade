@@ -235,13 +235,14 @@ function bridge(setup: Setup) {
               },
             })),
           }));
+          const asked =
+            eventSequence === 1 ? "held" : "held-after-account-update";
           document.addEventListener(
-            "release-edited-preview",
+            `release-${asked}`,
             () => result({ ...setup.preview, limits }),
             { once: true },
           );
-          document.documentElement.dataset.editedPreview =
-            eventSequence === 1 ? "held" : "held-after-account-update";
+          document.documentElement.dataset.editedPreview = asked;
           return;
         }
         const listed = args.plan ?? plan.plan;
@@ -572,7 +573,7 @@ test("@webkit the account plan names the program that can resume the session", a
     en.accounts.choice.saved,
   );
   await goInside(page, agentTab(workerTerminal));
-  await expect(status).toContainText(en.accounts.plan.fresh);
+  await expect(status).toContainText(en.accounts.plan.handover);
   await expect(status).not.toContainText(
     "The session continues if Codex verifies the move",
   );
@@ -755,20 +756,24 @@ test("An edited share keeps the previous preview rows in place until the reply",
   await expect(limit).toHaveText("Project limit: 35% (week)");
   expect(await placed()).toEqual(previous);
 
-  await page.evaluate(async () => {
+  await page.evaluate(() => {
     document.dispatchEvent(new Event("update-preview-account"));
-    await new Promise(requestAnimationFrame);
-    document.dispatchEvent(new Event("release-edited-preview"));
   });
   await expect(page.locator("html")).toHaveAttribute(
     "data-edited-preview",
     "held-after-account-update",
   );
+  // The answer to the question of before comes late and says nothing here.
+  await page.evaluate(async () => {
+    document.dispatchEvent(new Event("release-held"));
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  });
   expect(await placed()).toEqual(previous);
   await expect(row).not.toContainText(en.accounts.gate.shareUnknown(35));
 
   await page.evaluate(() => {
-    document.dispatchEvent(new Event("release-edited-preview"));
+    document.dispatchEvent(new Event("release-held-after-account-update"));
   });
   await expect(limit).toHaveText(en.accounts.gate.shareReached(35, null));
   expect(await placed()).toEqual(previous);
