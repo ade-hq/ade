@@ -1149,7 +1149,13 @@ fn schedule_wait(
         // A known future reset: wait for it, looking again now and then.
         episode.wait_started_at = None;
         episode.probe = 0;
-        until.min(at.saturating_add(DATED_RECHECK_MS))
+        // The row of a kept try names its reset: nothing is made before it, so no look between
+        // is named in its place.
+        if only_the_kept_try_is_left(store, &episode)? {
+            until
+        } else {
+            until.min(at.saturating_add(DATED_RECHECK_MS))
+        }
     } else {
         // No usable evidence: probe at 1, 5, then 15 minutes for a day at most.
         let started = *episode.wait_started_at.get_or_insert(at);
@@ -1816,6 +1822,42 @@ pub(crate) fn kept_try_waits(
         return Ok(None);
     }
     Ok(Some(("limit", read.next.filter(|next| *next > now()))))
+}
+
+/// Whether the one launch left is the one that is kept: the episode has made its three.
+fn only_the_kept_try_is_left(store: &Store, episode: &Episode) -> Result<bool> {
+    Ok(episode.attempts + 1 >= MAX_ATTEMPTS && store.launches_of(&episode.id)? >= MAX_ATTEMPTS)
+}
+
+/// The account that was left and the time of its reset, while the kept try is behind it: until
+/// then nothing is started by itself, whatever woke the wait. A reading of that account with room,
+/// or its client saying that nobody is signed in, ends that (`kept_try_waits`).
+pub(crate) fn kept_try_behind(
+    service: &Service,
+    store: &Store,
+    episode: &Episode,
+) -> Result<Option<(LeftBound, i64)>> {
+    if !only_the_kept_try_is_left(store, episode)? {
+        return Ok(None);
+    }
+    let Some(left) = left_bound(store, episode)? else {
+        return Ok(None);
+    };
+    Ok(match kept_try_waits(service, store, episode, &left)? {
+        Some(("limit", Some(until))) if until > now() => Some((left, until)),
+        _ => None,
+    })
+}
+
+/// Whether the kept try may go back to the account that was left before its announced time: a
+/// reading has shown room on it.
+pub(crate) fn kept_try_has_room(
+    service: &Service,
+    store: &Store,
+    episode: &Episode,
+) -> Result<bool> {
+    Ok(only_the_kept_try_is_left(store, episode)?
+        && proven_reset(service, store, episode)?.is_some())
 }
 
 /// What the attempted generation proved about its session.
