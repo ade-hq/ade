@@ -1,0 +1,59 @@
+name: ADE-938 compare project limits layout
+
+on:
+  push:
+    branches:
+      - DXVSI/probe-ade-938-layout-compare
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      OVERVIEW_CASE: "Overview limits at (1440|1980)px.*both development windows"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - run: bun install --frozen-lockfile
+      - name: Capture the task branch before the alignment assertion
+        run: |
+          bun run build
+          sed -i '/await expect(team).toContainText("3 агента");/a\      await capture(page, info, "overview-before-alignment");' ui/e2e/usage.spec.ts
+          result=0
+          bun run e2e:browser --project=chromium --retries=0 --reporter=list --grep="$OVERVIEW_CASE" ui/e2e/usage.spec.ts || result=$?
+          mkdir -p "${RUNNER_TEMP}/ade-938-overview/task"
+          find artifacts/browser -name '*overview-before-alignment.png' -exec cp {} "${RUNNER_TEMP}/ade-938-overview/task/" \;
+          git restore ui/e2e/usage.spec.ts
+          exit "$result"
+      - name: Capture main before the same assertion
+        if: always()
+        run: |
+          git checkout --detach 8fd0b0bb3471a4d2c62f48ae277442f0ccb96b71
+          bun install --frozen-lockfile
+          bun run build
+          sed -i '/await expect(team).toContainText("3 агента");/a\      await capture(page, info, "overview-before-alignment");' ui/e2e/usage.spec.ts
+          result=0
+          bun run e2e:browser --project=chromium --retries=0 --reporter=list --grep="$OVERVIEW_CASE" ui/e2e/usage.spec.ts || result=$?
+          mkdir -p "${RUNNER_TEMP}/ade-938-overview/main"
+          find artifacts/browser -name '*overview-before-alignment.png' -exec cp {} "${RUNNER_TEMP}/ade-938-overview/main/" \;
+          exit "$result"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-938-overview-comparison
+          path: ${{ runner.temp }}/ade-938-overview/
+          if-no-files-found: error
+          retention-days: 7
