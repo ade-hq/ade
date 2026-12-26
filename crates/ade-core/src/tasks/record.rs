@@ -10,7 +10,7 @@ use crate::{
     ipc::{Caller, error, internal},
     store::{
         EpisodeState, Millis, Store, StoreError,
-        tasks::{TaskJournalEntry, TaskRecord, step},
+        tasks::{TaskJournalEntry, TaskRecord, millis, step},
     },
     strictness::{self, Link, Steps},
     supervisor::timestamp,
@@ -95,7 +95,7 @@ fn reads_as_the_row(store: &Store, assignment: &mut TaskAssignment) -> Result<()
     if !waits {
         return Ok(());
     }
-    let now = crate::supervisor::timestamp(crate::supervisor::now());
+    let now = crate::supervisor::now();
     match rows_reset(store, role_id).map_err(|_| internal())? {
         Some((at, account)) => {
             ended.until = Some(timestamp(at));
@@ -104,7 +104,7 @@ fn reads_as_the_row(store: &Store, assignment: &mut TaskAssignment) -> Result<()
         }
         // The row names no time: neither one that has passed nor another account's stands.
         None if ended.until_account_id.is_some()
-            || ended.until.as_ref().is_some_and(|until| *until <= now) =>
+            || (ended.until.as_deref()).is_some_and(|at| millis(at).is_ok_and(|at| at <= now)) =>
         {
             ended.until = None;
             ended.until_account_id = None;

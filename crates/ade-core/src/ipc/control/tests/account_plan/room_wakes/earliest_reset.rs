@@ -269,6 +269,14 @@ fn record_of(core: &Core, task: &str) -> Value {
     serde_json::from_str(&said).unwrap()
 }
 
+/// The record of the stop as whoever reads the task gets it.
+async fn read_end(client: &mut Client, task: &str) -> Value {
+    let read = client
+        .req("task.get", json!({"task": {"task_id": task}}))
+        .await;
+    ok(&read)["task"]["assignments"][0]["worker_ended"].clone()
+}
+
 /// The other account names no reset any more.
 fn date_goes(core: &Core, account: &Account, was: i64) {
     later(core, || {
@@ -390,7 +398,7 @@ async fn the_pm_is_told_once_when_the_agent_starts_again_and_on_which_account() 
 
         drop(owner);
         core.restart();
-        let owner = core.owner().await;
+        let mut owner = core.owner().await;
         looks_now(&core);
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(failure_letters(&core), std::slice::from_ref(&dated));
@@ -406,6 +414,10 @@ async fn the_pm_is_told_once_when_the_agent_starts_again_and_on_which_account() 
             "{letters:?}"
         );
         assert_eq!(record_of(&core, &task), json!([null, null, 1]));
+        let ended = read_end(&mut owner, &task).await;
+        assert_eq!(ended["try_failed"], true, "{ended}");
+        assert_eq!(ended.get("until"), None, "{ended}");
+        assert_eq!(ended.get("until_account_id"), None, "{ended}");
         drop(owner);
     }
 }
@@ -437,13 +449,18 @@ async fn a_task_reads_the_rows_reset_for_an_agent_that_stopped_at_its_own_limit(
 
     let stored = record_of(&core, &task);
     assert_eq!(stored[0], json!(timestamp(own)), "{stored}");
-    let read = owner
-        .req("task.get", json!({"task": {"task_id": task}}))
-        .await;
-    let ended = &ok(&read)["task"]["assignments"][0]["worker_ended"];
+    let ended = read_end(&mut owner, &task).await;
     assert_eq!(ended["reason"], "at_limit", "{ended}");
     assert_eq!(ended["until"], json!(timestamp(sooner)), "{ended}");
     assert_eq!(ended["until_account_id"], json!(pair.second.id), "{ended}");
+
+    // The other account names no reset any more: the row names the agent's own one, and the task
+    // does too, without an account.
+    date_goes(&core, &pair.second, sooner);
+    names(&mut owner, &pair.project, &agent, &pair.first, own).await;
+    let ended = read_end(&mut owner, &task).await;
+    assert_eq!(ended["until"], json!(timestamp(own)), "{ended}");
+    assert_eq!(ended.get("until_account_id"), None, "{ended}");
 }
 
 /// Event: the announced reset of an account that the agent never ran on passes, and nobody can ask
