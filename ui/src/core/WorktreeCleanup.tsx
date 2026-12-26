@@ -169,16 +169,35 @@ export function createCleanup(props: CleanupProps) {
   let busy = false;
   let running = false;
 
+  // One folder is also judged beside that reading. The answer asked last counts,
+  // whichever comes last.
+  let asked = 0;
+  let whole = 0;
+  const judged = new Map<string, { asked: number; folder: CleanupFolder }>();
+  const known = () =>
+    new Map([...judged].map(([id, { folder }]) => [id, folder] as const));
+  function land(
+    mine: number,
+    ids: readonly string[] | null,
+    found: ReadonlyMap<string, CleanupFolder>,
+  ) {
+    const newer = (id: string) => (judged.get(id)?.asked ?? whole) > mine;
+    for (const id of ids ?? [...judged.keys()])
+      if (!newer(id)) judged.delete(id);
+    for (const [id, folder] of found)
+      if (!newer(id)) judged.set(id, { asked: mine, folder });
+    if (!ids) whole = Math.max(whole, mine);
+  }
+
   async function read(client: CoreClient, ids: readonly string[] | null) {
+    const mine = ++asked;
     if (!ids) setChecked(0);
     try {
       const found = await readPlan(client, props.projectId, ids, (count) => {
         if (!ids) setChecked(count);
       });
-      const all = new Map(ids ? plan()?.folders : []);
-      for (const id of ids ?? []) all.delete(id);
-      for (const [id, folder] of found.folders) all.set(id, folder);
-      if ([...all.values()].some((item) => item.reason === "will_resume")) {
+      land(mine, ids, found.folders);
+      if ([...known().values()].some((item) => item.reason === "will_resume")) {
         const { roles } = await client.request("role.list", {
           project_id: props.projectId,
         });
@@ -193,7 +212,7 @@ export function createCleanup(props: CleanupProps) {
           ),
         );
       }
-      setPlan({ ...found, folders: all });
+      setPlan({ ...found, folders: known() });
       setFailure(null);
     } finally {
       if (!ids) setChecked(null);
@@ -224,6 +243,19 @@ export function createCleanup(props: CleanupProps) {
     } finally {
       busy = false;
     }
+  }
+
+  /** Judges one folder again, so nothing that has ended holds a person. */
+  async function judge(id: string): Promise<CleanupFolder | null> {
+    const client = props.core.terminalClient();
+    if (!client || !plan()) return null;
+    const mine = ++asked;
+    const found = await readPlan(client, props.projectId, [id]);
+    // What an earlier connection said is no answer on this one.
+    if (props.core.terminalClient() !== client) return judge(id);
+    land(mine, [id], found.folders);
+    setPlan((shown) => shown && { ...shown, folders: known() });
+    return judged.get(id)?.folder ?? null;
   }
 
   const ask = (ids: "all" | Iterable<string>) => {
@@ -378,20 +410,7 @@ export function createCleanup(props: CleanupProps) {
     /** The last removal from this page left the folder. */
     refused: ({ worktree: { id } }: Row) => refused().has(id),
     title: (worktree: Worktree) => props.title(worktree),
-    /** Judges one folder again, so nothing that has ended holds a person. */
-    async judge(id: string): Promise<CleanupFolder | null> {
-      const client = props.core.terminalClient();
-      if (!client || !plan()) return null;
-      const found = await readPlan(client, props.projectId, [id]);
-      setPlan(
-        (shown) =>
-          shown && {
-            ...shown,
-            folders: new Map([...shown.folders, ...found.folders]),
-          },
-      );
-      return found.folders.get(id) ?? null;
-    },
+    judge,
     remove,
     removing,
     outcome,
