@@ -1,8 +1,8 @@
-name: ADE-932 dispatch regression probe
+name: ADE-932 follow-up red assertions
 
 on:
   push:
-    branches: ["DXVSI/probe-ade-932-red"]
+    branches: ["DXVSI/probe-ade-932-followup-red"]
 
 permissions:
   contents: read
@@ -35,7 +35,7 @@ jobs:
       - name: Keep Rust test files in memory
         run: bash scripts/ci/tests-in-memory.sh
       - name: Compile the selected test targets
-        run: cargo test --locked -p ade-core --features test-loopback --lib --test ade_cli --no-run
+        run: cargo test --locked -p ade-core --features test-loopback --lib --no-run
       - name: Prove each named case fails at its own assertion
         shell: bash
         run: |
@@ -58,11 +58,7 @@ jobs:
             echo "::endgroup::"
           }
           path=ipc::control::tests::account_plan::dispatch_wake
-          case_red --lib "$path::codex_resumed_without_a_brief_starts_the_task_in_the_same_thread" 'dispatch did not start idle Codex'
-          case_red --lib "$path::idle_claude_without_an_open_wait_starts_with_the_task" 'dispatch did not start idle Claude Code'
-          case_red --lib "$path::a_possible_draft_refuses_dispatch_without_leaving_mail" 'dispatch did not refuse a possible draft'
-          case_red --lib "$path::codex_after_a_turn_refuses_then_resume_and_the_same_dispatch_start_it" 'dispatch did not refuse Codex after its turn'
-          case_red --lib "$path::two_dispatches_to_a_pristine_resume_launch_only_once" 'one concurrent dispatch must reserve the idle generation'
-          case_red '--test=ade_cli' task_commands::dispatch_during_a_turn_prints_that_the_task_is_waiting 'dispatch did not say that the task is waiting'
-          case_red --lib "$path::an_explicit_resume_reads_the_unread_dispatch_of_its_open_assignment" 'resume did not tell Codex to read the dispatch of its open assignment'
+          case_red --lib "$path::idle_dispatch_refuses_a_stored_key_before_stopping" 'billing must be checked through the queue'
+          case_red --lib "$path::idle_dispatch_refuses_unknown_stored_billing_before_stopping" 'billing must be checked through the queue'
+          case_red --lib "$path::idle_dispatch_spawn_failure_returns_the_task_and_tells_its_dispatcher" 'dispatch never reached the idle launch'
           exit "$failed"

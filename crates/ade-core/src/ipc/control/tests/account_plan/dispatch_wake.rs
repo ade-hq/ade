@@ -135,6 +135,13 @@ fn assert_no_letter(core: &Core, role: &Value) {
     assert!(store.role_queued_mail(role).unwrap().is_empty());
 }
 
+async fn task_detail(client: &mut Client, task: &Value) -> Value {
+    let response = client
+        .req("task.get", json!({"task":{"task_id":task}}))
+        .await;
+    ok(&response)["task"].clone()
+}
+
 async fn terminal_call(window: &mut Client, op: &str, args: Value) -> Value {
     window.id += 1;
     window
@@ -182,6 +189,138 @@ async fn codex_resumed_without_a_brief_starts_the_task_in_the_same_thread() {
     let latest = json!({"terminal":{"id":idle["terminal"]["id"],"generation":3}});
     prove_codex(&core, &latest["terminal"], &next, true).await;
     codex_turn(&core, &account, &latest, &next, "task_started").await;
+}
+
+async fn billing_refusal_keeps_the_source_running(kind: &str, overage: &str) {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, first, _) = team.codex(&core, &launches).await;
+    let (idle, _) = team.resume(&first, &launches).await;
+    let updated = team
+        .owner
+        .req(
+            "account.update",
+            json!({"account_id":account.id,"kind":kind,"overage":overage}),
+        )
+        .await;
+    ok(&updated);
+    let args = team.assignment(&idle, "Billing blocks idle dispatch").await;
+    let task = args["task_id"].clone();
+    let response = dispatch(&mut team.owner, args).await;
+    let op = ok(&response)["queued_dispatch"]["op_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("billing must be checked through the queue: {response}"));
+    let summary = tokio::time::timeout(BOUND, async {
+        loop {
+            let detail = task_detail(&mut team.owner, &task).await;
+            let queue = &detail["queued_dispatches"][0];
+            assert_eq!(queue["op_id"], op);
+            if queue["state"] != "queued" {
+                return detail;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the dispatcher did not receive a billing decision");
+    let entry = &summary["queued_dispatches"][0];
+    assert_eq!(entry["state"], "refused", "{entry}");
+    assert_eq!(entry["error"]["code"], "metered_target", "{entry}");
+    assert_eq!(
+        entry["error"]["details"]["account_id"], account.id,
+        "{entry}"
+    );
+    assert_eq!(
+        summary["holder"]["holder"]["role_id"],
+        team.lead["role"]["id"]
+    );
+    assert!(terminal_generation(&core, &idle["terminal"], 2).is_some());
+    assert!(launches.try_recv().is_err());
+    assert_no_letter(&core, &idle);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_dispatch_refuses_a_stored_key_before_stopping() {
+    billing_refusal_keeps_the_source_running("api_key", "unknown").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_dispatch_refuses_unknown_stored_billing_before_stopping() {
+    billing_refusal_keeps_the_source_running("subscription", "unknown").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_dispatch_spawn_failure_returns_the_task_and_tells_its_dispatcher() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (_, first, _) = team.codex(&core, &launches).await;
+    let (idle, _) = team.resume(&first, &launches).await;
+    let args = team.assignment(&idle, "Spawn fails after the stop").await;
+    let task = args["task_id"].clone();
+    let (mut lead, _) = core.capability(&team.lead_launch).await;
+    core.machine
+        .set_faults(|faults| faults.spawn_delay = Some(Duration::from_secs(6)));
+    let response = dispatch(&mut lead, args).await;
+    assert!(
+        ok(&response)["queued_dispatch"].is_object(),
+        "dispatch never reached the idle launch: {response}"
+    );
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    let terminal = idle["terminal"]["id"].as_str().unwrap();
+    wait("the next generation failed to start", || {
+        let store = shared.lock().unwrap();
+        let failed = store.generation(terminal, 3).unwrap()?;
+        if failed.ended_at.is_none() {
+            return None;
+        }
+        let stopped = store.generation(terminal, 2).unwrap().unwrap();
+        assert_eq!(stopped.state, crate::store::GenerationState::Ended);
+        assert_eq!(
+            stopped.end_reason,
+            Some(crate::wire::terminals::EndReason::Closed)
+        );
+        assert_eq!(
+            failed.end_reason,
+            Some(crate::wire::terminals::EndReason::SpawnFailed)
+        );
+        assert_eq!(
+            store.terminal(terminal).unwrap().unwrap().state,
+            crate::wire::terminals::State::Exited
+        );
+        Some(())
+    })
+    .await;
+    let detail = task_detail(&mut lead, &task).await;
+    assert_eq!(
+        detail["holder"]["holder"]["role_id"],
+        team.lead["role"]["id"]
+    );
+    let queue = &detail["queued_dispatches"][0];
+    assert_eq!(queue["state"], "admitted", "{queue}");
+    let assignment = detail["assignments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|assignment| assignment["id"] == queue["assignment_id"])
+        .unwrap();
+    assert_eq!(assignment["end"]["reason"], "start_failed", "{assignment}");
+    let mail = lead
+        .req("mail.list", json!({"project_id":team.project}))
+        .await;
+    let notice = ok(&mail)["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| message.get("notice"))
+        .find(|notice| {
+            notice["event"] == "withdrawn" && notice["assignment_id"] == assignment["id"]
+        })
+        .unwrap_or_else(|| panic!("the dispatcher has no notice of the failed start: {mail}"));
+    assert_eq!(notice["result"], "start_failed", "{notice}");
+    assert_no_letter(&core, &idle);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
