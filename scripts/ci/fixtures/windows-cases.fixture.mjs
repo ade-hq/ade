@@ -62,6 +62,35 @@ test("a run to its end counts every part and has nothing without a result", () =
   assert.doesNotMatch(text, /never started/);
 });
 
+test("lifting a platform guard reduces the skip count and increases the ran count", () => {
+  const recorded = [
+    ...whole.slice(0, 4),
+    "test paths::other ... ",
+    "left out, 1 so far: paths::other: needs a native launcher fixture",
+    "ok",
+    whole.at(-1),
+  ];
+  const guarded = read(ui, rust, recorded, loopback, whole, desktop, whole);
+  const lifted = read(ui, rust, whole, loopback, whole, desktop, whole);
+  assert.match(guarded, /11 cases ran/);
+  assert.match(guarded, /Rust cases that did nothing here: 1/);
+  assert.match(lifted, /12 cases ran/);
+  assert.match(lifted, /Rust cases that did nothing here: 0/);
+});
+
+test("a failed result prevails over a skip record", () => {
+  const log = [
+    running("core"),
+    "running 1 test",
+    "left out, 1 so far: paths::slash: needs a native launcher fixture",
+    "test paths::slash ... FAILED",
+    "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+  ];
+  const text = read(ui, rust, log, loopback, whole, desktop, whole);
+  assert.equal(row(text, "test:rust"), "| test:rust | 1 | 1 | 0 | 0 |");
+  assert.match(text, /Rust cases that did nothing here: 0/);
+});
+
 test("a cut program counts the cases it announced and never finished", () => {
   for (const end of [[], [stopped]]) {
     const text = read(ui, rust, whole, cut, end);

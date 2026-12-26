@@ -187,6 +187,24 @@ test("a gone name is named and stays green, once no pass has it", () => {
   );
 });
 
+test("a known failure that did nothing here is still known", () => {
+  const adapter = program("core --test adapter");
+  adapter.splice(
+    adapter.indexOf("test paths::works ... ok") + 1,
+    0,
+    "left out, 1 so far: roles::second_start: needs the qualified client",
+    "test roles::second_start ... ok",
+  );
+  const result = compare({
+    "2-rust": cargo(program("core --lib", [slash]), adapter),
+    "3-loopback": cargo(program("core --lib", [slash]), adapter),
+  });
+  assert.equal(result.code, 0);
+  assert.equal(title(result), "Windows unit tests: nothing new, 0 gone");
+  assert.match(result.text, /2 did nothing here/);
+  assert.match(result.text, /roles::second_start: needs the qualified client/);
+});
+
 test("a name that comes and goes is no news either way", () => {
   const result = compare({
     "2-rust": cargo(
