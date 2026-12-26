@@ -1,7 +1,13 @@
 // ADE-749: «Проверить вход» while Claude Code gives no new answer. The core then keeps the stored
 // sign-in with its time (accounts.md 1.5), and by that time the page tells the person so. The core
 // is a bridge in the page: no real core, client or account.
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Page,
+  type Route,
+  type TestInfo,
+} from "@playwright/test";
 import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
@@ -570,16 +576,20 @@ async function openSignInForViewport(
   height: number,
   holdTerminal = true,
 ) {
-  let releaseTerminal!: () => void;
-  const keepLoading = new Promise<void>((resolve) => {
-    releaseTerminal = resolve;
-  });
-  if (holdTerminal) {
-    await page.route(/\/assets\/view-[^/]+\.js$/, async (route) => {
-      await keepLoading;
-      await route.continue();
+  let releaseFont: (() => void) | undefined;
+  const holdFont = async (route: Route) => {
+    await new Promise<void>((resolve) => {
+      const limit = setTimeout(() => releaseFont?.(), 10_000);
+      releaseFont = () => {
+        clearTimeout(limit);
+        releaseFont = undefined;
+        resolve();
+      };
     });
-  }
+    await route.continue();
+  };
+  if (holdTerminal)
+    await page.route("**/fonts/ade-terminal-symbols-regular.woff2", holdFont);
   page.on("console", (message) => {
     if (message.text().startsWith("ADE-885 heading"))
       console.log(`${width}×${height} ${message.text()}`);
@@ -620,9 +630,19 @@ async function openSignInForViewport(
   const panel = row.getByRole("region", { name: "Терминал входа: Рабочий" });
   const heading = panel.getByRole("heading");
   const screen = panel.locator(".terminal-screen");
+  if (holdTerminal) await expect.poll(() => Boolean(releaseFont)).toBe(true);
   await expect(heading).toBeFocused();
-  if (holdTerminal) await expect(screen).toHaveCount(0);
-  return { heading, screen, more, releaseTerminal };
+  if (holdTerminal)
+    await expect(screen.locator(".xterm-screen")).toHaveCount(0);
+  return {
+    heading,
+    screen,
+    more,
+    releaseTerminal() {
+      if (!releaseFont) throw new Error("The font hold expired before release");
+      releaseFont();
+    },
+  };
 }
 
 for (const [width, height] of [
