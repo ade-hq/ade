@@ -530,6 +530,74 @@ async fn an_unattended_recovery_at_reset_starts_once_and_tells_the_agent_to_read
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unattended_dialogue_recovery_reads_the_task_in_its_only_turn() {
+    use crate::agents::managed::{Queue, queue_path};
+    use crate::wire::agents::ManagedTurnState;
+
+    let mut team = team().await;
+    let Some(dialogue) = Dialogue::install(&team.core).await else {
+        return;
+    };
+    let mut role = dialogue
+        .limited(&team.core, &mut team.owner, &team.pair)
+        .await;
+    let reset = far_reset() / 1000 * 1000;
+    used_up(&team.core, &mut role, reset).await;
+    let work = team.lead.gives(&json!({"role":{"id":role.id}})).await;
+    allow(&mut team.owner, &role, "ade", &["reset"], 0).await;
+    let (finish, ends) = mpsc::channel();
+    *dialogue.finish.lock().unwrap() = Some(ends);
+
+    team.restarts().await;
+    wait("the ended dialogue's reset episode", || {
+        let episodes: i64 = team.core.db().query_row(
+            "SELECT count(*) FROM recovery_episodes WHERE role_id = ?1 AND cause = 'reset' AND wait_due_at = ?2 AND closed_at IS NULL",
+            params![role.id.as_str(), reset], |row| row.get(0),
+        ).unwrap();
+        (episodes == 1).then_some(())
+    }).await;
+    reset_comes(&team.core, reset);
+    five_hour(&team.core, &team.pair.first, (2, far_reset()), now());
+    let launch = dialogue.launch();
+    assert_eq!(launch.session, role.launch.session);
+    let terminal = json!({"id":role.terminal["id"], "generation":2});
+    let _peer = verified_claude(&team.core, &terminal, &launch, true).await;
+    let first = wait("the recovery turn", || {
+        dialogue.told.lock().unwrap().first().cloned()
+    })
+    .await;
+    let text = first["message"]["content"].as_str().unwrap();
+    assert!(
+        text.contains("go on with the task you had begun") && text.contains("ade mail inbox"),
+        "the recovered dialogue must continue and read the dispatch in one turn: {text}"
+    );
+    read_dispatch_once(&team.core, &launch, work).await;
+    finish.send(()).unwrap();
+
+    let turn = first["uuid"].as_str().unwrap().parse().unwrap();
+    let queue = queue_path(
+        team.core.service().platform.paths.as_ref(),
+        terminal["id"].as_str().unwrap(),
+        launch.session.parse().unwrap(),
+    );
+    wait("the recovered turn to end", || {
+        let view = Queue::load(&queue).ok()?.view(Some(turn), true);
+        (view.submission?.state == ManagedTurnState::Complete).then_some(())
+    })
+    .await;
+    wait("the recovery line to be recorded as delivered", || {
+        reasons(&team.core, &role)
+            .iter()
+            .any(|reason| reason == "delivered")
+            .then_some(())
+    })
+    .await;
+    two_looks(&team.core).await;
+    assert_eq!(dialogue.told(), 1);
+    assert!(dialogue.launches.lock().unwrap().try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resume_after_the_announced_reset_reads_the_task_without_a_limit_reading() {
     let mut team = team().await;
     let (role, work, _) = at_its_limit(&mut team, "worker").await;
