@@ -5645,8 +5645,12 @@ function standsWhole(box: Element, selector: string): boolean {
 }
 
 async function endsMidRow(list: Locator) {
-  await expect.poll(() => list.evaluate(shareOnEdge)).toBeGreaterThan(0.33);
-  expect(await list.evaluate(shareOnEdge)).toBeLessThan(0.67);
+  await expect
+    .poll(async () => {
+      const share = await list.evaluate(shareOnEdge);
+      return share > 0.33 && share < 0.67 ? "mid row" : share;
+    })
+    .toBe("mid row");
 }
 
 for (const width of [800, 1440] as const)
@@ -5715,5 +5719,64 @@ test(
         await field.press(key);
         expect(await list.evaluate(standsWhole, marked)).toBe(true);
       }
+  },
+);
+
+/** The first row that stands whole in the list, and where. */
+function firstWhole(box: Element) {
+  const top = box.getBoundingClientRect().top;
+  const row = [...box.querySelectorAll('[role="option"]')].find(
+    (option) => option.getBoundingClientRect().top >= top - 1,
+  )!;
+  return {
+    name: row.textContent,
+    at: Math.round(row.getBoundingClientRect().top - top),
+  };
+}
+
+/** Waits out the frames in which an open list takes its new rows and room. */
+const framesPassed = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((done) => {
+        let frames = 8;
+        const next = () =>
+          frames-- ? requestAnimationFrame(next) : void done();
+        next();
+      }),
+  );
+
+test(
+  "A refresh leaves a scrolled model list where the person looks",
+  {
+    annotation: {
+      type: "why-engines",
+      description: "each engine moves a scrolled list its own way",
+    },
+  },
+  async ({ page }) => {
+    const rows = long();
+    const list = await openSmallList(page, "ru", rows);
+    await endsMidRow(list);
+    // The marked row, the default, goes out of sight above.
+    await list.evaluate((box) => (box.scrollTop = 120));
+    await framesPassed(page);
+    const place = await list.evaluate(firstWhole);
+    // New rows above the place, and a default row of one line.
+    const model = { ...rows.models[0]!, id: "claude-opus-4-8" };
+    const more = {
+      ...rows,
+      default_model: null,
+      models: [{ ...model, resolved_id: model.id }, ...rows.models],
+    };
+    await answerWith(page, "account.model_options", more);
+    await expect(list.getByRole("option")).toHaveCount(10);
+    await framesPassed(page);
+    expect(await list.evaluate(firstWhole)).toEqual(place);
+    // A refresh that is refused adds its sentence, which takes the list's room.
+    await answerWith(page, "account.model_options_refresh", more);
+    await refused(page, "ru");
+    await framesPassed(page);
+    expect(await list.evaluate(firstWhole)).toEqual(place);
   },
 );
