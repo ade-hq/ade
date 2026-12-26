@@ -91,8 +91,15 @@ impl Case {
         let codex = codex_that_says(&core, answer.clone());
         let mut owner = core.owner().await;
         let project = core.project("team");
-        let own = Account::register(&core, &mut owner, "own", client, false).await;
-        let other = Account::register(&core, &mut owner, "other", client, false).await;
+        // A session of Codex goes only between the homes that adehq made.
+        let (own, other) = if client == AccountClient::Codex {
+            let own = Account::create_codex(&mut owner, "own").await;
+            (own, Account::create_codex(&mut owner, "other").await)
+        } else {
+            let own = Account::register(&core, &mut owner, "own", client, false).await;
+            let other = Account::register(&core, &mut owner, "other", client, false).await;
+            (own, other)
+        };
         for account in [&own, &other] {
             if client == AccountClient::Codex {
                 account.catalogue(&[SOL]);
@@ -305,6 +312,65 @@ async fn a_session_on_an_account_signed_in_with_a_key_goes_on_only_by_the_person
             let person = role.relaunch(&mut case.owner, generation, press).await;
             assert_account(ok(&person), &case.own);
             assert_eq!(case.launched().session, role.launch.session);
+        }
+    }
+}
+
+/// Event: the same key, and the plan has another account with room. A press that names no account
+/// takes the session there, for a person and for an agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_on_an_account_signed_in_with_a_key_goes_by_the_plan_to_a_free_one() {
+    for client in CLIENTS {
+        let (by_plan, keys) = methods(client);
+        let rows = std::iter::once(("api_key", by_plan))
+            .chain(keys.iter().map(|&key| ("subscription", key)));
+        for ((kind, method), by_agent) in rows.flat_map(|row| [(row, false), (row, true)]) {
+            let mut case = Case::new(client).await;
+            let mut presser = if by_agent {
+                case.lead().await
+            } else {
+                case.core.owner().await
+            };
+            let role = case.working().await;
+            let both = [(&case.own, None), (&case.other, None)];
+            plan(&case.core, &case.project, &both, &[], false);
+            let row = (kind, "none", Some(method));
+            stands(&case.core, &case.own, row);
+            assert_said(&case.core, &case.own, row);
+            println!("{client:?}, by an agent: {by_agent}; the preview is asked");
+            let shown = role.preview(&case.core, &case.project, "resume").await;
+            println!("the preview: {shown}");
+            assert_eq!(shown["next"]["account_id"], case.other.id, "{shown}");
+
+            let args = role.args(1, json!({"session": "resume"}));
+            println!("the press is sent");
+            let pressed = tokio::spawn(async move {
+                presser
+                    .mutation("agent.relaunch", args, Uuid::now_v7())
+                    .await
+            });
+            let launch = case.launched();
+            assert_eq!(launch.session, role.launch.session);
+            wait("the move that waits for its session", || {
+                (move_states(&case.core, role.terminal()) == ["verifying"]).then_some(())
+            })
+            .await;
+            // The answer comes once the session is proven on the other account.
+            assert!(!pressed.is_finished());
+            println!("the client runs, the move waits for its session, and the press is open");
+            let current = json!({"id": role.terminal()["id"], "generation": 2});
+            let _proof = if client == AccountClient::Codex {
+                prove_codex(&case.core, &current, &launch, true).await;
+                None
+            } else {
+                Some(verified_claude(&case.core, &current, &launch, true).await)
+            };
+            let answer = pressed.await.unwrap();
+            println!("the answer: {answer}");
+            assert_account(ok(&answer), &case.other);
+            assert_eq!(move_states(&case.core, role.terminal()), ["done"]);
+            let free = ("subscription", "none", Some(by_plan));
+            assert_said(&case.core, &case.other, free);
         }
     }
 }
