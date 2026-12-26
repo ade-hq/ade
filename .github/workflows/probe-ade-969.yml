@@ -22,9 +22,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - {part: quiet_head, runner: ubuntu-24.04}
+          - {part: quiet_red, runner: ubuntu-24.04}
           - {part: restarts_head, runner: ubuntu-24.04}
           - {part: restarts_red, runner: ubuntu-24.04}
-          - {part: library, runner: ubuntu-24.04}
+          - {part: library_1, runner: ubuntu-24.04}
+          - {part: library_2, runner: ubuntu-24.04}
+          - {part: library_3, runner: ubuntu-24.04}
+          - {part: stores, runner: ubuntu-24.04}
+          - {part: rest, runner: ubuntu-24.04}
+          - {part: files, runner: ubuntu-24.04}
           - {part: clippy, runner: ubuntu-24.04}
     defaults:
       run:

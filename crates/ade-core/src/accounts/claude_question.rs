@@ -710,6 +710,7 @@ impl Service {
         // plan again it is asked like the target of a move, and where it is not asked, its own word
         // stands.
         let denied = self.accounts.proofs.denied(row);
+        let asks_who = matches!(start, Start::Again | Start::Unpressed);
         let start = match start {
             Start::Again | Start::Unpressed if denied.is_some() => Start::Automatic,
             start => start,
@@ -761,7 +762,6 @@ impl Service {
         } else {
             self.ask_claude(row, turn, Ask::Beside, Models::NotAsked)?
         };
-        let again = matches!(start, Start::Again | Start::Unpressed);
         // This version has run in the folder and is not asked again, as its answers cannot be read.
         let ran = |why| {
             matches!(
@@ -771,10 +771,6 @@ impl Service {
                     | UsageNoneWhy::ClaudeCaptureIncomplete
             )
         };
-        let asked = match asked {
-            Asked::Unable(why, turn) if again && ran(why) => Asked::Said(None, Some(turn)),
-            asked => asked,
-        };
         let turn = match asked {
             Asked::Said(Some(Said::Nobody | Said::Refused), _) => return Ok(Live::Nobody),
             Asked::Said(Some(Said::Named | Said::Fresh), _) if start == Start::Again => {
@@ -782,14 +778,10 @@ impl Service {
             }
             Asked::Said(Some(Said::Fresh), turn) => turn,
             // The client has ended without a word that adehq knows, and the next time can be no
-            // better. It has run in the folder, so it can say who is signed in. Without that too the
-            // role goes on by the stored sign-in, as any start does.
-            Asked::Said(None, turn) if again => {
-                let live = (turn.or_else(waited_turn)).map(|turn| self.live_status(row, cwd, turn));
-                return Ok(live
-                    .filter(|live| matches!(live, Live::SignIn(_)))
-                    .unwrap_or_else(stored));
-            }
+            // better. It has run in the folder, so it can say who is signed in. The stored sign-in
+            // does not speak for a client that says nothing: that start waits.
+            Asked::Said(None, turn) if asks_who => turn,
+            Asked::Unable(why, turn) if ran(why) => Some(turn),
             // The service refuses the numbers for some minutes after several starts in a row. The
             // stored ones say whether there is room, and without room nothing more is asked.
             Asked::Said(Some(Said::Named), turn) if self.claude_room(&row.account.id)? => turn,

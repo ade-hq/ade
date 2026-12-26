@@ -33,7 +33,7 @@ restarts() {
     cargo test --locked -p ade-core --features sandbox --lib -- --nocapture --test-threads=1 "$2" > run.log 2>&1
     echo "exit $?"
     grep -q '^error' run.log && grep -aA14 '^error' run.log | head -60
-    grep -aE "questions before|the agent stands|^test result" run.log | cut -c1-400
+    grep -aE "questions before|the agent stands|^blocked|^test result" run.log | cut -c1-400
     grep -aA6 "panicked at" run.log | cut -c1-1500
   done
 }
@@ -55,7 +55,16 @@ restarts_red)
 old_part_one) git checkout -q 1c0925e00baa8bd58f920ca95e168b528c6904be -- crates && rounds ;;
 old_before_words) git checkout -q c127d606c5dda2a99ba7d6cd37946f36e7807d7c -- crates && rounds ;;
 old_head) rounds ;;
-library) run --features sandbox --lib -- account_plan:: ;;
+quiet_head) restarts 3 unreadable_limits_leave_the_word ;;
+quiet_red)
+  # The commit before the mend, and part one alone.
+  product_of 13cf0a9b35847dc88c8772a92327d1b707528aca && restarts 1 unreadable_limits_leave_the_word
+  git checkout -q HEAD -- crates
+  product_of 3c1182773 && restarts 1 unreadable_limits_leave_the_word
+  git checkout -q HEAD -- crates
+  product_of 3c1182773 && restarts 1 a_key_that_the_client_named_on_one_road
+  ;;
+library_1 | library_2 | library_3) run --features sandbox --lib -- account_plan:: ;;
 stores) run --features sandbox --lib -- store:: usage:: pick:: accounts:: wire:: ipc::tests introduction:: --skip account_plan:: ;;
 rest)
   run --features sandbox --lib -- --skip account_plan:: --skip store:: --skip usage:: --skip pick:: \
