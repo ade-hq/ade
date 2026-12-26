@@ -98,7 +98,9 @@ const accountQuery = (query: string) =>
 
 /** Match the shortcut as a phrase so it does not also match “Change model”. */
 const accountAliasScore = (id: ActionId, query: string) =>
-  id === "role.replace" && accountQuery(query) ? 40 : 0;
+  (id === "role.replace" || id === "role.changeAccount") && accountQuery(query)
+    ? 40
+    : 0;
 
 function replacementAccount(ctx: ActionContext, target: Target) {
   if (target.kind !== "role") return false;
