@@ -31,6 +31,12 @@ function WindowRing(props: {
   );
 }
 
+export function projectLimitWindows(limits?: LimitsAccount) {
+  return limits?.reading && !limits.home && !needsSignIn(limits)
+    ? accountWindows(limits.reading)
+    : [];
+}
+
 export function ProjectLimitRow(props: {
   account: Pick<LimitsAccount, "account_id" | "client" | "label">;
   limits?: LimitsAccount | undefined;
@@ -50,12 +56,7 @@ export function ProjectLimitRow(props: {
 }) {
   const reading = () => props.limits?.reading;
   const needsLogin = () => props.limits && needsSignIn(props.limits);
-  const windows = createMemo(() => {
-    const current = reading();
-    return current && !needsLogin() && !props.limits?.home
-      ? accountWindows(current)
-      : [];
-  });
+  const windows = createMemo(() => projectLimitWindows(props.limits));
   const project = () =>
     props.limits?.projects.find(
       ({ project_id }) => project_id === props.projectId,
