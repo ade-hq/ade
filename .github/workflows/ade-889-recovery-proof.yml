@@ -1,0 +1,51 @@
+name: ADE-889 recovery proof
+on:
+  push:
+    branches: [DXVSI/probe-ade-889-recovery]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  LINUX_PACKAGES: test
+
+jobs:
+  recovery-proof:
+    name: Recovery instructions on the pinned base
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Name the package cache entry
+        id: packages
+        run: bash scripts/ci/hosted-setup.sh package-key $LINUX_PACKAGES
+      - name: Restore the Ubuntu packages
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
+          restore-keys: ${{ steps.packages.outputs.list }}-
+      - name: Install the build libraries and a user bus
+        run: bash scripts/ci/hosted-setup.sh bun $LINUX_PACKAGES
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Run the new exact recovery test on the original product
+        run: cargo test --locked -p ade-core --lib a_failed_recovery_offers_a_new_session_only_when_it_cannot_resume
