@@ -108,8 +108,9 @@ pub(in crate::pty::lifecycle) struct Press {
     full: Option<String>,
     /// Absent for a preview, which writes nothing.
     asked: Option<Asked>,
-    /// `Gates::Asked` where somebody asked for the press, which a preview answers for.
+    /// `Gates::Pressed` for a preview: it answers for the person's press.
     gates: Gates,
+    asker: Asker,
 }
 
 /// The person's choice, looked at for this press.
@@ -227,7 +228,7 @@ pub(super) fn startable(
     };
     // A preview drops what is unknown, which a press may learn by asking. Of an account that
     // nobody can ask there is nothing to learn: the form shows what the press will judge.
-    let stored = preview && !(gates == Gates::Asked && unaskable);
+    let stored = preview && !(gates.asked() && unaskable);
     service.resolve_account_gated(
         &ResolveArgs {
             client,
@@ -315,6 +316,11 @@ impl Press {
         let mut press = Self::of(service, store, role, plan)?;
         press.asked = Some(asked);
         press.gates = gates;
+        press.asker = match gates {
+            // A press that passes as a move takes no account without a number.
+            Gates::Strict | Gates::Skipped => Asker::Core,
+            Gates::Asked | Gates::Pressed => Asker::of(store, &request.principal)?,
+        };
         if args.session == AdapterSessionMode::Resume {
             // A session outside the registered accounts stays where the launch finds it.
             if !press.goes_on(store)? {
@@ -378,7 +384,8 @@ impl Press {
             managed: false,
             stays: false,
             asked: None,
-            gates: Gates::Asked,
+            gates: Gates::Pressed,
+            asker: Asker::Person,
         })
     }
 
@@ -732,7 +739,7 @@ impl Press {
                         refresh: !preview,
                         own: own.clone(),
                         proven: None,
-                        unasked: self.gates == Gates::Asked,
+                        asker: self.asker.clone(),
                         new_project: false,
                     },
                     self.asked.clone(),
@@ -880,7 +887,8 @@ pub(in crate::pty::lifecycle) fn again(
         refresh: true,
         own: None,
         proven: None,
-        unasked: asked,
+        // Only a person replaces an agent so.
+        asker: if asked { Asker::Person } else { Asker::Core },
         new_project: false,
     };
     // It goes on with the decision the replacement was admitted with.

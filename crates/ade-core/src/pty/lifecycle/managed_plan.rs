@@ -18,7 +18,7 @@ use crate::{
         accounts::{
             AccountBinding, AccountClient, AccountKind, AccountLimitReading, AccountMoveBlocked,
             AccountMoveEvidence, AccountMoveSkip, AccountPlanGate, LimitVerdict, MoveSignal,
-            MoveSkipReason, ResolveArgs, parse_limit_timestamp,
+            MoveSkipReason, ResolveArgs, SignInState, parse_limit_timestamp,
         },
         agents::AdapterRole,
         common::{Principal, PrincipalKind},
@@ -359,21 +359,76 @@ impl Criteria {
             .map_err(store_failure)
     }
 
+    /// Say in a refused press which account the person can choose by hand: the first of the plan
+    /// that starts for them once it is named, and that no start takes by itself.
+    fn name_by_hand(
+        &self,
+        service: &Service,
+        store: &Store,
+        failure: &mut super::Failure,
+    ) -> Result<()> {
+        if self.plan.plan.accounts.is_none() {
+            return Ok(());
+        }
+        let (client, at) = (self.request.chosen_client(), now());
+        let project = Some(self.request.project_id.as_str());
+        for (id, _) in gate::managed::entries(&self.plan.plan) {
+            let Some(row) = store.account(id).map_err(store_failure)? else {
+                continue;
+            };
+            let signed_in = row.account.sign_in.state == SignInState::SignedIn;
+            if self.excluded.contains(id)
+                || !signed_in
+                || row.account.plan_may_take()
+                || row.account.has_no_plan()
+                || client.is_some_and(|client| client != row.account.client)
+                || gate::refuse_held(store, id).is_err()
+            {
+                continue;
+            }
+            let refused =
+                gate::asked_refusal(service, store, &row, project, at, gate::Gates::Pressed);
+            if refused.map_err(store_failure)?.is_none() {
+                failure.details.insert("by_hand".into(), json!(id));
+                failure.message = format!(
+                    "{}. \"{}\" starts only when you choose it yourself.",
+                    failure.message.trim_end_matches('.'),
+                    row.account.label
+                );
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// A start that somebody asked for and that no account with known room takes goes to the first
     /// account in the plan's order that nobody can ask and that passes its other gates
     /// (accounts.md 4.4). When none does, the refusal is the one those accounts give so.
+    ///
+    /// So it does on an account that has given no number yet (`Service::never_numbered`), where
+    /// `asker` may take one: `prepare` has asked its client by then.
     fn or_unasked(
         &mut self,
         service: &Service,
         store: &Store,
+        asker: &Asker,
         (refused, at): (Decision, i64),
         mut evaluate: impl FnMut(&Self) -> Result<Decision>,
     ) -> Result<Decision> {
         let mut unasked = Vec::new();
         for (id, _) in gate::managed::entries(&self.plan.plan) {
-            let row = store.account(id).map_err(store_failure)?;
-            if let Some(row) =
-                row.filter(|row| !self.excluded.contains(id) && duty::cannot_be_asked(row))
+            if self.excluded.contains(id) {
+                continue;
+            }
+            let Some(row) = store.account(id).map_err(store_failure)? else {
+                continue;
+            };
+            if duty::cannot_be_asked(&row)
+                || self.plan.plan.accounts.is_some()
+                    && asker.may_take_unread(id)
+                    && service
+                        .never_numbered(store, &row, at, gate::Gates::Asked)
+                        .map_err(store_failure)?
             {
                 unasked.push(row);
             }
@@ -1276,17 +1331,17 @@ pub(super) fn choose_asked(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (excluded, asked): (BTreeSet<String>, Option<Asked>),
+    (asker, asked): (Asker, Asked),
 ) -> Result<Pick> {
     let scan = Scan {
-        excluded,
+        excluded: BTreeSet::new(),
         refresh: true,
         own: None,
         proven: None,
-        unasked: true,
+        asker,
         new_project: false,
     };
-    choose_with(service, db, plan, request, review, cwd, (scan, asked))
+    choose_with(service, db, plan, request, review, cwd, (scan, Some(asked)))
 }
 
 /// The same, where `proven` is an account whose reset is proven by time: it is judged as it stands
@@ -1305,7 +1360,7 @@ pub(super) fn choose_after_reset(
         refresh: true,
         own: None,
         proven: proven.map(str::to_owned),
-        unasked: false,
+        asker: Asker::Core,
         new_project: false,
     };
     choose_with(service, db, plan, request, review, cwd, (scan, asked))
@@ -1322,7 +1377,7 @@ fn choose_with(
 ) -> Result<Pick> {
     let own = scan.own.take();
     let proven = scan.proven.take();
-    let falls_back = scan.unasked;
+    let asker = std::mem::replace(&mut scan.asker, Asker::Core);
     let (policy, mut criteria) = prepare(service, db, plan, request, review, cwd, scan)?;
     let mut store = db.lock().expect("store poisoned");
     if let Some(account) = proven {
@@ -1334,8 +1389,9 @@ fn choose_with(
     let inputs = criteria.inputs_now(&store)?;
     (criteria.inputs.capacity_blocks).clone_from(&inputs.capacity_blocks);
     let mut decision = criteria.evaluate(&store, &policy, inputs.clone(), None, None)?;
-    if falls_back && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
-        decision = criteria.or_unasked(service, &store, (decision, inputs.at), |criteria| {
+    if asker != Asker::Core && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
+        let refused = (decision, inputs.at);
+        decision = criteria.or_unasked(service, &store, &asker, refused, |criteria| {
             criteria.evaluate(&store, &policy, inputs.clone(), None, None)
         })?;
     }
@@ -1365,9 +1421,61 @@ fn choose_with(
         pick::Outcome::Refused { .. } => {
             history::refused(service, &mut store, &criteria, &made);
             let chosen = criteria.request.chosen_client();
-            Err(no_room(decision, chosen, own.as_ref()))
+            let mut failure = no_room(decision, chosen, own.as_ref());
+            if asker == Asker::Person {
+                criteria.name_by_hand(service, &store, &mut failure)?;
+            }
+            Err(failure)
         }
     }
+}
+
+/// Who asks for a start that names no account. What adehq starts by itself takes only an account
+/// with known room.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Asker {
+    Core,
+    /// An agent, and the account that it runs on itself.
+    Agent(Option<String>),
+    Person,
+}
+
+impl Asker {
+    pub(super) fn of(store: &Store, principal: &Principal) -> Result<Self> {
+        Ok(match gate::Gates::of(principal) {
+            gate::Gates::Pressed => Self::Person,
+            gate::Gates::Asked => Self::Agent(own_account(store, principal)?),
+            gate::Gates::Strict | gate::Gates::Skipped => Self::Core,
+        })
+    }
+
+    /// Whether the start may go to this account while no number of it was ever read (accounts.md
+    /// 3.4). An agent takes the one that it works on already, so it brings nobody to another.
+    fn may_take_unread(&self, account: &str) -> bool {
+        match self {
+            Self::Core => false,
+            Self::Agent(own) => own.as_deref() == Some(account),
+            Self::Person => true,
+        }
+    }
+}
+
+/// The account of the generation that asks.
+fn own_account(store: &Store, principal: &Principal) -> Result<Option<String>> {
+    let (Some(role), Some(generation)) = (&principal.role_id, principal.generation) else {
+        return Ok(None);
+    };
+    let Some(terminal) = store
+        .role(role)
+        .map_err(store_failure)?
+        .and_then(|role| role.terminal_id)
+    else {
+        return Ok(None);
+    };
+    let account = store
+        .claude_account(&terminal, generation)
+        .map_err(store_failure)?;
+    Ok(account.map(|account| account.account_id))
 }
 
 struct Scan {
@@ -1375,8 +1483,8 @@ struct Scan {
     refresh: bool,
     own: Option<OwnAccount>,
     proven: Option<String>,
-    /// Whether it may fall back to an account that nobody can ask.
-    unasked: bool,
+    /// Whether it may fall back to an account that nobody can ask, or that has said nothing yet.
+    asker: Asker,
     /// The project is not made yet, so it has no folder and no accounts of its own.
     new_project: bool,
 }
@@ -1921,7 +2029,7 @@ pub(crate) fn first_account(
         refresh: false,
         own: None,
         proven: None,
-        unasked: true,
+        asker: Asker::Person,
         new_project: true,
     };
     let (policy, mut criteria) = prepare(service, db, plan, request, None, cwd, scan)?;
@@ -1931,7 +2039,8 @@ pub(crate) fn first_account(
         let drafted = |criteria: &Criteria| criteria.drafted(&store, &policy, inputs.clone());
         let decision = drafted(&criteria)?;
         if matches!(decision.outcome, pick::Outcome::Refused { .. }) {
-            criteria.or_unasked(service, &store, (decision, inputs.at), drafted)?
+            let refused = (decision, inputs.at);
+            criteria.or_unasked(service, &store, &Asker::Person, refused, drafted)?
         } else {
             decision
         }
@@ -2098,7 +2207,7 @@ pub(crate) fn preview(
         refresh: false,
         own: None,
         proven: None,
-        unasked: false,
+        asker: Asker::Core,
         new_project: false,
     };
     // The start would meet the account's own checks, so what is offered has passed them.
@@ -2120,7 +2229,8 @@ pub(crate) fn preview(
     // What the next press would take. A running agent's next account is a move, which looks
     // strictly.
     if active.is_none() && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
-        decision = criteria.or_unasked(service, &store, (decision, inputs.at), drafted)?;
+        let refused = (decision, inputs.at);
+        decision = criteria.or_unasked(service, &store, &Asker::Person, refused, drafted)?;
     }
     let (next, reason, retry_at) = match &decision.outcome {
         pick::Outcome::Selected(row) => {
@@ -2398,7 +2508,7 @@ pub(super) fn start_hint(
             refresh: false,
             own: None,
             proven: None,
-            unasked: true,
+            asker: Asker::Person,
             new_project: false,
         },
     )?;
@@ -2410,7 +2520,8 @@ pub(super) fn start_hint(
     // The account a start by the person would take (`Criteria::or_unasked`).
     let mut decision = evaluate(&criteria)?;
     if matches!(decision.outcome, pick::Outcome::Refused { .. }) {
-        decision = criteria.or_unasked(service, &store, (decision, inputs.at), evaluate)?;
+        let refused = (decision, inputs.at);
+        decision = criteria.or_unasked(service, &store, &Asker::Person, refused, evaluate)?;
     }
     Ok(match decision.outcome {
         pick::Outcome::Selected(selected) if selected.tuple.client == client => {

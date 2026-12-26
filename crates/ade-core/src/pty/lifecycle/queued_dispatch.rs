@@ -4,6 +4,7 @@ use super::{
     store_failure,
 };
 use crate::{
+    accounts::gate::Gates,
     control::approvals::Request as ApprovalRequest,
     ipc::{Caller, receipts},
     store::{Change, GenerationState, TerminalRecord, tasks::dispatch_queue::QueuedDispatch},
@@ -320,7 +321,11 @@ impl Manager {
                 resume: Some(&binding),
                 gated: true,
                 gates_judged: false,
-                asked: entry.idle_input.is_some(),
+                gates: if entry.idle_input.is_some() {
+                    Gates::of(&entry.principal)
+                } else {
+                    Gates::Strict
+                },
                 codex_rights: None,
             },
             None,

@@ -676,7 +676,7 @@ impl Manager {
                     // A person's press by the plan is a start they asked for (accounts.md 4.4).
                     // One that takes the role's earlier kept choice passes as for a move.
                     let asked = args.by_plan && !by_core(&receipt.request.principal);
-                    let gates = if asked { Gates::Asked } else { Gates::Strict };
+                    let gates = if asked { Gates::Pressed } else { Gates::Strict };
                     let press =
                         managed_plan::route::Press::relaunch(service, &db, receipt, args, gates)?;
                     let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
@@ -1689,7 +1689,7 @@ fn plan_successor(
             resume: None,
             gated: true,
             gates_judged,
-            asked,
+            gates: if asked { Gates::Pressed } else { Gates::Strict },
             codex_rights: None,
         },
     )?;

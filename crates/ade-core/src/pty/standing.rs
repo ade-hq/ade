@@ -13,7 +13,10 @@ use super::{
     lifecycle::SharedStore, store_failure, terminal as terminal_row,
 };
 use crate::{
-    accounts::{gate, moves::metered_refusal},
+    accounts::{
+        gate::{self, Gates},
+        moves::metered_refusal,
+    },
     agents::{
         codex_binding,
         continuation::{self, leaves_standing},
@@ -882,14 +885,14 @@ impl Manager {
     }
 
     /// Everything that can refuse the restart, asked before the process is stopped: the wait still
-    /// holds, and the account may start a turn. `core` says that nobody pressed the button: then
+    /// holds, and the account may start a turn. `Strict` says that nobody pressed the button: then
     /// nothing may stand in the way of the core's own restart. Returns the reset.
     pub(super) fn check_go_on(
         &self,
         service: &Service,
         store: &Store,
         (terminal, generation): (&str, u64),
-        (wait, core): (&str, bool),
+        (wait, gates): (&str, Gates),
         account: Option<&str>,
     ) -> Result<i64> {
         let adapter = store
@@ -912,6 +915,7 @@ impl Manager {
             ));
         }
         let since = parse_limit_timestamp(&binding.state_since).ok_or_else(wait_over)?;
+        let core = gates == Gates::Strict;
         let reset = if core {
             // The core restarts a role before anybody waits for the person.
             self.stood(terminal, generation, since)
@@ -936,12 +940,17 @@ impl Manager {
                 return Err(refusal);
             }
             let project = terminal_row(store, terminal)?.project_id;
-            let (project, limits) = (project.as_deref(), &service.accounts.limits);
-            let fresh_ms = limits.fresh_ms;
+            let (project, at) = (project.as_deref(), now());
             let refused = if core {
-                gate::start_refusal(store, &record, project, now(), fresh_ms)
+                gate::start_refusal(
+                    store,
+                    &record,
+                    project,
+                    at,
+                    service.accounts.limits.fresh_ms,
+                )
             } else {
-                gate::asked_refusal(limits, store, &record, project, now(), fresh_ms)
+                gate::asked_refusal(service, store, &record, project, at, gates)
             };
             if let Some(refusal) = refused.map_err(store_failure)? {
                 return Err(refusal);

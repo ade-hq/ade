@@ -93,8 +93,8 @@ pub(super) struct RoleLaunch {
     replaces_running: bool,
     /// The start checks the ceiling and the share again before the spawn.
     pub(super) gated: bool,
-    /// Somebody asked for it (`LaunchOptions::asked`).
-    asked: bool,
+    /// Who asked for it (`LaunchOptions::gates`).
+    gates: Gates,
     /// A move's rollback resumes the binding the move began with, which the
     /// role's current one may no longer be.
     pub(super) rollback: bool,
@@ -232,14 +232,13 @@ impl RoleLaunch {
                 .ok_or_else(|| not_found("account", &binding.account_id))?;
             service.require_account_home(&account)?;
             gate::refuse_held(store, &binding.account_id)?;
-            let limits = &service.accounts.limits;
             if let Some(refusal) = gate::asked_refusal(
-                limits,
+                service,
                 store,
                 &account,
                 self.row.project_id.as_deref(),
                 now(),
-                limits.fresh_ms,
+                Gates::of(principal),
             )
             .map_err(store_failure)?
             {
@@ -274,9 +273,9 @@ pub(super) struct LaunchOptions<'a> {
     /// The admission of a recovery has judged those gates on the account's record as it stands
     /// after an announced reset, which the stored reading cannot show: planning does not ask them.
     pub(super) gates_judged: bool,
-    /// Somebody asked for this start, so it passes the gates as `gate::asked_checks` judges them.
-    /// What adehq starts by itself passes them strictly.
-    pub(super) asked: bool,
+    /// How this start passes the gates when it does (`gated`, `gates_judged`): `Strict` for what
+    /// adehq starts by itself.
+    pub(super) gates: Gates,
     /// What Codex said a resume of this role goes on with, read before the source of a move was
     /// stopped. Without it the plan step asks.
     pub(super) codex_rights: Option<&'a ResumeRights>,
@@ -1128,11 +1127,7 @@ impl Manager {
         {
             return Err(invalid("/args/by_plan"));
         }
-        let gates = if by_core(&receipt.request.principal) {
-            Gates::Strict
-        } else {
-            Gates::Asked
-        };
+        let gates = Gates::of(&receipt.request.principal);
         let mut held_client = None;
         let mut unchecked = None;
         let (managed_plan, chosen) = {
@@ -1667,19 +1662,18 @@ impl Manager {
                 )?
                 .at(location.worktree.as_deref(), task)
             };
-            let choose = if gates == Gates::Asked {
-                super::managed_plan::choose_asked
-            } else {
-                super::managed_plan::choose
+            let asker = {
+                let db = store.lock().expect("store poisoned");
+                super::managed_plan::Asker::of(&db, &receipt.request.principal)?
             };
-            let pick = choose(
+            let pick = super::managed_plan::choose_asked(
                 service,
                 store,
                 plan,
                 request,
                 offered,
                 location.cwd.as_path(),
-                (Default::default(), Some(asked)),
+                (asker, asked),
             )?;
             pick.apply(&mut role);
             if role.client != client {
@@ -1875,7 +1869,7 @@ impl Manager {
                     .or_else(|| past.as_ref().map(|s| &s.binding)),
                 gated: true,
                 gates_judged: false,
-                asked: gates == Gates::Asked,
+                gates,
                 codex_rights: None,
             },
             past.as_ref(),
@@ -2057,7 +2051,7 @@ impl Manager {
                     // Keep the caller's arguments so relaunchable can check the evidence again.
                     None
                 } else {
-                    let gates = if core { Gates::Strict } else { Gates::Asked };
+                    let gates = Gates::of(&receipt.request.principal);
                     route::Press::relaunch(service, &store, receipt, args, gates)?
                 }
             } else {
@@ -2160,7 +2154,7 @@ impl Manager {
                 }
                 if let Some(wait) = &args.go_on {
                     let target = (row.id.as_str(), row.generation);
-                    reset = Some(self.check_go_on(service, &store, target, (wait, core), None)?);
+                    reset = Some(self.check_go_on(service, &store, target, (wait, gates), None)?);
                 }
                 // The route has weighed it for the session's own account.
                 if route.is_none() || args.go_on.is_some() {
@@ -2303,7 +2297,7 @@ impl Manager {
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
-                asked: !core,
+                gates: Gates::of(&receipt.request.principal),
                 codex_rights: None,
             },
             None,
@@ -2387,7 +2381,7 @@ impl Manager {
                 service,
                 store,
                 (launch.row.id.as_str(), args.expect_generation),
-                (wait, core),
+                (wait, gates),
                 Some(&account.account_id),
             )
             .map(|_| ())
@@ -2944,7 +2938,7 @@ impl Manager {
             by_person,
             replaces_running,
             gated,
-            asked,
+            gates,
             rollback,
             non_metered,
             mut handover,
@@ -3051,10 +3045,9 @@ impl Manager {
                             admission.start_refusal(service, &store, &record, project)?
                         }
                         None => {
-                            let (limits, at) = (&service.accounts.limits, now());
-                            let fresh_ms = limits.fresh_ms;
-                            if asked {
-                                gate::asked_refusal(limits, &store, &record, project, at, fresh_ms)
+                            let (fresh_ms, at) = (service.accounts.limits.fresh_ms, now());
+                            if gates.asked() {
+                                gate::asked_refusal(service, &store, &record, project, at, gates)
                             } else {
                                 gate::start_refusal(&store, &record, project, at, fresh_ms)
                             }
@@ -3898,10 +3891,10 @@ fn plan_launch(
         if options.gated {
             service.refresh_role_account(&resolve);
         }
-        let gates = match (options.gated && !options.gates_judged, options.asked) {
-            (false, _) => Gates::Skipped,
-            (true, false) => Gates::Strict,
-            (true, true) => Gates::Asked,
+        let gates = if options.gated && !options.gates_judged {
+            options.gates
+        } else {
+            Gates::Skipped
         };
         let account = LaunchAccount::resolve(service, &resolve, cwd, &env, gates, managed)?;
         if role.client == AccountClient::QwenCode {
@@ -4204,7 +4197,7 @@ fn plan_launch(
         by_person: false,
         replaces_running: false,
         gated: options.gated,
-        asked: options.asked,
+        gates: options.gates,
         rollback: false,
         non_metered: false,
         handover: None,
