@@ -32,7 +32,8 @@ jobs:
             ~/.cargo/git/db
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Run the fixed store against real Credential Manager
-        run: cargo test --locked -p ade-platform --test windows_paths_shell_secrets windows_secrets:: -- --nocapture --test-threads=1
+        run: >-
+          cargo test --locked -p ade-platform --test windows_paths_shell_secrets windows_secrets:: -- --nocapture --test-threads=1
       - name: Require each case to fail against the original stub
         run: |
           source=crates/ade-platform/src/windows/secrets.rs
