@@ -23,7 +23,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: The tree passes product policy
         run: node scripts/check-policy.mjs product
-      - name: Require a red policy result on a silent return
+      - name: Reject silent returns in the policy fixture and the two ADE-901 guards
         shell: bash
         run: |
           cat > crates/ade-core/tests/silent_platform_policy_probe.rs <<'RUST'
@@ -34,6 +34,23 @@ jobs:
               }
               assert_eq!(2 + 2, 4);
           }
+
+          #[test]
+          fn an_unreadable_owner_git_config_names_the_file_before_creation() {
+              if host_os() == HostOs::Windows {
+                  eprintln!("Windows does not support the fixture's Unix read permission mode");
+                  return;
+              }
+          }
+
+          #[test]
+          fn a_windows_askpass_marks_when_git_invokes_it() {
+              use std::io::Write;
+
+              if host_os() != HostOs::Windows {
+                  return;
+              }
+          }
           RUST
           result=0
           node scripts/check-policy.mjs product > policy-probe.log 2>&1 || result=$?
@@ -41,5 +58,11 @@ jobs:
           printf 'Policy exit code on fixture: %s\n' "$result"
           test "$result" -eq 1
           grep -F 'silent_platform_policy_probe.rs:3: Rust test or fixture silent_platform_policy_probe leaves on a platform condition without a left_out reason' policy-probe.log
+          grep -F 'silent_platform_policy_probe.rs:11: Rust test or fixture an_unreadable_owner_git_config_names_the_file_before_creation leaves on a platform condition without a left_out reason' policy-probe.log
+          grep -F 'silent_platform_policy_probe.rs:21: Rust test or fixture a_windows_askpass_marks_when_git_invokes_it leaves on a platform condition without a left_out reason' policy-probe.log
+      - name: Accept the same guards with skip records
+        run: |
+          sed -i '/^        return;$/i\        ade_platform::fixture_fs::left_out("platform prerequisite for this fixture");' crates/ade-core/tests/silent_platform_policy_probe.rs
+          node scripts/check-policy.mjs product
       - name: Run the CI accounting fixtures, including lifting a guard and a failed skip record
         run: node --test scripts/ci/fixtures/{windows-cases,windows-tests,macos-tests}.fixture.mjs
