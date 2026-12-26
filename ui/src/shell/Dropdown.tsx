@@ -84,7 +84,7 @@ export function Dropdown<T extends string>(props: {
   cutRow?: boolean;
   /** The room below which this popup may choose the upper side. */
   minRoomBelow?: number;
-  /** Text for a closed field with no selection. No option is added. */
+  /** Text for a field with no selection. No option is added. */
   allowEmpty?: string;
   /** Optional label rendering that keeps the option's full text for typing. */
   renderLabel?: (
@@ -123,8 +123,7 @@ export function Dropdown<T extends string>(props: {
   const setActive = (index: number) =>
     setActiveValue(() => props.options[index]?.value);
   const selected = () => props.options[selectedIndex()];
-  const emptyLabel = () =>
-    !open() && !selected() ? props.allowEmpty : undefined;
+  const emptyLabel = () => (selected() ? undefined : props.allowEmpty);
   const description = () => selected()?.description;
   const describedBy = () =>
     [

@@ -1082,6 +1082,7 @@ test(
     await field.focus();
     await page.keyboard.down("Enter");
     await expect(list.getByRole("option", { name: "main" })).toBeVisible();
+    await expect(field.locator(".dropdown-value")).toHaveText("Выберите");
     await expect(list.getByRole("option", { selected: true })).toHaveCount(0);
     await page.keyboard.down("Enter");
     await page.keyboard.up("Enter");
@@ -1143,6 +1144,7 @@ test(
     await field.click();
     const list = form.getByRole("listbox", { name: "От ветки" });
     await expect(list.getByRole("option", { name: "available" })).toBeVisible();
+    await expect(field.locator(".dropdown-value")).toHaveText("Выберите");
     await expect(list.getByRole("option", { selected: true })).toHaveCount(0);
     await page
       .getByRole("heading", { name: "Платёжный шлюз", exact: true })
