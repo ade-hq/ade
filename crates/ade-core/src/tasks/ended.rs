@@ -20,7 +20,7 @@ use crate::{
         common::Timestamp,
         events::SubscriptionData,
         tasks::*,
-        terminals::{WaitReason, Waits},
+        terminals::{RestartObstacle, WaitReason, Waits},
     },
 };
 
@@ -109,6 +109,8 @@ struct Stop {
     /// `no_account`: a hold or an overload is over, and nobody goes on. `at_limit`: the reset was
     /// due, nothing proves that it came, and the agent did not go on.
     wait_over: bool,
+    /// `at_limit`: what kept back the one try after an announced time. Only the notice says it.
+    not_tried: Option<RestartObstacle>,
     /// `stopped_by_person`: it stood at its limit then.
     at_limit: bool,
 }
@@ -132,6 +134,7 @@ impl Stop {
             error: None,
             overloaded: false,
             wait_over: false,
+            not_tried: None,
             at_limit: false,
         }
     }
@@ -318,6 +321,9 @@ impl Look<'_> {
             until: until.map(timestamp),
             goes_on: by_core,
             wait_over: decides.is_some_and(|bound| bound <= self.at),
+            not_tried: self.asked.obstacle.filter(|obstacle| {
+                self.asked.by_time && *obstacle != RestartObstacle::AlreadyRestarted
+            }),
             ..Stop::new(
                 TaskWorkerEndedReason::AtLimit,
                 TaskWorkerEndedEvidence::AdapterState,
@@ -752,6 +758,7 @@ fn tell(
         ended: &ended,
         since: stop.since,
         overloaded: stop.overloaded,
+        not_tried: stop.not_tried,
         review,
     }
     .text();

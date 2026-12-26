@@ -1734,6 +1734,8 @@ export const en = {
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
       limitReset: (account: string | null, restart: boolean) =>
         `The limit of ${account ? `account “${account}”` : "the account"} has reset, but the agent has not gone on yet. ${restart ? "Write to it or press “Restart and go on”." : "Write to it."}`,
+      /** The one try after an announced time that no reading can prove (recovery.md). */
+      limitTry: "The announced reset time has passed. Trying to go on.",
       notRestarted: (reason: string) =>
         `adehq did not restart it by itself: ${reason}.`,
       goOn: "Restart and go on",
