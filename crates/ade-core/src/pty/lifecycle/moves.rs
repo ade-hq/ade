@@ -31,8 +31,9 @@ use crate::{
     wire::{
         accounts::{
             AccountBinding, AccountLimitReading, AccountMoveBlocked, AccountMoveEvidence,
-            AccountMoveSkip, LimitSource, MoveArgs, MoveLoss, MoveOutcome, MoveResult, MoveSignal,
-            MoveSkipReason, MoveState, MoveTrigger, ResolveArgs, parse_limit_timestamp,
+            AccountMoveSkip, LimitSource, LimitVerdict, MoveArgs, MoveLoss, MoveOutcome,
+            MoveResult, MoveSignal, MoveSkipReason, MoveState, MoveTrigger, ResolveArgs,
+            parse_limit_timestamp,
         },
         agents::{
             AdapterLimitKind, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
@@ -481,6 +482,19 @@ fn may_wait(adapter: &Generation, last_write: Option<i64>) -> bool {
         && adapter.binding.state == AdapterState::AtLimit
         && limit.is_some_and(|limit| limit.kind == AdapterLimitKind::UsageLimit)
         && !adapter.confirmed_idle(last_write)
+}
+
+/// Whether an account that the choice left out without a reading has one by now.
+fn answered_since(service: &Service, store: &Store, skipped: &[AccountMoveSkip]) -> Result<bool> {
+    for skip in skipped {
+        if skip.reason == MoveSkipReason::ReadingUnknown
+            && let Some(account) = store.account(&skip.account_id).map_err(store_failure)?
+            && service.recovery_verdict(&account) != LimitVerdict::Unknown
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether a move away from this limit still waits for a command of the agent's own: from the first
@@ -1119,7 +1133,9 @@ impl Manager {
             waited,
             mut fetch,
             unanswered,
+            chose_again,
         } = apart.unwrap_or_default();
+        let left_out = excluded.clone();
         let (row, role, adapter, source, project, session, resume, restored, managed) = {
             let store = store.lock().expect("store poisoned");
             if let Some((receipt, _)) = manual
@@ -1452,6 +1468,7 @@ impl Manager {
                                         waited,
                                         fetch,
                                         unanswered,
+                                        chose_again,
                                     }),
                                 )?;
                                 return Ok(JsonObject::new());
@@ -1507,6 +1524,10 @@ impl Manager {
             crate::claude::managed_package::prepare(service)?;
         }
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| internal())?;
+        #[cfg(test)]
+        if target.is_none() {
+            self.pass_gate(&format!("{}/left-out", row.id));
+        }
         let operations = self.project_role_operations(&project.id);
         let _order = operations.lock().expect("role operations poisoned");
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
@@ -1568,6 +1589,7 @@ impl Manager {
                             waited,
                             fetch,
                             unanswered,
+                            chose_again,
                         };
                         (key, apart)
                     }),
@@ -1658,7 +1680,32 @@ impl Manager {
                 for skip in &block.skipped {
                     silent |= crate::accounts::moves::unanswered(&store, skip, None)?;
                 }
-                unanswered.store(silent, std::sync::atomic::Ordering::Release);
+                // An answer that came after the choice has ended the failure for which the account
+                // would be asked again, so this try goes by it. After another one like that the
+                // account is asked again at the usual times.
+                let answered = !silent && answered_since(service, &store, &block.skipped)?;
+                if answered && !chose_again {
+                    drop(store);
+                    drop(_fence);
+                    drop(_order);
+                    let apart = Apart {
+                        excluded: left_out,
+                        waited,
+                        fetch,
+                        unanswered,
+                        chose_again: true,
+                    };
+                    let again = automatic.map(|key| (key, apart));
+                    return self.move_from_prompt(
+                        service,
+                        shared_store,
+                        terminal_id,
+                        generation,
+                        manual,
+                        again,
+                    );
+                }
+                unanswered.store(silent || answered, std::sync::atomic::Ordering::Release);
                 // Its limit is told once, also when letters begin more turns that stop at it.
                 let told = if stays {
                     store.active_move_block(&row.id).map_err(store_failure)?

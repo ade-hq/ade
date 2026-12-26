@@ -987,6 +987,12 @@ impl Manager {
         self.park(&format!("{terminal}/check"))
     }
 
+    /// Holds a try to leave a limit between its choice, which found no account, and what is written
+    /// of it.
+    pub(crate) fn park_left_out_of(&self, terminal: &str) -> Arc<Gate> {
+        self.park(&format!("{terminal}/left-out"))
+    }
+
     fn park(&self, id: &str) -> Arc<Gate> {
         let gate = Arc::new(Gate::default());
         let mut parked = self.standing.parked.lock().expect("gates poisoned");

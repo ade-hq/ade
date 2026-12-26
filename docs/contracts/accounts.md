@@ -738,7 +738,7 @@ An agent of Claude Code whose stop at the limit is proved without its idle repor
 
 - the agent keeps running, also in a managed plan, and its own wait for the reset goes on;
 - the `AccountMoveBlocked` record is made once for a limit. Further stops at the same limit, as after a message that began one more turn, only renew its `skipped`, and the owner is not told again. The record ends once the agent has finished a further turn or the limit has reset;
-- each stop gives one try. Only where an account was skipped because its client did not answer in time does the core try again, 1, 5 and 15 minutes after the stop, no sooner than `reading_min_interval_ms` after the last try. Each try checks everything of 5.2 anew.
+- each stop gives one try. Only where an account was skipped because its client did not answer in time does the core try again, 1, 5 and 15 minutes after the stop, no sooner than `reading_min_interval_ms` after the last try. Each try checks everything of 5.2 anew. An answer that comes after the choice of a try, but before its refusal is recorded, counts for that try: the core chooses once more at once. If an account is left out in the same way after that, it is asked again at these times.
 
 An agent that has confirmed idle on a full account is another case. It has no unfinished turn, the vendor's limit is a gate of the managed plan (4.4), and the gate stops it and may hand its role to another client. So a full account changes the client of an idle agent, but not yet of one whose work the limit cut (ADE-744). The plan's page says so where the plan holds a Claude account and an account of another client.
 
