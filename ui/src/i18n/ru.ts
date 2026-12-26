@@ -7050,6 +7050,8 @@ export const ru: typeof en = {
     },
     makeDefault: "Сделать по умолчанию",
     makeDefaultLabel: (label: string) => `Сделать по умолчанию: ${label}`,
+    paidDefault: (label: string) =>
+      `Сейчас по умолчанию «${label}», этот аккаунт платный.`,
     edit: "Изменить",
     editLabel: (label: string) => `Изменить: ${label}`,
     remove: "Убрать из adehq",

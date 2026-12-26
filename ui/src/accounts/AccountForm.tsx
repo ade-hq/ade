@@ -17,6 +17,7 @@ import { strings } from "../strings";
 import { accountErrorText } from "./errors";
 import { UnmeasuredCeiling } from "./UnmeasuredCeiling";
 import { unmeasured } from "./unmeasured";
+import { paidDefault } from "./paid-billing";
 
 const text = strings.accounts;
 const form = text.form;
@@ -182,6 +183,7 @@ export function AccountForm(props: {
   const pathId = createUniqueId();
   const labelId = createUniqueId();
   const labelHint = createUniqueId();
+  const defaultHint = createUniqueId();
   const [path, setPath] = createSignal(
     mode.kind === "register" ? (mode.path ?? "") : "",
   );
@@ -210,7 +212,13 @@ export function AccountForm(props: {
     existing?.projection ?? first.projection,
   );
   const [confirmed, setConfirmed] = createSignal(false);
-  const [makeDefault, setMakeDefault] = createSignal(first.makeDefault);
+  const [chosenDefault, setChosenDefault] = createSignal<boolean>();
+  const suggestion = () =>
+    mode.kind !== "update" && kind() === "subscription"
+      ? paidDefault(props.actions.list(), props.client)
+      : undefined;
+  const makeDefault = () =>
+    chosenDefault() ?? (!props.hasDefault || !!suggestion());
 
   const generatorManagesHome =
     mode.kind !== "create" &&
@@ -499,15 +507,27 @@ export function AccountForm(props: {
       </Show>
 
       <Show when={mode.kind !== "update" && props.count > 0}>
-        <label class="accounts-check">
-          <input
-            type="checkbox"
-            checked={makeDefault()}
-            disabled={action.running()}
-            onChange={(event) => setMakeDefault(event.currentTarget.checked)}
-          />
-          <span>{form.makeDefault}</span>
-        </label>
+        <div class="accounts-default-choice">
+          <label class="accounts-check">
+            <input
+              type="checkbox"
+              checked={makeDefault()}
+              disabled={action.running()}
+              aria-describedby={suggestion() ? defaultHint : undefined}
+              onChange={(event) =>
+                setChosenDefault(event.currentTarget.checked)
+              }
+            />
+            <span>{form.makeDefault}</span>
+          </label>
+          <Show when={suggestion()}>
+            {(current) => (
+              <p id={defaultHint} class="muted accounts-default-reason">
+                {text.paidDefault(current().label)}
+              </p>
+            )}
+          </Show>
+        </div>
       </Show>
 
       <Progress

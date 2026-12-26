@@ -480,6 +480,7 @@ export function CoreRoleForm(props: {
   const [settingUp, setSettingUp] = createSignal<ReturnType<typeof lacking>>();
   const addId = createUniqueId();
   const setupId = createUniqueId();
+  const [defaultOffer, setDefaultOffer] = createSignal(false);
   function closeSetup() {
     setSettingUp(undefined);
     onSettled(() =>
@@ -493,6 +494,7 @@ export function CoreRoleForm(props: {
       const open = settingUp();
       return (
         !!open &&
+        !defaultOffer() &&
         !!props.controls
           .accounts()
           ?.list()
@@ -941,6 +943,7 @@ export function CoreRoleForm(props: {
             client={client}
             actions={props.controls.accounts()}
             onClose={closeSetup}
+            onDefaultOffer={setDefaultOffer}
             savedRole
           />
         )}

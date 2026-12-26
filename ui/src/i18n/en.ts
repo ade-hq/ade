@@ -7004,6 +7004,8 @@ export const en = {
     },
     makeDefault: "Make default",
     makeDefaultLabel: (label: string) => `Make default: ${label}`,
+    paidDefault: (label: string) =>
+      `The default is now “${label}”, and it is paid.`,
     edit: "Edit",
     editLabel: (label: string) => `Edit: ${label}`,
     remove: "Remove from adehq",

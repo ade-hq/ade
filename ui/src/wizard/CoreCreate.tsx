@@ -1134,6 +1134,7 @@ export function CorePlanStep(props: {
   const setup = createMemo(() => draft().setup);
   const setSetup = (client: Common_AccountClient | null) =>
     changeDraft({ setup: client });
+  const [defaultOffer, setDefaultOffer] = createSignal(false);
   /** The plan asked again by itself found nothing left to set up. */
   const [solved, setSolved] = createSignal(false);
 
@@ -1189,6 +1190,7 @@ export function CorePlanStep(props: {
       return (
         client !== null &&
         !!shown &&
+        !defaultOffer() &&
         !planning() &&
         isSetUp(shown.plan, client, accounts())
       );
@@ -1741,6 +1743,7 @@ export function CorePlanStep(props: {
               client={client}
               actions={props.accounts}
               onClose={closeSetup}
+              onDefaultOffer={setDefaultOffer}
             />
           )}
         </Show>
