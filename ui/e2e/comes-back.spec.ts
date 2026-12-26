@@ -389,17 +389,20 @@ for (const size of [
             }),
             `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
           );
-          const state = page.locator(
-            ".project-panel-terminals .role-tab-header .role-tab-state",
-          );
+          // In a short window the header folds, and its closed menu holds the line too.
+          const state = page
+            .locator(
+              ".project-panel-terminals .role-tab-header .role-tab-state",
+            )
+            .filter({ visible: true });
           await expect(state).toContainText(longName.label);
-          expect(await cutWords(state)).toEqual([]);
-          await expectColumns(page);
           await shot(page, {
             path: info.outputPath(
               `ade-871-${day}-${language}-${String(size.width)}.png`,
             ),
             animations: "disabled",
           });
+          await expectColumns(page);
+          expect(await cutWords(state)).toEqual([]);
         },
       );

@@ -663,6 +663,7 @@ impl Press {
                     },
                     self.asked.clone(),
                 ),
+                None,
             ) {
                 Ok(pick) => pick,
                 Err(cause) => return Err(forbidden.unwrap_or(cause)),
@@ -809,7 +810,7 @@ pub(in crate::pty::lifecycle) fn again(
         unasked: asked,
     };
     // It goes on with the decision the replacement was admitted with.
-    choose_with(service, db, plan, request, review, cwd, (scan, None)).map(Some)
+    choose_with(service, db, plan, request, review, cwd, (scan, None), None).map(Some)
 }
 
 /// What a form shows before the press: the person's choice and the account without it. It reads

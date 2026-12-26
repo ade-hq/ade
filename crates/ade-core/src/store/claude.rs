@@ -456,7 +456,7 @@ impl Store {
         account: &str,
         since: i64,
     ) -> Result<Vec<(String, u64)>, StoreError> {
-        let mut statement = self.connection.prepare_cached(
+        let mut statement = self.connection.prepare(
             "SELECT terminal_id, n FROM generations WHERE started_at >= ?2
              AND json_extract(launch, '$.account_id') = ?1",
         )?;
