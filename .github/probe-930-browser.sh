@@ -3,7 +3,6 @@ set -euo pipefail
 
 report=artifacts/review
 candidate=$1
-mode=${2:-all}
 base=122686ba393a1627118be4020a0fc9e2aef71d93
 cases=ui/e2e/unread-audience.spec.ts
 fixture=ui/e2e/support/control-core.ts
@@ -21,10 +20,8 @@ browser_cases() {
 
 checks=0
 bun run build
-if [[ $mode == all ]]; then
-  browser_cases chromium chromium || checks=1
-  grep -Eq '^[[:space:]]+4 passed' "$report/chromium.log" || checks=1
-fi
+browser_cases chromium chromium || checks=1
+grep -Eq '^[[:space:]]+4 passed' "$report/chromium.log" || checks=1
 
   python3 - <<'PY'
 from pathlib import Path
@@ -90,9 +87,6 @@ for width in 390 800 1024 1200 1440; do
     test -s "$report/frames/ade-930-ru-$width-$state.png" || checks=1
   done
 done
-if [[ $mode == frames ]]; then
-  exit "$checks"
-fi
 git restore --source=HEAD -- "$cases" "$fixture"
 
 git restore --source="$base" -- ui/src
