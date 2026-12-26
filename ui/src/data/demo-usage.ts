@@ -587,8 +587,18 @@ export function createDemoUsageSource(
   return {
     watchLimits(scope) {
       const [busy, setBusy] = createSignal<string | null>(null);
+      const [released, release] = createSignal(
+        !new URLSearchParams(location.search).has("probe_hold_limits"),
+      );
+      if (!released())
+        window.addEventListener("probe-release-limits", () => release(true), {
+          once: true,
+        });
       return {
-        ...settled(scope, ({ projectId }) => limits(projectId)),
+        ...settled(
+          () => (released() ? scope() : null),
+          ({ projectId }) => limits(projectId),
+        ),
         reading: (id) => busy() === id,
         readFailed: () => false,
         // The demo has no client to ask: it only shows how a read looks.

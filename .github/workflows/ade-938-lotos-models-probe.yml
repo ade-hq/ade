@@ -1,0 +1,65 @@
+name: ADE-938 Models beside Lotos limits
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-938-lotos-models
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Capture four Russian Lotos frames
+        run: |
+          bun run e2e:browser --project=chromium --retries=0 --reporter=list --grep='Lotos full preview' ui/e2e/ade-938-lotos-probe.spec.ts
+          mkdir -p frames
+          find artifacts/browser -name 'ade-938-lotos-*.png' -exec cp {} frames/ \;
+      - name: Run all three browser specs in Chromium
+        if: always()
+        run: |
+          bun run e2e:browser --project=chromium --workers="$(nproc)" --retries=0 --reporter=list \
+            ui/e2e/team.spec.ts ui/e2e/shell.spec.ts ui/e2e/usage.spec.ts
+      - name: Capture the two-account fixture at 1440
+        if: always()
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const path = "ui/src/data/demo-usage.ts";
+          const source = readFileSync(path, "utf8");
+          const line = "      accounts: placed\n";
+          if (source.split(line).length !== 2) throw new Error("Missing single demo usage list");
+          writeFileSync(path, source.replace(line, `      accounts: (projectId === "demo-lotos"
+            ? placed.filter(({ label }) => label === "codex-1" || label === "claude-1")
+            : placed)
+          `));
+          JS
+          bun run build
+          bun run e2e:browser --project=chromium --retries=0 --reporter=list --grep='Lotos two-account preview' ui/e2e/ade-938-lotos-probe.spec.ts
+          mkdir -p frames
+          find artifacts/browser -name 'ade-938-lotos-*-two-accounts.png' -exec cp {} frames/ \;
+          test "$(find frames -name '*.png' | wc -l)" -eq 5
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-938-lotos-models
+          path: frames/
+          if-no-files-found: error
+          retention-days: 7
