@@ -53,7 +53,7 @@ export function planReadRefusal(
     admitted: false,
   });
   const words = describeError(error, true).text;
-  return words === strings.core.unexpected ? said.readRefused(code) : words;
+  return words === strings.core.unexpected ? said.readRefused : words;
 }
 
 export function accountSettingsId(accountId: string) {

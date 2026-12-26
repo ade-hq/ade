@@ -6277,7 +6277,7 @@ export const en = {
       showAll: (count: number) => `Show all (${numbers.format(count)})`,
       showLess: "Show only the ones that matter now",
       moves: (names: readonly string[]) =>
-        `Will finish their turn and move to another ticked account: ${firstNames(names)}. With no room there, they stop.`,
+        `These agents will finish their turn and move to another ticked account, or stop if there is no room: ${firstNames(names)}.`,
       movesAll: (names: readonly string[]) =>
         `These agents will finish their turn and move to another subscription, or stop if there is no room: ${firstNames(names)}.`,
       stops: (names: readonly string[]) =>
@@ -6369,16 +6369,14 @@ export const en = {
       retrying: "Loading the project’s accounts again…",
       readTooLarge:
         "The list of the project’s accounts is too long for adehq to show.",
-      readRefused: (code: string) =>
-        `Could not load the project’s accounts (${code}).`,
+      readRefused: "Could not load the project’s accounts.",
       /** The same lines where the list is the one that new projects start with. */
       forNew: {
         loading: "Loading the accounts for new projects…",
         retrying: "Loading the accounts for new projects again…",
         readTooLarge:
           "The list of the accounts for new projects is too long for adehq to show.",
-        readRefused: (code: string) =>
-          `Could not load the accounts for new projects (${code}).`,
+        readRefused: "Could not load the accounts for new projects.",
       },
       checking: "Checking account eligibility…",
       unknown: "No data",
