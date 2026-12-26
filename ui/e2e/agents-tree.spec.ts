@@ -283,6 +283,11 @@ test(
       member(41 + n, `Роль ${String(n + 1)}`, "worker"),
     );
     await open(page, [pm, lead, maker(3), design, ...below], 600);
+    // This WebKit keeps the place by itself, and not every one does: without its
+    // help the list has to.
+    await page.addStyleTag({
+      content: "* { overflow-anchor: none !important }",
+    });
     await fold(page).click();
     const read = below[4]!;
     await row(page, read).evaluate((each) =>
