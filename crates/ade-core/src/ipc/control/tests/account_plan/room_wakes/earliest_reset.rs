@@ -421,7 +421,7 @@ async fn a_failed_try_still_waits_for_the_dated_reset_of_another_account() {
                     ),
                     (
                         "mark",
-                        "SELECT json_array(terminal_id, generation, resets_at, stop) FROM recovery_marks",
+                        "SELECT json_array(terminal_id, generation, stop_reason, at_limit, resets_at) FROM recovery_marks",
                     ),
                     (
                         "terminal",
