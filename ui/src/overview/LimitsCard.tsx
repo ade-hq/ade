@@ -62,13 +62,10 @@ function WindowRing(props: {
 
 /** One account: its name on a line of its own, its windows side by side. */
 function AccountRow(props: { account: LimitsAccount; watch: LimitsWatch }) {
-  const readings = createMemo(() =>
-    props.watch.reading(props.account.account_id)
-      ? []
-      : accountWindows(props.account.reading),
-  );
+  const readings = createMemo(() => accountWindows(props.account.reading));
+  const reading = () => props.watch.reading(props.account.account_id);
   const status = () =>
-    props.watch.reading(props.account.account_id)
+    reading()
       ? usage.limits.reading
       : (readingText(props.account.reading, props.account.client)?.text ??
         usage.limits.noWindow);
@@ -81,6 +78,11 @@ function AccountRow(props: { account: LimitsAccount; watch: LimitsWatch }) {
         </span>
         <Show when={readings().length > 0}>
           <StaleChip reading={props.account.reading} />
+          <Show when={reading()}>
+            <span class="ov-limit-text muted" role="status">
+              {usage.limits.reading}
+            </span>
+          </Show>
         </Show>
       </span>
       <Show
@@ -88,8 +90,8 @@ function AccountRow(props: { account: LimitsAccount; watch: LimitsWatch }) {
         fallback={<span class="ov-limit-text muted">{status()}</span>}
       >
         <div class="ov-limit-windows">
-          <For each={readings()}>
-            {(window) => <WindowRing window={window} among={readings()} />}
+          <For each={readings()} keyed={(window) => window.name}>
+            {(window) => <WindowRing window={window()} among={readings()} />}
           </For>
         </div>
       </Show>
@@ -117,14 +119,36 @@ export function LimitsCard(props: {
   );
   const [all, setAll] = createSignal(false);
   const listId = createUniqueId();
-  const accounts = createMemo(() => {
-    const all = watch.result()?.accounts ?? [];
-    const linked = all.filter((account) => account.place !== "other");
-    return worstFirst(shownAccounts(all, linked, props.terminals), {
-      projectId: props.projectId,
-      terminals: props.terminals,
+  const ordered = createMemo<{
+    projectId: string;
+    rows: LimitsAccount[];
+    preview: number;
+  } | null>((previous) => {
+    if (!props.open) return null;
+    const result = watch.result();
+    if (!result) return null;
+    const projectId = props.projectId;
+    const linked = result.accounts.filter(
+      (account) => account.place !== "other",
+    );
+    const candidates = shownAccounts(result.accounts, linked, props.terminals);
+    if (previous?.projectId !== projectId || previous.rows.length === 0) {
+      return {
+        projectId,
+        rows: worstFirst(candidates, { projectId, terminals: props.terminals }),
+        preview:
+          candidates.length > accountsShown ? accountsShown - 1 : accountsShown,
+      };
+    }
+    const remaining = new Map(candidates.map((row) => [row.account_id, row]));
+    const rows = previous.rows.flatMap(({ account_id }) => {
+      const row = remaining.get(account_id);
+      remaining.delete(account_id);
+      return row ? [row] : [];
     });
+    return { ...previous, rows: [...rows, ...remaining.values()] };
   });
+  const accounts = () => ordered()?.rows ?? [];
   // The watch reads the project's own accounts on open (usage.md 2.6). One that
   // only a session started by hand brings here is read by the card, once.
   const asked = new Set<string>();
@@ -147,8 +171,7 @@ export function LimitsCard(props: {
       }
     },
   );
-  const previewSize = () =>
-    accounts().length > accountsShown ? accountsShown - 1 : accountsShown;
+  const previewSize = () => ordered()?.preview ?? accountsShown;
   const shown = () => (all() ? accounts() : accounts().slice(0, previewSize()));
   const hidden = () => accounts().length - shown().length;
   const href = () => usageHref("limits", { scope: props.projectId });

@@ -1015,6 +1015,7 @@ const models: Omit<Common_usage_models_result, "period"> = {
 };
 
 type Setup = {
+  holdLimitRead?: boolean;
   project: Common_Project;
   roles?: Common_AdapterRole[];
   terminals?: Common_Terminal[];
@@ -1034,6 +1035,7 @@ type Setup = {
 type Asked = { op: string; args: Record<string, unknown> };
 type Bridge = {
   asked: Asked[];
+  replaceLimits: (accounts: Common_usage_limits_result["accounts"]) => void;
   /** While true, the answers to `usage.*` wait for `release`. */
   holding: boolean;
   release: () => void;
@@ -1122,6 +1124,15 @@ function coreBridge(setup: Setup) {
   let held: (() => void)[] = [];
   const bridge: Bridge = {
     asked: [],
+    replaceLimits(accounts) {
+      setup.limits.accounts = accounts;
+      const hour = `${setup.limits.as_of.slice(0, 13)}:00:00.000Z`;
+      bridge.emit("usage", "usage.changed", {
+        first_hour: hour,
+        last_hour: hour,
+        account_ids: accounts.map(({ account_id }) => account_id),
+      });
+    },
     holding: false,
     release() {
       bridge.holding = false;
@@ -1227,6 +1238,7 @@ function coreBridge(setup: Setup) {
       case "account.client_icons":
         return reply(id, { icons: [] });
       case "account.read_limits": {
+        if (setup.holdLimitRead) return;
         // The read brought no windows: the reading is `empty` from now on.
         const item = setup.limits.accounts.find(
           (known) => known.account_id === args.account_id,
@@ -3673,6 +3685,163 @@ test.describe("the limits of an OpenCode account at 390px", () => {
         "Лимиты появятся после запуска агента",
       );
       await capture(page, info, "ade-849-card");
+    },
+  );
+});
+
+test.describe("ADE-938 limits card", () => {
+  test.use({ viewport: { width: 1200, height: 800 } });
+
+  const tags = { tag: ["@chromium", "@nightly-webkit"] };
+  const card = (page: Page) => page.locator(".ov-limit-list");
+  const rings = (page: Page) =>
+    card(page).locator(`[data-account="${codexId}"] .ov-limit-fill`);
+  const labels = (page: Page) => card(page).locator(".ov-limit-name");
+
+  async function openCard(
+    page: Page,
+    prepare?: (fixture: ReturnType<typeof overviewFixture>) => void,
+  ) {
+    const fixture = overviewFixture();
+    prepare?.(fixture);
+    await addCoreBridge(page, coreBridge, fixture);
+    await page.goto(`/?project=${projectId}`);
+    return fixture.limits.accounts;
+  }
+
+  async function replaceLimits(
+    page: Page,
+    accounts: Common_usage_limits_result["accounts"],
+  ) {
+    const before = (await asked(page, "usage.limits")).length;
+    await page.evaluate(
+      (next) =>
+        (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.replaceLimits(
+          next,
+        ),
+      accounts,
+    );
+    await expect
+      .poll(async () => (await asked(page, "usage.limits")).length)
+      .toBe(before + 1);
+    // The bridge replies synchronously. Give the view its render turn before
+    // comparing the original DOM references with the nodes in the document.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+  }
+
+  async function sameFills(page: Page, change: () => Promise<void>) {
+    await expect(rings(page)).toHaveCount(2);
+    const before = await rings(page).elementHandles();
+    await change();
+    return rings(page).evaluateAll(
+      (current, first) =>
+        current.length === first.length &&
+        current.every((ring, index) => ring === first[index]),
+      before,
+    );
+  }
+
+  function fresh(account: Common_usage_limits_result["accounts"][number]) {
+    if (account.reading.state !== "fresh")
+      throw new Error("Expected fresh fixture");
+    return account.reading;
+  }
+
+  test(
+    "an equal usage answer keeps the same ring elements",
+    tags,
+    async ({ page }) => {
+      const accounts = await openCard(page);
+      expect(
+        await sameFills(page, () => replaceLimits(page, accounts)),
+        "equal usage answer keeps the same SVG fills",
+      ).toBe(true);
+    },
+  );
+
+  test(
+    "a changed percent updates the same ring elements",
+    tags,
+    async ({ page }) => {
+      const accounts = await openCard(page);
+      fresh(accounts[1]!).windows[0]!.used_percent = 52;
+      expect(
+        await sameFills(page, async () => {
+          await replaceLimits(page, accounts);
+          await expect(rings(page).first()).toHaveAttribute(
+            "stroke-dasharray",
+            "52 100",
+          );
+        }),
+        "changed percent keeps the same SVG fills",
+      ).toBe(true);
+    },
+  );
+
+  test(
+    "a pending read keeps the previous limit numbers visible",
+    tags,
+    async ({ page }) => {
+      await openCard(page, (fixture) => {
+        const codex = fixture.limits.accounts[1]!;
+        codex.reading = { ...fresh(codex), state: "stale" };
+        fixture.holdLimitRead = true;
+      });
+      await expect
+        .poll(async () => (await asked(page, "account.read_limits")).length)
+        .toBe(1);
+      await expect(
+        card(page).locator(`[data-account="${codexId}"] .ov-limit-value`),
+        "held read leaves the previous numbers on screen",
+      ).toHaveText([/^42\s%$/, /^75\s%$/]);
+    },
+  );
+
+  test(
+    "a pressure change keeps the order of existing rows",
+    tags,
+    async ({ page }) => {
+      const accounts = await openCard(page, (fixture) => {
+        fresh(fixture.limits.accounts[0]!).windows = [
+          overviewWindow("week", 85),
+        ];
+      });
+      await expect(labels(page)).toHaveText(["Claude Code 1", "Codex 2"]);
+      fresh(accounts[1]!).windows[1]!.used_percent = 90;
+      await replaceLimits(page, accounts);
+      await expect(card(page).getByText(/^90\s%$/)).toBeVisible();
+      await expect(
+        labels(page),
+        "changed pressure leaves the open page's order",
+      ).toHaveText(["Claude Code 1", "Codex 2"]);
+    },
+  );
+
+  test(
+    "an account arriving after the card opens goes last",
+    tags,
+    async ({ page }) => {
+      const accounts = await openCard(page);
+      await expect(labels(page)).toHaveText(["Claude Code 1", "Codex 2"]);
+      const codex = accounts[1]!;
+      await replaceLimits(page, [
+        ...accounts,
+        {
+          ...codex,
+          account_id: qwenId,
+          label: "Another account",
+          reading: { ...fresh(codex), windows: [overviewWindow("week", 92)] },
+        },
+      ]);
+      await expect(
+        labels(page),
+        "the new row follows both earlier rows",
+      ).toHaveText(["Claude Code 1", "Codex 2", "Another account"]);
     },
   );
 });

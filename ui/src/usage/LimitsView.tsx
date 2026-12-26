@@ -370,30 +370,30 @@ function AccountDetail(props: { account: LimitsAccount; watch: LimitsWatch }) {
         {(current) => (
           <>
             <ul class="usage-windows">
-              <For each={current().windows}>
+              <For each={current().windows} keyed={(window) => window.name}>
                 {(window) => (
-                  <li data-window={window.name}>
+                  <li data-window={window().name}>
                     <span
                       class="usage-window-name"
                       data-scoped={
-                        window.name.startsWith("seven_day_scoped.")
+                        window().name.startsWith("seven_day_scoped.")
                           ? ""
                           : undefined
                       }
-                      title={window.model}
+                      title={window().model}
                     >
-                      {windowName(window, current().windows)}
+                      {windowName(window(), current().windows)}
                     </span>
                     <div>
                       <WindowValue
-                        window={window}
+                        window={window()}
                         muted={current().state === "stale"}
                         detail
                         paced={slowdowns(props.account).some(
                           ({ reason, window: name }) =>
-                            reason === "weekly_pace" && name === window.name,
+                            reason === "weekly_pace" && name === window().name,
                         )}
-                        room={roomText(window, props.account)}
+                        room={roomText(window(), props.account)}
                       />
                     </div>
                   </li>
@@ -577,7 +577,7 @@ function AccountLine(props: RowProps & { cut: Cut }) {
   };
   const busy = () => props.watch.reading(props.account.account_id);
   const valued = () =>
-    !busy() && !props.account.home && view()?.percent !== null && view();
+    !props.account.home && view()?.percent !== null && view();
   const room = () =>
     (props.account.reading.state === "stale" ? staleRoom : labelRoom)[
       valued() ? "bar" : "reason"
