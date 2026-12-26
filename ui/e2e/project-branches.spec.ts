@@ -903,6 +903,8 @@ test(
     const partial = page.getByText("origin: получены не все ветки", {
       exact: true,
     });
+    await expect(silent).toBeInViewport();
+    await expect(partial).toBeInViewport();
     const overflow = list.getByText(
       "backup не ответил, показаны ветки с этого компьютера",
       { exact: true },
