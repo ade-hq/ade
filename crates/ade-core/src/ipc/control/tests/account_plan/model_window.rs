@@ -416,6 +416,27 @@ async fn no_other_model_is_promised_while_the_five_hours_are_used_up() {
     assert_no_launch(&core);
 }
 
+/// Event: other projects have used up the five hours of the account. This one has no plan, so no
+/// gate of its own looks at the vendor's limit, and still no model can start there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_used_up_window_of_all_models_holds_the_others_without_a_plan() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let service = core.service();
+    let others = || {
+        let handle = service.store_handle().unwrap();
+        let store = handle.lock().unwrap();
+        let row = store.account(&pair.first.id).unwrap().unwrap();
+        let limits = &service.accounts.limits;
+        crate::accounts::gate::other_models(limits, &store, &row, "Fable", None, now()).unwrap()
+    };
+    fable_week(&core, &pair.first, (100, now() + 48 * HOUR), None);
+    assert!(others());
+    change(&core, &pair.first, "$.windows[0].used_percent", json!(100));
+    assert!(!others());
+}
+
 /// Event: Fable's week is not used up, but it has reached the ceiling that a person set, or the
 /// share of the project.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
