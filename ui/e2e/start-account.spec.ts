@@ -5885,6 +5885,7 @@ test("A model menu keeps the side it opened on @webkit", async ({ page }) => {
     await scrollForm(page, -6);
     await framesPassed(page);
     if (!(await list.isVisible())) continue;
+    expect(await sideOf(page, list)).toBe("above");
     expect(await list.evaluate(wholeRows)).toBeGreaterThanOrEqual(1);
     expect((await list.boundingBox())!.y).toBeGreaterThanOrEqual(
       (await underHeading(page)).heading,
