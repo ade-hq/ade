@@ -1687,9 +1687,11 @@ fn plain_owner_git(program: &Path, worktree: &Path, env: &ade_platform::Environm
     );
 }
 
-#[cfg(windows)]
 #[test]
 fn plain_git_honours_the_windows_owner_fixture() {
+    if host_os() != HostOs::Windows {
+        return;
+    }
     let owner = Owner::new();
     let core = Core::start_with(&owner.setup, None).expect("Windows owner fixture core");
     assert!(!owner.marker().exists());
