@@ -2206,6 +2206,63 @@ test(
   },
 );
 
+for (const device of ["mouse", "touch"] as const) {
+  test(
+    `@chromium ADE-913 a ${device} press on Sign in does not Start when the account becomes ready`,
+    { tag: device === "mouse" ? "@nightly-webkit" : "@chromium" },
+    async ({ page }) => {
+      // Chromium also delivers a real click at the end of the CDP touch gesture.
+      const { setup, start } = await createWaitingAccount(page, 1440);
+      const action = page.locator(".saved-role-start > button");
+      await expect(action).toHaveText("Войти");
+      await action.scrollIntoViewIfNeeded();
+      const point = await action.evaluate((button) => {
+        const card = button.closest(".saved-role-start")!;
+        const layout = getComputedStyle(card);
+        const control = getComputedStyle(button);
+        if (layout.display !== "grid" || control.visibility !== "visible")
+          throw new Error("The saved card action is not visible in its grid");
+        const { x, y, width, height } = button.getBoundingClientRect();
+        button.addEventListener(
+          "click",
+          () => Reflect.set(window, "ADE_913_SIGN_IN_CLICK", true),
+          { once: true },
+        );
+        return { x: Math.round(x + width / 2), y: Math.round(y + height / 2) };
+      });
+      const touch =
+        device === "touch"
+          ? await page.context().newCDPSession(page)
+          : undefined;
+      if (touch)
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchStart",
+          touchPoints: [point],
+        });
+      else {
+        await page.mouse.move(point.x, point.y);
+        await page.mouse.down();
+      }
+      await addFixtureAccount(page);
+      await expect(setup).toHaveCount(0);
+      if (touch)
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchEnd",
+          touchPoints: [],
+        });
+      else await page.mouse.up();
+      await expect
+        .poll(() =>
+          page.evaluate(() => Reflect.get(window, "ADE_913_SIGN_IN_CLICK")),
+        )
+        .toBe(true);
+      expect(await sent(page, "agent.start")).toEqual([]);
+      await expect(start).toBeEnabled();
+      expect(await sent(page, "agent.start")).toEqual([]);
+    },
+  );
+}
+
 test("@chromium an account nobody has checked starts as before", async ({
   page,
 }) => {

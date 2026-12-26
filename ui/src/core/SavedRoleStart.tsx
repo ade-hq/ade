@@ -230,7 +230,7 @@ export function SavedRoleStart(props: {
     return !!account && awaitsSignIn(core, account);
   };
   /** What stands in place of «Запустить», and the button that opens the way out of it. */
-  const stopped = () => {
+  const needsSetup = () => {
     if (unsigned())
       return {
         line: strings.accounts.signInLeft,
@@ -244,6 +244,7 @@ export function SavedRoleStart(props: {
       }
     );
   };
+  const stopped = props.hold(needsSetup);
   const panelActions = () => {
     const accounts = controls.accounts();
     return accounts && watchPanel(accounts);
@@ -444,15 +445,17 @@ export function SavedRoleStart(props: {
                       .filter(Boolean)
                       .join(" ") || undefined
               }
-              onClick={() =>
-                stopped()
-                  ? openSetup()
-                  : launch.start(
-                      accountChoice(),
-                      needsModel() ? model().trim() : undefined,
-                      legacy(),
-                    )
-              }
+              onClick={() => {
+                if (stopped()) {
+                  if (needsSetup()) openSetup();
+                  return;
+                }
+                launch.start(
+                  accountChoice(),
+                  needsModel() ? model().trim() : undefined,
+                  legacy(),
+                );
+              }}
             >
               {stopped()?.label ?? strings.team.roster.live.startShort}
             </button>

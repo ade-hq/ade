@@ -2,7 +2,7 @@
 set -euo pipefail
 
 report=artifacts/review
-candidate=7a0bbe1dd6a8540865597cb635993d1d801ec077
+candidate=cdb577e7180abeff47d21df3dc502472cd36b7ce
 case_file=ui/e2e/start-account.spec.ts
 unit_file=ui/src/core/legacy-launch.test.ts
 mkdir -p "$report/frames"
@@ -21,7 +21,7 @@ bun run build
 checks=0
 bun run test:ui "$unit_file" 2>&1 | tee "$report/unit.log" || checks=1
 browser chromium ADE-913 2>&1 | tee "$report/chromium.log" || checks=1
-browser chromium 'ADE-913 a saved role offers one action' ui/e2e/new-project.spec.ts \
+browser chromium ADE-913 ui/e2e/new-project.spec.ts \
   2>&1 | tee "$report/sign-in.log" || checks=1
 browser webkit 'position during refresh' 2>&1 | tee "$report/webkit-refresh.log" || checks=1
 
@@ -49,4 +49,11 @@ grep -F 'refreshing a second role keeps the first role' "$report/red-unit.log" >
 red_cases='account refresh explains|new paid default is being read|with or without a model can retry|failed account check offers Retry|live account update refreshes|through the palette carries'
 if browser chromium "$red_cases" 2>&1 | tee "$report/red-chromium.log"; then checks=1; fi
 grep -Eq '^[[:space:]]+6 failed' "$report/red-chromium.log" || checks=1
+
+git restore --source=HEAD -- ui/src
+git restore --source=7a0bbe1dd6a8540865597cb635993d1d801ec077 -- ui/src/core/SavedRoleStart.tsx
+bun run build
+if browser chromium 'ADE-913 a .* press on Sign in' ui/e2e/new-project.spec.ts \
+  2>&1 | tee "$report/red-sign-in-press.log"; then checks=1; fi
+grep -Eq '^[[:space:]]+2 failed' "$report/red-sign-in-press.log" || checks=1
 exit "$checks"
