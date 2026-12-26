@@ -366,12 +366,16 @@ impl Account {
         }
     }
 
+    /// Whether no plan pays at all: the account is stored as one that pays by use, or its client names
+    /// a key. «Can spend past its plan» is not true of it.
+    pub fn has_no_plan(&self) -> bool {
+        self.kind != AccountKind::Subscription || self.payer() == Payer::Key
+    }
+
     /// Whether work on the account can cost money: the one rule for the plan, a session's own
     /// account, a move, a recovery and the question to the person.
     pub fn is_metered(&self) -> bool {
-        self.kind != AccountKind::Subscription
-            || self.overage != AccountOverage::None
-            || self.payer() == Payer::Key
+        self.has_no_plan() || self.overage != AccountOverage::None
     }
 }
 

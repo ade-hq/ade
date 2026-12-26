@@ -197,7 +197,7 @@ function coreBridge(setup: Setup) {
         terminals: [],
         operations: [],
         worktrees: [],
-        accounts: [],
+        accounts,
       },
     },
     "account.list": { accounts },
