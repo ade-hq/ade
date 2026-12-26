@@ -403,15 +403,16 @@ export function unverifiedLaunch(
 }
 
 /**
- * The rights a role is called by (ADE-937). A worker that holds an open review
- * is a reviewer until the review ends; a PM and a lead stay what they are,
- * since they are looked for by it. What the role may do is `control.set` alone.
+ * The rights a role is called by (ADE-937, tasks.md 2.1). Who holds an open
+ * review is a reviewer until it ends, except a PM and a lead: they are looked
+ * for by their own label. What the role may do is `control.set` alone.
  */
 export function shownSet(
   control: Common_ControlRole,
   reviews: boolean | undefined,
 ): Common_ControlRole["set"] {
-  return control.set === "worker" && reviews ? "reviewer" : control.set;
+  const keeps = control.set === "pm" || control.set === "lead";
+  return reviews && !keeps ? "reviewer" : control.set;
 }
 
 /** «Лид · Запустили вы · Не убирать» for a header or a roster row. */
