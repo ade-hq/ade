@@ -477,7 +477,7 @@ export const en = {
         design: "Design",
       },
       client: "Agent program",
-      chooseClient: "Program…",
+      chooseClient: "Choose",
       chooseModel: "Choose a model",
       noModels: "No models in the catalog",
       defaultSuggestions: (account: string, program: string) =>

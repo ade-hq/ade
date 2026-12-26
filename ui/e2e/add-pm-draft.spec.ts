@@ -45,6 +45,10 @@ test("@webkit Add PM opens its own draft and Add Role restores the role draft", 
     name: "Название роли",
     exact: true,
   });
+  const overviewTab = page.getByRole("tab", { name: "Обзор", exact: true });
+  const addPm = page
+    .getByRole("tabpanel", { name: "Обзор", exact: true })
+    .getByRole("button", { name: "Добавить ПМ", exact: true });
   const draft = "Проверьте форму оплаты после входа.";
   const address = "http://localhost:11434/v1";
   const local = form.getByRole("switch", { name: "Ваш сервер моделей" });
@@ -60,11 +64,8 @@ test("@webkit Add PM opens its own draft and Add Role restores the role draft", 
     .click();
   await model.click();
   await page.getByRole("option", { name: "work", exact: true }).click();
-  await page.getByRole("tab", { name: "Обзор", exact: true }).click();
-  const overview = page.getByRole("tabpanel", { name: "Обзор", exact: true });
-  await overview
-    .getByRole("button", { name: "Добавить ПМ", exact: true })
-    .click();
+  await overviewTab.click();
+  await addPm.click();
   await expect(roleName).toHaveValue("ПМ");
   await expect(task).toHaveValue(introductions.pm);
   await expect(server).toHaveCount(0);
@@ -75,10 +76,11 @@ test("@webkit Add PM opens its own draft and Add Role restores the role draft", 
   await expect(server).toHaveValue(address);
   await expect(model).toHaveText("work");
 
-  await page.getByRole("tab", { name: "Обзор", exact: true }).click();
-  await overview
-    .getByRole("button", { name: "Добавить ПМ", exact: true })
-    .click();
+  await overviewTab.click();
+  await addPm.click();
+  const pmTask = "Уточните порядок приёмки проекта.";
+  await roleName.fill("ПМ проекта");
+  await task.fill(pmTask);
   await page.getByRole("tab", { name: "Терминалы", exact: true }).click();
   await page
     .getByRole("tabpanel", { name: "Терминалы", exact: true })
@@ -88,4 +90,21 @@ test("@webkit Add PM opens its own draft and Add Role restores the role draft", 
   await expect(task).toHaveValue(draft);
   await expect(server).toHaveValue(address);
   await expect(model).toHaveText("work");
+
+  await page.reload();
+  await expect(roleName).toHaveValue("Проверка оплаты");
+  await expect(task).toHaveValue(draft);
+  await expect(server).toHaveCount(0);
+
+  await overviewTab.click();
+  await addPm.click();
+  await expect(roleName).toHaveValue("ПМ проекта");
+  await expect(task).toHaveValue(pmTask);
+
+  await page.reload();
+  await expect(roleName).toHaveValue("ПМ проекта");
+  await expect(task).toHaveValue(pmTask);
+  await addRole.click();
+  await expect(roleName).toHaveValue("Проверка оплаты");
+  await expect(task).toHaveValue(draft);
 });

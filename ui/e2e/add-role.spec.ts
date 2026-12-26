@@ -867,6 +867,10 @@ test("@webkit adopting a running agent keeps the separate role draft", async ({
     name: "Сделать ролью",
     exact: true,
   });
+  const cancelRoleForm = roleForm.getByRole("button", {
+    name: "Отмена",
+    exact: true,
+  });
   const openPm = async () => {
     await page.getByRole("tab", { name: "Обзор", exact: true }).click();
     await overview
@@ -879,8 +883,9 @@ test("@webkit adopting a running agent keeps the separate role draft", async ({
   await name.fill("Дизайнер интерфейса");
   await task.fill("Проверьте форму запуска.");
   await openPm();
-  await roleForm.getByRole("button", { name: "Отмена", exact: true }).click();
+  await cancelRoleForm.click();
 
+  await expect(adopt).toBeEnabled();
   await adopt.click();
   await adoption.getByRole("button", { name: "Отмена", exact: true }).click();
   await expect(adopt).toBeFocused();
@@ -888,6 +893,9 @@ test("@webkit adopting a running agent keeps the separate role draft", async ({
   await expect(name).toHaveValue("Дизайнер интерфейса");
   await expect(task).toHaveValue("Проверьте форму запуска.");
 
+  await openPm();
+  await cancelRoleForm.click();
+  await expect(adopt).toBeEnabled();
   await adopt.click();
   await expect(adoption).toBeVisible();
   await openPm();

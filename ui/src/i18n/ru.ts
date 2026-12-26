@@ -484,7 +484,7 @@ export const ru: typeof en = {
         design: "Дизайн",
       },
       client: "Программа агента",
-      chooseClient: "Программа…",
+      chooseClient: "Выберите",
       chooseModel: "Выберите модель",
       noModels: "В каталоге нет моделей",
       defaultSuggestions: (account: string, program: string) =>
