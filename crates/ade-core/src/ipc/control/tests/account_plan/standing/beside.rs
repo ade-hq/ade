@@ -110,14 +110,14 @@ async fn four_go(named: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn four_starts_on_the_account_of_an_idle_agent_all_go_after_one_question() {
-    if has_a_probe() {
+    if require_probe() {
         four_go(true).await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn four_starts_by_the_plan_beside_an_idle_agent_all_go_after_one_question() {
-    if has_a_probe() {
+    if require_probe() {
         four_go(false).await;
     }
 }
@@ -233,14 +233,14 @@ async fn needs_the_week(named: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_that_needs_the_week_asks_beside_a_session_that_reports_five_hours_alone() {
-    if has_a_probe() {
+    if require_probe() {
         needs_the_week(true).await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_by_the_plan_that_needs_the_week_asks_beside_such_a_session_too() {
-    if has_a_probe() {
+    if require_probe() {
         needs_the_week(false).await;
     }
 }

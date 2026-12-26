@@ -79,16 +79,18 @@ test("lifting a platform guard reduces the skip count and increases the ran coun
 });
 
 test("a failed result prevails over a skip record", () => {
-  const log = [
-    running("core"),
-    "running 1 test",
-    "left out, 1 so far: paths::slash: needs a native launcher fixture",
-    "test paths::slash ... FAILED",
-    "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
-  ];
-  const text = read(ui, rust, log, loopback, whole, desktop, whole);
-  assert.equal(row(text, "test:rust"), "| test:rust | 1 | 1 | 0 | 0 |");
-  assert.match(text, /Rust cases that did nothing here: 0/);
+  for (const suffix of ["", " - should panic"]) {
+    const log = [
+      running("core"),
+      "running 1 test",
+      "left out, 1 so far: paths::slash: needs a native launcher fixture",
+      `test paths::slash${suffix} ... FAILED`,
+      "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+    ];
+    const text = read(ui, rust, log, loopback, whole, desktop, whole);
+    assert.equal(row(text, "test:rust"), "| test:rust | 1 | 1 | 0 | 0 |");
+    assert.match(text, /Rust cases that did nothing here: 0/);
+  }
 });
 
 test("a cut program counts the cases it announced and never finished", () => {

@@ -30,21 +30,34 @@ export function countsOf(lines) {
   return { announced, end, counts, complete };
 }
 
+export function failureNamesOf(lines, end) {
+  const start = lines.lastIndexOf("failures:", end);
+  if (start < 0) return [];
+  return lines
+    .slice(start + 1, end)
+    .flatMap(
+      (line) => line.match(/^ {4}(\S.*?)(?: - should panic)?$/)?.[1] ?? [],
+    );
+}
+
 // A raw stderr record can arrive between the name and the result. Remove the record
 // and allow the harness's result to continue on the next line.
 export function outcomesOf(lines) {
   const left = new Map();
   const output = lines
     .filter((line) => {
-      const record = line.match(/^left out, \d+ so far: (\S+): (.+)$/);
+      const record = line.match(
+        /^(nested harness )?left out, \d+ so far: (\S+): (.+)$/,
+      );
       if (!record) return true;
-      left.set(record[1], record[2]);
+      const [, nested, name, reason] = record;
+      if (!nested) left.set(name, reason);
       return false;
     })
     .join("\n");
   const results = new Map();
   for (const [, name, result] of output.matchAll(
-    /^test (\S+) \.\.\.[ \t\n]*(ok|FAILED|ignored)/gm,
+    /^test (\S+)(?: - should panic)? \.\.\.[ \t\n]*(ok|FAILED|ignored)/gm,
   )) {
     const previous = results.get(name);
     // An ignored service can run in a child of another test and print ok there.
@@ -54,18 +67,15 @@ export function outcomesOf(lines) {
   const { announced, counts, complete, end } = countsOf(lines);
   // The final failure list also covers a result line interrupted by unrelated
   // output. A failure wins even when the body wrote a record before panicking.
-  const lastFailureList = lines.lastIndexOf("failures:", end);
-  if (complete && counts[1] && lastFailureList >= 0) {
-    for (const line of lines.slice(lastFailureList + 1, end)) {
-      const name = line.match(/^ {4}(\S+)$/)?.[1];
-      if (name) results.set(name, "FAILED");
-    }
-  }
+  if (complete && counts[1])
+    for (const name of failureNamesOf(lines, end)) results.set(name, "FAILED");
+  // A child can write to the same stream. Only a reported pass can count as a skip.
   for (const name of left.keys()) {
-    const result = results.get(name);
-    if (result !== "ok" && !(complete && result === undefined))
-      left.delete(name);
+    if (results.get(name) !== "ok") left.delete(name);
   }
+  // If nested output supplies more candidates than the parent passed, the names
+  // cannot be assigned to the parent reliably.
+  if (complete && left.size > counts[0]) left.clear();
   const number = (result) =>
     [...results.values()].filter((value) => value === result).length;
   const failed = complete ? counts[1] : number("FAILED");

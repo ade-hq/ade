@@ -6,7 +6,7 @@ const capability =
 const fixture =
   /\b(?:PlanCore :: start\w*|SocketGit :: (?:new|with_trace_sinks)|RealCore :: start|Dialogue :: install|where_programs_are_told|dialogue_package|dialogue_core|down_at_its_limit)\b/;
 const checkedFixture =
-  /\b(?:SocketGit|RealCore|PlanCore) :: |\b(?:in_delegated_scope|posix|require_probe|where_programs_are_told|native_hook_endpoint|linux_platform|dialogue_core|dialogue_package|down_at_its_limit|orchard_hosted_linux)\b|\bDialogue :: install/;
+  /\b(?:SocketGit|RealCore|PlanCore) :: |\b(?:in_delegated_scope|posix|require_probe|where_programs_are_told|linux_platform|dialogue_core|dialogue_package|down_at_its_limit|orchard_hosted_linux)\b|\bDialogue :: install/;
 
 // Keeping offsets lets the check report the guard, even across comments and multiline branches.
 function rustTokens(source) {
@@ -110,7 +110,8 @@ function findFunctions(tokens) {
   return functions;
 }
 
-const silentExit = /^(?:return(?: (?:None|false|Ok \( \)))?|None)$/;
+const silentExit =
+  /^(?:return(?: (?:None|false|Ok \( \( \) \)))?|None|Ok \( \( \) \))$/;
 const recorder = /^(?:(?:\w+ :: )*)left_out \( ".+" (?:, )?\)$/;
 const testSource = /\/tests\/|(?:\/|_)tests\.rs$/;
 
@@ -140,9 +141,17 @@ export function rustTestSkips(file, source) {
       fixture.test(condition) ||
       hasName(condition, derived) ||
       calls(condition, predicates);
+    const needsReason = (condition) =>
+      isPlatform(condition) &&
+      (platform.test(condition) || !checkedFixture.test(condition));
+    const report = (guard, condition) =>
+      violations.push({
+        name,
+        condition,
+        line: linesFor(source, tokens[guard].offset),
+      });
     function check(guard, condition, block) {
-      if (!isPlatform(condition)) return;
-      if (!platform.test(condition) && checkedFixture.test(condition)) return;
+      if (!needsReason(condition)) return;
       const close = tokens[block].mate;
       if (close <= block) return;
       const parts = statements(tokens, block + 1, close);
@@ -158,11 +167,7 @@ export function rustTestSkips(file, source) {
           .some((part) => /\b(?:assert\w*|panic|expect)\b/.test(part))
       )
         return;
-      violations.push({
-        name,
-        condition,
-        line: linesFor(source, tokens[guard].offset),
-      });
+      report(guard, condition);
     }
     for (let at = body + 1; at < end; at++) {
       const { text } = tokens[at];
@@ -177,32 +182,36 @@ export function rustTestSkips(file, source) {
         const block = nextBlock(tokens, at + 1);
         if (tokens[block]?.text !== "{") continue;
         const condition = words(tokens, at + 1, block);
-        check(at, condition, block);
         const next = tokens[block].mate + 1;
-        if (tokens[next]?.text === "else" && tokens[next + 1]?.text === "{")
-          check(next, condition, next + 1);
+        // A whole test inside an if can do nothing without an explicit return.
+        if (
+          fn.test &&
+          at === body + 1 &&
+          (next === end || (next + 1 === end && tokens[next].text === ";")) &&
+          needsReason(condition)
+        ) {
+          report(at, condition);
+        } else {
+          check(at, condition, block);
+          if (tokens[next]?.text === "else" && tokens[next + 1]?.text === "{")
+            check(next, condition, next + 1);
+        }
       } else if (text === "match") {
         const block = nextBlock(tokens, at + 1);
         if (tokens[block]?.text !== "{") continue;
         const condition = words(tokens, at + 1, block);
-        if (!isPlatform(condition)) continue;
+        if (!needsReason(condition)) continue;
         for (let arm = block + 1; arm < tokens[block].mate; arm++) {
           if (tokens[arm].text === "=" && tokens[arm + 1]?.text === ">") {
             const value = arm + 2;
             if (tokens[value]?.text === "{") {
               check(arm, condition, value);
-            } else if (
-              /^(return|None|false)$/.test(tokens[value]?.text ?? "")
-            ) {
+            } else if (/^(return|None)$/.test(tokens[value]?.text ?? "")) {
               let stop = value + 1;
               while (tokens[stop] && !["}", ","].includes(tokens[stop].text))
                 stop++;
               if (silentExit.test(words(tokens, value, stop)))
-                violations.push({
-                  name,
-                  condition,
-                  line: linesFor(source, tokens[value].offset),
-                });
+                report(value, condition);
             }
           }
           if (tokens[arm].mate > arm) arm = tokens[arm].mate;

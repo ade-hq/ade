@@ -3,6 +3,9 @@
 
 use std::{io, path::Path, process::Command};
 
+/// Set by test programs when a child libtest harness replays the parent's case names.
+pub const NESTED_TEST_HARNESS: &str = "ADE_NESTED_TEST_HARNESS";
+
 /// Record that the test body cannot run on this host. Call from the libtest thread, including
 /// the outer future of an async test. The raw stderr write bypasses libtest's output capture.
 pub fn left_out(why: &str) {
@@ -12,12 +15,17 @@ pub fn left_out(why: &str) {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     let thread = std::thread::current();
     let case = thread.name().expect("the libtest thread has a test name");
-    assert_ne!(
-        case, "tokio-runtime-worker",
-        "record skips from the test itself"
+    assert!(
+        !matches!(case, "main" | "tokio-runtime-worker"),
+        "record skips from the named test thread"
     );
     let count = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
-    let line = format!("\nleft out, {count} so far: {case}: {why}\n");
+    let prefix = if std::env::var_os(NESTED_TEST_HARNESS).is_some() {
+        "nested harness "
+    } else {
+        ""
+    };
+    let line = format!("\n{prefix}left out, {count} so far: {case}: {why}\n");
     io::stderr().write_all(line.as_bytes()).unwrap();
 }
 

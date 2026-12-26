@@ -91,6 +91,7 @@ fn cgroup_contract() {
                 format!("unix:path={runtime}/bus"),
             )
             .env(SCOPE_RUN, "1")
+            .env(ade_platform::fixture_fs::NESTED_TEST_HARNESS, "1")
             .status()
             .expect("launch the native contract suite in a delegated scope");
         assert!(status.success(), "the delegated native suite: {status}");

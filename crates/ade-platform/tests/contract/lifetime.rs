@@ -398,6 +398,7 @@ pub fn autostart_off_keeps_core(env: &Env) {
         .is_err()
     {
         env.platform.lifetime.uninstall().expect("uninstall");
+        ade_platform::fixture_fs::left_out("the fixture could not register autostart");
         return;
     }
     let core = serving(env.start_core(false, None));

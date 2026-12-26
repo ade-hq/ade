@@ -220,7 +220,7 @@ async fn refused(refusal: Refusal, reason: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_account_that_nobody_is_signed_in_to_does_not_cost_the_agent_its_session() {
-    if has_a_probe() {
+    if require_probe() {
         refused(Refusal::SignIn, "signed_out").await;
     }
 }

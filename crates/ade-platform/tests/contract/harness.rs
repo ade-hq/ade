@@ -42,7 +42,7 @@ pub fn bounded(name: &'static str, body: impl FnOnce() + Send + 'static) {
     }
     let (done, finished) = std::sync::mpsc::channel();
     let thread = std::thread::Builder::new()
-        .name(name.into())
+        .name(std::thread::current().name().unwrap_or(name).to_owned())
         .spawn(move || {
             let _done = Done(done);
             body();

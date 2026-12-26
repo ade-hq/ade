@@ -1116,6 +1116,9 @@ fn generator_handover_only_activates_selected_targets_after_review() {
     }
 
     if std::env::consts::OS != "linux" {
+        ade_platform::fixture_fs::left_out(
+            "the pinned Rulesync, shell and Git fixture is qualified only on Linux",
+        );
         return;
     }
     let tools = Tools::new();

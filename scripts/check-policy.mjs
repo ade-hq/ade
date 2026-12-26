@@ -257,7 +257,86 @@ function checkInlineStrings(file, contents) {
   visit(program);
 }
 
+function checkRustTestSkipFixtures() {
+  const file = "crates/ade-core/tests/skip_policy_fixture.rs";
+  const os = 'std::env::consts::OS != "linux"';
+  const reason =
+    'ade_platform::fixture_fs::left_out("needs the Linux fixture");';
+  const expect = (name, source, refused) => {
+    const hits = rustTestSkips(file, source).map(({ name }) => name);
+    assert.deepEqual(
+      hits,
+      refused ? [name] : [],
+      `Rust test skip policy: ${name}`,
+    );
+  };
+  for (const [name, source] of [
+    [
+      "early_unit",
+      `#[test] fn early_unit() { if ${os} { RECORD return; } assert!(true); }`,
+    ],
+    [
+      "early_none",
+      `fn early_none() -> Option<()> { if ${os} { RECORD return None; } Some(()) }`,
+    ],
+    [
+      "early_false",
+      `fn early_false() -> bool { if ${os} { RECORD return false; } true }`,
+    ],
+    [
+      "early_ok",
+      `#[test] fn early_ok() -> Result<(), ()> { if ${os} { RECORD return Ok(()); } Ok(()) }`,
+    ],
+    [
+      "pattern",
+      `fn qualified() -> Option<()> { (!(${os})).then_some(()) }
+      #[test] fn pattern() { let Some(()) = qualified() else { RECORD return; }; }`,
+    ],
+    [
+      "arm",
+      `fn arm() -> Result<(), ()> { match std::env::consts::OS {
+      "linux" => Ok(()), _ => { RECORD return Ok(()); }
+    } }`,
+    ],
+    [
+      "local_item",
+      `#[test] fn local_item() { struct Local; if ${os} { RECORD return; } assert!(true); }`,
+    ],
+  ]) {
+    expect(name, source.replace("RECORD", ""), true);
+    expect(name, source.replace("RECORD", reason), false);
+  }
+  expect(
+    "whole",
+    `#[test] fn whole() { if has_a_probe() { assert!(true); } }`,
+    true,
+  );
+  expect(
+    "whole",
+    `#[test] fn whole() { if require_probe() { assert!(true); } }`,
+    false,
+  );
+  expect(
+    "partial",
+    `#[test] fn partial() { if ${os} { assert!(true); return; } assert!(true); }`,
+    false,
+  );
+  expect(
+    "match_return",
+    `#[test] fn match_return() { match std::env::consts::OS {
+    "linux" => assert!(true), _ => return,
+  } }`,
+    true,
+  );
+  expect(
+    "fixture",
+    "#[test] fn fixture() { let Some(core) = PlanCore::start() else { return; }; }",
+    false,
+  );
+}
+
 function checkProduct() {
+  checkRustTestSkipFixtures();
   const known = new Map();
   let exceptionFile;
   const exceptions = new URL(

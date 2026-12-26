@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   countsOf,
+  failureNamesOf,
   linesOf,
   outcomesOf,
   programsOf,
@@ -95,9 +96,7 @@ function readProgram(lines) {
   if (!complete)
     return { ...observed, problem: `${where} ended without its result` };
   const measured = counts[3];
-  const failures = lines
-    .slice(lines.lastIndexOf("failures:", end) + 1, end)
-    .flatMap((line) => line.match(/^ {4}(\S.*)$/)?.[1] ?? []);
+  const failures = failureNamesOf(lines, end);
   if (failed && (!rerun || failures.length !== failed))
     return { ...observed, problem: `${where} does not name its failed tests` };
   // Every test passed and Cargo still names the program: it crashed on its way out.

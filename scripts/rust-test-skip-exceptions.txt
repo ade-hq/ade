@@ -20,7 +20,3 @@ stop_pressed_after_the_model_has_answered_still_stops_it	Store :: qualification 
 # Deferred while the home engine cases are being changed.
 [crates/ade-core/tests/homes_engine.rs]
 a_change_of_permission_bits_alone_changes_the_hash_and_pauses_the_target	std :: env :: consts :: OS ! = "linux"
-
-# The earlier approval and review assertions still run.
-[crates/ade-core/tests/homes_generation.rs]
-generator_handover_only_activates_selected_targets_after_review	std :: env :: consts :: OS ! = "linux"
