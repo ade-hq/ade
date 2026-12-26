@@ -125,10 +125,12 @@ export function ModelPicker(props: {
     const from = source();
     if (!from) return text.unavailable;
     if (from === "documented") return text.documented;
-    if (from === "configured") return text.configured;
+    const client = props.live?.client();
+    const program = client && strings.accounts.clients[client];
+    if (from === "configured") return text.configured(program);
     if (list.fetched_at) return text.listAsOf(catalogTime(list.fetched_at));
-    if (from === "vendor_cache") return text.cached;
-    return from === "vendor_api" ? text.provider : text.client;
+    if (from === "vendor_cache") return text.cached(program);
+    return from === "vendor_api" ? text.provider : text.client(program);
   };
   const refreshNotice = () => {
     const notice = props.live?.refreshNotice();

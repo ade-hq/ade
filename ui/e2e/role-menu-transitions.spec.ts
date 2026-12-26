@@ -11,6 +11,13 @@ import {
   workerRole,
   workerTerminal,
 } from "./support/control-core";
+import {
+  addLateAnswers,
+  answerIsLate,
+  answerWith,
+  holdAnswers,
+  releaseAnswers,
+} from "./support/late-answer";
 const replace = "Заменить агента, модель или аккаунт…";
 const move = "Перенести сессию на другой аккаунт…";
 const newSession = "Новая сессия получит контекст прежней.";
@@ -183,3 +190,102 @@ test(
     ).toBeVisible();
   },
 );
+
+test("@webkit role menu has its full width away from a limit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  const { menu } = await openRoleMenu(page, "working");
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const width = await menu.evaluate((element) => {
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    return element.getBoundingClientRect().width / rem;
+  });
+  expect(width).toBeCloseTo(23);
+});
+
+test("@webkit closing permissions keeps the height of the scrolled role menu", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  const { menu } = await openRoleMenu(page, "working");
+  const permissions = menu.getByRole("button", {
+    name: "Права в adehq",
+    exact: true,
+  });
+  const form = menu.getByRole("form", { name: "Права в adehq" });
+  const height = () => menu.evaluate((panel) => panel.clientHeight);
+  const scrollToBottom = () =>
+    menu.evaluate((panel) => {
+      panel.scrollTop = panel.scrollHeight;
+      return panel.scrollTop;
+    });
+
+  await expect(permissions).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const before = await height();
+  expect(await scrollToBottom()).toBeGreaterThan(0);
+  await permissions.click();
+  await expect(form.getByRole("radio", { checked: true })).toBeFocused();
+  expect(await scrollToBottom()).toBeGreaterThan(0);
+  await page.keyboard.press("Escape");
+  await expect(form).toHaveCount(0);
+  await expect(permissions).toBeFocused();
+  await expect.poll(height).toBe(before);
+  expect(await scrollToBottom()).toBeGreaterThan(0);
+  const afterPlacement = await menu.evaluate((panel) => {
+    window.dispatchEvent(new Event("resize"));
+    return panel.clientHeight;
+  });
+  expect(afterPlacement).toBe(before);
+});
+
+for (const state of ["working", "file-unavailable"] as const) {
+  test(`@webkit short role menu clips an action on each opening (${state})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 800, height: 600 });
+    await addLateAnswers(page);
+    const header = await openRole(page, state);
+    const more = "Ещё действия";
+    const toggle = header.getByRole("button", { name: more, exact: true });
+    const menu = header.getByRole("group", { name: more, exact: true });
+    const op = "agent.client_prompts";
+    await answerWith(page, op, { prompts: "asks" });
+    await holdAnswers(page, op);
+    await toggle.click();
+    await answerIsLate(page);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const cut = () =>
+      menu.evaluate((element) => {
+        const bottom =
+          element.getBoundingClientRect().top +
+          element.clientTop +
+          element.clientHeight;
+        return {
+          overflows: element.scrollHeight > element.clientHeight,
+          cutsAction: [
+            ...element.querySelectorAll(".role-tab-action > button"),
+          ].some((button) => {
+            const row = button.getBoundingClientRect();
+            return row.top + 2 < bottom && row.bottom - 2 > bottom;
+          }),
+        };
+      });
+    expect.soft(await cut(), "first opening with answer pending").toEqual({
+      overflows: true,
+      cutsAction: true,
+    });
+    await releaseAnswers(page);
+    await page.evaluate(
+      () => new Promise<void>((done) => requestAnimationFrame(() => done())),
+    );
+    await toggle.click();
+    await expect(menu).toBeHidden();
+    await toggle.click();
+    expect(await cut(), "next opening with answer settled").toEqual({
+      overflows: true,
+      cutsAction: true,
+    });
+  });
+}

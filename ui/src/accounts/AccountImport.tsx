@@ -16,6 +16,7 @@ import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import type {
   Common_Account,
+  Common_AccountClient,
   Accounts_import_account_choice as AccountChoice,
   Accounts_import_choices as Choices,
   Accounts_import_pin_choice as PinChoice,
@@ -276,16 +277,20 @@ function problem(cause: unknown): Problem {
   return { reason: "failed" };
 }
 
-function reason(key: string): string {
-  return Object.hasOwn(text.reasons, key)
+function reason(key: string, client?: Common_AccountClient | null): string {
+  const words = Object.hasOwn(text.reasons, key)
     ? text.reasons[key as keyof typeof text.reasons]
     : text.reasons.failed;
+  return typeof words === "function"
+    ? words(client ? strings.accounts.clients[client] : undefined)
+    : words;
 }
 
 /** What the import does with the role's answer language, named in the file. */
 function languageLine(
   role: string,
   found: NonNullable<Preview["roles"][number]["language"]>,
+  program?: string,
 ): string {
   const words = text.language;
   switch (found.status) {
@@ -296,7 +301,7 @@ function languageLine(
     case "unknown":
       return words.unknown(role);
     case "client_unavailable":
-      return words.clientUnavailable;
+      return words.clientUnavailable(program);
   }
 }
 
@@ -885,7 +890,9 @@ function omissionReason(code: string, account?: SourceAccount) {
   if (!account) return text.missingAccount;
   if (account.disposition === "deferred") return text.deferredAccount;
   if (account.disposition === "skipped") return text.skippedAccount;
-  return account.issue ? reason(account.issue) : text.noCandidate;
+  return account.issue
+    ? reason(account.issue, account.client)
+    : text.noCandidate;
 }
 
 function pinStatus(
@@ -1557,7 +1564,7 @@ export function AccountImport(props: { actions: AccountActions }) {
                               <Show when={row.issue}>
                                 {(issue) => (
                                   <p class="accounts-warning">
-                                    {reason(issue())}
+                                    {reason(issue(), row.client)}
                                   </p>
                                 )}
                               </Show>
@@ -1671,7 +1678,13 @@ export function AccountImport(props: { actions: AccountActions }) {
                                             })
                                           }
                                         />
-                                        {text.makeDefault}
+                                        {text.makeDefault(
+                                          row.client
+                                            ? strings.accounts.clients[
+                                                row.client
+                                              ]
+                                            : undefined,
+                                        )}
                                       </label>
                                     </Show>
                                   </Show>
@@ -1688,7 +1701,13 @@ export function AccountImport(props: { actions: AccountActions }) {
                                     </p>
                                   </Show>
                                   <Show when={row.is_default}>
-                                    <p>{text.default}</p>
+                                    <p>
+                                      {text.default(
+                                        row.client
+                                          ? strings.accounts.clients[row.client]
+                                          : undefined,
+                                      )}
+                                    </p>
                                   </Show>
                                   <Show
                                     when={
@@ -2026,7 +2045,15 @@ export function AccountImport(props: { actions: AccountActions }) {
                                         : undefined
                                     }
                                   >
-                                    {languageLine(row.title, found())}
+                                    {languageLine(
+                                      row.title,
+                                      found(),
+                                      client() ||
+                                        (row.reread &&
+                                          strings.accounts.clients[
+                                            row.reread.client
+                                          ]),
+                                    )}
                                   </p>
                                 )}
                               </Show>

@@ -253,7 +253,13 @@ export function AccountPlanStatus(props: {
                       {modelName(next().model)}
                     </span>
                     {" · "}
-                    {text[next().transition]}
+                    {(() => {
+                      const { client, transition } = next();
+                      const label = text[transition];
+                      return typeof label === "function"
+                        ? label(strings.accounts.clients[client])
+                        : label;
+                    })()}
                   </p>
                 )}
               </Show>

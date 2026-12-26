@@ -2704,7 +2704,10 @@ const fieldNames = {
     "Access to this computer",
   ],
 };
-const listLine = { ru: "Из настроек клиента", en: "From client settings" };
+const listLine = {
+  ru: "Из настроек Claude Code",
+  en: "From Claude Code settings",
+};
 
 for (const language of ["ru", "en"] as const) {
   const words = refusalWords[language];
@@ -3133,7 +3136,7 @@ test("legacy bundled Claude models leave the handover draft and explicit fallbac
   ).toBeVisible();
   await expect(
     form.getByText(
-      /Список adehq от|Список на |Из кеша клиента|От поставщика моделей|Из настроек клиента|От клиента/,
+      /Список adehq от|Список на |Из кеша Claude Code|От поставщика моделей|Из настроек Claude Code|От Claude Code/,
     ),
   ).toHaveCount(0);
   await expect(

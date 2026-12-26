@@ -447,13 +447,16 @@ export function RoleControlLine(props: {
 /** «Запуск не подтверждён»: why, and the way to the tab's screen. */
 export function LaunchNotice(props: {
   launch: Common_ControlLaunch;
+  program?: string;
   title: string;
   onOpen?: () => void;
 }) {
   return (
     <div class="role-launch" role="status" data-launch="unverified">
       <p class="role-launch-title">{text.unverified}</p>
-      <p>{text.unverifiedText[props.launch.reason ?? "no_report"]}</p>
+      <p>
+        {text.unverifiedText[props.launch.reason ?? "no_report"](props.program)}
+      </p>
       <Show when={props.onOpen}>
         {(open) => (
           <div class="role-launch-actions">
