@@ -108,6 +108,7 @@ import {
 import {
   accountName,
   createLaunchPreview,
+  launchCostHint,
   launchLine,
   newSessionPair,
   refusedBeforePress,
@@ -1653,7 +1654,15 @@ export function RoleTabHeader(props: {
   };
   const startHint = () =>
     props.startRefused || startProgress() ? undefined : startAccount();
+  const startCost = () =>
+    startHint()
+      ? launchCostHint(
+          launchPreviews[startSession()].preview(),
+          props.controls.accounts()?.list(),
+        )
+      : undefined;
   const startAccountId = createUniqueId();
+  const startCostId = createUniqueId();
   const startAction = () => (
     <RoleAction
       label={
@@ -1666,6 +1675,7 @@ export function RoleTabHeader(props: {
       accessibleName={props.rosterStart}
       icon={<PlayIcon />}
       hint={props.startOnly ? startHint() : undefined}
+      hintNote={props.rosterStart ? startCost() : undefined}
       reason={managedFallback() ? undefined : startReason()}
       hideReason={Boolean(startProgress() && startReason() === text.busy)}
       keepFocus={Boolean(props.rosterStart) && busyWith() === "busy"}
@@ -1676,6 +1686,7 @@ export function RoleTabHeader(props: {
               limitNote()?.describes ? limitNoteId : undefined,
               managedFallback() ? managedNoteId : undefined,
               startHint() ? startAccountId : undefined,
+              startCost() ? startCostId : undefined,
             ]
               .filter(Boolean)
               .join(" ") || undefined
@@ -2632,6 +2643,13 @@ export function RoleTabHeader(props: {
           </p>
         )}
       </Show>
+      <Show when={startCost()}>
+        {(line) => (
+          <p id={startCostId} class="role-tab-notice">
+            {line()}
+          </p>
+        )}
+      </Show>
       <Show when={limitNote()}>
         {(note) => (
           <div class="role-tab-limit">
@@ -3165,6 +3183,8 @@ export function RoleAction(props: {
   describedBy?: string;
   /** What running it will do, said under the label while no reason is. */
   hint?: string;
+  /** Additional information about the enabled action. */
+  hintNote?: string;
   /** A reason on its own line above an enabled action's hint. */
   hintLead?: string;
   /** The longest hint that may still come while the menu is open. */
@@ -3175,7 +3195,9 @@ export function RoleAction(props: {
   hideReason?: boolean;
 }) {
   const reason = createUniqueId();
+  const hintNoteId = createUniqueId();
   const disabled = () => Boolean(props.reason) || props.unavailable;
+  const hintNote = () => (!disabled() ? props.hintNote : undefined);
   const detail = () => props.reason ?? props.hint;
   const line = () =>
     props.hintLead
@@ -3197,7 +3219,11 @@ export function RoleAction(props: {
       ? props.label
       : undefined);
   const description = () =>
-    [line() ? reason : undefined, props.describedBy]
+    [
+      line() ? reason : undefined,
+      hintNote() ? hintNoteId : undefined,
+      props.describedBy,
+    ]
       .filter(Boolean)
       .join(" ") || undefined;
   return (
@@ -3241,6 +3267,13 @@ export function RoleAction(props: {
             </Show>
           </span>
         </small>
+      </Show>
+      <Show when={hintNote()}>
+        {(note) => (
+          <small id={hintNoteId} class="role-action-reason">
+            {note()}
+          </small>
+        )}
       </Show>
     </div>
   );

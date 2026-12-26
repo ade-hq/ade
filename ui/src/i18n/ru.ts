@@ -1019,6 +1019,8 @@ export const ru: typeof en = {
       planPicksAll: "Программу, модель и аккаунт выберет план",
       planPicksAccount: "Аккаунт выберет план",
       newPair: (pair: string) => `Программа и модель: ${pair}.`,
+      paidStart: "Аккаунт платный: работа тратит деньги.",
+      overageStart: "Сверх подписки возможна доплата.",
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `Модель выберет план: ${model}.`,
       newByPlan: (account: string) =>

@@ -1522,13 +1522,13 @@ export function ProjectTerminals(props: {
    * The refused start of the stopped role on the screen. It stands under the role's card: above
    * the tabs it would push the pressed button off a phone's screen.
    */
-  const stoppedRefusal = () => {
-    const roleId =
-      stoppedRole() && terminalShown() ? terminal()?.agent?.role_id : undefined;
+  const startRefusal = () => {
+    const roleId = stoppedRole() ? terminal()?.agent?.role_id : undefined;
     return roleId && props.controls.pageError()
       ? props.controls.roleRefusal("agent.relaunch", roleId)
       : undefined;
   };
+  const stoppedRefusal = () => (terminalShown() ? startRefusal() : undefined);
   const stoppedAnswer = createAnswerView(stoppedRefusal, () =>
     action.running(),
   );
@@ -1745,7 +1745,7 @@ export function ProjectTerminals(props: {
             stoppedStartMount={
               stoppedRole() && terminalShown() ? stoppedStart() : undefined
             }
-            startRefused={Boolean(stoppedRefusal())}
+            startRefused={Boolean(startRefusal())}
             onScreen={managed() ? undefined : showScreen}
             task={props.taskOf?.(activeAtMount.agent!.role_id)}
             places={props.places}

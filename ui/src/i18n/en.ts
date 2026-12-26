@@ -1014,6 +1014,8 @@ export const en = {
       planPicksAll: "The plan picks the program, model and account",
       planPicksAccount: "The plan picks the account",
       newPair: (pair: string) => `Program and model: ${pair}.`,
+      paidStart: "This account is paid: work costs money.",
+      overageStart: "Use beyond the plan may cost extra.",
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `The plan picks the model: ${model}.`,
       newByPlan: (account: string) =>

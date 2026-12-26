@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
 import type {
   Common_RoleRecovery,
@@ -22,6 +23,11 @@ import {
   terminals,
   type ControlSetup,
 } from "./support/control-core";
+import {
+  addLateAnswers,
+  answerWith,
+  publishEvent,
+} from "./support/late-answer";
 
 const rosterUrl = `/?project=${teamId}&tab=agents`;
 const longName =
@@ -121,9 +127,11 @@ async function open(
     | "holdRelaunch"
   > & { localRole?: string; standalone?: Common_Terminal } = {},
   tab = "agents",
+  language: "ru" | "en" = "ru",
 ) {
-  await page.addInitScript(() =>
-    localStorage.setItem("ade.ui.language.v1", "ru"),
+  await page.addInitScript(
+    (language) => localStorage.setItem("ade.ui.language.v1", language),
+    language,
   );
   const { localRole, standalone, ...coreSetup } = setup;
   const listed = [pm, ...agents].map((terminal) => {
@@ -214,6 +222,187 @@ test(
     await expect(page).toHaveURL(/[?&]tab=agents(?:&|$)/);
   },
 );
+
+for (const language of ["en", "ru"] as const) {
+  test(
+    `Start describes the cost of the preview account in the row and tab (${language})`,
+    { tag: "@chromium" },
+    async ({ page }) => {
+      const copy = language === "en" ? en : ru;
+      const paid = copy.core.launchAccount.paidStart;
+      const extra = copy.core.launchAccount.overageStart;
+      const cases = [
+        { kind: "api_key", overage: "none", warning: paid },
+        { kind: "prepaid", overage: "none", warning: paid },
+        { kind: "subscription", overage: "possible", warning: extra },
+        { kind: "subscription", overage: "unknown", warning: extra },
+        { kind: "subscription", overage: "none", warning: undefined },
+      ] as const;
+      const targets = cases.map((each, index) => ({
+        tab: stopped(
+          index + 1,
+          language === "en" ? `Agent ${index + 1}` : `Агент ${index + 1}`,
+        ),
+        account: {
+          ...accounts[0]!,
+          id: id(100 + index),
+          label:
+            language === "en" ? `Account ${index + 1}` : `Аккаунт ${index + 1}`,
+          kind: each.kind,
+          overage: each.overage,
+        },
+        warning: each.warning,
+      }));
+      await addLateAnswers(page);
+      await open(
+        page,
+        targets.map(({ tab }) => tab),
+        {
+          accounts: [...accounts, ...targets.map(({ account }) => account)],
+          launches: ["started", "started"],
+          planPreviews: Object.fromEntries(
+            targets.map(({ tab, account }, index) => [
+              tab.agent.role_id,
+              {
+                ...planned,
+                next: {
+                  ...planned.next!,
+                  account_id: index === 0 ? mainAccount : account.id,
+                },
+                ...(index === 0
+                  ? {
+                      choice: {
+                        account_id: account.id,
+                        client: account.client,
+                        applies: true,
+                        reason: null,
+                        retry_at: null,
+                      },
+                    }
+                  : {}),
+              },
+            ]),
+          ),
+        },
+        "agents",
+        language,
+      );
+      const heading = page.locator(".role-tab-header");
+      const rosterTab = projectTab(page, copy.team.roster.title);
+      const startOnTab = page.locator(".stopped-role").getByRole("button", {
+        name: copy.terminal.role.start,
+        exact: true,
+      });
+      const startInRow = (tab: Common_Terminal) =>
+        row(page, tab).getByRole("button", {
+          name: copy.team.roster.live.start(tab.title),
+        });
+      for (const { tab, account, warning } of targets) {
+        await expect(startInRow(tab)).toHaveAccessibleDescription(
+          new RegExp(account.label),
+        );
+        for (const words of [paid, extra])
+          await expect(
+            row(page, tab).getByText(words, { exact: true }),
+            "only the account in the preview decides the roster cost hint",
+          ).toHaveCount(warning === words ? 1 : 0);
+        await opener(page, tab).click();
+        await expect(heading.locator("[data-launch-account]")).toContainText(
+          account.label,
+        );
+        for (const words of [paid, extra])
+          await expect(
+            heading.getByText(words, { exact: true }),
+            "the tab gives the same cost hint",
+          ).toHaveCount(warning === words ? 1 : 0);
+        if (warning)
+          await expect(startOnTab).toHaveAccessibleDescription(
+            new RegExp(warning),
+          );
+        await rosterTab.click();
+      }
+
+      await startInRow(targets[0]!.tab).click();
+      await opener(page, targets[1]!.tab).click();
+      await startOnTab.click();
+      await expect
+        .poll(() => starts(page))
+        .toMatchObject(
+          targets.slice(0, 2).map(({ tab, account }) => ({
+            role_id: tab.agent.role_id,
+            expect_generation: tab.generation,
+            expect_account_id: account.id,
+            session: "new",
+          })),
+        );
+      await rosterTab.click();
+      const { tab: updated, account: updatedAccount } = targets[4]!;
+      await publishEvent(page, "account.updated", 80, {
+        account: { ...updatedAccount, overage: "possible" },
+      });
+      await expect(
+        row(page, updated).getByText(extra, { exact: true }),
+      ).toBeVisible();
+      await answerWith(page, "account.plan.preview", {
+        ...planned,
+        next: { ...planned.next!, account_id: targets[1]!.account.id },
+      });
+      await publishEvent(page, "account.project.updated", 81, {
+        settings: { project_id: teamId, auto_move: false, allowed: [] },
+      });
+      await expect(
+        row(page, updated).getByText(paid, { exact: true }),
+      ).toBeVisible();
+    },
+  );
+}
+
+for (const [width, height] of [
+  [390, 844],
+  [800, 600],
+  [1440, 900],
+] as const) {
+  test(
+    `the paid Start hint fits a long account name at ${width}px`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-widths",
+        description:
+          "the mobile card, minimum desktop window and wide table place the Start hint differently",
+      },
+    },
+    async ({ page }, info) => {
+      await page.setViewportSize({ width, height });
+      const tab = stopped(1, longName);
+      const paidAccount = {
+        ...accounts[0]!,
+        kind: "prepaid" as const,
+        label: "Claude, оплаченный аккаунт команды международных переводов",
+      };
+      await open(page, [tab], {
+        accounts: [paidAccount, ...accounts.slice(1)],
+        planPreviews: { [tab.agent.role_id]: planned },
+      });
+      const paid = ru.core.launchAccount.paidStart;
+      const item = row(page, tab);
+      await expect(item.getByText(paid, { exact: true })).toBeVisible();
+      await expect(start(page, tab)).toBeEnabled();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await expectWholeRowWords(
+        item
+          .locator(".roster-start")
+          .getByText(paidAccount.label, { exact: false }),
+      );
+      await expectWholeRowWords(item.getByText(paid, { exact: true }));
+      await item.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(`ade-906-ru-${width}-paid-start.png`),
+        animations: "disabled",
+      });
+    },
+  );
+}
 
 test(
   "a refused start stays under its own row when another agent's row changes",

@@ -96,6 +96,21 @@ export function shownAccount(
   return choice?.applies ? choice.account_id : preview?.next?.account_id;
 }
 
+/** What use of the account named for this start may cost. */
+export function launchCostHint(
+  preview: LaunchPreview | undefined,
+  listed: readonly Common_Account[] | undefined,
+): string | undefined {
+  if (preview?.choice?.applies && preview.choice.reason) return undefined;
+  const accountId = shownAccount(preview);
+  const account = listed?.find((entry) => entry.id === accountId);
+  if (!account) return undefined;
+  if (account.kind === "api_key" || account.kind === "prepaid")
+    return text.paidStart;
+  if (account.overage === "possible" || account.overage === "unknown")
+    return text.overageStart;
+}
+
 /**
  * The core has answered, and a press by this answer would start nobody. A paused project says so
  * itself, and a chosen account that cannot start has its own refusal.
