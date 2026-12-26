@@ -33,7 +33,7 @@ restarts() {
     cargo test --locked -p ade-core --features sandbox --lib -- --nocapture --test-threads=1 "$2" > run.log 2>&1
     echo "exit $?"
     grep -q '^error' run.log && grep -aA14 '^error' run.log | head -60
-    grep -aE "questions before|the agent stands|^blocked|^test result" run.log | cut -c1-400
+    grep -aE "questions before|the agent stands|nobody may run|^none|^possible|^unknown|^blocked|^test result" run.log | cut -c1-400
     grep -aA6 "panicked at" run.log | cut -c1-1500
   done
 }
@@ -55,14 +55,44 @@ restarts_red)
 old_part_one) git checkout -q 1c0925e00baa8bd58f920ca95e168b528c6904be -- crates && rounds ;;
 old_before_words) git checkout -q c127d606c5dda2a99ba7d6cd37946f36e7807d7c -- crates && rounds ;;
 old_head) rounds ;;
-quiet_head) restarts 3 unreadable_limits_leave_the_word ;;
+quiet_head)
+  restarts 3 unreadable_limits_leave_the_word
+  restarts 3 a_reading_with_room_begins_no_session_after_a_stop
+  restarts 3 a_silent_other_account_is_asked_again
+  restarts 3 on_a_plan_of_an_organisation
+  ;;
 quiet_red)
-  # The commit before the mend, and part one alone.
+  # The commit before the silent client was refused, then the one that refused it and asked no more.
   product_of 13cf0a9b35847dc88c8772a92327d1b707528aca && restarts 1 unreadable_limits_leave_the_word
   git checkout -q HEAD -- crates
-  product_of 3c1182773 && restarts 1 unreadable_limits_leave_the_word
+  product_of e7ce7d320a0628b3e128c793d45f46c0dd47120a
+  restarts 1 a_reading_with_room_begins_no_session_after_a_stop
+  restarts 1 a_silent_other_account_is_asked_again
   git checkout -q HEAD -- crates
-  product_of 3c1182773 && restarts 1 a_key_that_the_client_named_on_one_road
+  ;;
+plan_red)
+  # Without the person's word on extra charges, then with a plan of an organisation as no answer.
+  file=crates/ade-core/src/accounts/moves.rs
+  python3 - "$file" <<'PY' || exit 1
+import sys
+name = sys.argv[1]
+text = open(name).read()
+rule = 'if !non_metered(row) {\n            return Err((false, "metered"));'
+assert text.count(rule) == 1
+open(name, "w").write(text.replace(rule, rule.replace("!non_metered(row)", "!non_metered(row) && row.account.id.is_empty()")))
+PY
+  git diff --stat; restarts 1 on_a_plan_of_an_organisation
+  git checkout -q HEAD -- crates
+  file=crates/ade-core/src/accounts/claude_question.rs
+  python3 - "$file" <<'PY' || exit 1
+import sys
+name = sys.argv[1]
+text = open(name).read()
+rule = "Asked::Unable(..) | Asked::Said(Some(Said::Organisation), _) => return Ok(stored()),"
+assert text.count(rule) == 1
+open(name, "w").write(text.replace(rule, "Asked::Unable(..) => return Ok(stored()),"))
+PY
+  git diff --stat; restarts 1 on_a_plan_of_an_organisation
   ;;
 library_1 | library_2 | library_3) run --features sandbox --lib -- account_plan:: ;;
 stores) run --features sandbox --lib -- store:: usage:: pick:: accounts:: wire:: ipc::tests introduction:: --skip account_plan:: ;;

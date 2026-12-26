@@ -65,6 +65,9 @@ pub(crate) enum Attempt {
     Later,
 }
 
+/// The client of an account did not say who is signed in: it is asked again.
+pub(crate) const SIGN_IN_CHECK: &str = "sign_in_check";
+
 impl Attempt {
     /// Something was slow or busy and passes.
     fn busy(account: &str) -> Self {
@@ -104,6 +107,29 @@ impl Attempt {
                 evidence,
                 account,
             },
+            // The other account can answer at any moment, and the known end of the own one stands:
+            // until then the day in which nothing is known does not run.
+            Self::Wait {
+                until: until @ Some(_),
+                evidence: true,
+                account,
+                ..
+            } if matches!(
+                other,
+                Self::Wait {
+                    reason: SIGN_IN_CHECK,
+                    until: None,
+                    ..
+                }
+            ) =>
+            {
+                Self::Wait {
+                    reason: SIGN_IN_CHECK,
+                    until,
+                    evidence: true,
+                    account,
+                }
+            }
             Self::Wait { until, .. } if until.is_none() || until <= *free => self,
             _ => other,
         }
@@ -846,7 +872,7 @@ impl Manager {
                 // stands in the way of the other.
                 return Ok(match attempt {
                     Attempt::GiveUp(_) if timed.left_silent => Attempt::Wait {
-                        reason: "sign_in_check",
+                        reason: SIGN_IN_CHECK,
                         until: None,
                         evidence: false,
                         account: None,
@@ -1121,7 +1147,7 @@ impl Manager {
             && let Some(left) = spare
             && self.tried_after(store, episode, left.reset)?
         {
-            return replace(wait("sign_in_check", None, false));
+            return replace(wait(SIGN_IN_CHECK, None, false));
         }
         // The try that was kept for an account that was left goes here only because the announced
         // time of that account has passed: it rests on the time too. Nor does the stored sign-in of
@@ -1149,7 +1175,7 @@ impl Manager {
                 return Ok(Attempt::busy(source));
             }
             // The account changed each time.
-            None => Err((true, "sign_in_check")),
+            None => Err((true, SIGN_IN_CHECK)),
         };
         match told {
             Ok(()) => {}
@@ -1359,7 +1385,8 @@ impl Manager {
             let db = store.lock().expect("store poisoned");
             duty::left_proven_by_time(service, &db, episode).map_err(store_failure)?
         };
-        let mut unanswered = false;
+        // Why it is waited for an account that was left out only because its client said nothing.
+        let mut unanswered = None;
         let mut fetch = managed_package::Fetch::default();
         loop {
             let pick = match managed_plan::choose_after_reset(
@@ -1381,9 +1408,13 @@ impl Manager {
                         .filter_map(|skip| parse_limit_timestamp(skip.until.as_deref()?))
                         .min();
                     self.recovery_waits_for_hold(service, store, episode, skipped)?;
-                    // An account was left out only because its client said nothing this time.
-                    if unanswered {
-                        return Ok(Some(Attempt::busy(&exact.source)));
+                    if let Some(reason) = unanswered {
+                        return Ok(Some(Attempt::Wait {
+                            reason,
+                            until: None,
+                            evidence: false,
+                            account: Some(exact.source.clone()),
+                        }));
                     }
                     return Ok(free.map(|until| Attempt::overloaded(until, &exact.source)));
                 }
@@ -1487,7 +1518,7 @@ impl Manager {
                     }
                     // Another account can take the agent now. With none, all are asked again.
                     Err((true, _)) => {
-                        unanswered = true;
+                        unanswered = Some(SIGN_IN_CHECK);
                         excluded.insert(account.account.id);
                         continue;
                     }
@@ -1502,7 +1533,7 @@ impl Manager {
                 && self.tried_after(store, episode, left.reset)?
             {
                 return Ok(Some(Attempt::Wait {
-                    reason: "sign_in_check",
+                    reason: SIGN_IN_CHECK,
                     until: None,
                     evidence: false,
                     account: None,
@@ -1606,7 +1637,11 @@ impl Manager {
             {
                 return Ok(Some(refused));
             }
-            unanswered |= codex_rights::unanswered(&cause);
+            if crate::accounts::moves::no_answer(&cause) {
+                unanswered = Some(SIGN_IN_CHECK);
+            } else if codex_rights::unanswered(&cause) {
+                unanswered = unanswered.or(Some("busy"));
+            }
             // One held since the choice stays in the plan, so the next choice names its hold.
             if !managed_plan::held_since_choice(&cause) {
                 excluded.insert(account.account.id);

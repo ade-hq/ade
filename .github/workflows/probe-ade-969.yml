@@ -24,6 +24,7 @@ jobs:
         include:
           - {part: quiet_head, runner: ubuntu-24.04}
           - {part: quiet_red, runner: ubuntu-24.04}
+          - {part: plan_red, runner: ubuntu-24.04}
           - {part: restarts_head, runner: ubuntu-24.04}
           - {part: restarts_red, runner: ubuntu-24.04}
           - {part: library_1, runner: ubuntu-24.04}

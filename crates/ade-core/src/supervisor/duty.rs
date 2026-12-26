@@ -24,7 +24,7 @@ use crate::{
     accounts::{claude_usage, gate, limits},
     ipc::{control::grants::check_role_mutation, receipts::Receipt},
     pick::CAPACITY_BLOCK_MS,
-    pty::{RecoveryAttempt as Attempt, SESSION_OPEN},
+    pty::{RecoveryAttempt as Attempt, SESSION_OPEN, SIGN_IN_CHECK},
     store::{
         AccountRecord, AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord,
         HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
@@ -1136,7 +1136,16 @@ fn schedule_wait(
 ) -> Result<()> {
     // A wait for a sign-in shows no time. It keeps the known end of another account all the same:
     // until then the day is not counted, and the next look comes by it.
-    let shown = |until: Option<i64>| until.filter(|_| reason != "sign_in");
+    let shown = |until: Option<i64>| until.filter(|_| !matches!(reason, "sign_in" | SIGN_IN_CHECK));
+    // The next step of the looks for which no time is known: 1, 5, then 15 minutes.
+    let next_step = |episode: &mut Episode| {
+        let step = (episode.probe as usize).min(PROBE_DELAYS_MS.len() - 1);
+        episode.probe = episode
+            .probe
+            .saturating_add(1)
+            .min(PROBE_DELAYS_MS.len() as u32);
+        PROBE_DELAYS_MS[step].max(service.accounts.limits.min_interval_ms)
+    };
     // The end of a hold has no time of its own, and the tab has other words after it.
     let was_held = episode.wait_reason.as_deref() == Some("account_held");
     let changed =
@@ -1148,10 +1157,16 @@ fn schedule_wait(
     let due = if evidence && let Some(until) = until {
         // A known future reset: wait for it, looking again now and then.
         episode.wait_started_at = None;
-        episode.probe = 0;
-        until.min(at.saturating_add(DATED_RECHECK_MS))
+        // A client that said nothing can answer in a minute, whatever is known of another account.
+        let next = if reason == SIGN_IN_CHECK {
+            next_step(&mut episode)
+        } else {
+            episode.probe = 0;
+            DATED_RECHECK_MS
+        };
+        until.min(at.saturating_add(next))
     } else {
-        // No usable evidence: probe at 1, 5, then 15 minutes for a day at most.
+        // No usable evidence: such looks go on for a day at most.
         let started = *episode.wait_started_at.get_or_insert(at);
         if at.saturating_sub(started) >= DAY_MS {
             // A day on pause, with an invalid policy or beside an open terminal says nothing about
@@ -1164,12 +1179,7 @@ fn schedule_wait(
             };
             return finish_failed(service, store, &mut episode, why, Vec::new(), at);
         }
-        let step = (episode.probe as usize).min(PROBE_DELAYS_MS.len() - 1);
-        episode.probe = episode
-            .probe
-            .saturating_add(1)
-            .min(PROBE_DELAYS_MS.len() as u32);
-        at.saturating_add(PROBE_DELAYS_MS[step].max(service.accounts.limits.min_interval_ms))
+        at.saturating_add(next_step(&mut episode))
     };
     episode.wait_reason = Some(reason.into());
     episode.wait_due_at = shown(until).or(behind);
