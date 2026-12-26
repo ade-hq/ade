@@ -734,6 +734,8 @@ pub(super) struct Apart {
     pub(super) fetch: crate::claude::managed_package::Fetch,
     /// Set when the try left an account out only because its client did not answer.
     pub(super) unanswered: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The try has chosen once more already, for an answer that came after its first choice.
+    pub(super) chose_again: bool,
 }
 
 /// What a stopped agent waits for behind these skips, if anything: a hold, an overloaded model, or

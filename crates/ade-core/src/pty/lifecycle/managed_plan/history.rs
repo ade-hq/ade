@@ -1,6 +1,9 @@
 //! What the plan chose and why, as `pick.history` keeps it (pick.md, Decision history).
 
-use std::collections::BTreeSet;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+};
 
 use uuid::Uuid;
 
@@ -9,6 +12,7 @@ use crate::{
     store::Change,
     supervisor::timestamp,
     wire::{
+        accounts::AccountLimitReading,
         common::Principal,
         pick::{
             AssignmentMethod, DecisionRecord, DecisionResult, IntentLabel, LaunchState,
@@ -115,6 +119,9 @@ impl Made {
     }
 }
 
+/// The stored numbers of each account of the plan, as the last refused choice saw them.
+pub(in crate::pty::lifecycle) type Seen = Arc<Mutex<BTreeMap<String, Option<AccountLimitReading>>>>;
+
 /// Who a choice is made for.
 #[derive(Clone)]
 pub(in crate::pty::lifecycle) struct Asked {
@@ -128,9 +135,14 @@ pub(in crate::pty::lifecycle) struct Asked {
     registered: bool,
     worktree: Option<String>,
     task: Option<String>,
+    seen: Seen,
 }
 
 impl Asked {
+    pub fn seen(&self) -> Seen {
+        self.seen.clone()
+    }
+
     /// By an admitted request, for this role as it stands.
     pub fn by(store: &Store, principal: &Principal, op: Uuid, role: &AdapterRole) -> Result<Self> {
         Ok(Self {
@@ -154,6 +166,7 @@ impl Asked {
             worktree: role.worktree_id.clone(),
             // With several it is not known which of them this is for.
             task: tasks.pop().filter(|_| tasks.is_empty()),
+            seen: Seen::default(),
         })
     }
 
@@ -247,6 +260,11 @@ pub(super) fn refused(service: &Service, store: &mut Store, criteria: &Criteria,
     let Some(asked) = &made.asked else {
         return;
     };
+    // The store is locked since the evaluation, so these are the numbers it went by.
+    *asked.seen.lock().expect("seen numbers poisoned") =
+        crate::accounts::gate::managed::entries(&criteria.plan.plan)
+            .filter_map(|(id, _)| Some((id.to_owned(), store.account(id).ok()??.account.limits)))
+            .collect();
     let op = asked.op.clone().unwrap_or_else(|| made.id.clone());
     let mut record = made.record(criteria, asked, op);
     if !asked.registered {

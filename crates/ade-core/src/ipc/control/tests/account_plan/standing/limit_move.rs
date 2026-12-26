@@ -4,6 +4,7 @@ use super::{resumed::stopped, *};
 use crate::{
     agents::{continuation, open_wait},
     notifications::Language,
+    pty::tests_hook::Gate,
     wire::{
         accounts::LimitSource,
         agents::{RecoveryCause, STOP_CONTEXT_OP},
@@ -979,6 +980,10 @@ async fn an_agent_at_its_limit_is_not_stopped_for_an_account_of_another_client()
 #[derive(Default)]
 struct ClaudeCode {
     silent: AtomicBool,
+    /// The client in this folder stays silent whatever the others do.
+    mute: Mutex<Option<PathBuf>>,
+    /// The client names its plan, but the service gives it no numbers.
+    without_numbers: AtomicBool,
     runs: AtomicBool,
     ran: AtomicBool,
 }
@@ -1019,6 +1024,16 @@ impl ClaudeCode {
                             if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {
                                 return;
                             }
+                        }
+                        let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                        let home = home.map(PathBuf::from);
+                        while home.is_some() && *double.mute.lock().unwrap() == home {
+                            if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {
+                                return;
+                            }
+                        }
+                        if double.without_numbers.load(Ordering::Acquire) {
+                            return claude_answers::without_numbers(&ctx);
                         }
                         let limits = claude_answers::Limits {
                             given: now(),
@@ -1085,6 +1100,163 @@ async fn an_account_whose_client_was_silent_takes_the_agent_once_it_answers() {
         client.silent.store(false, Ordering::Release);
         assert_resume(&last_launch(&core), &pair.second, &role.launch);
     }
+}
+
+/// The time of the account's stored numbers.
+fn numbers_of(core: &Core, account: &Account) -> String {
+    let read = "SELECT json_extract(reading, '$.read_at') FROM account_readings
+                WHERE account_id = ?1";
+    let db = core.db();
+    db.query_row(read, [&account.id], |row| row.get(0)).unwrap()
+}
+
+/// The client gives its late answer while the try is held between its choice and its refusal.
+/// Whatever comes of it, the gate opens, since the core cannot stop before.
+#[track_caller]
+fn answers_behind_the_choice(core: &Core, client: &ClaudeCode, account: &Account, gate: &Gate) {
+    let held = gate.parks_within(BOUND);
+    let old = numbers_of(core, account);
+    client.silent.store(false, Ordering::Release);
+    let until = Instant::now() + BOUND;
+    while held && numbers_of(core, account) == old && Instant::now() < until {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let came = numbers_of(core, account) != old;
+    gate.open();
+    assert!(held, "the choice left no account out");
+    assert!(came, "the late answer was not stored");
+}
+
+/// Event: the client gave no answer in time, and its answer came just after the choice had left the
+/// account out. The answer ended the failure for which the account would have been asked again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_that_comes_right_after_the_choice_takes_the_agent_at_once() {
+    if !has_a_probe() {
+        return;
+    }
+    let mut core = looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
+    let client = ClaudeCode::install(&mut core);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut role = worker(&core, &mut owner, &pair, "worker").await;
+    client.silent.store(true, Ordering::Release);
+    (pair.second).reading_at(&core, 20, in_an_hour(), now() - 10 * MINUTE);
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let gate = core.service().pty.park_left_out_of(terminal);
+    play(&mut role, "menu_open", in_an_hour()).await;
+    answers_behind_the_choice(&core, &client, &pair.second, &gate);
+
+    assert_resume(&last_launch(&core), &pair.second, &role.launch);
+    let told = blocks(&core, &role);
+    assert!(told.is_empty(), "told of a limit it has left: {told:?}");
+}
+
+/// Event: one more account answers just after the second choice of the same try. The try ends there,
+/// and the account is asked again at the usual times.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_answer_right_after_the_second_choice_leaves_the_account_to_the_next_try() {
+    if !has_a_probe() {
+        return;
+    }
+    let mut core = looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
+    let client = ClaudeCode::install(&mut core);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let claude = AccountClient::ClaudeCode;
+    let third = Account::register(&core, &mut owner, "third", claude, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, None), (&third, None)];
+    plan(&core, &pair.project, &accounts, &[], true);
+    let mut role = worker(&core, &mut owner, &pair, "worker").await;
+    client.silent.store(true, Ordering::Release);
+    for account in [&pair.second, &third] {
+        account.reading_at(&core, 20, in_an_hour(), now() - 10 * MINUTE);
+    }
+    let terminal = role.terminal["id"].as_str().unwrap().to_owned();
+    let first = core.service().pty.park_left_out_of(&terminal);
+    play(&mut role, "menu_open", in_an_hour()).await;
+    let held = first.parks_within(BOUND);
+    // The second account has answered by now, and is full.
+    pair.second.reading(&core, 100, in_an_hour());
+    let second = core.service().pty.park_left_out_of(&terminal);
+    first.open();
+    assert!(held, "the choice left no account out");
+    answers_behind_the_choice(&core, &client, &third, &second);
+
+    assert_resume(&last_launch(&core), &third, &role.launch);
+}
+
+/// Event: one account answers just after the choice while the client of another one still says
+/// nothing. The agent does not wait for the silent one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_right_after_the_choice_counts_beside_a_client_that_is_still_silent() {
+    if !has_a_probe() {
+        return;
+    }
+    let mut core = looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
+    let client = ClaudeCode::install(&mut core);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let claude = AccountClient::ClaudeCode;
+    let third = Account::register(&core, &mut owner, "third", claude, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, None), (&third, None)];
+    plan(&core, &pair.project, &accounts, &[], true);
+    let mut role = worker(&core, &mut owner, &pair, "worker").await;
+    *client.mute.lock().unwrap() = Some(third.home.clone());
+    client.silent.store(true, Ordering::Release);
+    for account in [&pair.second, &third] {
+        account.reading_at(&core, 20, in_an_hour(), now() - 10 * MINUTE);
+    }
+    let asked = json!({"account_id": third.id});
+    ok(&owner.req("account.read_limits", asked).await);
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let gate = core.service().pty.park_left_out_of(terminal);
+    play(&mut role, "menu_open", in_an_hour()).await;
+    answers_behind_the_choice(&core, &client, &pair.second, &gate);
+
+    let next = last_launch(&core);
+    *client.mute.lock().unwrap() = None;
+    assert_resume(&next, &pair.second, &role.launch);
+    let told = blocks(&core, &role);
+    assert!(told.is_empty(), "waited for the silent client: {told:?}");
+}
+
+/// Event: the account's numbers lack the window that its share needs, and the service gives no
+/// others. Its client has answered, so nothing is chosen or asked again for this stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn numbers_without_the_window_of_a_share_are_no_late_answer() {
+    if !has_a_probe() {
+        return;
+    }
+    let mut core = looks_often("reading_min_interval_ms = 1\nvendor_command_timeout_ms = 3000\n");
+    let client = ClaudeCode::install(&mut core);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, Some(50))];
+    plan(&core, &pair.project, &accounts, &[], true);
+    let mut role = worker(&core, &mut owner, &pair, "worker").await;
+    client.without_numbers.store(true, Ordering::Release);
+    pair.second.reading(&core, 20, in_an_hour());
+    let weekly = "UPDATE account_readings
+                  SET reading = json_set(reading, '$.windows[0].name', 'seven_day',
+                                         '$.windows[0].window_minutes', 10080)
+                  WHERE account_id = ?1";
+    let changed = core.db().execute(weekly, [&pair.second.id]);
+    assert_eq!(changed.unwrap(), 1);
+    let terminal = role.terminal["id"].as_str().unwrap().to_owned();
+    let first = core.service().pty.park_left_out_of(&terminal);
+    play(&mut role, "menu_open", in_an_hour()).await;
+    let held = first.parks_within(BOUND);
+    let next = core.service().pty.park_left_out_of(&terminal);
+    first.open();
+    assert!(held, "the choice left no account out");
+    // Longer than the time of the first repeat, 3 s after the stop.
+    let again = next.parks_within(Duration::from_secs(5));
+    next.open();
+    assert!(!again, "it chose again without a new answer");
+    let unknown = (json!(pair.second.id), json!("reading_unknown"));
+    assert_eq!(left_out(&core, &role).await, unknown);
+    stays_where_it_is(&core, &role);
+    assert_no_launch(&core);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
