@@ -92,7 +92,6 @@ fn the_windows_usage_probe_supplies_system_root_to_version_and_question() {
             )
             .unwrap();
             ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap();
-            0
         }),
     );
     install_shells(&mut platform, program);
@@ -147,7 +146,6 @@ fn the_windows_npm_usage_probe_keeps_inline_settings_after_expansion() {
         Arc::new(|ctx, args| {
             assert_eq!(args, ["--version"]);
             ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap();
-            0
         }),
     );
     install_shells(&mut platform, launcher.clone());
