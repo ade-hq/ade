@@ -2667,7 +2667,9 @@ fn fresh_claude_dispatch_tells_the_giver_to_inspect_the_agent() {
     let reply = tab(
         &root,
         "pm",
-        &["task", "dispatch", "ALPHA-1", "--to", worker, "--for", "work"],
+        &[
+            "task", "dispatch", "ALPHA-1", "--to", worker, "--for", "work",
+        ],
         0,
     );
     let output = reply["stdout"].as_str().unwrap();
