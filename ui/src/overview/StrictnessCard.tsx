@@ -18,7 +18,9 @@ import {
   ErrorMessage,
   createAnswerView,
   useAway,
+  useCore,
 } from "../core/parts";
+import { BranchPicker, offersProjectBranches } from "../core/BranchPicker";
 import type {
   Common_AdapterRole,
   Common_StrictnessPlace,
@@ -109,6 +111,7 @@ interface BranchRow {
 }
 
 export function StrictnessCard(props: {
+  projectId: string;
   strictness: Strictness;
   roles: readonly Common_AdapterRole[];
   /** The project has one agent. */
@@ -117,6 +120,8 @@ export function StrictnessCard(props: {
 }) {
   const notice = useNotice();
   const away = useAway();
+  const core = useCore();
+  const client = () => core?.terminalClient();
   const branchesId = createUniqueId();
   const fieldId = createUniqueId();
   const hintId = createUniqueId();
@@ -128,6 +133,7 @@ export function StrictnessCard(props: {
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   const answer = createAnswerView(error, busy);
   let field: HTMLInputElement | undefined;
+  const focusField = () => document.getElementById(fieldId)?.focus();
 
   const shown = () => props.strictness.shown();
   const facts = (): StepFacts => ({
@@ -191,14 +197,14 @@ export function StrictnessCard(props: {
       );
       if (branch !== undefined && added() === branch) setAdded(undefined);
       // The row of the branch has left, and the focus with it.
-      if (branch !== undefined && !step) onSettled(() => field?.focus());
+      if (branch !== undefined && !step) onSettled(focusField);
     } catch (cause) {
       if (branch !== undefined && added() !== branch && isBranchGone(cause)) {
         // The reading takes the line of the branch away. The refusal stands
         // only where the line stays.
         await props.strictness.read();
         onSettled(() => {
-          if (document.activeElement === document.body) field?.focus();
+          if (document.activeElement === document.body) focusField();
         });
       }
       setError({ cause });
@@ -216,16 +222,19 @@ export function StrictnessCard(props: {
     else if (added() === branch) {
       setError(null);
       setAdded(undefined);
-      onSettled(() => field?.focus());
+      onSettled(focusField);
     } else void save(branchControl(branch), null, branch);
+  };
+  const addBranch = (name: string) => {
+    setError(null);
+    if (!branches().some(({ branch }) => branch === name)) setAdded(name);
+    onSettled(() => document.getElementById(dropdownId(name))?.focus());
   };
   const add = () => {
     const name = field?.value.trim();
     if (!name || !field) return;
-    setError(null);
-    if (!branches().some(({ branch }) => branch === name)) setAdded(name);
     field.value = "";
-    onSettled(() => document.getElementById(dropdownId(name))?.focus());
+    addBranch(name);
   };
 
   const branchControl = (branch: string) => `branch ${branch}`;
@@ -425,38 +434,63 @@ export function StrictnessCard(props: {
               )}
             </For>
           </Show>
-          <form
-            class="settings-row settings-field"
-            onSubmit={(event) => {
-              event.preventDefault();
-              add();
-            }}
-          >
-            <span class="settings-row-text">
-              <label for={fieldId}>{text.addLabel}</label>
-              <span id={hintId} class="muted">
-                {text.addHint}
-              </span>
-            </span>
-            <span class="settings-field-control">
-              <input
-                id={fieldId}
-                ref={(element) => (field = element)}
-                translate="no"
-                autocomplete="off"
-                autocapitalize="none"
-                spellcheck={false}
-                aria-describedby={hintId}
-              />
-              <button
-                type="submit"
-                class="ov-button"
-                disabled={busy() || away()}
+          <Show
+            when={offersProjectBranches(client())}
+            fallback={
+              <form
+                class="settings-row settings-field"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  add();
+                }}
               >
-                {text.add}
-              </button>
-            </span>
-          </form>
+                <span class="settings-row-text">
+                  <label for={fieldId}>{text.addLabel}</label>
+                  <span id={hintId} class="muted">
+                    {text.addHint}
+                  </span>
+                </span>
+                <span class="settings-field-control">
+                  <input
+                    id={fieldId}
+                    ref={(element) => (field = element)}
+                    translate="no"
+                    autocomplete="off"
+                    autocapitalize="none"
+                    spellcheck={false}
+                    aria-describedby={hintId}
+                  />
+                  <button
+                    type="submit"
+                    class="ov-button"
+                    disabled={busy() || away()}
+                  >
+                    {text.add}
+                  </button>
+                </span>
+              </form>
+            }
+          >
+            <div class="settings-row settings-field">
+              <span class="settings-row-text">
+                <label for={fieldId}>{text.addLabel}</label>
+                <span id={hintId} class="muted">
+                  {text.addHint}
+                </span>
+              </span>
+              <span class="settings-field-control">
+                <BranchPicker
+                  id={fieldId}
+                  label={text.addLabel}
+                  describedBy={hintId}
+                  client={client()}
+                  projectId={props.projectId}
+                  disabled={busy() || away()}
+                  onPick={(branch) => addBranch(branch.name)}
+                />
+              </span>
+            </div>
+          </Show>
         </section>
       </Show>
     </RowBlock>

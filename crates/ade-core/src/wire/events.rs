@@ -63,6 +63,8 @@ pub enum SubscriptionData {
     ProjectCreationRemoved { creation_id: Uuid7 },
     #[serde(rename = "project.ci.updated")]
     ProjectCiUpdated { project_id: Uuid7, ci: ProjectCi },
+    #[serde(rename = "project.branches.updated")]
+    ProjectBranchesUpdated { project_id: Uuid7, revision: u64 },
     #[serde(rename = "worktree.added")]
     WorktreeAdded { worktree: Worktree },
     #[serde(rename = "worktree.updated")]

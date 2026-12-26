@@ -127,6 +127,24 @@ export type Wire = {
       result: Session_notification_status;
       idempotent: false;
     };
+    "project.branches": {
+      args: {
+        project_id: Common_Uuid7;
+        refresh?: "none" | "open" | "force";
+        search?: string;
+      };
+      result: Projects_branches_result;
+      idempotent: false;
+    };
+    "project.branch.prepare": {
+      args: {
+        project_id: Common_Uuid7;
+        name: string;
+        remote: string | null;
+      };
+      result: Projects_branch_prepare_result;
+      idempotent: false;
+    };
     "project.run.show": {
       args: {
         project_id: Common_Uuid7;
@@ -1817,6 +1835,34 @@ export type Session_notification_channels = {
   desktop: boolean;
   telegram: boolean;
 };
+
+export type Projects_branches_result = {
+  revision: number;
+  cut: boolean;
+  branches: {
+    name: string;
+    remote: string | null;
+    last_commit_at: number | null;
+    is_main: boolean;
+    on_disk: boolean;
+    gone: boolean;
+  }[];
+  remotes: {
+    name: string;
+    asked_at: number | null;
+    answered: boolean | null;
+    checking: boolean;
+    cut: boolean;
+  }[];
+};
+
+export type Projects_branch_prepare_result =
+  | {
+      ref: string;
+    }
+  | {
+      reason: "timeout" | "offline" | "sign_in_required" | "gone" | "failed";
+    };
 
 export type Projects_run_binding = {
   revision: Common_Uuid7;
@@ -4162,6 +4208,7 @@ export type Events_subscription_event =
   | Events_project_creation_upserted
   | Events_project_creation_removed
   | Events_project_ci_updated
+  | Events_project_branches_updated
   | Events_worktree_upserted
   | Events_worktree_removed
   | Events_worktree_cleanup_passed
@@ -6832,6 +6879,14 @@ export type Events_project_ci_updated = Envelope_sub_event_base & {
   data?: {
     project_id: Common_Uuid7;
     ci: Projects_ci_status;
+  };
+};
+
+export type Events_project_branches_updated = Envelope_sub_event_base & {
+  name?: "project.branches.updated";
+  data?: {
+    project_id: Common_Uuid7;
+    revision: number;
   };
 };
 

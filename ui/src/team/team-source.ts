@@ -479,6 +479,8 @@ export interface MergePolicy {
   /** Which checks a merge needs: none, every check, or the named ones. */
   ci: { mode: "none" | "all" } | { mode: "required"; checks: string[] };
   target: string;
+  targetRemote?: string | null;
+  requiresPushedHandin?: boolean;
 }
 
 export type TerminalLineKind =

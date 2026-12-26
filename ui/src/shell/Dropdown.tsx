@@ -84,6 +84,15 @@ export function Dropdown<T extends string>(props: {
   anchored?: boolean;
   /** While rows lie below, the open list ends in the middle of one. */
   cutRow?: boolean;
+  /** The room below which this popup may choose the upper side. */
+  minRoomBelow?: number;
+  /** Text for a field with no selection. No option is added. */
+  allowEmpty?: string;
+  /** Optional label rendering that keeps the option's full text for typing. */
+  renderLabel?: (
+    option: DropdownOption<T>,
+    place: "field" | "row",
+  ) => JSX.Element;
 }) {
   const ownId = createUniqueId();
   const buttonId = () => props.id ?? ownId;
@@ -101,12 +110,12 @@ export function Dropdown<T extends string>(props: {
   let typed = "";
   let typedAt = 0;
 
-  const selectedIndex = createMemo(() =>
-    Math.max(
-      0,
-      props.options.findIndex((option) => option.value === props.value),
-    ),
-  );
+  const selectedIndex = createMemo(() => {
+    const index = props.options.findIndex(
+      (option) => option.value === props.value,
+    );
+    return props.allowEmpty ? index : Math.max(0, index);
+  });
   const active = () => {
     const index = props.options.findIndex(
       (option) => option.value === activeValue() && !option.disabled,
@@ -116,9 +125,13 @@ export function Dropdown<T extends string>(props: {
   const setActive = (index: number) =>
     setActiveValue(() => props.options[index]?.value);
   const selected = () => props.options[selectedIndex()];
+  const emptyLabel = () => (selected() ? undefined : props.allowEmpty);
   const description = () => selected()?.description;
   const describedBy = () =>
-    [props.describedBy, description() ? descriptionId : undefined]
+    [
+      props.describedBy,
+      description() || emptyLabel() ? descriptionId : undefined,
+    ]
       .filter(Boolean)
       .join(" ") || undefined;
   const groups = createMemo(() => {
@@ -216,14 +229,23 @@ export function Dropdown<T extends string>(props: {
     if (!button) return;
     const box = button.getBoundingClientRect();
     const below = window.innerHeight - box.bottom;
-    const up = props.footer
-      ? footerUp
-      : !props.anchored && below < roomBelow && box.top > below;
     // Above the field, under the headings, there may be no room left at all.
-    const room =
-      up && props.footer
-        ? Math.max(0, box.top - ceiling(box) - 8)
-        : (up ? box.top : below) - 12;
+    const underHeadings = () => Math.max(0, box.top - ceiling(box) - 8);
+    let up: boolean;
+    let above = box.top - 12;
+    if (props.footer) {
+      up = footerUp;
+      if (up) above = underHeadings();
+    } else if (props.minRoomBelow === undefined) {
+      up = !props.anchored && below < roomBelow && box.top > below;
+    } else {
+      up = !props.anchored && below < props.minRoomBelow;
+      if (up) {
+        above = underHeadings();
+        up = above > below - 12;
+      }
+    }
+    const room = up ? above : below - 12;
     setPlace({
       "--dropdown-left": `${String(box.left)}px`,
       "--dropdown-width": `${String(box.width)}px`,
@@ -525,7 +547,7 @@ export function Dropdown<T extends string>(props: {
         return;
       case "Enter":
         event.preventDefault();
-        choose(active());
+        if (selectedIndex() >= 0 || !event.repeat) choose(active());
         return;
       case " ":
         event.preventDefault();
@@ -616,11 +638,18 @@ export function Dropdown<T extends string>(props: {
           {(icon) => <span class="dropdown-icon">{icon()()}</span>}
         </Show>
         <span
-          class="dropdown-value"
+          id={emptyLabel() ? descriptionId : undefined}
+          class={["dropdown-value", emptyLabel() && "muted"]}
           lang={selected()?.lang}
           style={{ "font-family": labelFont(selected()) }}
         >
-          {selected()?.label ?? ""}
+          <Show
+            when={props.renderLabel && selected()}
+            keyed
+            fallback={selected()?.label ?? emptyLabel() ?? ""}
+          >
+            {(option) => props.renderLabel?.(option, "field") ?? option.label}
+          </Show>
         </span>
         <ChevronDown />
       </button>
@@ -699,7 +728,7 @@ export function Dropdown<T extends string>(props: {
                           title={option.description}
                           style={{ "font-family": labelFont(option) }}
                         >
-                          {option.label}
+                          {props.renderLabel?.(option, "row") ?? option.label}
                         </span>
                         <Show when={option.hint}>
                           {(hint) => (

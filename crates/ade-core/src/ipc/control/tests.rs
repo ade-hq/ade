@@ -42,6 +42,7 @@ mod introduction;
 mod matrix;
 mod open_wait;
 mod owner_pages;
+mod project_branches;
 mod project_run;
 mod prompt_context;
 mod return_dispatch;

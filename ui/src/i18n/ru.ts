@@ -351,6 +351,36 @@ export const ru: typeof en = {
       "Песочница не запустилась: обычно её не разрешает система этого компьютера. Найдите в справке системы, как разрешить «user namespaces» для bwrap, или попросите администратора. Песочницу можно и выключить.",
   },
   core: {
+    branches: {
+      search: "Поиск ветки",
+      cut: "Показаны не все ветки. Найдите нужную поиском.",
+      remoteCut: (remote: string) => `${remote}: получены не все ветки`,
+      notFound: "Ветка не найдена",
+      chooseBranch: "Выберите ветку",
+      fetchOnPick: "Загрузится при выборе",
+      fetching: (branch: string, remote: string) =>
+        `Загружаем ветку ${branch} с ${remote}…`,
+      listAt: (remote: string, time: string) => `${remote}: список на ${time}`,
+      remoteRefused: (remote: string) =>
+        `${remote} не ответил, показаны ветки с этого компьютера`,
+      gone: (remote: string) => `На ${remote} этой ветки больше нет`,
+      fetchFailed: (branch: string, reason: string) =>
+        `Ветка ${branch} не загружена: ${reason}`,
+      fetchReason: (reason: string, remote: string) => {
+        switch (reason) {
+          case "timeout":
+            return `${remote} не ответил вовремя`;
+          case "offline":
+            return `нет связи с ${remote}`;
+          case "sign_in_required":
+            return `${remote} требует вход`;
+          case "gone":
+            return `на ${remote} её больше нет`;
+          default:
+            return "Git не смог её загрузить";
+        }
+      },
+    },
     connecting: "Подключаемся к ядру adehq…",
     /** One browser holds one connection: another window has it (ADE-748). */
     elsewhere: {

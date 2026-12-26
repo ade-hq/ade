@@ -7,6 +7,87 @@ use super::{
     envelope::Success,
 };
 
+pub(crate) const BRANCHES_FEATURE: &str = "project_branches";
+pub(crate) const BRANCHES_READ: &str = "project.branches";
+pub(crate) const BRANCH_PREPARE: &str = "project.branch.prepare";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BranchesArgs {
+    pub project_id: Uuid7,
+    #[serde(default, skip_serializing_if = "BranchRefresh::is_none")]
+    pub refresh: BranchRefresh,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub search: String,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BranchRefresh {
+    #[default]
+    None,
+    Open,
+    Force,
+}
+
+impl BranchRefresh {
+    fn is_none(&self) -> bool {
+        *self == Self::None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrepareBranchArgs {
+    pub project_id: Uuid7,
+    pub name: String,
+    pub remote: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct BranchRow {
+    pub name: String,
+    pub remote: Option<String>,
+    pub last_commit_at: Option<i64>,
+    pub is_main: bool,
+    pub on_disk: bool,
+    pub gone: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct BranchRemote {
+    pub name: String,
+    pub asked_at: Option<i64>,
+    pub answered: Option<bool>,
+    pub checking: bool,
+    pub cut: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct BranchesResult {
+    pub revision: u64,
+    pub branches: Vec<BranchRow>,
+    pub remotes: Vec<BranchRemote>,
+    pub cut: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BranchFailure {
+    Timeout,
+    Offline,
+    SignInRequired,
+    Gone,
+    Failed,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PrepareBranchResult {
+    Ready { r#ref: String },
+    Refused { reason: BranchFailure },
+}
+
 wire_enum!(ProjectState {
     Ok,
     Missing,

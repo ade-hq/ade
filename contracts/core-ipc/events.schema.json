@@ -292,6 +292,21 @@
         "data": { "$ref": "common.schema.json#/$defs/account_move_blocked_data" }
       }
     },
+    "project_branches_updated": {
+      "$ref": "envelope.schema.json#/$defs/sub_event_base",
+      "properties": {
+        "name": { "const": "project.branches.updated" },
+        "data": {
+          "type": "object",
+          "required": ["project_id", "revision"],
+          "properties": {
+            "project_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+            "revision": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
     "project_ci_updated": {
       "$ref": "envelope.schema.json#/$defs/sub_event_base",
       "properties": {
@@ -387,6 +402,7 @@
         { "$ref": "#/$defs/project_creation_upserted" },
         { "$ref": "#/$defs/project_creation_removed" },
         { "$ref": "#/$defs/project_ci_updated" },
+        { "$ref": "#/$defs/project_branches_updated" },
         { "$ref": "#/$defs/worktree_upserted" },
         { "$ref": "#/$defs/worktree_removed" },
         { "$ref": "#/$defs/worktree_cleanup_passed" },

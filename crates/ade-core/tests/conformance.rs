@@ -519,6 +519,12 @@ fn response(example: &Example) -> Value {
         | "session.schema.json#/$defs/notifications_disconnect_telegram_response" => {
             round_trip::<session::NotificationStatusResponse>(example)
         }
+        "projects.schema.json#/$defs/branches_response" => {
+            round_trip::<Success<projects::BranchesResult>>(example)
+        }
+        "projects.schema.json#/$defs/branch_prepare_response" => {
+            round_trip::<Success<projects::PrepareBranchResult>>(example)
+        }
         "projects.schema.json#/$defs/ci_response" => round_trip::<ProjectCiResponse>(example),
         "projects.schema.json#/$defs/run_show_response" => {
             round_trip::<Success<ade_core::wire::JsonObject>>(example)
