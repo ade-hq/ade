@@ -136,6 +136,12 @@ impl Store {
         Ok(plan)
     }
 
+    /// What a project made now would get, with its accounts of now.
+    pub(crate) fn new_project_plan(&self) -> Result<Option<AccountPlan>, StoreError> {
+        let plan = for_new_project(&self.connection)?;
+        plan.map(|plan| self.with_accounts(plan)).transpose()
+    }
+
     /// Whether the plan keeps the role's agent off this account. An account outside the list stays
     /// allowed for the one role that a person named it for (accounts.md 3.4).
     pub(crate) fn outside_plan(
@@ -578,15 +584,21 @@ pub(super) fn replace_primary<'a>(
 /// The accounts a new project works on: the template, and without one every connected subscription
 /// with moves at a limit. Where no subscription is connected the project gets no plan, so an agent
 /// still starts on a paid key that is its program's default (accounts.md 3.4).
-pub(super) fn snapshot_default(connection: &Connection, project: &str) -> Result<(), StoreError> {
-    let plan = match read_default(connection)?.plan {
-        Some(plan) => plan,
-        None if subscriptions(connection)?.is_empty() => return Ok(()),
-        None => AccountPlan {
+fn for_new_project(connection: &Connection) -> Result<Option<AccountPlan>, StoreError> {
+    Ok(match read_default(connection)?.plan {
+        Some(plan) => Some(plan),
+        None if subscriptions(connection)?.is_empty() => None,
+        None => Some(AccountPlan {
             accounts: Some(AccountPlanAccounts::All),
             auto_move: true,
             ..AccountPlan::default()
-        },
-    };
-    write_project(connection, project, &plan, None)
+        }),
+    })
+}
+
+pub(super) fn snapshot_default(connection: &Connection, project: &str) -> Result<(), StoreError> {
+    match for_new_project(connection)? {
+        Some(plan) => write_project(connection, project, &plan, None),
+        None => Ok(()),
+    }
 }
