@@ -404,6 +404,90 @@ async fn a_replacement_by_the_plan_does_what_its_form_shows() {
     }
 }
 
+/// A person's agent in the dialogue on the first account, at work on its first turn, with nothing
+/// stored of either account. What is then sent is what the client says of its limits, and that
+/// refuses the turn.
+async fn at_work_in_dialogue(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    dialogue: &Dialogue,
+    settings: bool,
+) -> (Role, mpsc::Sender<Value>) {
+    let (refuse, refusals) = mpsc::channel();
+    *dialogue.refusals.lock().unwrap() = Some(refusals);
+    let args = json!({
+        "project_id": pair.project, "client": "claude_code", "managed": true,
+        "role": {"key": "dev", "title": "dev"}, "cwd": {"kind": "project"},
+        "control": {"set": "worker"},
+    });
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let started = ok(&response).clone();
+    let launch = dialogue.launch();
+    assert_home(&launch, &pair.first);
+    let terminal = started["terminal"].clone();
+    let peer = verified_claude(core, &terminal, &launch, false).await;
+    let mut role = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    };
+    for account in [&pair.first, &pair.second] {
+        of_an_organisation(account, settings);
+        silent(core, account);
+    }
+    let turn = json!({"kind": "submit", "id": "8d3f2f1e-4c5b-4a6d-9e7f-0a1b2c3d4e5f",
+        "text": "Fix the build"});
+    let turn = json!({"terminal_id": role.terminal["id"], "expect_generation": 1,
+        "action": turn});
+    ok(&owner.req("dialogue.turn", turn).await);
+    wait("the message", || (dialogue.told() == 1).then_some(())).await;
+    let prompt = json!({"prompt_id": "turn", "prompt": "Fix the build"});
+    role.reports("UserPromptSubmit", prompt).await;
+    wait("the turn", || (role.state(core) == "running").then_some(())).await;
+    (role, refuse)
+}
+
+/// The client says this of its limits, and the turn ends there.
+async fn refused_with(
+    dialogue: &Dialogue,
+    role: &mut Role,
+    refuse: mpsc::Sender<Value>,
+    info: Value,
+) {
+    refuse.send(info).unwrap();
+    let cut = json!({"prompt_id": "turn", "error": "rate_limit"});
+    role.reports("StopFailure", cut).await;
+    *dialogue.refusals.lock().unwrap() = None;
+}
+
+/// The refusal at a window of the account, which resets then.
+fn refusal_at(window: &str, reset: i64) -> Value {
+    let seconds = reset / 1_000;
+    let mut windows = json!({});
+    windows[window] = json!({"status": "rejected", "resetsAt": seconds});
+    json!({"status": "rejected", "rateLimitType": window, "resetsAt": seconds,
+        "isUsingOverage": false, "unifiedWindows": windows})
+}
+
+/// What is stored of the account's limits.
+fn reading_of(core: &Core, account: &Account) -> Value {
+    let sql = "SELECT reading FROM account_readings WHERE account_id = ?1";
+    let row = core
+        .db()
+        .query_row(sql, [&account.id], |row| row.get::<_, String>(0));
+    row.ok()
+        .map_or(Value::Null, |text| serde_json::from_str(&text).unwrap())
+}
+
+/// The stored window of this name.
+fn window_of(reading: &Value, name: &str) -> Value {
+    let windows = reading["windows"].as_array();
+    let found = windows.and_then(|all| all.iter().find(|one| one["name"] == name));
+    found.cloned().unwrap_or_default()
+}
+
 /// Event: an agent in the dialogue meets its limit on an account that cannot be asked, and a person
 /// replaces it by the plan and confirms after reading the pack. The limit that the dialogue told is
 /// the account's reading, so neither the form, the press nor the confirmation takes that account.
@@ -419,64 +503,47 @@ async fn a_replacement_after_a_limit_in_the_dialogue_leaves_that_account() {
         let accounts = [(&pair.first, None), (&pair.second, None)];
         plan(&core, &pair.project, &accounts, &[], false);
         pack_git(&core, true);
-        let (refuse, refusals) = mpsc::channel();
-        *dialogue.refusals.lock().unwrap() = Some(refusals);
-        let args = json!({
-            "project_id": pair.project, "client": "claude_code", "managed": true,
-            "role": {"key": "dev", "title": "dev"}, "cwd": {"kind": "project"},
-            "control": {"set": "worker"},
-        });
-        let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
-        let started = ok(&response).clone();
-        let launch = dialogue.launch();
-        assert_home(&launch, &pair.first);
-        let terminal = started["terminal"].clone();
-        let peer = verified_claude(&core, &terminal, &launch, false).await;
-        let mut role = Role {
-            id: started["role"]["id"].clone(),
-            terminal,
-            launch,
-            peer,
-        };
-        for account in [&pair.first, &pair.second] {
-            of_an_organisation(account, settings);
-            silent(&core, account);
-        }
-        let turn = json!({"kind": "submit", "id": "8d3f2f1e-4c5b-4a6d-9e7f-0a1b2c3d4e5f",
-            "text": "Fix the build"});
-        let turn = json!({"terminal_id": role.terminal["id"], "expect_generation": 1,
-            "action": turn});
-        ok(&owner.req("dialogue.turn", turn).await);
-        wait("the message", || (dialogue.told() == 1).then_some(())).await;
-        let prompt = json!({"prompt_id": "turn", "prompt": "Fix the build"});
-        role.reports("UserPromptSubmit", prompt).await;
-        wait("the turn", || {
-            (role.state(&core) == "running").then_some(())
+        let (mut role, refuse) =
+            at_work_in_dialogue(&core, &mut owner, &pair, &dialogue, settings).await;
+        // Another agent on the same account, at work too.
+        let (other, its_launch) = core
+            .launch(&mut owner, &pair.project, &pair.first.id, "other", "worker")
+            .await;
+        let beside = other["terminal"].clone();
+        let mut its_peer = verified_claude(&core, &beside, &its_launch, false).await;
+        let prompt = json!({"hook_event_name": "UserPromptSubmit", "prompt": "Fix the tests",
+            "session_id": its_launch.session});
+        hook(&mut its_peer, &beside, "UserPromptSubmit", prompt).await;
+        wait("the other turn", || {
+            (adapter(&core, &beside)?["binding"]["state"] == "running").then_some(())
         })
         .await;
         let reset = now() / 1_000 * 1_000 + 60 * MINUTE;
-        let seconds = reset / 1_000;
-        let info = json!({"status": "rejected", "rateLimitType": "five_hour", "resetsAt": seconds,
-            "isUsingOverage": false,
-            "unifiedWindows": {"five_hour": {"status": "rejected", "resetsAt": seconds}}});
-        refuse.send(info).unwrap();
-        let cut = json!({"prompt_id": "turn", "error": "rate_limit"});
-        role.reports("StopFailure", cut).await;
-        *dialogue.refusals.lock().unwrap() = None;
-        let told = || {
-            let sql = "SELECT json_extract(reading, '$.windows[0].resets_at')
-                       FROM account_readings WHERE account_id = ?1";
-            let row = core
-                .db()
-                .query_row(sql, [&pair.first.id], |row| row.get::<_, Option<String>>(0));
-            row.ok().flatten()
-        };
-        let until = wait("the limit on the account", told).await;
-        assert_eq!(until, timestamp(reset));
+        refused_with(&dialogue, &mut role, refuse, refusal_at("five_hour", reset)).await;
+        wait("the limit on the account", || {
+            (reading_of(&core, &pair.first) != Value::Null).then_some(())
+        })
+        .await;
+        let reading = reading_of(&core, &pair.first);
+        assert_eq!(reading["source"], "claude_statusline", "{reading}");
+        let window = window_of(&reading, "five_hour");
+        assert_eq!(window["resets_at"], timestamp(reset), "{reading}");
+        assert_eq!(window["used_percent"], 100, "{reading}");
+        assert_eq!(window["reached"], true, "{reading}");
+        // The other agent ends its turn, and the full window stops it there.
+        check_gates(&core, &pair.project);
+        assert_eq!(
+            adapter(&core, &beside).unwrap()["binding"]["state"],
+            "running"
+        );
+        let end = json!({"hook_event_name": "Stop", "session_id": its_launch.session});
+        hook(&mut its_peer, &beside, "Stop", end).await;
+        report_idle(&mut its_peer, &beside, &its_launch).await;
         // The agent that stands at that limit stays as it is: the reading does not stop it, also
         // once the tab says that it is idle, which a stop at a gate waits for.
         idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
         check_gates(&core, &pair.project);
+        stopped(&core, &beside).await;
         tokio::time::sleep(Duration::from_secs(4)).await;
         assert_eq!(role.state(&core), "at_limit");
 
@@ -502,6 +569,189 @@ async fn a_replacement_after_a_limit_in_the_dialogue_leaves_that_account() {
         let _proof = verified_claude(&core, &current, &next, false).await;
         let response = confirming.await.unwrap();
         assert_eq!(response["ok"], true, "{response}");
+    }
+}
+
+/// Event: the dialogue tells the limit of one window while the other window's stored end has passed.
+/// Once the told reset has passed too, a share or a ceiling is judged on both, and a person's start
+/// goes through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_that_ended_stays_in_the_reading_that_a_dialogue_tells() {
+    const DAY: i64 = 24 * 60 * MINUTE;
+    for &settings in ways() {
+        for (ended, told) in [("seven_day", "five_hour"), ("five_hour", "seven_day")] {
+            let core = looks_often("");
+            let mut owner = core.owner().await;
+            let pair = Pair::claude(&core, &mut owner, false).await;
+            let Some(dialogue) = Dialogue::install(&core).await else {
+                return;
+            };
+            let accounts = [(&pair.first, None), (&pair.second, None)];
+            plan(&core, &pair.project, &accounts, &[], false);
+            let (mut role, refuse) =
+                at_work_in_dialogue(&core, &mut owner, &pair, &dialogue, settings).await;
+            let ahead = if told == "five_hour" {
+                60 * MINUTE
+            } else {
+                3 * DAY
+            };
+            let reset = now() / 1_000 * 1_000 + ahead;
+            let past = now() / 1_000 * 1_000 - MINUTE;
+            // What a session told an hour ago.
+            let before = json!({"source": "claude_statusline",
+                "read_at": timestamp(now() - 60 * MINUTE), "verdict": "room",
+                "windows": [window_told(ended, 70, past), window_told(told, 20, reset)]});
+            under_lock(&core, || store_reading(&core, &pair.first, &before));
+            refused_with(&dialogue, &mut role, refuse, refusal_at(told, reset)).await;
+            wait("the limit on the account", || {
+                (window_of(&reading_of(&core, &pair.first), told)["reached"] == true).then_some(())
+            })
+            .await;
+            let reading = reading_of(&core, &pair.first);
+            assert_eq!(
+                window_of(&reading, ended)["resets_at"],
+                timestamp(past),
+                "{reading}"
+            );
+            // The told reset passes: the stored time is moved instead of waiting.
+            let mut later = reading.clone();
+            for one in later["windows"].as_array_mut().unwrap() {
+                if one["name"] == told {
+                    one["resets_at"] = json!(timestamp(past));
+                }
+            }
+            under_lock(&core, || store_reading(&core, &pair.first, &later));
+            if told == "five_hour" {
+                let share = [(&pair.first, Some(50)), (&pair.second, None)];
+                plan(&core, &pair.project, &share, &[], false);
+            } else {
+                let bound = "UPDATE accounts SET limit_ceiling_percent = 50 WHERE id = ?1";
+                under_lock(&core, || {
+                    core.db().execute(bound, [&pair.first.id]).unwrap()
+                });
+            }
+            let started = named(&mut owner, &pair.project, "after", &pair.first).await;
+            assert_account(ok(&started), &pair.first);
+            assert_home(&last_launch(&core), &pair.first);
+        }
+    }
+}
+
+/// A window as a status line leaves it in the store.
+fn window_told(name: &str, used: u8, end: i64) -> Value {
+    let minutes = if name == "five_hour" { 300 } else { 10_080 };
+    json!({"name": name, "used_percent": used, "resets_at": timestamp(end),
+        "window_minutes": minutes, "reached": false})
+}
+
+/// Puts this reading in place of what is stored of the account.
+fn store_reading(core: &Core, account: &Account, reading: &Value) {
+    let at = crate::wire::accounts::parse_limit_timestamp(reading["read_at"].as_str().unwrap());
+    core.db()
+        .execute(
+            "INSERT INTO account_readings (account_id, reading, read_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(account_id) DO UPDATE SET reading=excluded.reading, read_at=excluded.read_at",
+            params![account.id, reading.to_string(), at],
+        )
+        .unwrap();
+}
+
+/// Event: the dialogue tells the limit of one model, or a limit without a time. Neither is stored of
+/// the account, and a person's start there goes through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_of_one_model_or_without_a_time_told_in_the_dialogue_leaves_the_account_open() {
+    for &settings in ways() {
+        for model in [false, true] {
+            let core = looks_often("");
+            let mut owner = core.owner().await;
+            let pair = Pair::claude(&core, &mut owner, false).await;
+            let Some(dialogue) = Dialogue::install(&core).await else {
+                return;
+            };
+            let accounts = [(&pair.first, None), (&pair.second, None)];
+            plan(&core, &pair.project, &accounts, &[], false);
+            let (mut role, refuse) =
+                at_work_in_dialogue(&core, &mut owner, &pair, &dialogue, settings).await;
+            let info = if model {
+                let seconds = now() / 1_000 + 3_600;
+                json!({"status": "rejected", "rateLimitType": "seven_day_opus",
+                    "resetsAt": seconds, "isUsingOverage": false})
+            } else {
+                json!({"status": "rejected", "rateLimitType": "five_hour", "isUsingOverage": false,
+                    "unifiedWindows": {"five_hour": {"status": "rejected"}}})
+            };
+            refused_with(&dialogue, &mut role, refuse, info).await;
+            wait("the limit", || {
+                (role.state(&core) == "at_limit").then_some(())
+            })
+            .await;
+            two_looks(&core).await;
+            assert_eq!(reading_of(&core, &pair.first), Value::Null);
+            let started = named(&mut owner, &pair.project, "next", &pair.first).await;
+            assert_account(ok(&started), &pair.first);
+            assert_home(&last_launch(&core), &pair.first);
+        }
+    }
+}
+
+/// Event: a role starts agents by its command on accounts that cannot be asked and of which nothing
+/// is known, naming one and by the plan. A role asked for those starts too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_role_that_starts_an_agent_by_its_command_needs_no_reading_either() {
+    for &settings in ways() {
+        let (core, mut owner, pair) = two_silent(settings).await;
+        let (seated, lead_launch) = core
+            .launch(&mut owner, &pair.project, &pair.second.id, "lead", "lead")
+            .await;
+        let _lead = Lead::of(&core, &pair.project, &seated, &lead_launch).await;
+        let (mut hand, _) = core.capability(&lead_launch).await;
+        for (key, named) in [("named", Some(&pair.second)), ("by-plan", None)] {
+            let mut args = json!({"project_id": pair.project, "role": {"key": key, "title": key},
+                "client": "claude_code", "cwd": {"kind": "project"},
+                "control": {"set": "worker"}});
+            if let Some(account) = named {
+                args["account_id"] = json!(account.id);
+            }
+            let started = hand.mutation("agent.start", args, Uuid::now_v7()).await;
+            let account = named.unwrap_or(&pair.first);
+            assert_account(ok(&started), account);
+            assert_home(&last_launch(&core), account);
+        }
+    }
+}
+
+/// Event: an account is named for a start and for a replacement: first with no bound there, then
+/// with a share of it that cannot be checked. What the form reads of that account is what the press
+/// meets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_that_names_an_account_meets_what_the_form_read_of_it() {
+    for &settings in ways() {
+        for share in [None, Some(50)] {
+            let (core, mut owner, pair, started) = worker_of_two_silent(settings).await;
+            let role = started["role"]["id"].clone();
+            let accounts = [(&pair.first, None), (&pair.second, share)];
+            plan(&core, &pair.project, &accounts, &[], false);
+            let resolve = json!({"client": "claude_code", "account_id": pair.second.id,
+                "project_id": pair.project});
+            let mut picker = directory_test_picker(&core).await;
+            let read = picker.req("account.resolve", resolve).await;
+            let press = replace(&role, false, json!({"account_id": pair.second.id}));
+            let pressed = owner
+                .mutation("agent.relaunch", press, Uuid::now_v7())
+                .await;
+            if share.is_some() {
+                for refused in [&read, &pressed] {
+                    let details = &refused["error"]["details"];
+                    assert_eq!(details["reason"], "share_unknown", "{refused}");
+                    assert_eq!(details["unaskable"], true, "{refused}");
+                }
+                assert_no_launch(&core);
+            } else {
+                assert_eq!(read["ok"], true, "{read}");
+                assert_eq!(pressed["ok"], true, "{pressed}");
+                assert_home(&last_launch(&core), &pair.second);
+            }
+        }
     }
 }
 
@@ -612,5 +862,53 @@ async fn a_limit_told_without_a_time_leaves_the_account_open() {
         let started = named(&mut owner, &pair.project, "next", &pair.first).await;
         assert_account(ok(&started), &pair.first);
         assert_home(&last_launch(&core), &pair.first);
+    }
+}
+
+/// Event: the numbers of an account were read hours ago and both windows still run. Where nobody can
+/// ask for newer ones they count, under a share and under a ceiling of a project with a plan; where
+/// the account can be asked they say nothing until it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_last_known_counts_at_any_age_only_where_nobody_can_ask() {
+    for &settings in ways() {
+        for askable in [false, true] {
+            let (core, mut owner, pair) = two_silent(settings).await;
+            if askable {
+                if settings {
+                    fs::remove_file(pair.first.home.join("remote-settings.json")).unwrap();
+                }
+                can_be_asked(&pair.first);
+            }
+            let reading = json!({"source": "claude_statusline",
+                "read_at": timestamp(now() - 240 * MINUTE), "verdict": "room",
+                "windows": [window_told("five_hour", 20, now() + 30 * MINUTE),
+                    window_told("seven_day", 40, now() + 3 * 24 * 60 * MINUTE)]});
+            under_lock(&core, || store_reading(&core, &pair.first, &reading));
+            let share = [(&pair.first, Some(50)), (&pair.second, None)];
+            plan(&core, &pair.project, &share, &[], false);
+            let started = named(&mut owner, &pair.project, "share", &pair.first).await;
+            if askable {
+                let details = &started["error"]["details"];
+                assert_eq!(details["reason"], "vendor_limit_unknown", "{started}");
+                assert_no_launch(&core);
+                continue;
+            }
+            assert_account(ok(&started), &pair.first);
+            assert_home(&last_launch(&core), &pair.first);
+            let bound = "UPDATE accounts SET limit_ceiling_percent = 50 WHERE id = ?1";
+            under_lock(&core, || {
+                core.db().execute(bound, [&pair.first.id]).unwrap()
+            });
+            let started = named(&mut owner, &pair.project, "ceiling", &pair.first).await;
+            assert_account(ok(&started), &pair.first);
+            assert_home(&last_launch(&core), &pair.first);
+            // The number is above this share: reached, and not unknown.
+            let share = [(&pair.first, Some(30)), (&pair.second, None)];
+            plan(&core, &pair.project, &share, &[], false);
+            let refused = named(&mut owner, &pair.project, "above", &pair.first).await;
+            let details = &refused["error"]["details"];
+            assert_eq!(details["reason"], "share_reached", "{refused}");
+            assert_no_launch(&core);
+        }
     }
 }
