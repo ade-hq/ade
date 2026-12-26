@@ -57,7 +57,8 @@ use crate::{
         JsonObject,
         accounts::{AccountBinding, ResolvedBy, SignInResult},
         agents::{
-            AdapterNote, DialogueUpdated, LaunchResult, SandboxMode, StopOutcome, StopResult,
+            AdapterNote, AdapterVerification, DialogueUpdated, LaunchResult, SandboxMode,
+            StopOutcome, StopResult,
         },
         common::{ErrorCode, Size},
         events::{StreamEndReason, SubscriptionData},
@@ -2389,11 +2390,14 @@ fn update_adapter(
     // Codex says on the terminal that its question is open, so this needs no folder.
     crate::agents::codex_binding::follow_hook_review(&mut adapter, hook_review, now());
     // The approval and the rollout are read in the account's folder.
-    if adapter.profile.current() {
+    let turn_started = if adapter.profile.current() {
         clear_codex_trust(service, &mut adapter);
-        crate::agents::codex_binding::follow_rollout(&mut adapter, now());
+        let turn_started = crate::agents::codex_binding::follow_rollout(&mut adapter, now());
         adapter.find_refusal(now());
-    }
+        turn_started
+    } else {
+        None
+    };
     if let Some(at) = process.writer.last_write() {
         adapter.input(at);
     }
@@ -2453,14 +2457,30 @@ fn update_adapter(
         .expect("OpenCode monitor poisoned")
         .as_ref()
         .and_then(crate::agents::opencode::monitor::Monitor::took_first);
-    // The evidence comes before the bound: an answer read at its end still counts.
+    let used_tokens = adapter.binding.usage.as_ref().is_some_and(|usage| {
+        usage.input_tokens > 0
+            || usage.cache_read_tokens > 0
+            || usage.cache_write_tokens > 0
+            || usage.output_tokens > 0
+    });
+    // The evidence comes before the bound: a report read at its end still counts.
     let launch_changed = process
         .launch
         .lock()
         .expect("PTY launch poisoned")
         .as_mut()
         .is_some_and(|launch| {
-            let confirmed = taken.is_some_and(|at| launch.message_taken(process.generation, at));
+            let mut confirmed =
+                taken.is_some_and(|at| launch.message_taken(process.generation, at));
+            if adapter.profile.current()
+                && adapter.binding.session.verification == AdapterVerification::Verified
+            {
+                confirmed = confirmed
+                    || turn_started.is_some_and(|at| {
+                        launch.confirm_from(process.generation, "turn_start", at)
+                    })
+                    || (used_tokens && launch.confirm_from(process.generation, "usage", now()));
+            }
             launch.expire(Instant::now()) || confirmed
         });
     // One request can follow another with the state unchanged.

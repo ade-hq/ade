@@ -1,7 +1,13 @@
 // Adding a home, creating an account and changing one (accounts.md 2.3, 2.4,
 // 1.3): the questions of 1.4 (spending past the plan), 1.8 (the Claude
 // Console sign-in) and 2.5 (another program writing the home) in plain words.
-import { For, Show, createSignal, createUniqueId } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createSignal,
+  createUniqueId,
+} from "solid-js";
 import { ClientName } from "../clients/ClientMark";
 import type { AccountActions, CoreActions } from "../data/projects-source";
 import type {
@@ -17,6 +23,7 @@ import { strings } from "../strings";
 import { accountErrorText } from "./errors";
 import { UnmeasuredCeiling } from "./UnmeasuredCeiling";
 import { unmeasured } from "./unmeasured";
+import { paidDefault } from "./paid-billing";
 
 const text = strings.accounts;
 const form = text.form;
@@ -182,6 +189,7 @@ export function AccountForm(props: {
   const pathId = createUniqueId();
   const labelId = createUniqueId();
   const labelHint = createUniqueId();
+  const defaultHint = createUniqueId();
   const [path, setPath] = createSignal(
     mode.kind === "register" ? (mode.path ?? "") : "",
   );
@@ -210,7 +218,28 @@ export function AccountForm(props: {
     existing?.projection ?? first.projection,
   );
   const [confirmed, setConfirmed] = createSignal(false);
-  const [makeDefault, setMakeDefault] = createSignal(first.makeDefault);
+  const [chosenDefault, setChosenDefault] = createSignal<boolean>();
+  const currentPaidDefault = () =>
+    mode.kind === "update"
+      ? undefined
+      : paidDefault(props.actions.list(), props.client);
+  const suggestion = () =>
+    kind() === "subscription" ? currentPaidDefault() : undefined;
+  const beganWithoutDefault = !props.hasDefault;
+  const initialReasonHolds = () =>
+    beganWithoutDefault ? !props.hasDefault : !!currentPaidDefault();
+  const [suggestedDefault, setSuggestedDefault] =
+    createSignal(initialReasonHolds());
+  // Only an account-list change withdraws the initial offer. Changing the
+  // payment kind can hide it until the person returns to a subscription.
+  createEffect(initialReasonHolds, (holds) => {
+    if (!holds) setSuggestedDefault(false);
+  });
+  const makeDefault = () =>
+    chosenDefault() ??
+    (suggestedDefault() &&
+      initialReasonHolds() &&
+      (beganWithoutDefault || kind() === "subscription"));
 
   const generatorManagesHome =
     mode.kind !== "create" &&
@@ -499,15 +528,27 @@ export function AccountForm(props: {
       </Show>
 
       <Show when={mode.kind !== "update" && props.count > 0}>
-        <label class="accounts-check">
-          <input
-            type="checkbox"
-            checked={makeDefault()}
-            disabled={action.running()}
-            onChange={(event) => setMakeDefault(event.currentTarget.checked)}
-          />
-          <span>{form.makeDefault}</span>
-        </label>
+        <div class="accounts-default-choice">
+          <label class="accounts-check">
+            <input
+              type="checkbox"
+              checked={makeDefault()}
+              disabled={action.running()}
+              aria-describedby={suggestion() ? defaultHint : undefined}
+              onChange={(event) =>
+                setChosenDefault(event.currentTarget.checked)
+              }
+            />
+            <span>{form.makeDefault}</span>
+          </label>
+          <Show when={suggestion()}>
+            {(current) => (
+              <p id={defaultHint} class="muted accounts-default-reason">
+                {text.paidDefault(current().label)}
+              </p>
+            )}
+          </Show>
+        </div>
       </Show>
 
       <Progress

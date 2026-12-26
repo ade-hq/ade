@@ -17,12 +17,20 @@ import type {
   Common_ProjectCreationRef,
   Common_Error,
 } from "../ipc/wire.generated";
+import {
+  chargedAccounts,
+  someFull,
+  type PassedOver,
+} from "../accounts/extra-charges";
 import { refusedCeiling } from "../accounts/unmeasured";
 import { describeError, reasonText } from "../core/errors";
+import { planRefusal } from "../core/holds";
+import { choiceReason } from "../core/launch-account";
 import { modelName } from "../clients/model-name";
+import { introductions } from "../i18n/introductions/en";
 import { strings } from "../strings";
 import { firstMessage } from "../team/first-message";
-import { roleAreas, type RoleArea } from "../team/team-source";
+import { roleAreaNames, roleAreas, type RoleArea } from "../team/team-source";
 import type { AddedRole, AgentKey, Draft } from "./draft";
 import { folderFor } from "./folder";
 
@@ -32,7 +40,7 @@ const text = strings.wizard.core;
 export function singleTitle(client: Common_AccountClient): string {
   return client === "codex"
     ? strings.accounts.clients.codex
-    : strings.terminal.role.title;
+    : roleTitle("agent");
 }
 
 const isArea = (key: string): key is RoleArea =>
@@ -50,16 +58,14 @@ export function roleTitle(
   if (planned) return planned.title;
   if (key === "pm") return strings.wizard.agents.pm;
   if (key === "lead") return strings.wizard.agents.development;
-  if (key === "agent") return strings.terminal.role.title;
+  if (key === "agent") return "Agent";
   const area = key.replace(/-\d+$/, "");
-  return isArea(area) ? strings.team.roleForm.areas[area] : key;
+  return isArea(area) ? roleAreaNames[area] || key : key;
 }
 
-/** An added role's title: its area's name, or the owner's for «Другая». */
+/** The chosen title, falling back to the area for older drafts. */
 export function addedTitle(role: Pick<AddedRole, "area" | "name">): string {
-  return role.area === "other"
-    ? role.name.trim()
-    : strings.team.roleForm.areas[role.area];
+  return role.name.trim() || roleAreaNames[role.area];
 }
 
 /** Names Windows reserves in every folder, refused as keys on every OS. */
@@ -86,7 +92,7 @@ export function validKey(key: string): boolean {
 }
 
 /**
- * The keys of the added roles (projects.md 1): the area, or for «Другая» the
+ * The keys of the added roles (projects.md 1): the area, or for "Other" the
  * folder name of its title, or `role-<n>` when that is empty or no valid key
  * (a title in another script, or `Aux`, a Windows device name); a key
  * already taken in the list gets `-2`, `-3`.
@@ -108,7 +114,7 @@ export function addedKeys(added: readonly AddedRole[]): string[] {
  * role control it leaves out the `ade` commands, which such a core refuses.
  */
 export function agentIntroduction(control: boolean): string {
-  const { agent, agentPlain } = strings.wizard.introductions;
+  const { agent, agentPlain } = introductions;
   return control ? agent : agentPlain;
 }
 
@@ -128,7 +134,7 @@ export function draftArgs(
   control: boolean,
   accounts?: readonly Pick<Common_Account, "id">[],
 ): Common_ProjectCreateDraftArgs {
-  // An account removed since it was chosen: its row says «по порядку запуска» again.
+  // An account removed since it was chosen: its row says "By launch order" again.
   const chosen = (id: string) =>
     id && (!accounts || accounts.some((account) => account.id === id))
       ? { account_id: id }
@@ -202,7 +208,7 @@ function accountName(
   return accounts.find((account) => account.id === id)?.label ?? id;
 }
 
-/** «Claude Code, Claude Opus, Рабочий» for a role line. */
+/** "Claude Code, Claude Opus, Worker" for a role line. */
 export function roleDetail(
   role: Common_ProjectCreatePlanRole,
   accounts: readonly Common_Account[],
@@ -373,13 +379,63 @@ function detailString(
   return typeof value === "string" ? value : null;
 }
 
-/** A problem of the plan in words (projects.md 2.2 check 3). */
+/** Why the accounts that the new project will work on start nobody (projects.md 2.1). */
+const listRefusal = ({
+  code,
+  details,
+}: Pick<Common_ProjectCreateProblem, "code" | "details">) =>
+  Array.isArray(details.candidates) ? planRefusal(code, details) : undefined;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+/** The accounts that the refusal weighed, each with the first reason against it. */
+const passedOver = ({
+  details,
+}: Pick<Common_ProjectCreateProblem, "details">): PassedOver[] =>
+  (Array.isArray(details.candidates) ? (details.candidates as unknown[]) : [])
+    .filter(isRecord)
+    .map(({ account_id, reasons }) => ({
+      account_id,
+      reason: Array.isArray(reasons) ? (reasons as unknown[])[0] : undefined,
+    }));
+
+/** The accounts that adehq leaves to the person, since they can charge extra (accounts.md 3.4). */
+export const chargedProblem = (
+  problem: Common_ProjectCreateProblem,
+  client: Common_AccountClient,
+  accounts: readonly Common_Account[],
+): Common_Account[] =>
+  listRefusal(problem)
+    ? chargedAccounts(passedOver(problem), client, accounts)
+    : [];
+
+/** A problem of the plan in words (projects.md 2.2 check 3). `role`: the one it is about. */
 export function problemText(
   problem: Common_ProjectCreateProblem,
   accounts: readonly Common_Account[] = [],
+  role?: Pick<Common_ProjectCreatePlanRole, "title" | "client">,
 ): string {
   const { code, details } = problem;
   const reason = detailString(details, "reason");
+  const refusal = role && listRefusal(problem);
+  const charged = role ? chargedProblem(problem, role.client, accounts) : [];
+  if (role && charged.length > 0)
+    return [
+      ...(someFull(passedOver(problem))
+        ? [text.problem.listFull(role.title)]
+        : []),
+      strings.accounts.extraCharges.charged(
+        charged.map((account) => account.label),
+      ),
+    ].join(" ");
+  if (refusal)
+    return refusal.cause === "limits"
+      ? text.problem.listFull(role.title)
+      : text.problem.listNone(
+          role.title,
+          strings.accounts.clients[role.client],
+        );
   if (details.what === "local_role")
     return reasonText(code, details) ?? strings.terminal.single.local.server;
   if (code === "invalid_argument" && problem.pointer === "/key")
@@ -427,7 +483,7 @@ export type ProblemAction =
   | { kind: "step"; step: "name" | "code" | "agents" }
   /** Solved here: the client's accounts open under the problem. */
   | { kind: "setup"; client: Common_AccountClient; need: SetupNeed }
-  /** The step «Агенты» with this role's settings open. */
+  /** The step "Agents" with this role's settings open. */
   | { kind: "agent"; role: string }
   | { kind: "open_project"; projectId: string; register: boolean }
   | { kind: "open_as_folder"; path: string };
@@ -455,7 +511,7 @@ export function setupNeed(
 }
 
 /** The role a problem is about: the plan names it by its place in the list. */
-function problemRole<Role extends PlannedRole>(
+export function problemRole<Role extends PlannedRole>(
   problem: Common_ProjectCreateProblem,
   roles: readonly Role[],
 ): Role | undefined {
@@ -476,6 +532,77 @@ export function canDeferStarts(
         problemRole(problem, plan.roles)?.start === "now",
     )
   );
+}
+
+/** A role that needs no new account: the accounts are full until then, or one is the person's. */
+export interface FullList {
+  /** Absent for the project's one agent. */
+  title?: string;
+  until?: string;
+  charged?: true;
+}
+
+export function fullList(
+  plan: Pick<Common_ProjectCreatePlan, "problems" | "roles">,
+  accounts: readonly Common_Account[] = [],
+): FullList | null {
+  const named = ({ key, title }: { key: string; title: string }) =>
+    key === "agent" ? {} : { title };
+  for (const problem of plan.problems) {
+    const role = problemRole(problem, plan.roles);
+    const refusal = listRefusal(problem);
+    if (role && chargedProblem(problem, role.client, accounts).length > 0)
+      return { ...named(role), charged: true };
+    if (role && refusal?.cause === "limits")
+      return {
+        ...named(role),
+        ...(refusal.until ? { until: refusal.until } : {}),
+      };
+  }
+  return null;
+}
+
+/** What to do about a start that was put off. */
+export function deferHint(full: FullList | null): string {
+  if (!full) return text.deferStart.hint;
+  return full.charged
+    ? text.deferStart.hintCharged(full.title)
+    : text.deferStart.hintFull(full.title, full.until);
+}
+
+/**
+ * The accounts a person can name for a role that the project's own list does
+ * not start. One of the list says why it cannot now, a paid one that it is.
+ */
+export function accountsToName(
+  problem: Common_ProjectCreateProblem,
+  client: Common_AccountClient,
+  accounts: readonly Common_Account[],
+): { value: string; label: string; hint?: string }[] {
+  if (!listRefusal(problem)) return [];
+  const rows = (problem.details.candidates as unknown[]).filter(isRecord);
+  const charged = chargedProblem(problem, client, accounts);
+  return accounts
+    .filter((account) => account.client === client)
+    .map((account) => {
+      const row = rows.find((each) => each.account_id === account.id);
+      const [reason] = Array.isArray(row?.reasons) ? row.reasons : [];
+      const hint = [
+        ...(account.kind === "subscription"
+          ? []
+          : [strings.accounts.kind[account.kind]]),
+        ...(charged.includes(account)
+          ? [strings.accounts.extraCharges.mark]
+          : reason
+            ? [choiceReason(reason, row?.until, client)]
+            : []),
+      ].join(", ");
+      return {
+        value: account.id,
+        label: account.label,
+        ...(hint ? { hint } : {}),
+      };
+    });
 }
 
 /** The clients whose accounts or program stop the plan (ADE-664). */
@@ -655,7 +782,7 @@ export function failureText(
 /**
  * The mark of a registered project whose creation is not done (projects.md
  * 7.2): the failed step's line when the creation is known and failed, as
- * «ПМ» не запущен for its start, else the step the project names.
+ * "PM" has not started for its start, else the step the project names.
  */
 export function unfinishedLine(
   ref: Common_ProjectCreationRef,
@@ -668,7 +795,7 @@ export function unfinishedLine(
 
 /**
  * The buttons a failure offers (projects.md 7.2): the `next` actions the
- * wizard has, and «Повторить» after a sign-in or a client install. Those
+ * wizard has, and "Retry" after a sign-in or a client install. Those
  * are fixed in Settings, and a continue then re-plans the remaining start.
  */
 export function failureActions(
@@ -683,7 +810,7 @@ export function failureActions(
     : shown;
 }
 
-/** The role whose start failed, which «Выбрать аккаунт» changes (projects.md 7.3). */
+/** The role whose start failed, which "Choose account" changes (projects.md 7.3). */
 export function failedStart(creation: Common_ProjectCreation): string | null {
   const items =
     creation.steps.find((step) => step.step === "start")?.items ?? [];

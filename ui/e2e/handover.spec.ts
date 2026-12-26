@@ -2693,7 +2693,7 @@ const fieldNames = {
     "Модель",
     "Усилие",
     "Песочница рабочей копии",
-    "Язык ответов",
+    "Язык общения с вами",
     "Доступ к компьютеру",
   ],
   en: [
@@ -2702,7 +2702,7 @@ const fieldNames = {
     "Model",
     "Effort",
     "Worktree sandbox",
-    "Answer language",
+    "Language used with you",
     "Access to this computer",
   ],
 };

@@ -9,6 +9,8 @@ import {
   onCleanup,
   onSettled,
 } from "solid-js";
+import { chargedAccounts, someFull } from "../accounts/extra-charges";
+import { ExtraChargesDialog } from "../accounts/ExtraCharges";
 import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
 import { CoreError } from "../ipc/client";
 import type { Common_AdapterRole } from "../ipc/wire.generated";
@@ -23,7 +25,8 @@ import {
   signedIn,
 } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
-import { accountName } from "./launch-account";
+import { isFullReason } from "./holds";
+import { accountName, isPaused, isSlowed } from "./launch-account";
 import {
   describeResolution,
   hasBinding,
@@ -64,8 +67,11 @@ export function SavedRoleStart(props: {
     | null
   >(null);
   const [setup, setSetup] = createSignal(false);
+  const [checking, setChecking] = createSignal(false);
+  const [defaultOffer, setDefaultOffer] = createSignal(false);
   const [accountChoice, chooseAccount] = createSignal("");
   let button: HTMLButtonElement | undefined;
+  let checkButton: HTMLButtonElement | undefined;
   let card: HTMLDivElement | undefined;
   const actionRef = (element: HTMLButtonElement) => {
     button = element;
@@ -77,7 +83,7 @@ export function SavedRoleStart(props: {
     });
   };
   createEffect(
-    () => setup() || !!accountChoice(),
+    () => setup() || checking() || !!accountChoice(),
     (inUse) => props.onInUse?.(inUse),
   );
   const review = () => recheck((count) => count + 1);
@@ -164,7 +170,7 @@ export function SavedRoleStart(props: {
           id: input.plannedAccount,
           label: accountName(input.accounts, input.plannedAccount),
         });
-        if (setup() && account && signedIn(account)) close();
+        if (setup() && !defaultOffer() && account && signedIn(account)) close();
         return;
       }
       let live = true;
@@ -183,7 +189,7 @@ export function SavedRoleStart(props: {
               ? { request, session: "new", resolution }
               : undefined,
           });
-          if (setup() && signedIn(account)) close();
+          if (setup() && !defaultOffer() && signedIn(account)) close();
         },
         (error: unknown) => {
           if (live) setResult({ error });
@@ -255,6 +261,55 @@ export function SavedRoleStart(props: {
     );
   };
   const stopped = props.hold(needsSetup);
+  /** The role in a sentence. The PM and the single agent have adehq's own names. */
+  const roleName = () => {
+    const { key, title } = props.role;
+    return key === "pm" || key === "agent"
+      ? title
+      : strings.team.roster.live.agentNamed(title);
+  };
+  /** The plan's answer that it starts nobody, where nobody chose an account for the role. */
+  const refusal = () => {
+    const preview = launch.preview();
+    if (!preview || !launch.planned() || launch.naming()) return;
+    if (launch.account() || isPaused(preview) || preview.choice?.applies)
+      return;
+    return preview;
+  };
+  /** The project's accounts are only full: nothing to set up, and a press asks them again. */
+  const full = props.hold(() => {
+    const preview = refusal();
+    if (!preview || accountChoice()) return;
+    if (!isFullReason(preview.reason ?? "") && !someFull(preview.skipped))
+      return;
+    return isSlowed(preview)
+      ? launch.line()
+      : strings.team.roster.live.full(
+          roleName(),
+          preview.retry_at ?? undefined,
+        );
+  });
+  /** Accounts that adehq leaves to the person, since they can charge extra. */
+  const charged = props.hold(() => {
+    const preview = refusal();
+    const found = chargedAccounts(
+      preview?.skipped ?? [],
+      props.role.client,
+      controls.accounts()?.list() ?? [],
+    );
+    const picked = accountChoice();
+    const start = picked
+      ? found.find((account) => account.id === picked)
+      : found[0];
+    if (!start || (picked && needsSetup())) return;
+    return {
+      line: strings.accounts.extraCharges.charged(
+        found.map((account) => account.label),
+      ),
+      /** Of several the person names one, and none is chosen for them. */
+      start: picked || found.length === 1 ? start : undefined,
+    };
+  });
   const panelActions = () => {
     const accounts = controls.accounts();
     return accounts && watchPanel(accounts);
@@ -262,6 +317,8 @@ export function SavedRoleStart(props: {
   // ADE-817: a role without a model gets one here, once there is an account to start it on.
   const [model, setModel] = createSignal("");
   const whyId = createUniqueId();
+  const fullId = createUniqueId();
+  const chargedId = createUniqueId();
   /** The account found last: a new check keeps the field, with what is typed in it. */
   const foundAccount = createMemo<string | undefined>((last) => {
     const checked = result();
@@ -327,12 +384,24 @@ export function SavedRoleStart(props: {
       data-settling={result() || props.role.local ? undefined : ""}
       tabindex="-1"
     >
-      <Show when={!props.role.local && offerChoice()}>
+      <Show
+        when={
+          !props.role.local &&
+          offerChoice() &&
+          !(charged() && accountsHere().length === 1)
+        }
+      >
         <Dropdown
           label={strings.wizard.core.pickAccount}
           value={accountChoice()}
           options={[
-            { value: "", label: strings.wizard.core.launchOrder },
+            charged() || plansNobody(launch.preview())
+              ? {
+                  value: "",
+                  label: strings.wizard.core.pickAccount,
+                  disabled: true,
+                }
+              : { value: "", label: strings.wizard.core.launchOrder },
             ...accountsHere().map((account) => ({
               value: account.id,
               label: account.label,
@@ -382,6 +451,69 @@ export function SavedRoleStart(props: {
                 class="ov-button"
                 disabled={controls.busy()}
                 aria-label={strings.team.roster.live.start(props.role.title)}
+                onClick={() => launch.start()}
+              >
+                {strings.team.roster.live.startShort}
+              </button>
+            </>
+          )}
+        </Match>
+        <Match when={charged()}>
+          {(found) => (
+            <>
+              <Show when={full()}>
+                {(line) => <p class="muted">{line()}</p>}
+              </Show>
+              <p class="muted" id={chargedId}>
+                {found().line}
+              </p>
+              <div class="wizard-problem-actions">
+                <Show when={found().start}>
+                  {(account) => (
+                    <button
+                      ref={actionRef}
+                      type="button"
+                      class="ov-button"
+                      disabled={controls.busy() || unchosen()}
+                      aria-describedby={chargedId}
+                      onClick={() =>
+                        launch.start(
+                          account().id,
+                          needsModel() ? model().trim() : undefined,
+                        )
+                      }
+                    >
+                      {strings.accounts.extraCharges.startOn(account().label)}
+                    </button>
+                  )}
+                </Show>
+                <button
+                  ref={(element) => (checkButton = element)}
+                  type="button"
+                  class="ov-button"
+                  aria-haspopup="dialog"
+                  aria-describedby={chargedId}
+                  onClick={() => setChecking(true)}
+                >
+                  {strings.accounts.extraCharges.check}
+                </button>
+              </div>
+            </>
+          )}
+        </Match>
+        <Match when={full()}>
+          {(line) => (
+            <>
+              <p class="muted" id={fullId}>
+                {line()}
+              </p>
+              <button
+                ref={actionRef}
+                type="button"
+                class="ov-button"
+                disabled={controls.busy()}
+                aria-label={strings.team.roster.live.start(props.role.title)}
+                aria-describedby={fullId}
                 onClick={() => launch.start()}
               >
                 {strings.team.roster.live.startShort}
@@ -495,17 +627,40 @@ export function SavedRoleStart(props: {
         <Match when={result()}>
           <p class="muted" role="status">
             {plansNobody(launch.preview()) && offerChoice()
-              ? strings.core.launchAccount.byPlanNobody
+              ? strings.team.roster.live.nobody(
+                  roleName(),
+                  strings.accounts.clients[props.role.client],
+                )
               : launch.line()}
           </p>
         </Match>
       </Switch>
+      <Show when={checking() && controls.accounts()}>
+        {(actions) => (
+          <ExtraChargesDialog
+            actions={actions()}
+            onClose={() => {
+              setChecking(false);
+              onSettled(() =>
+                (checkButton?.isConnected ? checkButton : card)?.focus({
+                  preventScroll: true,
+                }),
+              );
+            }}
+          />
+        )}
+      </Show>
       <Show when={setup()}>
         <ClientSetup
           id={id}
           client={props.role.client}
           actions={panelActions()}
           onClose={close}
+          onDefaultOffer={(open) => {
+            const wasOpen = defaultOffer();
+            setDefaultOffer(open);
+            if (wasOpen && !open && setup()) review();
+          }}
           savedRole
         />
       </Show>

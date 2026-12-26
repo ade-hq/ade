@@ -1383,7 +1383,7 @@ test(
     await expect.poll(view.changed).toEqual(["agent.start"]);
     const [sent] = await view.changes();
     expect(sent!.args).toMatchObject({
-      role: { title: roleForm.areas.design },
+      role: { title: "Design" },
       expect_account_id: planned.id,
     });
     expect(sent!.args).not.toHaveProperty("account_id");
@@ -1851,12 +1851,20 @@ for (const width of [390, 1440])
       page,
       "ru",
       width,
-      { previews: paused, accounts: [own, planned, chosen, claude] },
+      {
+        previews: paused,
+        accounts: [own, planned, chosen, claude],
+        control: width === 1440 || undefined,
+      },
       "agents",
     );
     const { roleForm, roster } = catalogs.ru.team;
     await page.getByRole("button", { name: roster.add, exact: true }).click();
     const form = page.getByRole("form", { name: roleForm.title });
+    if (width === 1440) {
+      await form.locator(".team-role-field").getByRole("combobox").click();
+      await page.getByRole("option", { name: "PM", exact: true }).click();
+    }
     const field = form.getByRole("combobox", {
       name: catalogs.ru.terminal.single.account,
       exact: true,
@@ -3108,7 +3116,7 @@ test(
     });
     await expect(choice).toBeVisible();
     await expect(start).toHaveCount(0);
-    await expect(card).toContainText(view.words.byPlanNobody);
+    await expect(card).toContainText("среди аккаунтов проекта нет доступного");
     await card.scrollIntoViewIfNeeded();
     await shot(page, {
       path: info.outputPath("ade-809-outside-plan-ru-390.png"),
@@ -3246,8 +3254,13 @@ test(
         exact: true,
       }),
     ).toBeVisible();
-    await expect(card).toContainText(view.words.byPlanNone);
-    await expect(card).not.toContainText(view.words.byPlanNobody);
+    await expect(card).toContainText(
+      "не запущен: лимит аккаунтов проекта закончился.",
+    );
+    await expect(card).not.toContainText(view.words.byPlanNone);
+    await expect(card).not.toContainText(
+      "среди аккаунтов проекта нет доступного",
+    );
   },
 );
 
@@ -4807,6 +4820,49 @@ test.describe("the client a person chose", () => {
     });
   }
 
+  test("The replacement's client hint spans the client and account row @webkit", async ({
+    page,
+  }) => {
+    const view = await open(
+      page,
+      "ru",
+      1440,
+      {
+        previews: byPlan,
+        byClient: { claude_code: claudeByPlan },
+        accounts: [own, planned, claude],
+        resolves: true,
+      },
+      "terminals",
+      false,
+    );
+    await view.openMenu();
+    await view.menu
+      .getByRole("button", { name: view.handover.menu, exact: true })
+      .click();
+    const form = page.locator(".handover-panel");
+    const client = form.getByRole("combobox", { name: view.handover.client });
+    const account = form.getByRole("combobox", { name: view.handover.account });
+    const hint = form.locator(".client-stays");
+    await client.click();
+    await page
+      .getByRole("option", { name: "Claude Code", exact: true })
+      .click();
+    await expect(hint).toHaveText(
+      ru.terminal.single.clientStays("Claude Code"),
+    );
+    await expect(client).toHaveAccessibleDescription(await hint.innerText());
+    const first = (await client.boundingBox())!;
+    const last = (await account.boundingBox())!;
+    const line = (await hint.boundingBox())!;
+    expect(Math.abs(first.y - last.y)).toBeLessThan(2);
+    expect(line.y).toBeGreaterThanOrEqual(last.y + last.height);
+    expect([Math.round(line.x), Math.round(line.x + line.width)]).toEqual([
+      Math.round(first.x),
+      Math.round(last.x + last.width),
+    ]);
+  });
+
   for (const language of ["ru", "en"] as const)
     test(`On a phone the menu with the setting scrolls to its last item, ${language}`, async ({
       page,
@@ -4907,6 +4963,8 @@ test.describe("the client a person chose", () => {
       async ({ page }) => {
         const roles = setup.roles.map((role) => ({
           ...role,
+          key: "pm",
+          control: { ...role.control!, set: "pm" as const },
           profile: { answer_language: "en" as const },
         }));
         const view = await open(page, "ru", 1440, { ...setup, roles });
@@ -4960,7 +5018,13 @@ test.describe("the client a person chose", () => {
       else {
         expect(Math.abs(account!.y - client!.y)).toBeLessThan(2);
         expect(line!.y).toBeGreaterThan(account!.y + account!.height);
-        expect(line!.width).toBeGreaterThan(client!.width * 3);
+        expect([
+          Math.round(line!.x),
+          Math.round(line!.x + line!.width),
+        ]).toEqual([
+          Math.round(client!.x),
+          Math.round(account!.x + account!.width),
+        ]);
       }
       // The account that starts is read whole, however narrow its field is.
       await expect(form.account).toHaveText(
@@ -6140,6 +6204,51 @@ test("A model menu that fits under its field opens there @webkit", async ({
   );
   await framesPassed(page);
   expect(await sideOf(page, list)).toBe("under");
+});
+
+test("A short model menu opens above without moving a field near the scroll limit @webkit", async ({
+  page,
+}) => {
+  const rows = long();
+  const form = await openPlanForm(
+    page,
+    "new role",
+    "ru",
+    {
+      previews: { new: claudeByPlan, resume: claudeByPlan },
+      models: {
+        ...models,
+        [claude.id]: { ...rows, models: rows.models.slice(0, 1) },
+      },
+    },
+    800,
+  );
+  await page.setViewportSize({ width: 800, height: 600 });
+  await form.account.click();
+  await page.getByRole("option", { name: claude.label }).last().click();
+  await expect(form.model).toBeEnabled();
+  const spare = await form.model.evaluate((field) => {
+    const pane = field.closest<HTMLElement>(".pane")!;
+    pane.scrollTop = pane.scrollHeight;
+    const end = pane.scrollTop;
+    pane.scrollTop = end - 16;
+    // Place the field next to the lower edge with only 16 px of scroll left.
+    const dropdown = field.closest<HTMLElement>(".dropdown")!;
+    dropdown.style.top = `${Math.min(pane.getBoundingClientRect().bottom, innerHeight) - field.getBoundingClientRect().bottom - 32}px`;
+    field.focus({ preventScroll: true });
+    return end - pane.scrollTop;
+  });
+  expect(spare).toBeCloseTo(16, 0);
+  await expect(form.model).toBeInViewport({ ratio: 1 });
+  const field = (await form.model.boundingBox())!;
+  await form.model.press("Enter");
+  const list = page.getByRole("listbox", {
+    name: catalogs.ru.modelPicker.model,
+  });
+  await expect(list).toBeVisible();
+  await framesPassed(page);
+  expect(await sideOf(page, list)).toBe("above");
+  expect((await form.model.boundingBox())!.y).toBeCloseTo(field.y, 0);
 });
 
 test("On a phone the footer under a menu above its field stays where it stood, no wider than the list and clear of the next field @webkit", async ({

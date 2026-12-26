@@ -184,7 +184,10 @@ async fn a_new_role_copies_the_setting_once_whoever_starts_it() {
     let plain = start(&mut owner, &pair, "plain", Value::Null).await;
     assert!(full_access(&last_launch(&core)));
     assert_eq!(plain["role"]["profile"], full);
-    assert_eq!(plain["terminal"]["agent"]["profile"], full);
+    assert_eq!(
+        plain["terminal"]["agent"]["profile"],
+        json!({"answer_language":"en","permission":"full"})
+    );
 
     // The lead asks for nothing: the value is the owner's setting, not the lead's choice.
     let (_, process) = core
@@ -203,7 +206,7 @@ async fn a_new_role_copies_the_setting_once_whoever_starts_it() {
     let spoken = start(&mut owner, &pair, "spoken", only).await;
     let launch = last_launch(&core);
     assert!(full_access(&launch), "{:?}", launch.args);
-    assert_eq!(language(&launch), "Russian");
+    assert_eq!(language(&launch), "English");
     assert_eq!(
         spoken["role"]["profile"],
         json!({"answer_language":"ru","permission":"full"})
@@ -322,13 +325,17 @@ async fn an_existing_role_changes_only_when_the_owner_applies_the_setting() {
         .find(|tab| tab["id"] == plain["terminal"]["id"])
         .unwrap()
         .clone();
-    assert_eq!(tab["agent"].get("profile"), None, "{tab}");
+    assert_eq!(
+        tab["agent"]["profile"],
+        json!({"answer_language":"en"}),
+        "{tab}"
+    );
     relaunch(&mut owner, &plain, "new", json!({})).await;
     assert!(full_access(&last_launch(&core)));
     relaunch(&mut owner, &spoken, "new", json!({})).await;
     let launch = last_launch(&core);
     assert!(full_access(&launch), "{:?}", launch.args);
-    assert_eq!(language(&launch), "Russian");
+    assert_eq!(language(&launch), "English");
 
     // Lowering is the same action, for the roles on OpenCode too.
     choose(&mut owner, "default").await;

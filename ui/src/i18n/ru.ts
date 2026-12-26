@@ -50,7 +50,7 @@ import type { Dimension, Period, ResourcePart } from "../usage/address";
 import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
-import { introductions } from "./introductions/ru";
+import { introductions } from "./introductions/en";
 import type { RestoreCounts } from "../core/RestoreSummary";
 import type { en } from "./en";
 
@@ -123,6 +123,22 @@ const again = (until?: string) =>
 
 const skillsAndRules = (skills: number, rules: number) =>
   `${counted(skills, { one: "навык", few: "навыка", many: "навыков", other: "навыка" })}, ${counted(rules, { one: "правило", few: "правила", many: "правил", other: "правила" })}`;
+
+/** «А», «Б» и «В»; of four and more the first three. */
+const namedAccounts = (accounts: readonly string[]) => {
+  const quoted = accounts.map((name) => `«${name}»`);
+  if (quoted.length > 3)
+    return `${quoted.slice(0, 3).join(", ")} и ещё ${numbers.format(quoted.length - 3)}`;
+  return [quoted.slice(0, -1).join(", "), ...quoted.slice(-1)]
+    .filter(Boolean)
+    .join(" и ");
+};
+
+/** ADE-946: only the person starts an agent on an account that can charge extra. */
+const leftToPerson = (accounts: readonly string[]) =>
+  accounts.length === 1
+    ? `На аккаунте ${namedAccounts(accounts)} возможна доплата сверх подписки, поэтому adehq не выбирает его сам`
+    : `На аккаунтах ${namedAccounts(accounts)} возможна доплата сверх подписки, поэтому adehq не выбирает их сам`;
 
 /** ADE-519: when a start is possible after a slowdown near a limit. */
 const startable = (until?: string) =>
@@ -281,16 +297,16 @@ export const ru: typeof en = {
 
   /** The desktop window's real source: the core's connection, actions and errors. */
   answerLanguage: {
-    fromProgram: (program: string) =>
-      `adehq язык не задаёт, решают настройки самого ${program}.`,
-    fromAgent: "adehq язык не задаёт, решают настройки программы агента.",
-    label: "Язык ответов",
-    asClient: "Как у агента",
+    label: "Язык общения с вами",
+    inInterface: {
+      ru: "Русский, как в интерфейсе",
+      en: "Английский, как в интерфейсе",
+    },
     names: { ru: "Русский", en: "Английский" },
     nextStart: "Применится при следующем запуске",
     notApplied: (program: string) =>
       `При этом запуске язык ответов не задан. Агент отвечает на языке из настроек ${program}.`,
-    willBe: (language: string) => `Язык ответов: ${language}`,
+    willBe: (language: string) => `Язык общения с вами: ${language}`,
   },
   rolePermission: {
     fullNoteGeneric:
@@ -996,8 +1012,6 @@ export const ru: typeof en = {
     launchAccount: {
       byPlan: (account: string) => `По плану проекта: «${account}»`,
       byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
-      byPlanNobody:
-        "В плане проекта нет аккаунта для этой роли. Выберите аккаунт в списке.",
       byPlanNoneUntil: (until: string) =>
         `По плану проекта: сейчас нет аккаунта с запасом.${startable(until)}`,
       /** ADE-620: the person picked the client, and the plan cannot start it. */
@@ -1680,6 +1694,12 @@ export const ru: typeof en = {
     effort: "Усилие",
     default: "По умолчанию",
     namedDefault: (model: string) => `По умолчанию · ${model}`,
+    defaultFromAccount: (account: string) => `из настроек аккаунта ${account}`,
+    defaultFromProject: "из настроек проекта",
+    defaultFromEnvironment: "из среды запуска",
+    launchOrderDefault:
+      "На другом аккаунте модель по умолчанию может отличаться.",
+    defaultModelAndEffort: "Модель и усилие по умолчанию",
     other: "Другая модель…",
     notListed: "нет в списке этого аккаунта",
     custom: "Идентификатор модели",
@@ -3879,7 +3899,7 @@ export const ru: typeof en = {
         } as Record<string, string>,
         startNew: "Запустить новую роль",
         firstTaskNow:
-          "Агент прочитает этот текст сразу после запуска и ответит. Это расходует лимит аккаунта. Текст можно изменить или очистить.",
+          "Агент прочитает первое задание при запуске и потратит лимит аккаунта на ответ. Текст можно изменить или очистить.",
         firstTaskNone:
           "Агент запустится без сообщения и будет ждать, пока вы напишете.",
         launchUnavailable: (client: string) =>
@@ -3889,6 +3909,14 @@ export const ru: typeof en = {
         enableTeamHint:
           "В командном режиме в проекте может быть несколько ролей.",
         waiting: "Ждёт запуска",
+        /** A role in the sentences below; its own title can be any word. */
+        agentNamed: (title: string) => `Агент «${title}»`,
+        /** None of the project's accounts starts the role's program. */
+        nobody: (title: string, client: string) =>
+          `${title} не запущен: среди аккаунтов проекта нет доступного для ${client}. Выберите аккаунт.`,
+        /** The project's accounts are only full, so the role waits for a person. */
+        full: (title: string, until?: string) =>
+          `${title} не запущен: лимит аккаунтов проекта закончился.${until ? ` Запустить можно после ${moment(until)}.` : ""}`,
         accountAtLaunch: "Выберем при запуске",
         start: (title: string) => `Запустить «${title}»`,
         startShort: "Запустить",
@@ -4313,17 +4341,17 @@ export const ru: typeof en = {
       question: "Кто будет в команде?",
       team: "Команда",
       always: "всегда в команде",
-      pm: "ПМ",
+      pm: "PM",
       pmHint: "ведёт проект и говорит с вами",
-      development: "Разработка",
-      developmentHint: "лид раздаёт задачи воркерам",
+      development: "Development",
+      developmentHint: "раздаёт работу исполнителям и проверяет её",
       added: "запустится после «Да»",
       remove: (name: string) => `Убрать «${name}» из команды`,
       removeShort: "Убрать",
       removed: (name: string) => `Роль «${name}» убрана из команды.`,
       joined: (name: string) => `Роль «${name}» добавлена в команду.`,
       workers:
-        "Воркеров для задач запускает лид, когда задачи появятся: их здесь нет.",
+        "Исполнителей для задач запускает лид, когда задачи появятся: их здесь нет.",
       cost: (usd: number) => `около ${dollars.format(usd)} за 7 дней`,
       total: (roles: number, usd: number) =>
         `${counted(roles, {
@@ -4361,6 +4389,11 @@ export const ru: typeof en = {
       deferStart: {
         button: "Создать без запуска агента",
         hint: "Агента запустите потом, когда добавите аккаунт.",
+        /** Without a title it is the project's one agent. */
+        hintFull: (title?: string, until?: string) =>
+          `Запустите ${title ?? "агента"} на странице проекта${until ? ` после ${moment(until)}` : ", когда лимит обновится"}.`,
+        hintCharged: (title?: string) =>
+          `Запустите ${title ?? "агента"} на странице проекта.`,
       },
       clone: "Клонировать по ссылке",
       cloneHint: "Git-репозиторий по HTTPS или SSH",
@@ -4370,7 +4403,7 @@ export const ru: typeof en = {
         "Клонируйте репозиторий во вкладке терминала, затем выберите его папку.",
       mode: "Как работать",
       team: "Команда",
-      teamHint: "ПМ начнёт сразу, Разработка подождёт вашего запуска",
+      teamHint: "PM начнёт сразу, Development подождёт вашего запуска",
       single: "Один агент",
       singleHint: "Один агент без команды",
       nobody: "Пока никого не запускать",
@@ -4433,6 +4466,11 @@ export const ru: typeof en = {
           "Укажите HTTPS- или SSH-ссылку без пароля, параметров и фрагмента. Имя пользователя допускается только для SSH.",
         key: (reason: string) => `Имя папки не подходит: ${reason}`,
         noAccount: (client: string) => `Для ${client} нет аккаунта`,
+        /** The accounts that the new project will work on have none for the role. */
+        listNone: (title: string, client: string) =>
+          `${title} не запустится: среди аккаунтов для новых проектов нет доступного для ${client}. Выберите аккаунт для него или запустите его позже.`,
+        listFull: (title: string) =>
+          `${title} сейчас не запустится: лимит аккаунтов для новых проектов закончился.`,
       },
       blocked: "Сначала решите то, что мешает.",
       changed: "План изменился. Проверьте новый план и подтвердите снова.",
@@ -4511,7 +4549,7 @@ export const ru: typeof en = {
       introduction: "Вводная",
       introductionHint: "Выбирает только текст ниже. Права роли не меняются.",
       firstTaskHint:
-        "Роль получит этот текст первым сообщением. Его можно изменить, дополнить заданием или очистить, тогда сообщения не будет.",
+        "Агент получит этот текст первым заданием. Его можно изменить или очистить.",
       firstTaskNow: (name: string) =>
         `${name} прочитает этот текст сразу после создания проекта и ответит. Это расходует лимит аккаунта. Текст можно изменить или очистить.`,
       firstTaskNone: (name: string) =>
@@ -6152,6 +6190,36 @@ export const ru: typeof en = {
   },
   /** S10-c: the accounts screen in «Настройках» (accounts.md). */
   accounts: {
+    /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
+    extraCharges: {
+      /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */
+      leftToPerson,
+      charged: (accounts: readonly string[]) =>
+        `${leftToPerson(accounts)}. ${accounts.length === 1 ? "Можно запустить на нём" : "Можно запустить на одном из них"} или сначала проверить доплату.`,
+      mark: "возможна доплата",
+      unchecked:
+        "Не проверено, возможна ли на этом аккаунте доплата после лимита.",
+      startOn: (account: string) => `Запустить на «${account}»`,
+      check: "Проверить",
+      title: "Возможна ли доплата после лимита?",
+      lead: "Загляните в настройки каждого аккаунта. Если доплаты нет, adehq сможет сам запускать на нём агентов. Если есть или вы не уверены, будет запускать только по вашей просьбе.",
+      signedIn: "Вход выполнен:",
+      inBrowser: "Войдите в браузере в этот аккаунт.",
+      where: {
+        claude_code: "раздел Usage credits должен быть выключен.",
+        codex:
+          "Settings, Usage: на балансе нет кредитов, автопополнение выключено.",
+        antigravity: "Команда /settings: поле Use AI Credits выключено.",
+      },
+      answers: {
+        none: "Доплаты нет",
+        possible: "Возможна",
+        unknown: "Не проверено",
+      },
+      save: "Сохранить ответы",
+      saving: "Сохраняю…",
+      later: "Не сейчас",
+    },
     plan: {
       primaryAvailable: "Есть доступные основные аккаунты",
       reviewVendor: "Для ревью нужен другой поставщик моделей",
@@ -7059,6 +7127,8 @@ export const ru: typeof en = {
     },
     makeDefault: "Сделать по умолчанию",
     makeDefaultLabel: (label: string) => `Сделать по умолчанию: ${label}`,
+    paidDefault: (label: string) =>
+      `Сейчас по умолчанию «${label}», этот аккаунт платный.`,
     edit: "Изменить",
     editLabel: (label: string) => `Изменить: ${label}`,
     remove: "Убрать из adehq",
@@ -7703,7 +7773,7 @@ export const ru: typeof en = {
     } satisfies Record<Common_ControlSet, string>,
     setHints: {
       pm: "Ведёт проект: запускает, останавливает и убирает любые роли",
-      lead: "Запускает исполнителей и ревьюеров своей команды",
+      lead: "Раздаёт работу исполнителям и проверяет её",
       duty: "Возвращает роли после лимита или сбоя, ничего не запускает",
       worker: "Читает свою вкладку и делает свою задачу",
       reviewer: "Читает свою вкладку и проверяет чужую работу",
@@ -7714,6 +7784,12 @@ export const ru: typeof en = {
       cli: "Командная строка",
       session: (name: string) => `Сессия «${name}»`,
       agent: "агента",
+      promotion: {
+        what: (role: string) => `Сделать ${role} лидом?`,
+        explanation: (task?: string) =>
+          "Лид раздаёт задачи исполнителям и проверяет их работу. Разговор продолжится в той же вкладке." +
+          (task ? ` Задача ${task} перейдёт этой роли.` : ""),
+      },
       what: {
         "agent.start": (role: string) => `Запустить «${role}»`,
         "agent.relaunch": (role: string) => `Перезапустить «${role}»`,

@@ -969,7 +969,11 @@
   max-inline-size: none;
 }
 
-.role-tab-header[data-folded] .role-details .role-tab-facts > div > dt {
+.role-tab-header[data-folded]
+  .role-details
+  .role-tab-facts
+  > div
+  > dt:not(.visually-hidden) {
   position: static;
   inline-size: auto;
   block-size: auto;

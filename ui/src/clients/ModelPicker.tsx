@@ -76,6 +76,8 @@ export function ModelPicker(props: {
   describedBy?: string;
   live?: ReturnType<typeof createModelOptions> & { hold?: Hold };
   anchored?: boolean;
+  roleLayout?: boolean;
+  launchOrder?: boolean;
   onCustom?: (custom: boolean) => void;
   /**
    * ADE-817: for a form where «Default» starts nothing. With no models to list, the identifier is
@@ -88,6 +90,12 @@ export function ModelPicker(props: {
   const effortId = createUniqueId();
   const planId = createUniqueId();
   const typedHintId = createUniqueId();
+  const catalogHintId = createUniqueId();
+  const defaultHintId = createUniqueId();
+  const launchOrderHintId = createUniqueId();
+  const refreshFailedId = createUniqueId();
+  const offlineId = createUniqueId();
+  const tryLaterId = createUniqueId();
   const [typing, setEditing] = createSignal(false);
   const editing = () => typing() && !props.planned;
   const chosen = () => (props.planned ? "" : props.model);
@@ -111,7 +119,10 @@ export function ModelPicker(props: {
   const sourcedOptions = () =>
     !props.live || source() ? options() : undefined;
   const models = () => sourcedOptions()?.models ?? [];
-  const defaultModel = () => sourcedOptions()?.default_model;
+  const defaultModel = () =>
+    options()?.default_model_source
+      ? options()?.default_model
+      : sourcedOptions()?.default_model;
   const typedOnly = () =>
     props.typedHint !== undefined && models().length === 0;
   const canRefresh = () =>
@@ -136,10 +147,16 @@ export function ModelPicker(props: {
     const notice = props.live?.refreshNotice();
     return notice ? text[notice] : "";
   };
+  const catalogHint = () => props.live && !props.planned && catalogLabel();
+  const refreshFailed = () => props.live?.unrefreshed();
+  const offline = () => source() && catalog()?.status === "offline";
+  const tryLater = () =>
+    options()?.refresh_throttled && props.live?.refreshNotice() === "tryLater";
   const footer = () => (
     <div class="model-catalog-footer">
       <div class="model-catalog-status">
         <span
+          id={catalogHintId}
           role="status"
           class={
             source() === "documented" ? "model-catalog-documented" : undefined
@@ -173,29 +190,25 @@ export function ModelPicker(props: {
         {/* Beside the button, which is tall enough for its two lines, so a
             low window loses no row of the list to it. */}
         <span
+          id={refreshFailedId}
           role="status"
           class="model-catalog-unrefreshed"
-          data-said={props.live?.unrefreshed() ? "" : undefined}
+          data-said={refreshFailed() ? "" : undefined}
         >
-          {props.live?.unrefreshed() ? text.refreshFailed : ""}
+          {refreshFailed() ? text.refreshFailed : ""}
         </span>
       </div>
       <div role="status">
-        <Show when={source() && catalog()?.status === "offline"}>
-          <div>{text.offline}</div>
+        <Show when={offline()}>
+          <div id={offlineId}>{text.offline}</div>
         </Show>
-        <Show
-          when={
-            options()?.refresh_throttled &&
-            props.live?.refreshNotice() === "tryLater"
-          }
-        >
-          <div>{text.tryLater}</div>
+        <Show when={tryLater()}>
+          <div id={tryLaterId}>{text.tryLater}</div>
         </Show>
         {/* The sentence beside the button says it where it stands, so it is
             said once. */}
         <span class="visually-hidden">
-          {props.live?.unrefreshed() ? "" : refreshNotice()}
+          {refreshFailed() ? "" : refreshNotice()}
         </span>
       </div>
     </div>
@@ -272,6 +285,44 @@ export function ModelPicker(props: {
       ? text.namedDefault(defaultName(models(), model))
       : text.default;
   };
+  const defaultAccountLabel = () => {
+    const id = catalog()?.account_id;
+    if (id && options()?.default_model_source === "account_settings")
+      return props.live?.accountLabel(id);
+  };
+  const defaultOrigin = () => {
+    if (!namedDefault()) return;
+    switch (options()?.default_model_source) {
+      case "account_settings": {
+        const label = defaultAccountLabel();
+        return label ? text.defaultFromAccount(label) : undefined;
+      }
+      case "project_settings":
+        return text.defaultFromProject;
+      case "launch_environment":
+        return text.defaultFromEnvironment;
+    }
+  };
+  const originLabel = (origin: string) => {
+    const account = defaultAccountLabel();
+    if (!account) return origin;
+    const slot = "\uFFFC";
+    const [before, after] = text.defaultFromAccount(slot).split(slot);
+    return (
+      <>
+        {before}
+        <span translate="no">{account}</span>
+        {after}
+      </>
+    );
+  };
+  const defaultHint = () => (selection() === "" ? defaultOrigin() : undefined);
+  const detailedDefaultLabel = () => {
+    const origin = defaultOrigin();
+    return origin ? `${defaultLabel()}, ${origin}` : defaultLabel();
+  };
+  const showLaunchOrder = () =>
+    props.launchOrder && !props.planned && !props.plan && selection() === "";
   const identifier = (describedBy?: string) => (
     <input
       ref={(element) => (input = element)}
@@ -311,10 +362,24 @@ export function ModelPicker(props: {
           }
           id={modelId}
           label={text.model}
+          fullValueTitle={props.roleLayout}
           // A list cut after a whole row would not be seen to go on.
           cutRow
           describedBy={
-            [props.describedBy, props.plan?.line ? planId : undefined]
+            [
+              props.describedBy,
+              props.plan?.line ? planId : undefined,
+              defaultHint() ? defaultHintId : undefined,
+              showLaunchOrder() ? launchOrderHintId : undefined,
+              ...(props.roleLayout && catalogHint()
+                ? [
+                    catalogHintId,
+                    refreshFailed() ? refreshFailedId : undefined,
+                    offline() ? offlineId : undefined,
+                    tryLater() ? tryLaterId : undefined,
+                  ]
+                : []),
+            ]
               .filter(Boolean)
               .join(" ") || undefined
           }
@@ -346,10 +411,23 @@ export function ModelPicker(props: {
           )}
           anchored={props.anchored}
           value={selection()}
+          renderLabel={(option, place) => {
+            if (option.value !== "") return option.label;
+            if (place === "field") return defaultLabel();
+            const origin = defaultOrigin();
+            return origin ? (
+              <>
+                {`${defaultLabel()}, `}
+                {originLabel(origin)}
+              </>
+            ) : (
+              option.label
+            );
+          }}
           options={[
             {
               value: "",
-              label: defaultLabel(),
+              label: detailedDefaultLabel(),
               hint: props.plan
                 ? undefined
                 : priceHint(defaultModel() ?? "", defaultPrice()),
@@ -384,6 +462,18 @@ export function ModelPicker(props: {
           onChange={chooseModel}
           disabled={disabled()}
         />
+        <Show when={defaultHint()}>
+          {(origin) => (
+            <small id={defaultHintId} class="muted">
+              {originLabel(origin())}
+            </small>
+          )}
+        </Show>
+        <Show when={showLaunchOrder()}>
+          <small id={launchOrderHintId} class="muted">
+            {text.launchOrderDefault}
+          </small>
+        </Show>
         <Show when={props.plan?.line}>
           {(line) => (
             <small id={planId} class="handover-why">

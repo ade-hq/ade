@@ -39,6 +39,8 @@ import { accountSettingsId } from "./AccountPlanStatus";
 import { createRemovalImpact } from "./removal-impact";
 import { AccountImport } from "./AccountImport";
 import { canPickFolder } from "./folderPicker";
+import { askedAccounts } from "./extra-charges";
+import { ExtraChargesDialog } from "./ExtraCharges";
 import { GeneratorChoices } from "./GeneratorChoices";
 import { HandoverState } from "./HandoverState";
 import { handoverTrouble } from "./handover-state";
@@ -223,7 +225,7 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
         <AccountPlanEditor core={props.core} actions={props.actions} />
       </Show>
       <Show when={canPickFolder()}>
-        <AccountImport actions={props.actions} />
+        <AccountImport core={props.core} actions={props.actions} />
         <OwnSkills core={props.core} actions={props.actions} looks={looks()} />
       </Show>
       <Show when={detected()?.scan_partial}>
@@ -283,6 +285,7 @@ export function ClientAccounts(props: {
   home: string | null;
   onDetected: (found: Detected) => void;
   onChanged: () => void;
+  onDefaultOffer?: (open: boolean) => void;
 }) {
   const heading = createUniqueId();
   const facts = clientFacts[props.client];
@@ -313,6 +316,7 @@ export function ClientAccounts(props: {
     },
     single,
     onChanged: () => props.onChanged(),
+    onDefaultOffer: props.onDefaultOffer,
   });
   const install = createInstallClient({
     core: props.core,
@@ -703,6 +707,10 @@ function AccountItem(props: {
         setSignInConfirmed(undefined);
     },
   );
+  // ADE-946: asked once the account is connected. Any other press here passes it by.
+  const [checkingCharges, setCheckingCharges] = createSignal(false);
+  const chargesUnknown = () =>
+    account().overage === "unknown" && askedAccounts([account()]).length > 0;
   // Its only way on is the person's word about the folder (accounts.md 1.3).
   const replaced = () => refused() === "changed";
   // Another person than the account's own is signed in there, both by name.
@@ -1091,7 +1099,27 @@ function AccountItem(props: {
             )}
           </Show>
         </p>
+        <Show when={signInConfirmed() && chargesUnknown()}>
+          <p>{text.extraCharges.unchecked}</p>
+          <button
+            type="button"
+            class="ov-button"
+            aria-haspopup="dialog"
+            onClick={() => setCheckingCharges(true)}
+          >
+            {text.extraCharges.check}
+          </button>
+        </Show>
       </div>
+      <Show when={checkingCharges()}>
+        <ExtraChargesDialog
+          actions={props.actions}
+          onClose={() => {
+            setCheckingCharges(false);
+            accountRow?.focus({ preventScroll: true });
+          }}
+        />
+      </Show>
       {refusal("menu")}
       <Show when={answer.at("menu") && noNewAnswer()}>
         {(check) => (

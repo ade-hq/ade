@@ -141,6 +141,7 @@ import {
   languageName,
   savedLanguageNote,
   shownLanguage,
+  speaksWithOwner,
 } from "./answer-language";
 import {
   permissionName,
@@ -580,6 +581,10 @@ export function RoleTabHeader(props: {
     action.run(action.target);
   };
   const agent = () => props.terminal.agent!;
+  const tabModel = () =>
+    (props.terminal.state === "running" ? agent().observed_model : undefined) ??
+    agent().model;
+  const tabDefaults = () => !props.sandbox && !tabModel() && !agent().effort;
   const [accountsAsked, setAccountsAsked] = createSignal(0);
   const readAccounts = createPageRead<readonly Common_Account[]>();
   const accountsRead = createMemo(() => {
@@ -1407,6 +1412,14 @@ export function RoleTabHeader(props: {
   const [replacementSandbox, setReplacementSandbox] =
     replaceDraft.profile.sandbox;
   const saved = () => props.controls.savedProfile(agent().role_id);
+  const showLanguage = () => {
+    const key = props.controls
+      .projectRoles()
+      ?.find(({ id }) => id === agent().role_id)?.key;
+    const set =
+      control()?.set ?? (key === "pm" || key === "agent" ? key : undefined);
+    return speaksWithOwner(set, agent().notes.includes("managed_dialogue"));
+  };
   const languageNote = () => savedLanguageNote(agent(), saved().language);
   const permissionNote = () => savedPermissionNote(agent(), saved());
   const clientDecides = () =>
@@ -1519,7 +1532,7 @@ export function RoleTabHeader(props: {
         args: {
           ...request.args,
           ...profilePatch(request.args.client ?? agent().client, saved(), {
-            language: replacementLanguage(),
+            language: showLanguage() ? replacementLanguage() : undefined,
             permission: replacementPermission(),
           }),
         },
@@ -1950,11 +1963,6 @@ export function RoleTabHeader(props: {
     if (detailsToggle?.getAttribute("aria-expanded") === "false")
       detailsToggle.click();
   };
-  const openScreen = () => {
-    if (detailsToggle?.getAttribute("aria-expanded") === "true")
-      detailsToggle.click();
-    props.onScreen?.();
-  };
   /** Why the role waits, and a launch the client did not confirm. */
   const roleNotes = () => (
     <>
@@ -1995,7 +2003,7 @@ export function RoleTabHeader(props: {
             launch={current()}
             program={clientNames[agent().client]}
             title={title()}
-            onOpen={props.onScreen && openScreen}
+            onOpen={props.single ? props.onScreen : undefined}
           />
         )}
       </Show>
@@ -2430,16 +2438,24 @@ export function RoleTabHeader(props: {
       </Show>
       <dl class="role-tab-facts">
         <Show when={!props.compact || !limitNote()}>{account()}</Show>
-        <Show when={!local()}>
+        <Show when={!local() && tabDefaults()}>
+          <div>
+            <dt class="visually-hidden">
+              {text.model} / {text.effort}
+            </dt>
+            <dd>{strings.modelPicker.defaultModelAndEffort}</dd>
+          </div>
+        </Show>
+        <Show when={!local() && !tabDefaults()}>
           <div>
             <dt>{text.model}</dt>
-            <dd {...modelIdAttributes(agent().model)}>
-              {modelName(agent().model ?? "") || text.default}
+            <dd {...modelIdAttributes(tabModel())}>
+              {modelName(tabModel() ?? "") || text.default}
             </dd>
           </div>
         </Show>
         {/* ADE-23b N8: the stand-in has no effort to show. */}
-        <Show when={!props.sandbox && !local()}>
+        <Show when={!props.sandbox && !local() && !tabDefaults()}>
           <div>
             <dt>{text.effort}</dt>
             <dd>{effortLabel(agent().effort ?? "")}</dd>
@@ -2673,14 +2689,16 @@ export function RoleTabHeader(props: {
                   />
                 </Show>
                 <Show when={!props.sandbox}>
-                  <RoleAction
-                    label={strings.answerLanguage.label}
-                    icon={<ChatIcon />}
-                    hint={[languageName(saved().language), languageNote()]
-                      .filter(Boolean)
-                      .join(". ")}
-                    run={closeThen(() => toggleOptions("language"))}
-                  />
+                  <Show when={showLanguage()}>
+                    <RoleAction
+                      label={strings.answerLanguage.label}
+                      icon={<ChatIcon />}
+                      hint={[languageName(saved().language), languageNote()]
+                        .filter(Boolean)
+                        .join(". ")}
+                      run={closeThen(() => toggleOptions("language"))}
+                    />
+                  </Show>
                   <RoleAction
                     label={strings.rolePermission.label}
                     icon={<ShieldIcon />}
@@ -2893,10 +2911,9 @@ export function RoleTabHeader(props: {
                 }
               />
             </Match>
-            <Match when={panel() === "language"}>
+            <Match when={panel() === "language" && showLanguage()}>
               <AnswerLanguageField
                 anchored
-                client={agent().client}
                 value={saved().language}
                 busy={props.controls.busy()}
                 note={languageNote()}
@@ -2966,6 +2983,7 @@ export function RoleTabHeader(props: {
                   <RoleProfileFields
                     anchored
                     client={client()}
+                    showLanguage={showLanguage()}
                     language={shownLanguage(
                       client(),
                       saved().language,
@@ -3219,6 +3237,7 @@ export function RoleTabHeader(props: {
             handover={current()}
             terminal={props.terminal}
             controls={props.controls}
+            showLanguage={showLanguage()}
             resumeReason={resumeReason}
             onResume={relaunches(
               text.resume,

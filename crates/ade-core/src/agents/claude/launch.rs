@@ -572,6 +572,7 @@ impl LaunchPlan {
                 overloads: Vec::new(),
                 failed_turn: None,
                 last_status: None,
+                observed_model: None,
                 quota_reset: None,
                 limit_input: None,
                 quota_mark: None,

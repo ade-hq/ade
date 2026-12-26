@@ -485,7 +485,7 @@ mod tests {
         for (language, source) in [
             (
                 "en",
-                include_str!("../../../../ui/src/i18n/introductions/en.ts"),
+                include_str!("../../../../ui/src/i18n/introductions/en.json"),
             ),
             (
                 "ru",

@@ -67,6 +67,15 @@ export function chosenClientLine(
   }
 }
 
+/** Every account may charge, so it is not room that they lack (ADE-946). */
+const onlyMetered = ({ candidates }: Record<string, unknown>) =>
+  Array.isArray(candidates) &&
+  candidates.length > 0 &&
+  candidates.every(
+    (row: { reasons?: unknown } | null) =>
+      Array.isArray(row?.reasons) && row.reasons[0] === "metered",
+  );
+
 /** The line of a start on a chosen client that has no room; a hold and an overload say more. */
 export function chosenClientText(
   code: string,
@@ -74,6 +83,7 @@ export function chosenClientText(
 ): string | undefined {
   const client = code === "no_account" ? chosenClient(details) : undefined;
   const { reason, retry_at } = details;
+  if (onlyMetered(details)) return undefined;
   return (
     client &&
     chosenClientLine(
@@ -166,6 +176,9 @@ export const isLimitReason = (reason: string) =>
   limitReasons.has(reason) || unreadReasons.has(reason);
 const otherPassing = new Set(["account_held", "capacity_block", "burst_cap"]);
 const signInReasons = new Set(["signed_out", "expired"]);
+
+/** An account is out only until its limit has room again. */
+export const isFullReason = (reason: string) => limitReasons.has(reason);
 
 /** The plan names no account for a limit, and says when that ends. */
 export const endsWithReset = ({

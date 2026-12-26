@@ -115,6 +115,20 @@ const again = (until?: string) => (until ? ` Try again ${at(until)}.` : "");
 const skillsAndRules = (skills: number, rules: number) =>
   `${counted(skills, { one: "skill", few: "skills", many: "skills", other: "skills" })}, ${counted(rules, { one: "rule", few: "rules", many: "rules", other: "rules" })}`;
 
+/** “A”, “B” and “C”; of four and more the first three. */
+const namedAccounts = (accounts: readonly string[]) => {
+  const quoted = accounts.map((name) => `“${name}”`);
+  if (quoted.length > 3)
+    return `${quoted.slice(0, 3).join(", ")} and ${numbers.format(quoted.length - 3)} more`;
+  return [quoted.slice(0, -1).join(", "), ...quoted.slice(-1)]
+    .filter(Boolean)
+    .join(" and ");
+};
+
+/** ADE-946: only the person starts an agent on an account that can charge extra. */
+const leftToPerson = (accounts: readonly string[]) =>
+  `Extra charges are possible on ${namedAccounts(accounts)}, so adehq does not choose ${accounts.length === 1 ? "it" : "them"} by itself`;
+
 /** ADE-519: when a start is possible after a slowdown near a limit. */
 const startable = (until?: string) =>
   until ? ` You can start it after ${moment(until)}.` : "";
@@ -272,17 +286,16 @@ export const en = {
 
   /** The desktop window's real source: the core's connection, actions and errors. */
   answerLanguage: {
-    fromProgram: (program: string) =>
-      `adehq does not set the language. ${program} uses its own settings.`,
-    fromAgent:
-      "adehq does not set the language. The agent program uses its own settings.",
-    label: "Answer language",
-    asClient: "As the agent has it",
+    label: "Language used with you",
+    inInterface: {
+      en: "English, as in the interface",
+      ru: "Russian, as in the interface",
+    },
     names: { ru: "Russian", en: "English" },
     nextStart: "Applies on next start",
     notApplied: (program: string) =>
       `This launch did not set the reply language. The agent uses the language set in ${program}.`,
-    willBe: (language: string) => `Answer language: ${language}`,
+    willBe: (language: string) => `Language used with you: ${language}`,
   },
   rolePermission: {
     fullNoteGeneric:
@@ -992,8 +1005,6 @@ export const en = {
     launchAccount: {
       byPlan: (account: string) => `By the project plan: “${account}”`,
       byPlanNone: "By the project plan: no account has room now",
-      byPlanNobody:
-        "The project plan has no account for this role. Pick one from the list.",
       byPlanNoneUntil: (until: string) =>
         `By the project plan: no account has room now.${startable(until)}`,
       byPlanNoAccountOf: (client: string) =>
@@ -1682,6 +1693,11 @@ export const en = {
     effort: "Effort",
     default: "Default",
     namedDefault: (model: string) => `Default · ${model}`,
+    defaultFromAccount: (account: string) => `from the settings of ${account}`,
+    defaultFromProject: "from the project settings",
+    defaultFromEnvironment: "from the launch environment",
+    launchOrderDefault: "The default model may differ on another account.",
+    defaultModelAndEffort: "Default model and effort",
     other: "Other model…",
     notListed: "not in this account's list",
     custom: "Model ID",
@@ -3845,7 +3861,7 @@ export const en = {
         } as Record<string, string>,
         startNew: "Start a new role",
         firstTaskNow:
-          "The agent reads this text right after the start and answers. This uses the account's limit. You can change or clear it.",
+          "The agent reads this first task at startup and uses the account's limit to answer. You can edit or clear it.",
         firstTaskNone:
           "The agent starts without a message and waits for you to write.",
         launchUnavailable: (client: string) =>
@@ -3854,6 +3870,14 @@ export const en = {
         enableTeamAdoption: "Switch to team mode and make a role",
         enableTeamHint: "Team mode lets this project keep more than one role.",
         waiting: "Waiting to start",
+        /** A role in the sentences below; its own title can be any word. */
+        agentNamed: (title: string) => `Agent “${title}”`,
+        /** None of the project's accounts starts the role's program. */
+        nobody: (title: string, client: string) =>
+          `${title} is not started: none of the project's accounts is available for ${client}. Choose an account.`,
+        /** The project's accounts are only full, so the role waits for a person. */
+        full: (title: string, until?: string) =>
+          `${title} is not started: the project's accounts have run out of limit.${until ? ` You can start it after ${moment(until)}.` : ""}`,
         accountAtLaunch: "Chosen at launch",
         start: (title: string) => `Start “${title}”`,
         startShort: "Start",
@@ -4278,7 +4302,7 @@ export const en = {
       pm: "PM",
       pmHint: "runs the project and talks to you",
       development: "Development",
-      developmentHint: "lead assigns tasks to workers",
+      developmentHint: "gives tasks to workers and checks their work",
       added: "starts after you confirm",
       remove: (name: string) => `Remove ${name} from the team`,
       removeShort: "Remove",
@@ -4322,6 +4346,11 @@ export const en = {
       deferStart: {
         button: "Create without starting the agent",
         hint: "Start the agent later, once you have added an account.",
+        /** Without a title it is the project's one agent. */
+        hintFull: (title?: string, until?: string) =>
+          `Start ${title ?? "the agent"} on the project's page${until ? ` after ${moment(until)}` : " once the limit resets"}.`,
+        hintCharged: (title?: string) =>
+          `Start ${title ?? "the agent"} on the project's page.`,
       },
       clone: "Clone from a URL",
       cloneHint: "Git repository over HTTPS or SSH",
@@ -4392,6 +4421,11 @@ export const en = {
           "Use an HTTPS or SSH URL without a password, query, or fragment. Only SSH URLs can include a username.",
         key: (reason: string) => `The folder name does not fit: ${reason}`,
         noAccount: (client: string) => `${client} has no account`,
+        /** The accounts that the new project will work on have none for the role. */
+        listNone: (title: string, client: string) =>
+          `${title} will not start: none of the accounts for new projects is available for ${client}. Choose an account for it, or start it later.`,
+        listFull: (title: string) =>
+          `${title} will not start now: the accounts for new projects have run out of limit.`,
       },
       blocked: "Resolve what stops it first.",
       changed: "The plan changed. Check the new plan and approve it again.",
@@ -4470,7 +4504,7 @@ export const en = {
       introductionHint:
         "It only chooses the text below. The role keeps the same rights.",
       firstTaskHint:
-        "The role gets this text as its first message. You can edit it, add an assignment or clear it to send nothing.",
+        "The agent receives this as its first task. You can edit or clear it.",
       firstTaskNow: (name: string) =>
         `The ${name} reads this text and answers it as soon as the project is created. This uses the account's limit. You can edit the text or clear it.`,
       firstTaskNone: (name: string) =>
@@ -6099,6 +6133,36 @@ export const en = {
   },
   /** S10-c: the accounts screen in Settings (accounts.md). */
   accounts: {
+    /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
+    extraCharges: {
+      /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */
+      leftToPerson,
+      charged: (accounts: readonly string[]) =>
+        `${leftToPerson(accounts)}. ${accounts.length === 1 ? "You can start on it" : "You can start on one of them"} or check the charges first.`,
+      mark: "extra charges are possible",
+      unchecked:
+        "Nobody has checked whether this account can charge extra after the limit.",
+      startOn: (account: string) => `Start on “${account}”`,
+      check: "Check",
+      title: "Can it charge extra after the limit?",
+      lead: "Look in the settings of each account. Where nothing extra can be charged, adehq can start agents by itself. Where it can, or you are not sure, it starts them only when you ask.",
+      signedIn: "Signed in as",
+      inBrowser: "Sign in to this account in the browser.",
+      where: {
+        claude_code: "the Usage credits section must be off.",
+        codex:
+          "Settings, Usage: no credits on the balance, automatic reload off.",
+        antigravity: "The /settings command: Use AI Credits is off.",
+      },
+      answers: {
+        none: "No extra charge",
+        possible: "It can",
+        unknown: "Not checked",
+      },
+      save: "Save the answers",
+      saving: "Saving…",
+      later: "Not now",
+    },
     plan: {
       primaryAvailable: "Primary accounts have room",
       reviewVendor: "The review requires a different model provider",
@@ -7012,6 +7076,8 @@ export const en = {
     },
     makeDefault: "Make default",
     makeDefaultLabel: (label: string) => `Make default: ${label}`,
+    paidDefault: (label: string) =>
+      `The default is now “${label}”, and it is paid.`,
     edit: "Edit",
     editLabel: (label: string) => `Edit: ${label}`,
     remove: "Remove from adehq",
@@ -7657,11 +7723,11 @@ export const en = {
       duty: "Duty",
       worker: "Worker",
       reviewer: "Reviewer",
-      agent: "Single agent",
+      agent: "Agent",
     } satisfies Record<Common_ControlSet, string>,
     setHints: {
       pm: "Runs the project: starts, stops and removes any role",
-      lead: "Starts the workers and reviewers of its own team",
+      lead: "Gives tasks to workers and checks their work",
       duty: "Brings roles back after a limit or a crash, starts nobody",
       worker: "Reads its own tab and does its own task",
       reviewer: "Reads its own tab and reviews other work",
@@ -7672,6 +7738,12 @@ export const en = {
       cli: "Command line",
       session: (name: string) => `Session “${name}”`,
       agent: "an agent",
+      promotion: {
+        what: (role: string) => `Make ${role} the lead?`,
+        explanation: (task?: string) =>
+          "A lead gives tasks to workers and checks their work. The conversation goes on in the same tab." +
+          (task ? ` Task ${task} goes to this role.` : ""),
+      },
       what: {
         "agent.start": (role: string) => `Start “${role}”`,
         "agent.relaunch": (role: string) => `Restart “${role}”`,

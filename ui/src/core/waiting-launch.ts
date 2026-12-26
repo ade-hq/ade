@@ -1,6 +1,7 @@
 // What a press on a role that waits for its first start would start, in a project with a plan
 // (accounts.md 3.4). Its row in the project's list and in the common one say the same.
 import { createEffect, createSignal, onSettled } from "solid-js";
+import { chargedAccounts } from "../accounts/extra-charges";
 import { usePlanMode } from "../accounts/AccountPlanStatus";
 import { reportedKind } from "../accounts/clients";
 import type { AccountActions, CoreActions } from "../data/projects-source";
@@ -372,7 +373,8 @@ const NOT_SIGNED_IN = new Set([
  * Another's does once no account can start it. Without a plan: the registry has none for its
  * client, or what there is still awaits the sign-in, and the row then stays so. Under a plan the
  * plan's answer decides: it has nobody for the role, whatever the registry holds, since an account
- * picked outside the plan still starts, or the account it gives awaits its sign-in. No room now or
+ * picked outside the plan still starts, it leaves the account to the person for its extra charges,
+ * or the account it gives awaits its sign-in. No room now or
  * a failed answer is not «no account»: the row goes back once the plan can start it, but not while
  * `setInUse` says a person is at work in its card. `place`: the row on the screen.
  */
@@ -416,6 +418,9 @@ export function createListLaunch(
       return account && waits(account);
     }
     if (plansNobody(preview)) return true;
+    // Only the person starts there, and the card says so with both ways out.
+    if (chargedAccounts(preview.skipped, role().client, list).length > 0)
+      return true;
     return own.length > 0 && none && NOT_SIGNED_IN.has(preview.reason ?? "");
   };
   createEffect(

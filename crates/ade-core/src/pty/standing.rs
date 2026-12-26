@@ -24,7 +24,6 @@ use crate::{
     },
     claude::{CarriedLimit, Generation},
     ipc::{error, not_found, object, receipts::Receipt},
-    notifications::Language,
     pick::Hold,
     store::{
         Change, EndReason, HistoryRow, OperationRequest, OperationScope, RecoveryWrite,
@@ -631,7 +630,7 @@ impl Manager {
         };
         let turn = Uuid::now_v7();
         let sent = row("sent", Some(turn));
-        let text = continuation::line(RecoveryCause::Reset, Language::chosen(service));
+        let text = continuation::launch_line(RecoveryCause::Reset);
         let taken = process.writer.handover_held() || session.moving().is_some();
         let step = process
             .managed

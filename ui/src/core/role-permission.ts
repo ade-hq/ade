@@ -136,12 +136,15 @@ export function launchProfileLines(
   client: Common_AccountClient,
   saved: RoleProfileValues,
   patch: Common_RoleProfileInput | undefined,
+  showLanguage = true,
 ): string[] {
   const permission = patch?.permission ?? saved.permission;
   return [
     permission === "full" || patch?.permission
       ? text.willBe(permissionName(permission))
       : undefined,
-    launchLanguageLine(client, saved.language, patch),
+    showLanguage
+      ? launchLanguageLine(client, saved.language, patch)
+      : undefined,
   ].filter((line) => line !== undefined);
 }

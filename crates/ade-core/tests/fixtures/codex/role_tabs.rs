@@ -306,7 +306,10 @@ fn codex_role_pins_no_daemon_and_legacy_overrides() {
     assert_eq!(trust[&key]["trust_level"].as_str(), Some("trusted"));
     // What every role is told, whatever the person's own config says.
     let told = overrides[1]["developer_instructions"].as_str().unwrap();
-    assert!(told.starts_with("Do all that was asked, "), "{told}");
+    let rules = told
+        .strip_prefix("Answer the user in English.\n\n")
+        .expect("ADE answer language before the role rules");
+    assert!(rules.starts_with("Do all that was asked, "), "{told}");
     assert_eq!(overrides[3]["model_reasoning_effort"].as_str(), Some("low"));
     let notify = overrides[2]["notify"].as_array().unwrap();
     assert_eq!(

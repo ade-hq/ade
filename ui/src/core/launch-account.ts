@@ -3,9 +3,10 @@
 import { createEffect, createMemo, createSignal, type Signal } from "solid-js";
 import { modelName } from "../clients/model-name";
 import { clientFacts } from "../accounts/clients";
+import { chargedAccounts } from "../accounts/extra-charges";
 import { paidBilling } from "../accounts/paid-billing";
 import { refusedUnasked, unmeasuredName } from "../accounts/unmeasured";
-import type { PlanAtLimit } from "../accounts/AccountPlanStatus";
+import type { PlanAtLimit, PlanMode } from "../accounts/AccountPlanStatus";
 import { sameStamp } from "../data/kept";
 import type { AccountActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
@@ -24,15 +25,47 @@ const text = strings.core.launchAccount;
 const paused = strings.core.paused;
 
 type Asked = Args<"account.plan.preview">;
-export type LaunchPreview = Result<"account.plan.preview">;
+export type LaunchPreview = Result<"account.plan.preview"> & {
+  /** The names of the accounts that adehq leaves to the person for their extra charges. */
+  charged?: readonly string[];
+};
 export type LaunchSession = "new" | "resume";
 type Name = (accountId: string) => string;
+
+/** Whether the form lets the launch order choose the account. */
+export function usesAccountLaunchOrder(
+  accounts: readonly Common_Account[],
+  selection: {
+    mode?: PlanMode;
+    account?: string;
+    requiresChoice?: boolean;
+  },
+): boolean {
+  return (
+    (selection.mode ?? "none") === "none" &&
+    !selection.account &&
+    !selection.requiresChoice &&
+    accounts.length > 0
+  );
+}
 
 export function accountName(actions: AccountActions | null, id: string) {
   return (
     actions?.list().find((account) => account.id === id)?.label ??
     strings.accounts.start.unknownAccount
   );
+}
+
+/** An answer that names no account, with the names of those that only the person starts. */
+export function withCharged(
+  preview: Result<"account.plan.preview">,
+  actions: Pick<AccountActions, "list">,
+): LaunchPreview {
+  if (preview.next || !preview.skipped?.length) return preview;
+  const found = chargedAccounts(preview.skipped, undefined, actions.list());
+  return found.length > 0
+    ? { ...preview, charged: found.map((account) => account.label) }
+    : preview;
 }
 
 /**
@@ -70,7 +103,7 @@ export function createLaunchPreview(input: {
     let active = true;
     actions.previewPlan(JSON.parse(key) as Asked).then(
       (preview) => {
-        if (active) setAnswer({ key, preview });
+        if (active) setAnswer({ key, preview: withCharged(preview, actions) });
       },
       // The press goes without the account then, and the core still picks it.
       () => {
@@ -173,6 +206,8 @@ function noAccount(
 ): string {
   if (isPaused(preview)) return paused.planItem;
   if (isOverloaded(preview)) return text.byPlanOverloaded;
+  if (preview.charged)
+    return strings.accounts.extraCharges.leftToPerson(preview.charged);
   const client = chosen && strings.accounts.clients[chosen];
   if (client && preview.reason === "no_account_in_plan")
     return text.byPlanNoAccountOf(client);
@@ -182,7 +217,7 @@ function noAccount(
 }
 
 /** ADE-519: slowing down near a limit is why the plan names no account. A pause comes before it. */
-const isSlowed = (preview: LaunchPreview) =>
+export const isSlowed = (preview: LaunchPreview) =>
   !!preview.slowed_from && !isPaused(preview);
 
 /**
@@ -203,6 +238,11 @@ function noAccountLine(
   if (isSlowed(preview)) return text.byPlanSlowed(until);
   if (isOverloaded(preview)) return text.byPlanOverloadedLine(until);
   if (isPaused(preview)) return noAccount(preview);
+  if (preview.charged) {
+    const left = `${noAccount(preview)}.`;
+    // Another account only waits for its limit, so its time is said too.
+    return until ? `${text.byPlanNoneUntil(until)} ${left}` : left;
+  }
   if (!chosen) return until ? text.byPlanNoneUntil(until) : noAccount(preview);
   // The plan's item locks the model, so only an account can be chosen beside it.
   return chosenClientLine(
