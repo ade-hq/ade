@@ -424,6 +424,7 @@ async fn a_sign_in_that_comes_first_is_asked_before_the_start() {
         let mut lone = Lone::new("worker", settings).await;
         let role = lone.started["role"]["id"].clone();
         let project = lone.pair.project.clone();
+        let tries = waiting(&lone.core).0;
         sign_state(&lone.core, &lone.pair.first, "signed_out");
         wait("the wait for the sign-in", || {
             (waiting(&lone.core).1.as_deref() == Some("sign_in")).then_some(())
@@ -442,27 +443,26 @@ async fn a_sign_in_that_comes_first_is_asked_before_the_start() {
         let said = said_wait(&mut lone.window, &project, &role).await;
         assert_eq!(said, "try_failed");
         assert_eq!(lone.row().await["reason"], "try_failed");
+        assert_eq!(waiting(&lone.core).0, tries);
     }
 }
 
-/// Event: the person pauses the project after the failed try, and after a day on pause the recovery
-/// gives up. The pause is lifted before any start, so the tab asks for none, also then.
+/// Event: the person pauses the project after the failed try. A person may start an agent in a paused
+/// project and the recovery still waits for a reading, so the role and the tab go on asking for that
+/// start, also after it has given up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_recovery_given_up_on_pause_still_asks_for_no_start() {
+async fn a_pause_after_the_failed_try_leaves_the_start_asked_for() {
     for &settings in ways() {
         let mut lone = Lone::new("worker", settings).await;
         let role = lone.started["role"]["id"].clone();
         let project = lone.pair.project.clone();
         lone.core.pause_project(&project);
         under_lock(&lone.core, || looks_again(&lone.core));
-        wait("the wait on pause", || {
-            (waiting(&lone.core).1.as_deref() == Some("project_paused")).then_some(())
-        })
-        .await;
         two_looks(&lone.core).await;
+        assert_eq!(waiting(&lone.core).1.as_deref(), Some("reading"));
         let said = said_wait(&mut lone.window, &project, &role).await;
-        assert_eq!(said, "project_paused");
-        assert_eq!(lone.row().await, Value::Null);
+        assert_eq!(said, "try_failed");
+        assert_eq!(lone.row().await["reason"], "try_failed");
         under_lock(&lone.core, || {
             let sql = "UPDATE recovery_episodes SET wait_started_at = wait_started_at - 86400000
                        WHERE closed_at IS NULL";
@@ -476,11 +476,11 @@ async fn a_recovery_given_up_on_pause_still_asks_for_no_start() {
                 .core
                 .db()
                 .query_row(sql, [], |row| row.get::<_, String>(0));
-            (reason.ok().as_deref() == Some("project_paused")).then_some(())
+            (reason.ok().as_deref() == Some("no_evidence")).then_some(())
         })
         .await;
         two_looks(&lone.core).await;
-        assert_eq!(lone.row().await, Value::Null);
+        assert_eq!(lone.row().await["reason"], "try_failed");
     }
 }
 

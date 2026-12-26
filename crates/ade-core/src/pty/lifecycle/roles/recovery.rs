@@ -143,6 +143,8 @@ struct ExactResume {
     binding: AdapterSession,
     resume_supported: bool,
     account: Option<AccountRecord>,
+    /// The account is signed out after the one try by time: that sign-in is waited for.
+    sign_in_waits: bool,
     /// The newest change of the source account, also of one that is refused.
     seen: Option<i64>,
     source: String,
@@ -826,7 +828,11 @@ impl Manager {
             return replace(Attempt::GiveUp("not_resumable".into()));
         }
         let Some(account) = exact.account.clone() else {
-            return replace(Attempt::GiveUp("account_policy".into()));
+            return replace(if exact.sign_in_waits {
+                wait("sign_in", None, false)
+            } else {
+                Attempt::GiveUp("account_policy".into())
+            });
         };
         // A hold needs no reading, and its end is known. Its lift wakes the wait.
         let hold = Hold::on(
@@ -1674,7 +1680,16 @@ impl Manager {
                 Some(_) => None,
             }
         };
+        // A person has to sign in before any start, and after the one try by time nothing else
+        // would bring the agent back: the recovery stays and says so (recovery.md, "Limits and
+        // resets"). It uses no try.
+        let sign_in_waits = refusal == Some("sign_in")
+            && store
+                .try_failed(&episode.role_id, episode.current_generation)
+                .map_err(store_failure)?
+                .is_some();
         if let Some(reason) = refusal
+            && !sign_in_waits
             && !plan.as_ref().is_some_and(|plan| plan.plan.auto_move)
         {
             return give_up(reason);
@@ -1696,6 +1711,7 @@ impl Manager {
             resume_supported,
             seen: account.as_ref().map(AccountRecord::changed_at),
             account: account.filter(|_| refusal.is_none()),
+            sign_in_waits,
             source,
             plan,
         }))

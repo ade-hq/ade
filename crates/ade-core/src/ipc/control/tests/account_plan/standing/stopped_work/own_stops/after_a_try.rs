@@ -518,6 +518,8 @@ async fn a_recovery_that_waits_for_a_sign_in_after_a_failed_try_promises_nothing
     let pair = Pair::claude(&core, &mut owner, false).await;
     let worker = Worker::idle(&core, &mut owner, &pair).await;
     recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
+    can_be_asked(&pair.first);
+    can_be_asked(&pair.second);
     let reset = far_reset();
     under_lock(&core, || pair.first.reading(&core, 60, reset));
     let share = [(&pair.first, Some(50)), (&pair.second, None)];
@@ -560,8 +562,10 @@ async fn a_recovery_that_waits_for_a_sign_in_after_a_failed_try_promises_nothing
         assert_eq!(back.unwrap(), 1);
         looks_again(&core);
     });
-    wait("the word that the try failed, again", || {
-        (worker.work.ended(&core)["try_failed"] == true).then_some(())
+    // The wait after the sign-in has a time to come, so the record promises the agent again.
+    wait("the wait for a time again", || {
+        let record = worker.work.ended(&core);
+        (record["goes_on"] == true && record.get("until").is_some()).then_some(())
     })
     .await;
 }
