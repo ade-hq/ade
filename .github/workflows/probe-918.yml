@@ -1,0 +1,58 @@
+name: ADE-918 the reason in the panel
+on:
+  push:
+    branches: [DXVSI/probe-ade-918-panel-2]
+permissions:
+  contents: read
+jobs:
+  panel:
+    name: ${{ matrix.tree }} in ${{ matrix.engine }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [with, before]
+        engine: [chromium, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - name: The page before this commit
+        if: matrix.tree == 'before'
+        run: git apply .github/probe-918/before.patch && git diff --stat
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: The case of the switch at three sizes
+        run: |
+          code=0
+          bun run e2e:browser --project=${{ matrix.engine }} --workers=3 --retries=0 ui/e2e/held-store.spec.ts > out.txt 2>&1 || code=$?
+          cat out.txt
+          grep -q "Running 3 tests" out.txt || { echo "VERDICT nothing proved: not three cases"; exit 1; }
+          echo "VERDICT ${{ matrix.tree }} ${{ matrix.engine }} exit $code"
+          if [[ ${{ matrix.tree }} == with ]]; then
+            cp -r artifacts/browser first
+            pin=0
+            bun run e2e:browser --project=${{ matrix.engine }} --workers=2 --retries=0 --grep "probe pin" ui/e2e/worktree-cleanup.spec.ts || pin=$?
+            echo "PIN ${{ matrix.engine }} exit $pin"
+            mkdir -p artifacts && mv first artifacts/switch
+          fi
+          if [[ ${{ matrix.tree }} == before ]]; then [[ $code != 0 ]]; else [[ $code == 0 ]]; fi
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: panel-${{ matrix.tree }}-${{ matrix.engine }}
+          path: artifacts/
+          retention-days: 7

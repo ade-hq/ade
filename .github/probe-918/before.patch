@@ -1,0 +1,73 @@
+diff --git a/ui/src/core/worktree-cleanup.css b/ui/src/core/worktree-cleanup.css
+index 7ca48cd9e..5c9c988e0 100644
+--- a/ui/src/core/worktree-cleanup.css
++++ b/ui/src/core/worktree-cleanup.css
+@@ -127,11 +127,6 @@ label.wt-cleanup-name,
+   gap: 0 var(--space-3);
+ }
+ 
+-/* On the line of the checkbox, also where the badge stands under it. */
+-.wt-pin > .saving-mark {
+-  inset-block-start: calc(var(--touch-target) / 2);
+-}
+-
+ .wt-pin > label:has(> [aria-disabled="true"]) {
+   opacity: 0.6;
+ }
+diff --git a/ui/src/shell/Saving.tsx b/ui/src/shell/Saving.tsx
+index 2ed62c7bd..ac75ba50d 100644
+--- a/ui/src/shell/Saving.tsx
++++ b/ui/src/shell/Saving.tsx
+@@ -1,5 +1,5 @@
+-// «Сохраняем…» in a control whose choice is on its way to the core. It appears after a second,
+-// since most saves are over by then, and takes no room of its own, so nothing moves.
++// «Сохраняем…» under a control whose choice is on its way to the core. It appears after a second,
++// since most saves are over by then, and lies over the control's lower edge, so nothing moves.
+ import { Show, createEffect, createSignal } from "solid-js";
+ import { strings } from "../strings";
+ import "./saving.css";
+diff --git a/ui/src/shell/dropdown.css b/ui/src/shell/dropdown.css
+index 4c914e0db..895764f2a 100644
+--- a/ui/src/shell/dropdown.css
++++ b/ui/src/shell/dropdown.css
+@@ -51,13 +51,9 @@
+   border-color: color-mix(in srgb, var(--accent) 65%, var(--border));
+ }
+ 
+-/* Inside the field, before the arrow. A long value gives way to it, and the field keeps its width. */
++/* Before the arrow: under the value it would cover the tails of its letters. */
+ .dropdown > .saving-mark {
+-  inset-inline-end: calc(2 * var(--space-2) + 1.125rem + 1px);
+-}
+-
+-.dropdown:has(> .saving-mark) .dropdown-value {
+-  margin-inline-end: 5.5rem;
++  inset-inline: auto calc(2 * var(--space-2) + 1.125rem);
+ }
+ 
+ .dropdown-value {
+diff --git a/ui/src/shell/saving.css b/ui/src/shell/saving.css
+index 31ccda44d..376fc51c0 100644
+--- a/ui/src/shell/saving.css
++++ b/ui/src/shell/saving.css
+@@ -1,13 +1,16 @@
+-/* Saving.tsx: on the middle line of its control, at the end, and out of the flow, so nothing moves. */
++/* Saving.tsx: over the lower edge of its control and out of the flow. It reaches a few pixels under
++   the control, within the padding of a settings row and of a role's panel. */
+ .saving-mark {
+   position: absolute;
+   z-index: 1;
+-  inset-block-start: 50%;
+-  inset-inline-end: 0;
++  inset-block-start: calc(100% - 0.75rem);
++  inset-inline-start: var(--space-3);
++  padding-inline: 0.25rem;
++  border-radius: 0.25rem;
++  background: var(--surface-raised);
+   color: var(--text-muted);
+   font-size: var(--text-xs);
+   line-height: 1rem;
+   white-space: nowrap;
+   pointer-events: none;
+-  translate: 0 -50%;
+ }

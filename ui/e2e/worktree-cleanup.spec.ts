@@ -523,8 +523,11 @@ function bridge(setup: Setup) {
         const folder = judged(found.id);
         folder.reason = pinned ? "pinned" : null;
         folder.holds = pinned ? "all" : null;
-        publish("worktree.updated", { worktree: found });
-        return reply({ worktree: found });
+        setTimeout(() => {
+          publish("worktree.updated", { worktree: found });
+          reply({ worktree: found });
+        }, 2500);
+        return;
       }
       case "worktree.remove": {
         const folder = judged(args.worktree_id);
@@ -1031,6 +1034,22 @@ test.describe("The cleanup of task folders", () => {
     await button(page, say.yes).click();
     await expect(listed(page, "card-form")).toHaveCount(0);
   });
+
+  for (const width of [390, 1440])
+    test(`probe pin ${String(width)}`, async ({ page }, info) => {
+      await page.setViewportSize({ width, height: 900 });
+      await open(page, "ru");
+      const own = ownRow(page, "card-form");
+      for (const step of ["on", "off"]) {
+        const box = own.locator(".wt-pin input");
+        await box.click();
+        await expect(own.locator(".saving-mark")).toBeVisible();
+        await own.screenshot({
+          path: info.outputPath(`ade-918-pin-${step}-${String(width)}.png`),
+        });
+        await expect(own.locator(".saving-mark")).toHaveCount(0);
+      }
+    });
 
   test("names no check of its own before there was one", async ({ page }) => {
     await open(page, "en");
