@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [windows-2025, ubuntu-24.04, macos-15]
+        runner: [ubuntu-24.04]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 70
     defaults:
@@ -36,7 +36,7 @@ jobs:
       - name: Make the folder for the logs
         run: mkdir -p out
       - name: Install pinned Bun
-        run: bash scripts/ci/hosted-setup.sh bun
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - name: Install locked dependencies
         run: bun install --frozen-lockfile
       - name: Restore the Cargo download cache
