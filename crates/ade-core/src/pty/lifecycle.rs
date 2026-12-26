@@ -29,7 +29,10 @@ use std::{
     collections::HashSet,
     ffi::OsStr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -1800,14 +1803,16 @@ impl Manager {
             .map_err(store_failure)
     }
 
-    pub(crate) fn stop_all(&self, service: &Service) {
+    pub(crate) fn stop_all(&self, service: &Service) -> bool {
         service.trace("terminals.stop");
         let Some(store) = service.store_handle() else {
-            return;
+            return false;
         };
+        let stopped = AtomicBool::new(true);
         std::thread::scope(|scope| {
             for session in self.all() {
                 let store = &store;
+                let stopped = &stopped;
                 scope.spawn(move || {
                     let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
                     // recovery.md: the orderly drain's intent, saved before
@@ -1833,8 +1838,9 @@ impl Manager {
                             service.trace("recovery.drain_failed");
                         }
                     }
-                    if let Some(process) = session.running()
-                        && self
+                    if let Some(process) = session.running() {
+                        let generation = process.generation;
+                        if self
                             .finalize(
                                 service,
                                 store,
@@ -1844,8 +1850,19 @@ impl Manager {
                                 None,
                             )
                             .is_err()
-                    {
-                        service.trace("terminal.stop_failed");
+                        {
+                            service.trace("terminal.stop_failed");
+                            stopped.store(false, Ordering::Relaxed);
+                        }
+                        if session.running().is_some()
+                            || self
+                                .survivors
+                                .lock()
+                                .expect("PTY survivors poisoned")
+                                .contains_key(&(session.id.clone(), generation))
+                        {
+                            stopped.store(false, Ordering::Relaxed);
+                        }
                     }
                     let final_seq = session.ring.head();
                     session.lock_streams().end(
@@ -1859,6 +1876,7 @@ impl Manager {
         // A move's thread ends at its next step, with nothing written: the
         // next start settles the move (accounts.md 5.4).
         self.join_moves();
+        stopped.load(Ordering::Relaxed)
     }
 }
 

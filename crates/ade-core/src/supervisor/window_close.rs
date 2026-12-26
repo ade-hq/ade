@@ -278,18 +278,25 @@ impl Service {
 
     /// The existing platform stop owns the last processes. Its normal ordered
     /// stop persists their end before we commit the one-shot restore list.
-    pub(super) fn commit_window_close(&self) -> std::result::Result<(), StoreError> {
+    pub(super) fn commit_window_close(&self) -> std::result::Result<bool, StoreError> {
         if !self.window_close_pending() {
-            return Ok(());
+            return Ok(true);
         }
         let Some(store) = self.store_handle() else {
-            return Ok(());
+            return Ok(false);
         };
         let db = store.lock().expect("store poisoned");
         let Some(mut list) = db.restore_list()? else {
-            return Ok(());
+            return Ok(false);
         };
+        let mut stopped = true;
         for entry in &mut list.roles {
+            stopped &= db
+                .generation(&entry.terminal_id, entry.generation)?
+                .is_some_and(|generation| {
+                    generation.ended_at.is_some()
+                        && generation.survivors == crate::wire::terminals::Survivors::None
+                });
             if !matches!(
                 entry.stopped,
                 Some(StopState::AtRest | StopState::Interrupted)
@@ -302,7 +309,8 @@ impl Service {
             }
         }
         list.committed = true;
-        db.save_restore_list(&list)
+        db.save_restore_list(&list)?;
+        Ok(stopped)
     }
 
     pub(super) fn restore_window_close(

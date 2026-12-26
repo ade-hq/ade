@@ -3,7 +3,13 @@
 // bridge (`core_open`, `core_send`, `desktop_build`): a small core answers
 // hello, `core.status`, `events.subscribe` and `terminal.list`, so the
 // window's real core source and top bar render the notice and the question.
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Browser,
+  type Page,
+  type TestInfo,
+} from "@playwright/test";
 import type { Session_RestoreEntry } from "../src/ipc/wire.generated";
 
 const own = "0.1.0-43+1f2e3d4c5b6a";
@@ -29,6 +35,8 @@ interface FakeDesktop {
   draft?: boolean;
   /** The core cannot store the stop: it has stopped nothing, and its agents run. */
   stopRefused?: boolean;
+  shutdownProgress?: boolean;
+  holdOpen?: boolean;
 }
 
 /** Runs in the page before its scripts: the desktop bridge and a core behind it. */
@@ -45,6 +53,8 @@ function fakeDesktop({
   restoreSummary,
   draft,
   stopRefused,
+  shutdownProgress,
+  holdOpen,
 }: FakeDesktop) {
   const at = "2026-12-09T03:00:00.000Z";
   const epoch = "01a254bc-f780-7000-8000-5eed00000000";
@@ -157,6 +167,9 @@ function fakeDesktop({
     },
   });
   const restarts: string[] = [];
+  let openedLater: (() => void) | undefined;
+  let reportProgress: ((status: unknown) => void) | undefined;
+  let progressIndex = 0;
 
   const commands: Record<string, (args: unknown) => unknown> = {
     ui_ready: () => null,
@@ -196,14 +209,35 @@ function fakeDesktop({
       );
       return null;
     },
-    core_restart: () => {
+    core_restart: (args) => {
       restarts.push("restart");
+      if (shutdownProgress) {
+        const { progress } = args as { progress?: { id: number } };
+        reportProgress = (status) =>
+          progress &&
+          callbacks.get(progress.id)?.({
+            index: progressIndex++,
+            message: status,
+          });
+        return new Promise(() => {});
+      }
       return null;
     },
     core_open: (args) => {
       const { channel: opened } = args as { channel: { id: number } };
       channel = callbacks.get(opened.id);
       index = 0;
+      if (holdOpen) {
+        const { waiting } = args as { waiting?: { id: number } };
+        const announce = waiting && callbacks.get(waiting.id);
+        announce?.({ index: 0, message: true });
+        return new Promise<{ conn: number }>((resolve) => {
+          openedLater = () => {
+            announce?.({ index: 1, message: false });
+            resolve({ conn: 1 });
+          };
+        });
+      }
       return { conn: 1 };
     },
     core_send: (args) => {
@@ -326,6 +360,10 @@ function fakeDesktop({
     isTauri: true,
     ADE_FAKE_RESTARTS: restarts,
     ADE_FAKE_CLOSE_CALLS: closeCalls,
+    ...(holdOpen && { ADE_FAKE_PREVIOUS_CORE_ENDED: () => openedLater?.() }),
+    ...(shutdownProgress && {
+      ADE_FAKE_SHUTDOWN_PROGRESS: (status: unknown) => reportProgress?.(status),
+    }),
     ADE_FAKE_REQUEST_CLOSE: () =>
       requestClose?.({ index: closeIndex++, message: null }),
     __TAURI_INTERNALS__: {
@@ -1000,3 +1038,125 @@ test(
     await expect(mode).toBeChecked();
   },
 );
+
+async function shutdownFrames(
+  browser: Browser,
+  baseURL: string,
+  verify: (page: Page, language: "ru" | "en", width: number) => Promise<void>,
+) {
+  if (process.env.ADE_971_CAPTURE_FRAMES !== "1") return;
+  test.setTimeout(90_000);
+  for (const language of ["ru", "en"] as const) {
+    const context = await browser.newContext({
+      locale: language === "ru" ? "ru-RU" : "en-US",
+      baseURL,
+      colorScheme: "dark",
+    });
+    try {
+      for (const width of [390, 800, 1024, 1200, 1440]) {
+        if (language === "ru" && width === 1200) continue;
+        const page = await context.newPage();
+        await verify(page, language, width);
+        await page.close();
+      }
+    } finally {
+      await context.close();
+    }
+  }
+}
+
+test("ADE-971 startup explains the previous adehq wait @webkit", async ({
+  browser,
+  page,
+}, info) => {
+  const verify = async (page: Page, language: "ru" | "en", width: number) => {
+    await page.addInitScript(fakeDesktop, {
+      own,
+      old,
+      running: 0,
+      folders,
+      holdOpen: true,
+    });
+    await page.setViewportSize({ width, height: width === 800 ? 600 : 800 });
+    await page.goto("./");
+    const waiting = page.getByText(
+      language === "ru"
+        ? "Ждём, пока закроется прежний adehq…"
+        : "Waiting for the previous adehq to close…",
+    );
+    await expect(waiting).toBeVisible();
+    await capture(page, info, `ade-971-waiting-start-${language}-${width}`);
+    await page.evaluate(() => {
+      const ended = Reflect.get(
+        window,
+        "ADE_FAKE_PREVIOUS_CORE_ENDED",
+      ) as () => void;
+      ended();
+    });
+    await expect(waiting).toBeHidden();
+    await expect(page.locator('[data-core="other-build"]')).toBeVisible();
+  };
+  await verify(page, "ru", 1200);
+  await shutdownFrames(browser, page.url(), verify);
+});
+
+test("ADE-971 update names the held client while it waits @webkit", async ({
+  browser,
+  page,
+}, info) => {
+  const verify = async (window: Page, language: "ru" | "en", width: number) => {
+    const ru = language === "ru";
+    await window.setViewportSize({ width, height: width === 800 ? 600 : 800 });
+    await window.addInitScript(fakeDesktop, {
+      own,
+      old,
+      running: 0,
+      folders,
+      shutdownProgress: true,
+    });
+    await window.goto("./");
+    const notice = window.locator('[data-core="other-build"]');
+    await notice
+      .getByRole("button", {
+        name: ru ? "Перезапустить ядро" : "Restart core",
+      })
+      .click();
+    await notice
+      .getByRole("button", {
+        name: ru ? "Да, перезапустить" : "Yes, restart",
+      })
+      .click();
+    const restarts = () =>
+      window.evaluate(() =>
+        Reflect.get(globalThis.window, "ADE_FAKE_RESTARTS"),
+      );
+    await expect.poll(restarts).toEqual(["restart"]);
+
+    const progress = (status: { held_client?: string }) =>
+      window.evaluate((status) => {
+        const update = Reflect.get(
+          globalThis.window,
+          "ADE_FAKE_SHUTDOWN_PROGRESS",
+        ) as (value: { held_client?: string }) => void;
+        update(status);
+      }, status);
+    const waiting = window.locator('[data-core="restarting"]');
+    await progress({ held_client: "claude_code" });
+    await expect(waiting).toHaveText(
+      ru
+        ? "Агенты остановлены. Ждём, пока Claude Code закончит проверку входа, это до 35 секунд."
+        : "The agents have stopped. Waiting for Claude Code to finish checking sign-in. This can take up to 35 seconds.",
+    );
+    await capture(window, info, `ade-971-update-${language}-${width}`);
+    await progress({ held_client: "codex" });
+    await expect(waiting).toContainText("Codex");
+    await progress({ held_client: "unknown" });
+    await expect(waiting).toHaveText(
+      ru
+        ? "Агенты остановлены. Ждём, пока закроется ядро…"
+        : "The agents have stopped. Waiting for the core to close…",
+    );
+  };
+  await verify(page, "ru", 1200);
+  await shutdownFrames(browser, page.url(), verify);
+});

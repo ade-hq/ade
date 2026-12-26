@@ -375,6 +375,7 @@ export const en = {
       },
     },
     connecting: "Connecting to the adehq core…",
+    waitingForPreviousCore: "Waiting for the previous adehq to close…",
     /** One browser holds one connection: another window has it (ADE-748). */
     elsewhere: {
       line: "adehq is open in another window. This one is not being updated.",
@@ -911,6 +912,9 @@ export const en = {
       confirmRestart: "Yes, restart",
       cancel: "Cancel",
       restarting: "Restarting the core and waiting for the new one…",
+      waitingForSignIn: (client: string) =>
+        `The agents have stopped. Waiting for ${client} to finish checking sign-in. This can take up to 35 seconds.`,
+      waitingForExit: "The agents have stopped. Waiting for the core to close…",
       development:
         "This window is a development build working with the installed core. There is no need to restart the core from here.",
       reopen:

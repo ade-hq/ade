@@ -54,7 +54,7 @@ function coreSourceFor(): CoreSource | null {
   if (choice !== "core") return null;
   if (desktop)
     return createCoreSource({
-      connect: () => CoreClient.connect(desktopCarrier()),
+      connect: (_early, waiting) => CoreClient.connect(desktopCarrier(waiting)),
       listRepositories: (folder) =>
         invoke<Repository[]>("list_repositories", { root: folder }),
       desktopBuild: () => invoke<DesktopBuild>("desktop_build"),
