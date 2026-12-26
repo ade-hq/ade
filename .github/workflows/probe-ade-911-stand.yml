@@ -1,0 +1,121 @@
+name: probe ADE-967 stand
+on:
+  push:
+    branches: ["DXVSI/probe-ade-967-stand-o"]
+permissions:
+  contents: read
+jobs:
+  stand:
+    name: Claude Code ${{ matrix.version }} on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, version: "2.1.358", path: linux-x64/claude, older: ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6, sha256: b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: The official build, by its published hash
+        run: |
+          mkdir work
+          name=$(basename "${{ matrix.path }}")
+          curl --fail --location --silent --show-error --retry 3 --proto '=https' \
+            "https://downloads.claude.ai/claude-code-releases/${{ matrix.version }}/${{ matrix.path }}" -o "work/$name"
+          have=$( (sha256sum "work/$name" 2>/dev/null || shasum -a 256 "work/$name") | cut -d' ' -f1 | tr -d '\\')
+          [ "$have" = "${{ matrix.sha256 }}" ] || { echo "another file: $have"; exit 1; }
+          chmod 755 "work/$name"
+          mkdir work/older
+          curl --fail --location --silent --show-error --retry 3 --proto '=https' \
+            "https://downloads.claude.ai/claude-code-releases/2.1.345/${{ matrix.path }}" -o "work/older/$name"
+          have=$( (sha256sum "work/older/$name" 2>/dev/null || shasum -a 256 "work/older/$name") | cut -d' ' -f1 | tr -d '\\')
+          [ "$have" = "${{ matrix.older }}" ] || { echo "another file: $have"; exit 1; }
+          chmod 755 "work/older/$name"
+          echo "OLDER=$PWD/work/older/$name" >> "$GITHUB_ENV"
+          echo "CLAUDE=$PWD/work/$name" >> "$GITHUB_ENV"
+      - name: The builds before and after it
+        if: runner.os == 'Linux'
+        run: |
+          base=https://downloads.claude.ai/claude-code-releases
+          get() { curl --fail --location --silent --show-error --retry 3 --proto '=https' "$@"; }
+          latest=$(get "$base/latest" | tr -cd '0-9.') || latest=
+          builds=
+          for version in 2.1.300 2.1.310 2.1.314 2.1.318 2.1.324 2.1.330 2.1.334 2.1.338 2.1.341 2.1.345 2.1.351 $latest; do
+            [ -e "work/builds/$version" ] && continue
+            mkdir -p "work/builds/$version"
+            want=$(get "$base/$version/manifest.json" | jq -r '.platforms["linux-x64"].checksum') || { echo "no build $version"; continue; }
+            get "$base/$version/linux-x64/claude" -o "work/builds/$version/claude" || { echo "no build $version"; continue; }
+            echo "$want  work/builds/$version/claude" | sha256sum --check --status || { echo "another file: $version"; exit 1; }
+            chmod 755 "work/builds/$version/claude"
+            builds="$builds $PWD/work/builds/$version/claude"
+          done
+          echo "BUILDS=$builds" >> "$GITHUB_ENV"
+      - name: A certificate for this machine alone
+        run: |
+          cd work
+          cat > authority.cnf <<'EOC'
+          [req]
+          prompt = no
+          distinguished_name = name
+          x509_extensions = authority
+          [name]
+          CN = stand-in of one CI run
+          [authority]
+          basicConstraints = critical, CA:TRUE, pathlen:0
+          keyUsage = critical, keyCertSign
+          subjectKeyIdentifier = hash
+          nameConstraints = critical, permitted;DNS:api.anthropic.com, permitted;DNS:platform.claude.com
+          EOC
+          cat > server.cnf <<'EOC'
+          [req]
+          prompt = no
+          distinguished_name = name
+          [name]
+          CN = api.anthropic.com
+          [server]
+          basicConstraints = critical, CA:FALSE
+          keyUsage = critical, digitalSignature
+          extendedKeyUsage = serverAuth
+          subjectAltName = DNS:api.anthropic.com, DNS:platform.claude.com
+          EOC
+          openssl ecparam -name prime256v1 -genkey -noout -out authority.key
+          openssl ecparam -name prime256v1 -genkey -noout -out server.key
+          openssl req -x509 -new -key authority.key -days 2 -config authority.cnf -out authority.crt
+          openssl req -new -key server.key -config server.cnf -out server.csr
+          openssl x509 -req -in server.csr -CA authority.crt -CAkey authority.key -CAcreateserial -days 2 \
+            -extfile server.cnf -extensions server -out server.crt
+          rm authority.key
+          # The vendor's hosts lead to this machine, so nothing made up here leaves it.
+          names='api.anthropic.com claude.ai claude.com platform.claude.com console.anthropic.com mcp-proxy.anthropic.com downloads.claude.ai statsig.anthropic.com'
+          case "$RUNNER_OS" in
+            Linux)
+              sudo install -m 644 authority.crt /usr/local/share/ca-certificates/stand-in.crt
+              sudo update-ca-certificates
+              echo "127.0.0.1 $names" | sudo tee -a /etc/hosts
+              sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0 ;;
+            macOS)
+              sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain authority.crt
+              echo "127.0.0.1 $names" | sudo tee -a /etc/hosts
+              sudo dscacheutil -flushcache ;;
+            Windows)
+              powershell -NoProfile -Command "Import-Certificate -FilePath authority.crt -CertStoreLocation Cert:\\LocalMachine\\Root"
+              for name in $names; do printf '127.0.0.1 %s\r\n' "$name" >> /c/Windows/System32/drivers/etc/hosts; done
+              ipconfig //flushdns ;;
+          esac
+      - name: The scenes
+        timeout-minutes: 20
+        run: |
+          export NODE_EXTRA_CA_CERTS="$PWD/work/authority.crt"
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y -qq strace lsof > /dev/null; fi
+          LANES=10 node measure.mjs "$CLAUDE" "$PWD/work" builds "$OLDER" | tee scenes.log
+          grep -c '^MEASURED' scenes.log
