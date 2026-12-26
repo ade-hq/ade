@@ -116,6 +116,17 @@ for (const width of [390, 1200] as const)
       await frame(page, info, "overview");
     });
 
+    if (language === "ru")
+      test(`the project card, ${at}`, async ({ page }, info) => {
+        await open(page, "/", stands(undefined, true));
+        await expect(
+          page.locator(
+            `.project-item[data-project-id="${teamId}"] .project-item-line`,
+          ),
+        ).toContainText("снова есть место, нужно сообщение");
+        await frame(page, info, "projects");
+      });
+
     // The longest title and reason of the row.
     if (width === 390 && language === "ru")
       test(`the overview row refused again, ${at}`, async ({ page }, info) => {

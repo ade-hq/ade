@@ -1,11 +1,16 @@
-// ADE-987: adehq went on for room once, and the limit refused again
-// (docs/contracts/recovery.md). The row in «Обзор» says so under its title, and
-// the tab's header in a whole line of its own.
-import { expect, test } from "@playwright/test";
+// ADE-987: room in the account's own answer ended a limit, with no reset over
+// (docs/contracts/recovery.md). No place says that the limit has reset. Where
+// adehq went on for such room once and the limit refused again, the row in
+// «Обзор» says so under its title, and the tab's header in a whole line of its
+// own.
+import { expect, test, type Page } from "@playwright/test";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
 import {
   addControlCore,
+  agentTerminal,
   ago,
+  singleId,
+  teamId,
   terminals,
   workerTerminal,
 } from "./support/control-core";
@@ -16,17 +21,26 @@ const words = {
     title: "Разработчик 2: снова есть место, напишите агенту",
     reason: "лимит отказал снова, хотя на аккаунте показано место",
     line: "Лимит отказал снова, хотя на аккаунте показано место. Напишите ему или нажмите «Перезапустить и продолжить».",
+    card: "main · Claude Code снова есть место, нужно сообщение",
+    now: "снова есть место, нужно сообщение",
+    single: "Снова есть место, напишите агенту",
   },
   en: {
     title: "Разработчик 2: room again, write to the agent",
     reason: "the limit refused again although the account shows room",
     line: "The limit refused again although the account shows room. Write to it or press “Restart and go on”.",
+    card: "main · Claude Code room again, needs a message",
+    now: "room again, needs a message",
+    single: "Room again, write to the agent",
   },
 };
 
-/** The worker's tab at a limit that the account's room did not end. */
-function refusedAgain(): Common_Terminal {
-  const source = terminals.find((item) => item.id === workerTerminal)!;
+/** The tab of `id`, which stands at its limit while its account shows room. */
+function stands(
+  id = workerTerminal,
+  obstacle?: "limit_refused_again",
+): Common_Terminal {
+  const source = terminals.find((item) => item.id === id)!;
   return {
     ...source,
     waits: {
@@ -34,7 +48,7 @@ function refusedAgain(): Common_Terminal {
       reason: "limit_reset",
       since: ago(90),
       by_room: true,
-      obstacle: "limit_refused_again",
+      ...(obstacle ? { obstacle } : {}),
     },
     agent: {
       ...source.agent!,
@@ -49,33 +63,39 @@ function refusedAgain(): Common_Terminal {
   };
 }
 
-for (const language of ["ru", "en"] as const)
+for (const language of ["ru", "en"] as const) {
+  const text = words[language];
+  const why = {
+    type: "why-languages",
+    description: "each language has lines and reasons of its own",
+  };
+  const open = async (page: Page, url: string, tab: Common_Terminal) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const setup = nothingWaits();
+    setup.waiting.terminals = [tab];
+    await addControlCore(page, {
+      available: true,
+      sessions: [],
+      consents: [],
+      ...setup,
+    });
+    await page.addInitScript(
+      (value) => localStorage.setItem("ade.ui.language.v1", value),
+      language,
+    );
+    await page.goto(url);
+    await expect(page.locator("[data-ui-ready]")).toBeVisible();
+  };
+
   test(
     `a limit that refused again says so on the row and the tab, ${language}`,
-    {
-      tag: "@chromium",
-      annotation: {
-        type: "why-languages",
-        description: "each language has a line and a reason of its own",
-      },
-    },
+    { tag: "@chromium", annotation: why },
     async ({ page }) => {
-      const text = words[language];
-      await page.setViewportSize({ width: 390, height: 844 });
-      const setup = nothingWaits();
-      setup.waiting.terminals = [refusedAgain()];
-      await addControlCore(page, {
-        available: true,
-        sessions: [],
-        consents: [],
-        ...setup,
-      });
-      await page.addInitScript(
-        (value) => localStorage.setItem("ade.ui.language.v1", value),
-        language,
+      await open(
+        page,
+        "/?section=overview",
+        stands(workerTerminal, "limit_refused_again"),
       );
-      await page.goto("/?section=overview");
-      await expect(page.locator("[data-ui-ready]")).toBeVisible();
       const row = page.locator(`[data-waiting="${workerTerminal}"]`);
       await expect(row.locator(".waiting-title")).toHaveText(text.title);
       await expect(row.locator(".waiting-where")).toContainText(
@@ -87,3 +107,25 @@ for (const language of ["ru", "en"] as const)
       ).toHaveText(text.line);
     },
   );
+
+  test(
+    `no card and no line says reset where there is room again, ${language}`,
+    { tag: "@chromium", annotation: why },
+    async ({ page }) => {
+      await open(page, "/", stands());
+      await expect(
+        page.locator(
+          `.project-item[data-project-id="${teamId}"] .project-item-line`,
+        ),
+      ).toHaveText(text.card);
+      await open(page, "/?section=overview", stands());
+      await expect(
+        page.locator('.project-now-line[data-line="stands"]'),
+      ).toContainText(text.now);
+      await open(page, `/?project=${singleId}`, stands(agentTerminal));
+      await expect(
+        page.locator(".project-panel-overview .ov-agent-waiting .ov-row-main"),
+      ).toHaveText(text.single);
+    },
+  );
+}
