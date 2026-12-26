@@ -213,9 +213,24 @@ for (const viewport of viewports) {
         await top();
         await frame("server-off");
         await open.server.click();
-        await expect(
-          open.form.getByLabel(open.words.terminal.single.local.address),
-        ).toBeVisible();
+        const local = open.words.terminal.single.local;
+        const address = open.form.getByLabel(local.address, { exact: true });
+        await expect(address).toBeVisible();
+        await expect.soft(address).toHaveAccessibleDescription(local.example);
+        for (const field of [
+          address,
+          open.form.getByLabel(local.key, { exact: true }),
+          open.form.getByRole("button", { name: local.check, exact: true }),
+        ]) {
+          const bounds = await box(field);
+          expect
+            .soft(bounds.height, "local server touch target")
+            .toBeGreaterThanOrEqual(44);
+          expect.soft(bounds.x).toBeGreaterThanOrEqual(0);
+          expect
+            .soft(bounds.x + bounds.width)
+            .toBeLessThanOrEqual(viewport.width);
+        }
         await top();
         await frame("server-on");
         await open.server.click();
