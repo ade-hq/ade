@@ -9,6 +9,7 @@ run() {
   echo "exit $status"
   grep -aA14 -E '^error(\[|: could not compile)' run.log | head -150
   grep -aE "^test result|^test .*FAILED|^     Running" run.log
+  if ((status)); then echo "--- panics"; grep -aA8 "panicked at" run.log | cut -c1-900 | head -120; fi
   if ((status)); then sed -n '/^failures:/,$p' run.log | cut -c1-1500 | head -300; failed=1; fi
 }
 case $PART in
@@ -34,6 +35,10 @@ red)
   git checkout -q HEAD -- crates
   echo "=== RED 3: nobody asks the client right before the start"
   sed -i 's/^        service.check_own_payer(&row, cwd, billing)$/        Ok(())/' $m; git diff --stat
+  run --no-fail-fast --lib -- $T
+  git checkout -q HEAD -- crates
+  echo "=== RED 4: the token stands among the others from the start"
+  sed -i 's/^        token_admitted: false,$/        token_admitted: true,/' $m; git diff --stat
   run --no-fail-fast --lib -- $T
   git checkout -q HEAD -- crates
   failed=0 ;;

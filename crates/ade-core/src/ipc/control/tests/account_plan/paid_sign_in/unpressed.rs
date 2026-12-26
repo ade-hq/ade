@@ -282,6 +282,29 @@ async fn a_lead_on_a_token_starts_another_agent_on_its_own_account_only() {
     }
 }
 
+/// Event: the same lead, whose account is the first of the project's and has room. The other one is
+/// signed in as the plan has it and has room too: the new agent goes there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lead_on_a_token_starts_another_agent_on_an_ordinary_account_with_room() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody is asked there.
+        return;
+    }
+    for stored in [true, false] {
+        let (case, mut lead) = a_lead_on_its_own_account().await;
+        case.since_the_reading(&case.own, Now::Token);
+        if stored {
+            stands(&case.core, &case.own, TOKEN);
+        }
+        fs::write(case.other.home.join(CLAUDE_SIGNED_IN_WITH), "claude.ai").unwrap();
+        case.other.reading(&case.core, 20, now() + HOUR);
+        let answer = starts_another(&mut lead, &case.project).await;
+        println!("stored {stored}, room elsewhere: {answer}");
+        assert_account(ok(&answer), &case.other);
+        assert_home(&case.launched(), &case.other);
+    }
+}
+
 /// Event: the same lead begins a new session of an agent that is there already. That is no start of
 /// another agent, and the token refuses it as before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

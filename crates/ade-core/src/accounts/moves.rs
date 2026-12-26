@@ -235,6 +235,29 @@ impl Service {
         self.billing_verified(row, cwd, billing, Whose::AgentsOwn)
     }
 
+    /// Whether only the token of a subscription can pay there: it is stored, stands in the settings,
+    /// or the client has named it since.
+    pub(crate) fn pays_by_token(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        billing: BillingCheck<'_>,
+    ) -> bool {
+        self.own_billing_verified(row, cwd, billing)
+            && match row.account.payer() {
+                Payer::Token => true,
+                Payer::Plan => {
+                    self.token_named(row) || !self.move_billing_verified(row, cwd, billing)
+                }
+                Payer::Key | Payer::Untold => false,
+            }
+    }
+
+    /// Whether the client named the token of a subscription when it was last asked.
+    pub(crate) fn token_named(&self, row: &AccountRecord) -> bool {
+        (self.accounts.proofs.denied(row)).is_some_and(|live| names_a_token(row, &live))
+    }
+
     fn billing_verified(
         &self,
         row: &AccountRecord,
