@@ -287,7 +287,8 @@ test.describe("the branch list on a touch screen", () => {
   test(
     "a finger scrolls the branch rows while search stays in view",
     {
-      tag: ["@chromium", "@nightly-webkit"],
+      // CDP generates touch gestures in Chromium.
+      tag: "@chromium",
       annotation: {
         type: "why-widths",
         description:
