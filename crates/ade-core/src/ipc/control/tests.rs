@@ -205,16 +205,26 @@ impl Core {
                     ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
                     return;
                 }
+                let named = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                let named = named.map(|home| PathBuf::from(home).join("auth-method"));
+                let method = named.and_then(|named| fs::read_to_string(named).ok());
+                let method = method.unwrap_or_else(|| "claude.ai".into());
                 if args == ["auth", "status"] {
                     let home = ctx
                         .environment()
                         .get(OsStr::new("CLAUDE_CONFIG_DIR"))
                         .map(PathBuf::from);
-                    let status = json!({"authMethod": "claude.ai", "configDirectory": home});
+                    eprintln!("ran: a question, auth status answers {method}");
+                    let status = json!({"authMethod": method, "configDirectory": home});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                     return;
                 }
                 if claude_answers::asked(&args) {
+                    if method != "claude.ai" {
+                        eprintln!("ran: a question, the usage probe names no plan");
+                        claude_answers::nobody(&ctx);
+                        return;
+                    }
                     claude_answers::answer(&ctx);
                     return;
                 }

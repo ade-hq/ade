@@ -1554,3 +1554,61 @@ async fn a_codex_agent_stopped_right_after_its_turn_is_told_once_and_not_lost() 
     let told = (CEILING, Some(reset));
     told_once_for_good(&mut core, terminal, &work, record, told).await;
 }
+
+/// Event: the account is of a plan that Claude Code does not answer for, its session has told its
+/// numbers since, and then the person signs in a key outside adehq. A start that nobody pressed
+/// asks who is signed in and does not go by the stored sign-in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_after_a_status_line_asks_who_is_signed_in() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        eprintln!(
+            "ran: DID NOTHING, a_start_after_a_status_line_asks_who_is_signed_in: on Windows no \
+             Claude account is asked about"
+        );
+        return;
+    }
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::verified(&core, &mut owner, &pair).await;
+    {
+        use crate::wire::usage::UsageNoneWhy;
+        let service = core.service();
+        let handle = service.store_handle().unwrap();
+        let mut db = handle.lock().unwrap();
+        let mut row = db.account(&pair.first.id).unwrap().unwrap();
+        let why = UsageNoneWhy::ClaudePlanUnsupported;
+        db.save_claude_limit_failure(&mut row, why, now()).unwrap();
+    }
+    let service = core.service();
+    let handle = service.store_handle().unwrap();
+    let terminal = worker.terminal["id"].as_str().unwrap();
+    let generation = worker.terminal["generation"].as_u64().unwrap();
+    let window = json!({"used_percentage": 30, "resets_at": (now() + 3_600_000) / 1_000});
+    let payload = json!({"rate_limits": {"five_hour": window}});
+    let row = {
+        let mut db = handle.lock().unwrap();
+        let payload = payload.as_object().unwrap();
+        let told = service.record_claude_limits(&mut db, terminal, generation, payload, now());
+        assert!(told.unwrap().is_some(), "the status line was not stored");
+        db.account(&pair.first.id).unwrap().unwrap()
+    };
+    fs::write(pair.first.home.join("auth-method"), "api_key").unwrap();
+    let cwd = pair.first.home.clone();
+    let started = tokio::task::spawn_blocking(move || {
+        let env = ade_platform::Environment::new();
+        let billing = crate::accounts::moves::BillingCheck {
+            env: &env,
+            codex_openai_thread: false,
+        };
+        let started = service.check_new_session(&row, &cwd, billing);
+        started.map_err(|refusal| refusal.details)
+    })
+    .await
+    .unwrap();
+    eprintln!("ran: a start after a status line: {started:?}");
+    assert!(
+        started.is_err(),
+        "a start that nobody pressed takes a key: {started:?}"
+    );
+}
