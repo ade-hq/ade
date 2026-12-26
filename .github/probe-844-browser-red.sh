@@ -22,8 +22,8 @@ red() {
   if [[ $mutation == failed-fetch-ui ]]; then
     grep -F 'Ветка refused не загружена' "$log" || return 1
   fi
-  if [[ $mutation == position-threshold ]]; then
-    grep -F 'popup takes the upper side' "$log" || return 1
+  if [[ $mutation == position-threshold || $mutation == position-waits-for-rows ]]; then
+    grep -F 'popup is above before the first answer' "$log" || return 1
   fi
   if [[ $mutation == position-centering ]]; then
     grep -F 'opening leaves the form in place' "$log" || return 1
@@ -42,5 +42,6 @@ else
   red failed-fetch-ui 'branch picker keeps the target through a refused fetch and saves the chosen remote' || status=1
   red position-threshold 'the desktop branch menu uses the space above without scrolling the form' || status=1
   red position-centering 'the desktop branch menu uses the space above without scrolling the form' || status=1
+  red position-waits-for-rows 'the desktop branch menu uses the space above without scrolling the form' || status=1
 fi
 exit "$status"

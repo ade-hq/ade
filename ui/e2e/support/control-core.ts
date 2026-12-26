@@ -626,6 +626,7 @@ type AccountProbe = (account: Common_Account) => void;
 export type ControlSetup = {
   branchPicker?: {
     offered?: boolean;
+    manualRead?: boolean;
     manualPrepare?: boolean;
     reading: Result<"project.branches">;
     policy: Result<"task.policy.get">["policy"];
@@ -1413,6 +1414,8 @@ function controlBridge(setup: BridgeSetup) {
   };
   Object.assign(window, { ADE_CONTROL_ACCOUNT: publishAccount });
 
+  let initialBranchReadHeld = false;
+
   function answer(id: number, op: string, args: Record<string, unknown>) {
     if (setup.branchPicker) {
       const fixture = setup.branchPicker;
@@ -1423,11 +1426,22 @@ function controlBridge(setup: BridgeSetup) {
           const branches = fixture.reading.branches.filter(({ name, remote }) =>
             `${name} ${remote ?? ""}`.toLowerCase().includes(query),
           );
-          return reply(id, {
+          const result = {
             ...fixture.reading,
             branches: branches.slice(0, 200),
             cut: branches.length > 200,
-          });
+          };
+          if (fixture.manualRead && !initialBranchReadHeld) {
+            initialBranchReadHeld = true;
+            Object.assign(window, {
+              ADE_BRANCH_READ: () => {
+                Object.assign(window, { ADE_BRANCH_READ: undefined });
+                reply(id, result);
+              },
+            });
+            return;
+          }
+          return reply(id, result);
         }
         case "project.branch.prepare": {
           requests.push({ op, args });

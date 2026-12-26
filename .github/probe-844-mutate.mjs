@@ -64,8 +64,22 @@ switch (process.argv[2]) {
   case "position-centering":
     replace(
       picker,
-      '        onOpen={() => {\n          setQuery("");',
-      '        onOpen={() => {\n          document.getElementById(props.id)?.scrollIntoView({ block: "center" });\n          setQuery("");',
+      "          positionTrigger();",
+      '          document.getElementById(props.id)?.scrollIntoView({ block: "center" });',
+    );
+    break;
+  case "position-waits-for-rows":
+    replace(
+      picker,
+      "        minRoomBelow={roomForRows()}",
+      "        minRoomBelow={filtered().length ? roomForRows() : undefined}",
+    );
+    break;
+  case "branch-event-without-hello":
+    replace(
+      "crates/ade-core/src/events/mod.rs",
+      "            && (self.project_branches\n                || !matches!(&entry.data, SubscriptionData::ProjectBranchesUpdated { .. }))\n",
+      "",
     );
     break;
   case "core": {

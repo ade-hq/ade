@@ -62,30 +62,13 @@ export function BranchPicker(props: {
   const [readFailure, setReadFailure] = createSignal(false);
   let searchField: HTMLInputElement | undefined;
   const roomForRows = () => {
-    const note = searchField?.closest(".branch-picker-note");
-    const popup = note?.parentElement;
-    const rows = popup?.querySelectorAll(
-      '.dropdown-list > [role="option"]:nth-child(-n + 4)',
-    );
-    if (!note || !popup || !rows?.length || !popup.getClientRects().length)
-      return;
-    const first = rows[0]!.getBoundingClientRect();
-    const last = rows[rows.length - 1]!.getBoundingClientRect();
-    const style = getComputedStyle(popup);
-    const frame = [
-      style.paddingTop,
-      style.paddingBottom,
-      style.borderTopWidth,
-      style.borderBottomWidth,
-    ].reduce((sum, value) => sum + parseFloat(value), 0);
-    const rowsHeight =
-      last.bottom - first.top - (rows.length === 4 ? last.height / 2 : 0);
-    // Dropdown reserves 12 px outside the popup. Round past the row midpoint.
-    return (
-      Math.floor(
-        note.getBoundingClientRect().height + rowsHeight + frame + 12,
-      ) + 1
-    );
+    const trigger = document.getElementById(props.id);
+    if (!trigger) return;
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+    // The search and trigger share a touch target. Reserve three and a half
+    // desktop rows, the search and popup padding, and the frame's outer gap.
+    const search = parseFloat(getComputedStyle(trigger).minBlockSize);
+    return Math.ceil(search + (3.5 * 3 + 1.5) * rem + 15);
   };
   const positionTrigger = () => {
     if (!window.matchMedia("(min-width: 44rem)").matches) return;
@@ -150,7 +133,6 @@ export function BranchPicker(props: {
       let seq = 0;
       let sub: number | undefined;
       let searchTimer: ReturnType<typeof setTimeout> | undefined;
-      let positionFrame: number | undefined;
       let revision = 0;
       const receive = async (refresh: Refresh = "none") => {
         const requested = ++seq;
@@ -168,8 +150,6 @@ export function BranchPicker(props: {
           }
           setReading(result);
           setReadFailure(false);
-          if (positionFrame === undefined && !search)
-            positionFrame = requestAnimationFrame(positionTrigger);
         } catch {
           if (active && requested === seq) setReadFailure(true);
         }
@@ -224,7 +204,6 @@ export function BranchPicker(props: {
       return () => {
         active = false;
         clearTimeout(searchTimer);
-        if (positionFrame !== undefined) cancelAnimationFrame(positionFrame);
         load = undefined;
         stop();
         if (sub !== undefined) unsubscribe(sub);
@@ -323,6 +302,7 @@ export function BranchPicker(props: {
         cutRow
         minRoomBelow={roomForRows()}
         onOpen={() => {
+          positionTrigger();
           setQuery("");
           setInvalid(false);
           setOpen(true);

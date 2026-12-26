@@ -281,6 +281,7 @@ async function targetField(
   page: Page,
   reading: Result<"project.branches">,
   target = policy.target,
+  manualRead = false,
 ) {
   const { waiting, approvals } = nothingWaits();
   await addControlCore(page, {
@@ -289,7 +290,7 @@ async function targetField(
     approvals,
     sessions: [],
     consents: [],
-    branchPicker: { reading, policy: { ...policy, target } },
+    branchPicker: { reading, manualRead, policy: { ...policy, target } },
   });
   await page.goto(`/?project=${teamId}&tab=settings`);
   return page.getByRole("combobox", { name: "Целевая ветка" });
@@ -310,14 +311,19 @@ test(
   { tag: "@webkit" },
   async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    const picker = await targetField(page, {
-      revision: 1,
-      cut: false,
-      branches: Array.from({ length: 12 }, (_, index) =>
-        branch(index === 0 ? "main" : `topic-${String(index)}`, "origin"),
-      ),
-      remotes: [],
-    });
+    const picker = await targetField(
+      page,
+      {
+        revision: 1,
+        cut: false,
+        branches: Array.from({ length: 12 }, (_, index) =>
+          branch(index === 0 ? "main" : `topic-${String(index)}`, "origin"),
+        ),
+        remotes: [],
+      },
+      policy.target,
+      true,
+    );
     const policyBody = page.locator(".project-body");
     const scrollTop = () => policyBody.evaluate((body) => body.scrollTop);
     const leaveRoomBelow = async (control: Locator) => {
@@ -345,8 +351,20 @@ test(
     const before = await scrollTop();
     await picker.click();
     await expect(search).toBeInViewport();
-    await expect(list.getByRole("option")).toHaveCount(12);
     expect(await scrollTop(), "opening leaves the form in place").toBe(before);
+    await expect
+      .poll(popupIsAbove, { message: "popup is above before the first answer" })
+      .toBe(true);
+    await expect(list.getByRole("option")).toHaveCount(1);
+    await page.waitForFunction(
+      () => typeof Reflect.get(window, "ADE_BRANCH_READ") === "function",
+    );
+    await page.evaluate(() => {
+      const answer: unknown = Reflect.get(window, "ADE_BRANCH_READ");
+      if (typeof answer === "function") answer();
+    });
+    await expect(list.getByRole("option")).toHaveCount(12);
+    expect(await scrollTop(), "loading leaves the form in place").toBe(before);
     await expect
       .poll(popupIsAbove, { message: "popup takes the upper side" })
       .toBe(true);

@@ -42,12 +42,30 @@ jobs:
       - run: bun run build
       - if: runner.os == 'Linux'
         run: bash scripts/ci/tests-in-memory.sh
-      - name: Green on the unmodified source
+      - name: A window without the feature refuses the event
+        id: branch_event_red
+        continue-on-error: true
         run: |
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::control::tests::project_branches:: -- --test-threads=1
+          set -o pipefail
+          trap 'git restore -- crates/ade-core/src/events/mod.rs' EXIT
+          node .github/probe-844-mutate.mjs branch-event-without-hello
+          if cargo test --locked -p ade-core --features sandbox --lib \
+            events::tests::branch_catalogue_events_require_the_negotiated_feature \
+            -- --exact 2>&1 | tee "$RUNNER_TEMP/branch-event-red.log"; then
+            exit 1
+          fi
+          grep -F 'assertion failed: hub.next(plain).is_none()' "$RUNNER_TEMP/branch-event-red.log"
+      - name: Run the core library with the feature filter restored
+        run: |
+          cargo test --locked -p ade-core --features sandbox --lib
       - name: Validate the branch wire examples
         if: runner.os == 'Linux'
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance core_ipc_conformance
+        run: cargo test --locked -p ade-core --features sandbox --test conformance core_ipc_conformance
+      - name: Require the event filter failure evidence
+        if: always()
+        env:
+          RED_OUTCOME: ${{ steps.branch_event_red.outcome }}
+        run: test "$RED_OUTCOME" = success
 
   browser:
     name: Branch picker in ${{ matrix.engine }}

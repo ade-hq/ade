@@ -50,3 +50,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+@media (min-width: 44rem) {
+  .branch-picker .dropdown-option {
+    min-block-size: 3rem;
+  }
+}
