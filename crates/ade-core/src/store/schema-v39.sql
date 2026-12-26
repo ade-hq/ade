@@ -32,3 +32,5 @@ FROM task_dispatch_queue;
 DROP TABLE task_dispatch_queue;
 ALTER TABLE task_dispatch_queue_v39 RENAME TO task_dispatch_queue;
 CREATE UNIQUE INDEX task_dispatch_queue_active ON task_dispatch_queue(task_id) WHERE state = 'queued';
+
+ALTER TABLE roles ADD COLUMN legacy_title TEXT;
