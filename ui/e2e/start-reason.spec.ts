@@ -561,3 +561,77 @@ test("the technical line can be selected and copied", async ({ page }) => {
     .poll(() => page.evaluate(() => window.ADE_TEST_START.copied))
     .toEqual([expected]);
 });
+
+// ADE-1031: while the core is awaited, the window's own buttons or the traffic
+// lights leave the search field too narrow for its words and the shortcut's
+// hint at 800 px. The hint goes then, and the shortcut itself still works. Under
+// the system's buttons the field has room for both, and the hint stays.
+test(
+  "beside the window's buttons the search keeps its words, and its shortcut without the hint",
+  {
+    tag: "@webkit",
+    annotation: {
+      type: "why-widths",
+      description:
+        "the hint goes by the field's width: at 800 gone beside the window's own buttons and there under the system's, at 1024 always there, in both languages",
+    },
+  },
+  async ({ browser, baseURL }) => {
+    for (const lang of ["ru", "en"] as const)
+      for (const [buttons, ownFrame, trafficLights] of [
+        ["own", true, false],
+        ["traffic lights", true, true],
+        ["system", false, false],
+      ] as const) {
+        const which = `${lang}, ${buttons}`;
+        const page = await browser.newPage({
+          baseURL,
+          viewport: { width: 800, height: 600 },
+        });
+        await page.addInitScript(
+          (frame) => Object.assign(window, { __ADE_DESKTOP__: frame }),
+          { locale: lang, ownFrame, trafficLights },
+        );
+        await open(page, { lang, mode: "hold", failure: noAnswer });
+        await expect(page.locator('[data-core="connecting"]')).toBeVisible();
+        await page.evaluate(() => document.fonts.ready);
+        const hint = page.locator(".topbar-kbd");
+        const words = page.locator(".topbar-search-text");
+        /** What is cut off the words, what is free after them, and how far the hint is from them. */
+        const room = () =>
+          words.evaluate((words) => {
+            const field = words.parentElement ?? words;
+            const end =
+              field.getBoundingClientRect().right -
+              parseFloat(getComputedStyle(field).paddingInlineEnd);
+            return {
+              cut: words.scrollWidth - words.clientWidth,
+              free: end - words.getBoundingClientRect().right,
+              gap:
+                (field.querySelector("kbd")?.getBoundingClientRect().left ??
+                  NaN) - words.getBoundingClientRect().right,
+            };
+          });
+        if (ownFrame) await expect(hint, which).toBeHidden();
+        else await expect(hint, which).toBeVisible();
+        const narrow = await room();
+        expect(narrow.cut, which).toBe(0);
+        // Another font is a little wider.
+        if (ownFrame) expect(narrow.free, which).toBeGreaterThanOrEqual(8);
+        else expect(narrow.gap, `${which}, the hint`).toBeGreaterThan(0);
+
+        await page.keyboard.press("Control+K");
+        const palette = page.locator("dialog[open]");
+        await expect(palette, which).toBeVisible();
+        await page.keyboard.press("Escape");
+        await expect(palette, which).toBeHidden();
+
+        await page.setViewportSize({ width: 1024, height: 600 });
+        await expect(hint, which).toBeVisible();
+        const wide = await room();
+        expect(wide.cut, which).toBe(0);
+        expect(wide.gap, `${which}, the hint`).toBeGreaterThan(0);
+        await page.close();
+      }
+  },
+);
