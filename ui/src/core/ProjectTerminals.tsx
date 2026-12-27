@@ -1778,6 +1778,7 @@ export function ProjectTerminals(props: {
                       : undefined
                 }
                 aria-label={launchName(program)}
+                ref={requireFreshEnter}
                 onClick={() => setChoosing(program)}
               >
                 <ClientMark client={agents[program].client} />
@@ -2044,6 +2045,7 @@ export function ProjectTerminals(props: {
                         type="button"
                         disabled={busy()}
                         aria-describedby={busy() ? respawnReason : undefined}
+                        ref={requireFreshEnter}
                         onClick={() => props.controls.respawn(ended())}
                       >
                         {text.respawn}

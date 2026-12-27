@@ -7423,7 +7423,9 @@ test(
 
 for (const gesture of ["double click", "held Enter"] as const) {
   test(
-    `ADE-1010 a ${gesture} cannot confirm a newly shown paid key`,
+    gesture === "double click"
+      ? "ADE-1010 a double click while the account answer is pending sends only one launch"
+      : "ADE-1010 a held Enter cannot confirm a newly shown paid key",
     {
       annotation: {
         type: "why-engines",
@@ -7493,7 +7495,9 @@ for (const gesture of ["double click", "held Enter"] as const) {
       }
       expect(
         await view.relaunches(),
-        "the original gesture must not submit the newly shown paid key",
+        gesture === "double click"
+          ? "both clicks finished while the account answer was pending"
+          : "the original gesture must not submit the newly shown paid key",
       ).toEqual([
         expect.objectContaining({ session: "new", expect_account_id: own.id }),
       ]);
