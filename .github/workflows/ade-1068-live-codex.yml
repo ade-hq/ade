@@ -1,0 +1,184 @@
+name: ADE-1068 broken Codex charge scope
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1068-broken-scope]
+
+permissions:
+  contents: read
+
+env:
+  ADE_PRODUCT_HEAD: f2bacaa692fb834ba7e508992e85915edd197168
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  core:
+    name: ${{ matrix.os }} Clippy, account cases and four regression halves
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - name: Keep checkout line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and the exact product head
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "$ADE_PRODUCT_HEAD"
+          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . \
+            ':!.github/workflows/ade-1068-live-codex.yml' ':!.github/workflows/quick.yml'
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Keep Windows fixture paths short
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Core Clippy
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Five unchanged paid-sign-in cases and four case groups
+        id: cases
+        run: |
+          mkdir -p ci-probe-logs
+          prefix=ipc::control::tests::account_plan
+          failed=0
+          run_cases() {
+            local match="$2" log="ci-probe-logs/$1.log"
+            local -a exact=()
+            if [ "$#" -eq 3 ]; then exact=(--exact); fi
+            printf '::group::%s\n' "$match"
+            cargo test --locked -p ade-core --features test-loopback,sandbox \
+              --lib "$match" -- --nocapture "${exact[@]}" > "$log" 2>&1 || failed=1
+            grep -E '^running |^test .* \.\.\. |^test result:' "$log" || true
+            grep -E -A 8 'panicked at|NO START|LATE|NEVER|^error(:|\[)' "$log" || true
+            if [ "$#" -eq 3 ]; then
+              if ! grep -Fq 'test result: ok. 1 passed; 0 failed' "$log";
+              then failed=1; fi
+            elif ! grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed' "$log";
+            then failed=1; fi
+            echo '::endgroup::'
+          }
+          run_cases five-key-or-charges "$prefix::paid_sign_in::unpressed::a_codex_agent_that_goes_nowhere_says_whether_a_key_or_extra_charges_are_in_the_way" exact
+          run_cases five-unnamed "$prefix::paid_sign_in::unpressed::a_codex_start_of_an_agent_on_an_account_that_nobody_named_asks_who_pays_there_now" exact
+          run_cases five-agent-choice "$prefix::paid_sign_in::unpressed::a_codex_start_on_an_account_that_an_agent_names_asks_who_pays_there_now" exact
+          run_cases five-person-choice "$prefix::paid_sign_in::unpressed::a_codex_start_of_an_agent_on_the_persons_choice_asks_who_pays_there_now" exact
+          run_cases five-key-letter "$prefix::paid_sign_in::unpressed::remembered::a_key_that_codex_named_is_told_by_the_name_of_the_account" exact
+          run_cases live-codex-scope "$prefix::extra_usage::live_codex_scope::"
+          run_cases extra-usage "$prefix::extra_usage::"
+          run_cases paid-sign-in "$prefix::paid_sign_in::"
+          run_cases standing "$prefix::standing::"
+          exit "$failed"
+      - name: Verify the four regression halves
+        if: ${{ !cancelled() && steps.cases.outcome != 'skipped' }}
+        run: |
+          prefix=ipc::control::tests::account_plan
+          accounts=crates/ade-core/src/accounts
+          lifecycle=crates/ade-core/src/pty/lifecycle
+          scope_cases=crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/live_codex_scope.rs
+          failed=0
+          mutate() {
+            node --input-type=module - "$1" "$accounts" "$lifecycle" "$scope_cases" <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const [half, accounts, lifecycle, scopeCases] = process.argv.slice(2);
+          function change(path, before, after) {
+            const source = readFileSync(path, 'utf8');
+            if (source.split(before).length !== 2) throw new Error(`Wrong mutation site in ${path}`);
+            writeFileSync(path, source.replace(before, after));
+          }
+          const extraUsage = `${accounts}/extra_usage.rs`;
+          switch (half) {
+            case 'reconcile':
+              change(extraUsage, '        let broken = self.evidence.codex_scope_broken;\n', '');
+              change(extraUsage, `if broken {\n            (AccountOverage::Unknown, None)\n        } else if account.kind`, 'if account.kind');
+              break;
+            case 'picker':
+              change(`${lifecycle}/managed_plan.rs`, '                account.unavailable = Some("billing_unverified");', '                continue;');
+              break;
+            case 'save-key':
+              change(`${accounts}/moves.rs`, 'let store_named = store_named && live.state == SignInState::SignedIn;', 'let store_named = false;');
+              break;
+            case 'was-broken':
+              change(extraUsage, '            || was_broken\n', '');
+              change(extraUsage, 'let was_broken = std::mem::take', 'let _ = std::mem::take');
+              // Keep the same assertions, checking the stored answer before unwrapping the move refusal.
+              change(scopeCases, `            let refused = check(&core, road, &project, &source, &target)
+                          .await
+                          .unwrap_err();
+                      assert_eq!(refused.code, ErrorCode::MeteredTarget);
+                      assert!(vendor.sign_in_reads.load(Ordering::SeqCst) > reads_before);
+                      assert_eq!(
+                          raw_charge_answer(&core, &target),
+                          "unknown",
+                          "ChatGPT signing in again must not revive the previous no-charge answer"
+                      );`, `            let refused = check(&core, road, &project, &source, &target).await;
+                      assert!(vendor.sign_in_reads.load(Ordering::SeqCst) > reads_before);
+                      assert_eq!(
+                          raw_charge_answer(&core, &target),
+                          "unknown",
+                          "ChatGPT signing in again must not revive the previous no-charge answer"
+                      );
+                      assert_eq!(refused.unwrap_err().code, ErrorCode::MeteredTarget);`);
+              break;
+            default:
+              throw new Error(`Unknown half ${half}`);
+          }
+          NODE
+          }
+          run_half() {
+            local half="$1" name="$prefix::$2" marker="$3" log="ci-probe-logs/half-$1.log" status=0
+            printf '::group::%s\n' "$half"
+            if mutate "$half"; then
+              cargo test --locked -p ade-core --features test-loopback,sandbox \
+                --lib "$name" -- --exact --nocapture > "$log" 2>&1 || status=$?
+              grep -E '^running |^test .* \.\.\. |^test result:' "$log" || true
+              grep -E -A 12 'panicked at|NO START|LATE|NEVER|^error(:|\[)' "$log" || true
+              if [ "$status" -ne 101 ] || ! grep -Fq "thread '$name'" "$log" ||
+                ! grep -Fq "test $name ... FAILED" "$log" || ! grep -Fq "$marker" "$log"; then
+                printf '::error::%s did not fail at its expected assertion\n' "$half"
+                failed=1
+              fi
+            else
+              failed=1
+            fi
+            git restore -- "$accounts/extra_usage.rs" "$accounts/moves.rs" \
+              "$lifecycle/managed_plan.rs" "$scope_cases"
+            echo '::endgroup::'
+          }
+          run_half reconcile extra_usage::live_codex_scope::a_key_break_survives_restart_in_both_plan_reads_and_accepts_a_new_answer \
+            'the editor must reject a broken charge scope after restart'
+          run_half picker paid_sign_in::unpressed::a_codex_agent_that_goes_nowhere_says_whether_a_key_or_extra_charges_are_in_the_way \
+            'right: ["billing_unverified", "metered"]'
+          run_half save-key paid_sign_in::unpressed::a_codex_start_of_an_agent_on_an_account_that_nobody_named_asks_who_pays_there_now \
+            'right: [(InNoPlan, Key, Array [String("api_account")], 1, Some("apiKey"))'
+          run_half was-broken extra_usage::live_codex_scope::codex_move_asks_who_is_signed_in_before_an_unknown_charge_answer \
+            'ChatGPT signing in again must not revive the previous no-charge answer'
+          git diff --exit-code
+          exit "$failed"
+      - name: Upload the complete case logs
+        if: ${{ !cancelled() && steps.cases.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1068-broken-scope-${{ matrix.os }}
+          path: ci-probe-logs/*.log
