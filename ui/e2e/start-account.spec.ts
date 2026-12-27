@@ -1,6 +1,7 @@
 // ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). The menu and the
 // replace form name it before the press, the press sends what they named, and a refusal about it
 // offers the plan or another account. The fake core keeps every request that changes something.
+import { antigravityFrame } from "./support/ade-1023-frames";
 import {
   expect,
   test,
@@ -7894,11 +7895,15 @@ for (const kind of ["new role", "project agent"] as const)
             },
           });
           await form.pick(form.client, "Antigravity");
-          await expect(
-            page.getByText(catalogs[language].core.antigravityRoute.warning, {
+          const warning = page.getByText(
+            catalogs[language].core.antigravityRoute.warning,
+            {
               exact: true,
-            }),
-          ).toBeVisible();
+            },
+          );
+          await expect(warning).toBeVisible();
+          if (kind === "new role")
+            await antigravityFrame(page, warning, "start-warning", language);
         } finally {
           await page.close();
         }
@@ -7959,6 +7964,12 @@ test(
         await expect(
           answers.getByRole("radio", { name: text.answers.unknown }),
         ).toBeChecked();
+        await antigravityFrame(
+          page,
+          dialog.getByRole("group", { name: agy.label, exact: true }),
+          "saved-role-charges",
+          language,
+        );
         await answers
           .getByRole("radio", { name: text.answers.none, exact: true })
           .check();
