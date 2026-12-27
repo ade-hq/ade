@@ -250,18 +250,19 @@ impl Store {
         )
     }
 
-    pub(crate) fn stopped_terminals_on_account(
+    pub(crate) fn stopped_terminals(
         &self,
-        account: &str,
+        project: Option<&str>,
     ) -> Result<Vec<TerminalRecord>, StoreError> {
         read_many(
             &self.connection,
             "SELECT t.* FROM terminals t JOIN generations g
              ON g.terminal_id = t.id AND g.n = t.generation
              WHERE t.closed_at IS NULL AND t.state IN ('exited', 'lost')
-               AND json_extract(g.launch, '$.account_id') = ?1
+               AND (?1 IS NULL OR t.project_id = ?1)
+               AND json_extract(g.launch, '$.adapter.binding.gate_stop.gate') = 'vendor_limit'
              ORDER BY t.id",
-            [account],
+            [project],
             terminal,
         )
     }

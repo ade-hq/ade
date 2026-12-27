@@ -205,7 +205,7 @@ fn limit_move_pending(
     Ok(false)
 }
 
-pub(crate) fn limit_billing(account: &crate::store::AccountRecord) -> Option<bool> {
+fn limit_billing(account: &crate::store::AccountRecord) -> Option<bool> {
     // An unattended restart is refused for metered accounts and for clients that
     // cannot show who pays (accounts/billing_route.rs).
     if crate::accounts::moves::metered_refusal(account).is_some()
@@ -218,18 +218,11 @@ pub(crate) fn limit_billing(account: &crate::store::AccountRecord) -> Option<boo
         .then_some(true)
 }
 
-pub(crate) fn limit_billing_changes_answer(
-    service: &Service,
-    store: &Store,
-    role: &str,
-    terminal: &str,
-    block: Option<&AccountMoveBlocked>,
-    account: &str,
-    (before, after): (Option<bool>, Option<bool>),
-) -> Result<bool, StoreError> {
-    let way = WayOn::of(store, role, terminal, block)?;
-    let pending = limit_move_pending(service, store, role, terminal, Some(account), &way)?;
-    Ok(way.limit_answer(before, pending) != way.limit_answer(after, pending))
+pub(crate) fn limit_account_terms(account: &crate::store::AccountRecord) -> (Option<bool>, bool) {
+    (
+        limit_billing(account),
+        duty::limit_successor_eligible(account),
+    )
 }
 
 fn own_reset(adapter: &Generation) -> Option<Timestamp> {

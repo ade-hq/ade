@@ -759,7 +759,7 @@ impl Service {
             };
         }
         let original = row.account.clone();
-        let limit_billing = crate::tasks::ended::limit_billing(&row);
+        let limit_terms = crate::tasks::ended::limit_account_terms(&row);
         if let Some(label) = &args.label {
             row.account.label.clone_from(label);
         }
@@ -821,7 +821,7 @@ impl Service {
                 .change_accounts(&[Change::PutAccount(&row)])
                 .map_err(store_error)?;
             let canonical = row.canonical.clone();
-            let mut account = self.publish_account_with_limit_answer(&store, row, limit_billing);
+            let mut account = self.publish_account_with_limit_answer(&store, row, limit_terms);
             if adoption.is_some() {
                 self.clear_generator_review(&account.id);
             }
@@ -892,6 +892,10 @@ impl Service {
             ));
         }
         let projects = store.account_affected_projects(id).map_err(store_error)?;
+        let limit_tabs = self
+            .pty
+            .limit_tabs_for_account(&store, id)
+            .map_err(store_error)?;
         let at = now();
         row.account.is_default = false;
         row.removed_at = Some(at);
@@ -938,6 +942,7 @@ impl Service {
             self.hub
                 .publish(SubscriptionData::AccountProjectUpdated { settings }, None);
         }
+        self.pty.refresh_limit_tabs(self, &store, &limit_tabs);
         Ok(result)
     }
 
@@ -1056,12 +1061,13 @@ impl Service {
         &self,
         store: &Store,
         row: AccountRecord,
-        before: Option<bool>,
+        before: (Option<bool>, bool),
     ) -> Account {
-        let after = crate::tasks::ended::limit_billing(&row);
+        let after = crate::tasks::ended::limit_account_terms(&row);
         let account = self.publish_account(row, false);
-        self.pty
-            .follow_limit_billing(self, store, &account.id, before, after);
+        if before != after {
+            self.pty.follow_limit_account(self, store, &account.id);
+        }
         account
     }
 

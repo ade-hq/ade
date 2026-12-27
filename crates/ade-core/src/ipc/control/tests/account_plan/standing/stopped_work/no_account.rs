@@ -507,6 +507,58 @@ async fn the_limit_tab_follows_changed_terms_and_ignores_the_same_reading() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_follows_the_last_successor_leaving_the_plan() {
+    let (core, mut owner, pair, worker) = team().await;
+    recovers(&core, &mut owner, &worker, true).await;
+    pair.second.reading(&core, 100, now() + 2 * HOUR);
+    pair.first.reading(&core, 100, now() + 3 * HOUR);
+    check_gates(&core, &pair.project);
+    waits_for(&core, "limit").await;
+
+    let overage = json!({"account_id": pair.first.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    let mut window = limit_tab_events(&core).await;
+    assert!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"].is_null(),
+        "the source cannot pay unattended, but the successor can still take the worker"
+    );
+
+    let mut editor = directory_test_picker(&core).await;
+    let shown = editor
+        .req("account.plan.get", json!({"project_id": pair.project}))
+        .await;
+    let saved = json!({
+        "project_id": pair.project, "revision": ok(&shown)["revision"],
+        "plan": {"auto_move": true, "allowed": [{
+            "account_id": pair.first.id, "client": pair.first.client, "spend_cap": null,
+            "limit_share_percent": null, "five_hour_share_percent": null
+        }], "overflow": []}
+    });
+    ok(&editor.req("account.plan.set", saved).await);
+    // Join the same project check as the request before taking the event count.
+    let service = core.service();
+    service
+        .pty
+        .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
+    assert_eq!(
+        limit_tab_answers(&mut window, &worker).await,
+        vec![json!(false)],
+        "removing the last eligible successor sends one manual-start answer"
+    );
+
+    let stop = json!({
+        "role_id": worker.started["role"]["id"],
+        "expect_generation": worker.started["terminal"]["generation"],
+        "grace_ms": 0
+    });
+    ok(&owner.mutation("agent.stop", stop, Uuid::now_v7()).await);
+    assert!(
+        limit_tab_answers(&mut window, &worker).await.is_empty(),
+        "ending that recovery does not repeat the manual-start answer"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
     let (core, mut owner, pair, worker) = team().await;
     recovers(&core, &mut owner, &worker, false).await;

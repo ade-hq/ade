@@ -744,9 +744,8 @@ impl Manager {
                 if let Some(moving) = moving {
                     // The exit was published while the move still owned the stop.
                     let db = store.lock().expect("store poisoned");
-                    let before = self.stopped_limit_answer(service, &db, &session.id);
                     drop(moving);
-                    self.publish_limit_answer_change(service, &db, before);
+                    self.publish_limit_answer_change(service, &db, &session.id);
                 }
                 let after = self.told_down(service, store, &session.id, none_free);
                 if let Some(agent) = &process.agent {
@@ -1098,6 +1097,7 @@ impl Manager {
         if crate::tasks::ended::own_stop(service, &mut store, terminal, true).is_err() {
             service.trace("tasks.own_stop_failed");
         }
+        self.publish_limit_answer_change(service, &store, terminal);
         // A start that ran nobody has no end that asks recovery to look, and a move may be all
         // that kept it from looking before.
         service.recovery.ended();

@@ -2453,10 +2453,6 @@ impl Manager {
                 .map_err(store_failure)?
                 .is_none()
         {
-            let before = role
-                .terminal_id
-                .as_deref()
-                .and_then(|id| self.stopped_limit_answer(service, &store, id));
             let cancelled = episode.as_ref().filter(|_| cancel.is_some());
             let write = Change::PutRecovery(RecoveryWrite {
                 policy: Some(&next),
@@ -2479,7 +2475,9 @@ impl Manager {
                 SubscriptionData::RoleUpdated { role: role.clone() },
                 Some(project),
             );
-            self.publish_limit_answer_change(service, &store, before);
+            if let Some(terminal) = role.terminal_id.as_deref() {
+                self.publish_limit_answer_change(service, &store, terminal);
+            }
         } else {
             self.live_role_view(&store, &mut role);
         }

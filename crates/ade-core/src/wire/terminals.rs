@@ -206,6 +206,17 @@ pub struct Terminal {
     pub background: Option<Background>,
 }
 
+impl Terminal {
+    pub(crate) fn stopped_at_vendor_limit(&self) -> bool {
+        matches!(self.state, State::Exited | State::Lost)
+            && self
+                .agent
+                .as_ref()
+                .and_then(|agent| agent.binding.gate_stop.as_ref())
+                .is_some_and(|stop| stop.gate == super::accounts::LimitGateKind::VendorLimit)
+    }
+}
+
 /// Adapter state paired with the mode of this particular generation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalAgent {

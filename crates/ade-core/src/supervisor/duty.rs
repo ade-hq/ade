@@ -352,14 +352,18 @@ fn other_accounts(store: &Store, project: &str, own: &str) -> Vec<AccountRecord>
 
 /// An alternative that recovery can still consider when the source cannot pay.
 pub(crate) fn can_look_for_limit_successor(store: &Store, project: &str, own: &str) -> bool {
-    other_accounts(store, project, own).iter().any(|row| {
-        row.account.client.definition().capabilities.payer_shown
-            && crate::accounts::moves::metered_refusal(row).is_none()
-            && !matches!(
-                row.account.sign_in.state,
-                SignInState::SignedOut | SignInState::Expired
-            )
-    })
+    other_accounts(store, project, own)
+        .iter()
+        .any(limit_successor_eligible)
+}
+
+pub(crate) fn limit_successor_eligible(row: &AccountRecord) -> bool {
+    row.account.client.definition().capabilities.payer_shown
+        && crate::accounts::moves::metered_refusal(row).is_none()
+        && !matches!(
+            row.account.sign_in.state,
+            SignInState::SignedOut | SignInState::Expired
+        )
 }
 
 /// The newest change among those, as an attempt finds them before it picks: only a later one
@@ -1343,14 +1347,13 @@ fn leave_the_start_for_later(
     service: &Service,
     store: &mut Store,
     episode: &Episode,
-) -> Result<bool> {
+) -> Result<()> {
     let (role, generation) = (&episode.role_id, episode.current_generation);
     if episode.waits_for_a_person() && store.try_failed(role, generation)?.is_some() {
         failed_try_waits(service, store, episode);
         publish_tab(service, store, &episode.terminal_id);
-        return Ok(true);
     }
-    Ok(false)
+    Ok(())
 }
 
 /// Sends a tab that does not run to the windows again: nothing else looks at what it waits with.
@@ -2253,15 +2256,7 @@ fn finish_episode(
     if service.pty.check_stopping().is_err() && !matches!(finish, Finish::ExplicitStop(_)) {
         return Ok(());
     }
-    // An explicit stop records intent before this writer. Its caller snapshots the tab first.
-    let before = if matches!(&finish, Finish::Failed { .. } | Finish::Cancelled(_)) {
-        service
-            .pty
-            .stopped_limit_answer(service, store, &episode.terminal_id)
-    } else {
-        None
-    };
-    let tab_sent = match finish {
+    match finish {
         Finish::Recovered => return write_recovered(service, store, episode, at),
         Finish::Failed {
             reason,
@@ -2271,18 +2266,18 @@ fn finish_episode(
             if restore_stop {
                 failed_try(service, store, episode);
             }
-            write_failed(service, store, episode, reason.code(), history, at)?
+            write_failed(service, store, episode, reason.code(), history, at)?;
         }
-        Finish::Cancelled(reason) | Finish::ExplicitStop(reason) => {
+        Finish::Cancelled(reason) => {
             write_cancelled(service, store, episode, reason.code(), at)?;
-            false
         }
-    };
-    if !tab_sent {
-        service
-            .pty
-            .publish_limit_answer_change(service, store, before);
+        Finish::ExplicitStop(reason) => {
+            return write_cancelled(service, store, episode, reason.code(), at);
+        }
     }
+    service
+        .pty
+        .publish_limit_answer_change(service, store, &episode.terminal_id);
     Ok(())
 }
 
@@ -2337,7 +2332,7 @@ fn write_failed(
     reason: &str,
     mut history: Vec<HistoryRow>,
     at: i64,
-) -> Result<bool> {
+) -> Result<()> {
     episode.state = EpisodeState::Failed;
     episode.reason = Some(reason.into());
     episode.closed_at = Some(at);
@@ -2373,13 +2368,13 @@ fn write_failed(
         at,
     });
     store.apply(&changes)?;
-    let tab_sent = leave_the_start_for_later(service, store, episode)?;
+    leave_the_start_for_later(service, store, episode)?;
     // A hold that stands without the recovery still has its end.
     account_follows(service, store, &episode.terminal_id);
     if let Some((task, _)) = work {
         crate::tasks::ended::show(service, store, &task);
     }
-    Ok(tab_sent)
+    Ok(())
 }
 
 /// The task a role works on or reviews, and who gave it out.
@@ -2733,23 +2728,22 @@ pub(crate) fn cancel_on_stop(
     // The stop's intent for the role's newest generation, recorded with its
     // admission and before the process ends: an end that came first, and
     // the scan that has not seen it yet, no longer qualify.
-    let before = if let Some(terminal) = store.role(role)?.and_then(|role| role.terminal_id)
-        && let Some(row) = store.terminal(&terminal)?
-        && store.generation(&terminal, row.generation)?.is_some()
+    let terminal = store.role(role)?.and_then(|role| role.terminal_id);
+    if let Some(terminal) = terminal.as_deref()
+        && let Some(row) = store.terminal(terminal)?
+        && store.generation(terminal, row.generation)?.is_some()
     {
-        let before = service.pty.stopped_limit_answer(service, store, &terminal);
-        store.mark_stop(&terminal, row.generation, reason.code(), at)?;
-        before
-    } else {
-        None
-    };
+        store.mark_stop(terminal, row.generation, reason.code(), at)?;
+    }
     let mut episode = store.open_episode(role)?;
     if let Some(episode) = episode.as_mut() {
         finish_episode(service, store, episode, Finish::ExplicitStop(&reason), at)?;
     }
-    service
-        .pty
-        .publish_limit_answer_change(service, store, before);
+    if let Some(terminal) = terminal {
+        service
+            .pty
+            .publish_limit_answer_change(service, store, &terminal);
+    }
     Ok(episode.is_some())
 }
 

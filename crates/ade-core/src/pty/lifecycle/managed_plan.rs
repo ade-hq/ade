@@ -1430,7 +1430,9 @@ fn ended_waits(
                 .update_move_block_skips(&block)
                 .map_err(store_failure)?;
             let row = super::terminal(store, &block.terminal_id)?;
-            service.pty.publish_updated(service, store, row.clone())?;
+            if !service.pty.refresh_stopped_limit(service, store, &row)? {
+                service.pty.publish_updated(service, store, row.clone())?;
+            }
             let apart = Apart {
                 excluded: silence::asked_later(store, &block, &waited)?,
                 waited,
@@ -1445,8 +1447,7 @@ fn ended_waits(
     Ok(ended)
 }
 
-/// The project's plan has changed: a stopped agent that waits for the end of a reserve goes on
-/// there only while the plan has that account and moves its agents, and its tab says so.
+/// A plan change can remove a potential successor even from a stopped tab without a retry block.
 pub(super) fn follow_plan(service: &Service, shared: &SharedStore, project: &str) {
     let store = shared.lock().expect("store poisoned");
     if publish_waits(service, &store, project).is_err() {
@@ -1455,12 +1456,12 @@ pub(super) fn follow_plan(service: &Service, shared: &SharedStore, project: &str
 }
 
 fn publish_waits(service: &Service, store: &Store, project: &str) -> Result<()> {
-    let mut published = BTreeSet::new();
-    for reason in [
-        MoveSkipReason::Slowed,
-        MoveSkipReason::ReadingUnknown,
-        MoveSkipReason::ModelOverloaded,
-    ] {
+    let tabs = store
+        .stopped_terminals(Some(project))
+        .map_err(store_failure)?;
+    service.pty.refresh_limit_tabs(service, store, &tabs);
+    let mut published: BTreeSet<_> = tabs.into_iter().map(|row| row.id).collect();
+    for reason in [MoveSkipReason::Slowed, MoveSkipReason::ReadingUnknown] {
         for block in store.move_blocks_naming(reason).map_err(store_failure)? {
             let row = super::terminal(store, &block.terminal_id)?;
             if row.project_id.as_deref() != Some(project) || published.contains(&row.id) {
@@ -1470,16 +1471,7 @@ fn publish_waits(service: &Service, store: &Store, project: &str) -> Result<()> 
                 .skipped
                 .iter()
                 .any(|skip| skip.reason == reason && skip.until.is_some());
-            let limit_retry = (reason == MoveSkipReason::ModelOverloaded && timed
-                || block
-                    .skipped
-                    .iter()
-                    .any(|skip| skip.reason == reason && skip.client_version.is_some()))
-                && service
-                    .pty
-                    .stopped_limit_view(service, store, &row)?
-                    .is_some();
-            if (reason != MoveSkipReason::ModelOverloaded && timed) || limit_retry {
+            if timed {
                 published.insert(row.id.clone());
                 service.pty.publish_updated(service, store, row)?;
             }
