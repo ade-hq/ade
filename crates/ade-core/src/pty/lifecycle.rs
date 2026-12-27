@@ -25,8 +25,8 @@ pub(crate) use gates::{GateClock, GateScope};
 pub(crate) use handovers::{
     cleanup as cleanup_handover, recovered_failure as recovered_handover_failure,
 };
-pub(super) use moves::check_own_account_pays;
 pub(crate) use moves::paid_elsewhere;
+pub(super) use moves::{check_own_account_pays, has_another_payer};
 
 use std::{
     collections::HashSet,

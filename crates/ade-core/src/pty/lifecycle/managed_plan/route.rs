@@ -1010,7 +1010,11 @@ impl Press {
         let request = self.request(&db.lock().expect("store poisoned"), kind)?;
         // Settings that forbid full access are the reason, and not a lack of room.
         let mut forbidden = None;
+        // A form asks nobody, and this question brings no session to another account.
+        let asks_token = self.source.is_none() && self.unpressed && !preview;
+        let mut token = TokenQuestion::default();
         loop {
+            token.within(&walk);
             let pick = match choose_with(
                 service,
                 db,
@@ -1030,11 +1034,19 @@ impl Press {
                         new_project: false,
                     },
                     self.asked.clone(),
-                    (!preview).then_some(&mut pressed),
-                    None,
+                    Beside {
+                        pressed: (!preview).then_some(&mut pressed),
+                        token: asks_token.then_some(&mut token),
+                        billing: None,
+                    },
                 ),
             ) {
                 Ok(pick) => pick,
+                // The refusal is the reason to ask the client once more.
+                Err(_) if token.is_open() => {
+                    token.ask(service, &self.cwd)?;
+                    continue;
+                }
                 Err(mut cause) => {
                     if let Some(check) = own_charge_check {
                         cause.details.insert(CHARGE_CHECK.into(), check);
@@ -1043,7 +1055,8 @@ impl Press {
                 }
             };
             let id = pick.selected.account_id.clone();
-            if walk.over() {
+            let named = pick.on_named_plan();
+            if !named && walk.over() {
                 return Err(forbidden.unwrap_or_else(|| payer_unanswered(&id)));
             }
             if let Some(source) = &self.source {
@@ -1071,6 +1084,7 @@ impl Press {
             if self.source.is_none()
                 && self.unpressed
                 && !preview
+                && !named
                 && let Err(cause) = check_unpressed(service, db, &pick, &self.cwd)
             {
                 if accounts::moves::no_answer(&cause) {
@@ -1209,6 +1223,7 @@ pub(in crate::pty::lifecycle) fn again(
     };
     // The person confirms the same account and model, with a new budget to check that route.
     let mut pressed = super::PressedCharges::default();
+    // No client is asked about a stored token here: no agent confirms a replacement.
     choose_with(
         service,
         db,
@@ -1216,7 +1231,14 @@ pub(in crate::pty::lifecycle) fn again(
         request,
         review,
         cwd,
-        (scan, None, asked.then_some(&mut pressed), None),
+        (
+            scan,
+            None,
+            Beside {
+                pressed: asked.then_some(&mut pressed),
+                ..Beside::default()
+            },
+        ),
     )
     .map(Some)
 }

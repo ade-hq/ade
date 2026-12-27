@@ -1745,21 +1745,29 @@ impl Manager {
             let mut unanswered = None;
             let by_person = super::managed_plan::is_person(&receipt.request.principal);
             let mut walk = super::managed_plan::Walk::begins(service, !by_person);
+            let mut token = super::managed_plan::TokenQuestion::default();
             let pick = loop {
+                token.within(&walk);
                 let choice = (
                     asker.clone(),
                     excluded.clone(),
                     asked.clone(),
                     &mut pressed_charges,
+                    &mut token,
                 );
                 let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
                 let pick = match super::managed_plan::choose_asked(
                     service, store, plan, request, offered, cwd, choice,
                 ) {
                     Ok(pick) => pick,
+                    // The refusal is the reason to ask the client once more.
+                    Err(_) if token.is_open() => {
+                        token.ask(service, cwd)?;
+                        continue;
+                    }
                     Err(cause) => return Err(unanswered.unwrap_or(cause)),
                 };
-                if by_person {
+                if by_person || pick.on_named_plan() {
                     break pick;
                 }
                 let id = pick.selected.account_id.clone();

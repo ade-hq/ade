@@ -76,6 +76,8 @@ pub(crate) enum Outcome {
     Waits,
     /// The same while its account is on hold: the line is decided on again once that is over.
     Held,
+    /// The same while its client does not say who is signed in: it is asked again (`retry_at`).
+    Unanswered,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -287,7 +289,7 @@ pub(crate) struct Standing {
     pub obstacle: Option<RestartObstacle>,
     /// What pays there in place of the plan, where that kept the agent from going on.
     pub paid_elsewhere: Option<PaidElsewhere>,
-    /// When a refused restart is tried again.
+    /// When a refused restart is tried again, or a silent client is asked again.
     pub retry_at: Option<i64>,
     /// The core is restarting it now.
     pub restarting: bool,
@@ -551,12 +553,14 @@ impl Standing {
             .or_else(|| self.awaited.as_ref().map(|awaited| awaited.resets_at))
     }
 
-    /// The reset and the time of the second look, while nothing has come of it yet or once the
-    /// hold that kept the line back is over. `held` says that the account is on hold now.
-    pub(crate) fn undecided(&self, held: bool) -> Option<(i64, i64)> {
+    /// The reset and the time of the second look, while nothing has come of it yet, once the hold that
+    /// kept the line back is over, or when a silent client is asked again. `held` says that the
+    /// account is on hold now.
+    pub(crate) fn undecided(&self, held: bool, at: i64) -> Option<(i64, i64)> {
         let open = match self.outcome {
             None => true,
             Some(Outcome::Held) => !held,
+            Some(Outcome::Unanswered) => self.retry_at.is_none_or(|retry_at| at >= retry_at),
             Some(Outcome::Told | Outcome::Waits) => false,
         };
         if !open {
