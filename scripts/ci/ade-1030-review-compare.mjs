@@ -38,7 +38,7 @@ for (const name of cases) {
   process.stdout.write(result.stdout ?? "");
   process.stderr.write(result.stderr ?? "");
   if (result.error || result.signal) throw new Error(String(result.error ?? result.signal));
-  const out = `${result.stdout}\n${result.stderr}`.replaceAll("\r", "");
+  const out = `${result.stdout}\n${result.stderr}`.replaceAll("\r", "").replaceAll("\\", "/");
   const ran = baseline
     ? result.status === 101 &&
       out.includes("test result: FAILED. 0 passed; 1 failed; 0 ignored;") &&

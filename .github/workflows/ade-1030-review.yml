@@ -52,8 +52,10 @@ jobs:
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
       - name: Clippy
+        id: clippy
         run: cargo clippy --locked -p ade-core --features sandbox --lib --tests -- -D warnings
       - name: Mixed-program stop letters
         run: node scripts/ci/ade-1030-review-compare.mjs
       - name: Mixed-program letters on the previous head
+        if: ${{ !cancelled() && steps.clippy.outcome == 'success' }}
         run: node scripts/ci/ade-1030-review-compare.mjs baseline
