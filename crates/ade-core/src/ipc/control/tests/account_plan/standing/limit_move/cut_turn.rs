@@ -180,7 +180,15 @@ async fn a_refused_cut_turn_return_stays_due_through_a_core_restart() {
 }
 
 async fn pack_and_return(observed: Option<&str>, restart: bool) {
-    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut core = if restart {
+        Core::start_fixture(
+            FakeContainment::Cgroup,
+            "recovery_watch_ms = 200\n",
+            Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+        )
+    } else {
+        Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS)
+    };
     let processes = restart.then(|| {
         let processes = Arc::new(RebootCodexProcesses {
             machine: core.machine.clone(),
