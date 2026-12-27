@@ -1,0 +1,75 @@
+name: ADE-1012 desktop release guard proof
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1012-release-guard"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  release-guard:
+    name: Desktop release guard (${{ matrix.mutation }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        mutation: [accept-feature, change-message]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install Bun and build libraries
+        run: bash scripts/ci/hosted-setup.sh bun build
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Apply one regression on the runner
+        env:
+          ADE_GUARD_MUTATION: ${{ matrix.mutation }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const path = 'app/src-tauri/src/main.rs';
+          const source = readFileSync(path, 'utf8');
+          const cfg = '#[cfg(all(feature = "e2e", not(debug_assertions)))]\n';
+          const message = 'the e2e feature cannot be enabled in a release build';
+          const guard = `${cfg}compile_error!("${message}");\n`;
+          assert.equal(source.split(guard).length, 2);
+          const mutation = process.env.ADE_GUARD_MUTATION;
+          assert.ok(['accept-feature', 'change-message'].includes(mutation));
+          const replacement = mutation === 'accept-feature'
+            ? ''
+            : guard.replace(message, 'changed e2e release guard message for ADE-1012');
+          writeFileSync(path, source.replace(guard, replacement));
+          NODE
+      - name: Check release build refuses desktop e2e
+        timeout-minutes: 3
+        run: bun run e2e:core display release-guard
+      - name: Upload compiler log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1012-release-guard-${{ matrix.mutation }}
+          path: artifacts/desktop-e2e/release-guard.log
+          if-no-files-found: ignore
+          retention-days: 7
