@@ -12,7 +12,7 @@ use ade_core::wire::{
     envelope::{Failure, Frame, Success},
     events::{StreamEvent, SubscriptionEvent, SubscriptionNotice},
     lan, local_models, meetings, projects, remote,
-    requests::EmptyArgs,
+    requests::{EmptyArgs, Request},
     search, session, sprints, strictness, tasks,
     telemetry::ProjectCiResponse,
     terminals, usage, worktrees,
@@ -986,11 +986,6 @@ fn core_ipc_conformance() {
             );
             let encoded = typed(example, &decoder);
             let expected = remove_extensions(example);
-            assert_eq!(
-                encoded, expected,
-                "{} changed during typed round-trip",
-                example.name
-            );
             if submitted_key_request(example) {
                 let key = example.message["args"]["key"].as_str().unwrap();
                 assert!(
@@ -998,12 +993,14 @@ fn core_ipc_conformance() {
                     "{} encoded the submitted key",
                     example.name
                 );
+                let debug =
+                    match decode_example(&decoder, example, example.message.clone()).unwrap() {
+                        Request::AccountKeyAdd(call) => format!("{:?}", call.args),
+                        Request::AccountKeyReplace(call) => format!("{:?}", call.args),
+                        _ => panic!("{} did not decode as a key submission", example.name),
+                    };
                 assert!(
-                    !format!(
-                        "{:?}",
-                        decode_example(&decoder, example, example.message.clone()).unwrap()
-                    )
-                    .contains(key),
+                    !debug.contains(key),
                     "{} exposed the submitted key in Debug",
                     example.name
                 );
@@ -1017,6 +1014,11 @@ fn core_ipc_conformance() {
             } else {
                 open_registry.assert_valid(schema, &encoded, &format!("{} encoded", example.name));
             }
+            assert_eq!(
+                encoded, expected,
+                "{} changed during typed round-trip",
+                example.name
+            );
             if example.reference.ends_with("_request") {
                 optional_variants += check_optional_args(example, &open_registry, schema, &decoder);
             }
