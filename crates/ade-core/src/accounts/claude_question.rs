@@ -714,19 +714,19 @@ impl Service {
             .asked_at
             .filter(|_| answer.extra_usage == Some(true))
             .map(|asked| super::extra_usage::Observation::claude(true, asked));
+        let observation = positive.or_else(|| {
+            let given = answer.read_at?;
+            let asked = answer.asked_at?;
+            (answer.extra_usage == Some(false)
+                && matches!(&answer.outcome, Outcome::Reading(..))
+                && at - given <= PROOF_MS)
+                .then(|| super::extra_usage::Observation::claude(false, given.min(asked)))
+        });
         if current.account.limits != row.account.limits
             || ask != Ask::Beside && store.has_live_claude_account(id).map_err(store_error)?
         {
             // The current session owns its numbers. The same sign-in can still have given a
             // charge answer independently, including after a pressed start stopped waiting.
-            let observation = positive.or_else(|| {
-                let given = answer.read_at?;
-                let asked = answer.asked_at?;
-                (answer.extra_usage == Some(false)
-                    && matches!(&answer.outcome, Outcome::Reading(..))
-                    && at - given <= PROOF_MS)
-                    .then(|| super::extra_usage::Observation::claude(false, given.min(asked)))
-            });
             if let Some(observation) = observation
                 && store
                     .save_charge_observation(&mut current, observation, at)
@@ -744,17 +744,9 @@ impl Service {
                     .as_ref()
                     .and_then(|kept| parse_limit_timestamp(&kept.read_at))
                     .is_none_or(|kept| kept < given);
-                if ask == Ask::Beside && !newer && positive.is_none() {
-                    return Ok(());
-                }
                 // Numbers from the client's own copy: the service gave nothing new.
                 let old = (ask != Ask::Beside && at - given > PROOF_MS)
                     .then_some(UsageNoneWhy::ClaudeNoAnswer);
-                let evidence = answer.extra_usage.and_then(|enabled| {
-                    (enabled || old.is_none()).then(|| {
-                        super::extra_usage::Observation::claude(enabled, given.min(asked_at))
-                    })
-                });
                 if newer {
                     let reading = self.accounts.limits.reading(source, windows, true, given);
                     store.save_limit_answer_and_charges(
@@ -762,18 +754,12 @@ impl Service {
                         reading,
                         old,
                         (asked_at, at),
-                        evidence,
+                        observation,
                     )
-                } else if let Some(evidence) = evidence.filter(|_| positive.is_some())
-                    && let Some(kept) = kept.clone()
-                {
-                    store.save_limit_answer_and_charges(
-                        &mut current,
-                        kept,
-                        old,
-                        (asked_at, at),
-                        Some(evidence),
-                    )
+                } else if let Some(observation) = observation {
+                    store.save_charge_observation(&mut current, observation, at)
+                } else if ask == Ask::Beside {
+                    return Ok(());
                 } else {
                     match old {
                         Some(why) => store.save_claude_limit_failure(&mut current, why, at),
@@ -787,6 +773,10 @@ impl Service {
                 let kept = current.account.limits.clone();
                 store.save_claude_limits(&mut current, kept, Some(why), at)
             }
+            (Outcome::Unavailable(_), _, _) if ask == Ask::Beside && positive.is_some() => positive
+                .map_or(Ok(false), |observation| {
+                    store.save_charge_observation(&mut current, observation, at)
+                }),
             (Outcome::Unavailable(why), _, _) if positive.is_some() => {
                 store.save_claude_failure_and_charges(&mut current, why, at, positive)
             }

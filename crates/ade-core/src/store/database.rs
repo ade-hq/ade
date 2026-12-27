@@ -2872,7 +2872,12 @@ mod tests {
             let mut rows = rows(&legacy, table);
             if table == "accounts" {
                 for row in &mut rows {
-                    row.extend([Value::Integer(0), Value::Null, Value::Integer(0), Value::Null]);
+                    row.extend([
+                        Value::Integer(0),
+                        Value::Null,
+                        Value::Integer(0),
+                        Value::Null,
+                    ]);
                 }
             }
             if table == "roles" {

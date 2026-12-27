@@ -231,6 +231,24 @@ pub(super) fn startable(
     (client, account): (AccountClient, &str),
     (preview, gates): (bool, Gates),
 ) -> Result<()> {
+    startable_with_read(
+        service,
+        db,
+        project,
+        (client, account),
+        (preview, gates),
+        false,
+    )
+}
+
+fn startable_with_read(
+    service: &Service,
+    db: &SharedStore,
+    project: &str,
+    (client, account): (AccountClient, &str),
+    (preview, gates): (bool, Gates),
+    already_asked: bool,
+) -> Result<()> {
     let unaskable = {
         let store = db.lock().expect("store poisoned");
         gate::refuse_held(&store, account)?;
@@ -247,12 +265,18 @@ pub(super) fn startable(
             role_id: None,
             project_id: Some(project.into()),
         },
-        if stored { Gates::Skipped } else { gates },
+        if stored || already_asked {
+            Gates::Skipped
+        } else {
+            gates
+        },
         // The launch looks for its own program.
         true,
     )?;
     if stored {
         service.plan_start_gates(account, Some(project))?;
+    } else if already_asked {
+        service.check_start_gates_with_read(account, Some(project), gates, true)?;
     }
     Ok(())
 }
@@ -592,7 +616,7 @@ impl Press {
                 (true, checked)
             }
             Some(source) if source.account_id == account_id => {
-                (true, self.own_account(service, db, source, preview))
+                (true, self.own_account(service, db, source, preview, false))
             }
             Some(source)
                 if source.client != client || !self.carries(service, db, &account_id)? =>
@@ -648,6 +672,7 @@ impl Press {
         db: &SharedStore,
         source: &Source,
         preview: bool,
+        already_asked: bool,
     ) -> Result<()> {
         window_close::check_resume_limit(
             service,
@@ -655,12 +680,13 @@ impl Press {
             &source.row,
         )?;
         let own = (source.client, source.account_id.as_str());
-        startable(
+        startable_with_read(
             service,
             db,
             &self.role.project_id,
             own,
             (preview, self.gates),
+            already_asked,
         )
     }
 
@@ -670,42 +696,55 @@ impl Press {
         db: &SharedStore,
         source: &Source,
         preview: bool,
+        pressed: &mut PressedCharges,
     ) -> Result<()> {
         let id = source.account_id.as_str();
         if gate::managed::entry(&self.plan.plan, id).is_none() {
             return Err(unusable(id, "outside_plan"));
         }
-        let read = || {
-            db.lock()
-                .expect("store poisoned")
-                .account(id)
-                .map_err(store_failure)
-        };
-        let mut row = read()?;
-        // An agent's press asks the client again below. Elsewhere what it named last counts.
         let asks = self.unpressed && !preview;
-        if asks
-            && row
-                .as_ref()
-                .is_some_and(|row| service.extra_charges_need_reading(row))
-        {
-            let _ = service.read_limits_for_start(id);
-            row = read()?;
-        }
+        let project = self.role.project_id.as_str();
         let key = |row: &AccountRecord| {
             row.account.payer() == Payer::Key || !asks && service.accounts.proofs.names_a_key(row)
         };
-        if row.as_ref().is_some_and(key) {
+        let (row, read_due) = {
+            let store = db.lock().expect("store poisoned");
+            let row = store
+                .account(id)
+                .map_err(store_failure)?
+                .ok_or_else(changed)?;
+            if key(&row) {
+                return Err(unusable(id, "billing_unverified"));
+            }
+            window_close::check_resume_limit(service, &store, &source.row)?;
+            let read_due = !preview
+                && charge_read_gates(service, &store, &row, project)?.is_some_and(|unknown| {
+                    unknown
+                        || service.start_verdict(&row) == LimitVerdict::Unknown
+                        || service.extra_charges_need_reading(&row)
+                });
+            (row, read_due)
+        };
+        let already_asked = pressed.seen.contains(id) || read_due;
+        if read_due && self.asker == Asker::Person && pressed.may_ask(id) {
+            pressed.ask(service, row, &self.cwd)?;
+        } else if read_due && asks {
+            let _ = service.read_limits_for_start(id);
+        }
+        let row = db
+            .lock()
+            .expect("store poisoned")
+            .account(id)
+            .map_err(store_failure)?
+            .ok_or_else(changed)?;
+        if key(&row) {
             return Err(unusable(id, "billing_unverified"));
         }
-        if row
-            .as_ref()
-            .is_none_or(|row| accounts::moves::metered_refusal(row).is_some())
-        {
+        if accounts::moves::metered_refusal(&row).is_some() {
             return Err(unusable(id, "metered"));
         }
-        self.own_account(service, db, source, preview)?;
-        self.own_room(service, db, source, preview)?;
+        self.own_account(service, db, source, preview, already_asked)?;
+        self.own_room(service, db, source, preview || already_asked)?;
         if asks {
             // Last, so that nothing waits between the answer and the start.
             self.own_account_pays(service, db, source)?;
@@ -848,15 +887,22 @@ impl Press {
         };
         if let Some((client, account_id)) = unchecked {
             if let Some(source) = &self.source {
-                self.own_account(service, db, source, preview)?;
+                self.own_account(
+                    service,
+                    db,
+                    source,
+                    preview,
+                    pressed.seen.contains(&account_id),
+                )?;
             } else {
                 let to = (client, account_id.as_str());
-                startable(
+                startable_with_read(
                     service,
                     db,
                     &self.role.project_id,
                     to,
                     (preview, self.gates),
+                    pressed.seen.contains(&account_id),
                 )?;
             }
             return Ok(Route {
@@ -872,7 +918,7 @@ impl Press {
         let mut excluded = BTreeSet::new();
         let mut own = None;
         if let Some(source) = &self.source {
-            match self.own_account_by_plan(service, db, source, preview) {
+            match self.own_account_by_plan(service, db, source, preview, &mut pressed) {
                 Ok(()) => {
                     return Ok(Route {
                         account_id: source.account_id.clone(),

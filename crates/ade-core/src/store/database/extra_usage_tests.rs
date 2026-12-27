@@ -21,6 +21,16 @@ fn upgrading_schema_41_keeps_a_codex_subscription_with_a_saved_no_in_its_plan() 
     let account = store.account("original").unwrap().unwrap();
     assert_eq!(account.account.overage, AccountOverage::None);
     assert_eq!(account.charges.codex_top_up, Some(CodexTopUp::Off));
+    let untouched: (Option<String>, bool, Option<String>) = store
+        .connection
+        .query_row(
+            "SELECT codex_top_up, extra_charge_contradicted, extra_charge_evidence
+             FROM accounts WHERE id = 'removed' AND overage = 'possible'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(untouched, (None, false, None));
     assert_eq!(
         store.connection.query_row(
             "SELECT position FROM project_accounts
