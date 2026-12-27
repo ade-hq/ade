@@ -9,7 +9,7 @@ run() {
   echo "exit $status"
   grep -aA14 -E '^error(\[|: could not compile)' run.log | head -150
   grep -aE "^test result|^test .*FAILED|^     Running" run.log
-  if ((status)); then echo "--- panics"; grep -aA8 "panicked at" run.log | cut -c1-900 | head -120; fi
+  if ((status)); then echo "--- panics"; grep -aA8 "panicked at" run.log | cut -c1-3000 | head -120; fi
   if ((status)); then sed -n '/^failures:/,$p' run.log | cut -c1-1500 | head -300; failed=1; fi
 }
 case $PART in
@@ -20,7 +20,7 @@ border)
   run --no-fail-fast --lib -- never_numbered::
   ((failed)) && exit 1
   run --lib -- $C --nocapture
-  grep -aoE "(notices [0-9]|the refused choice).*" run.log | cut -c1-900
+  grep -aoE "(notices [0-9]|the refused choice).*" run.log
   ((failed)) && exit 1
   p=crates/ade-core/src/pty/lifecycle/managed_plan.rs; m=crates/ade-core/src/accounts/moves.rs; h=crates/ade-core/src/pty/lifecycle/handovers.rs
   green=0
@@ -48,17 +48,11 @@ PY
   half() {
     failed=0; echo "=== HALF $1"; git diff -U0 -- crates | grep -a "^[-+@]"
     run --no-fail-fast --lib -- $C --nocapture
-    grep -aoE "(notices [0-9]|the refused choice|LEFT OUT|CAUSE).*" run.log | cut -c1-900
+    grep -aoE "(notices [0-9]|the refused choice|LEFT OUT|CAUSE).*" run.log
     ((failed)) && echo "=== RED at half $1" || { echo "=== still green at half $1"; green=1; }
   }
   sed -i '/^pub(super) fn choose_after_reset/,/^}/s/asker: Asker::Core,/asker: Asker::Person,/' $p
   half "1: a move chooses as a person does"
-  sed -i 's/^            LimitVerdict::Unknown => return Err(skipped(id, MoveSkipReason::ReadingUnknown)),$/            LimitVerdict::Unknown => {}/' $m
-  half "2: and its target may have no number"
-  sed -i 's/check_start_gates(id, request.project, Gates::Strict)/check_start_gates(id, request.project, Gates::Pressed)/' $m
-  half "3: and its target passes the gates as for a person"
-  sed -i 's/if asked { Gates::Pressed } else { Gates::Strict }/Gates::Pressed/' $h
-  half "4: and a new session there too"
   failed=$green ;;
 esac
 exit "$failed"

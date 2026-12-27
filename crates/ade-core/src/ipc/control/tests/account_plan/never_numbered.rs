@@ -467,6 +467,8 @@ async fn an_automatic_move_goes_to_no_account_without_a_number() {
     let Some(mut case) = Case::new().await else {
         return;
     };
+    // The conversation could be handed to a new session here, so nothing but the rule holds it.
+    pack_git(&case.core, true);
     let (own, other) = (case.account("own").await, case.account("other").await);
     works_on_all(&case.core, &case.project);
     case.used(&own, 20);
@@ -513,12 +515,16 @@ async fn an_automatic_move_goes_to_no_account_without_a_number() {
     })
     .await;
     assert!(launched.is_empty(), "{launched:?}");
+    let handed_over = "SELECT COUNT(*) FROM role_handovers";
+    let handed_over = (case.core.db()).query_row(handed_over, [], |row| row.get::<_, i64>(0));
+    assert_eq!(handed_over.unwrap(), 0);
     assert!(terminal_generation(&case.core, role.terminal(), 2).is_none());
     // The core stopped the agent at its limit, asked for another account and got none.
     let ended = adapter(&case.core, role.terminal()).unwrap();
     assert_eq!(ended["binding"]["gate_stop"]["gate"], "vendor_limit");
     assert_eq!(traced("account.managed_successor_failed"), 1);
-    // The choice itself left the other account out for having no number, whatever stands behind it.
+    // The choice itself left the other account out for having no number. One that was taken first and
+    // refused later carries `source_account` here too.
     let args = json!({"project_id": case.project, "limit": 50});
     let history = case.owner.req("pick.history", args).await;
     let entries = ok(&history)["entries"].as_array().unwrap();
@@ -538,8 +544,8 @@ async fn an_automatic_move_goes_to_no_account_without_a_number() {
     assert!(!left_out.is_empty(), "it was chosen first: {choice}");
     for row in left_out {
         let blockers = row["blockers"].as_array().unwrap();
-        let unread = blockers.iter().any(|by| by["reason"] == UNKNOWN);
-        assert!(unread, "{row}");
+        let blocked = |reason: &str| blockers.iter().any(|by| by["reason"] == reason);
+        assert!(blocked(UNKNOWN) && !blocked("source_account"), "{row}");
     }
     assert_no_launch(&case.core);
 }
