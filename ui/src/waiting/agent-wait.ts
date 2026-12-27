@@ -41,9 +41,15 @@ export function restartObstacle(
     : reason && reasons[reason];
 }
 
+/** adehq went on for room once, and the limit refused again (ADE-987). */
+export const refusedAgain = (wait: Common_Waits) =>
+  wait.obstacle === "limit_refused_again";
+
 export const waitTitle = (terminal: Common_Terminal, wait: Common_Waits) =>
   wait.reason === "move_blocked"
     ? moveBlockedText(terminal)
-    : wait.by_room
-      ? strings.waiting.limitRoom(terminal.title)
-      : titles[wait.reason](terminal.title, terminal.unread_mail_count ?? 1);
+    : refusedAgain(wait)
+      ? strings.waiting.limitRefused(terminal.title)
+      : wait.by_room
+        ? strings.waiting.limitRoom(terminal.title)
+        : titles[wait.reason](terminal.title, terminal.unread_mail_count ?? 1);

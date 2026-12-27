@@ -201,7 +201,7 @@ The core looks at a standing role once a second. It takes the first obstacle tha
 | `paused` | the start was refused because the project is paused | «проект на паузе» | "the project is paused" |
 | `refused` | the start was refused for any other reason | «запуск сейчас не разрешён» | "a start is not allowed right now" |
 
-The sentence in the header is «adehq не перезапустил его сам: {причина}.» / "adehq did not restart it by itself: {reason}." With `limit_refused_again` the line of the header says it, so no such sentence follows. An open request of the client is no obstacle of its own: the role is then not in `at_limit` and does not stand.
+The sentence in the header is «adehq не перезапустил его сам: {причина}.» / "adehq did not restart it by itself: {reason}." With `limit_refused_again` the line of the header and the title of the row in Overview say it, so no such sentence follows in either. An open request of the client is no obstacle of its own: the role is then not in `at_limit` and does not stand.
 
 - **Typing.** A key counts, also one that leaves no text. The mouse, the focus and what a terminal reports by itself do not, and neither do the arrows, because a wheel sends them too. Typing is final for that stop: the person is there. Event: they have begun to answer the agent, and a restart would take their text away.
 - **Messages.** Claude Code reports a message at its Enter and never says when it takes it, so one sent during a turn may be queued until the person begins a turn. Codex reports no message, so anything typed after its turn began counts as unsent, and also when that beginning is not in the part of the record that is read. Text after the last Enter counts too, whenever it was typed: a line begun under a queued message stays in the input when the queued one starts a turn. Text the person took back, a message queued with Tab and an approval given with a letter end in no Enter either, so they hold the restart back until the next Enter.
@@ -224,7 +224,7 @@ The offer stands in the role tab's header, in place of the line about the used-u
 | Place | Russian | English |
 | --- | --- | --- |
 | Header | «Лимит аккаунта {account} сброшен, но агент ещё не продолжил. Напишите ему или нажмите «Перезапустить и продолжить».» | "The limit of account {account} has reset, but the agent has not gone on yet. Write to it or press “Restart and go on”." |
-| Header, room with no awaited reset over | «На аккаунте {account} снова есть место, но агент ещё не продолжил. Напишите ему или нажмите «Перезапустить и продолжить».» | "Account {account} has room again, but the agent has not gone on yet. Write to it or press “Restart and go on”." |
+| Header, room with no awaited reset over | «Лимит аккаунта {account} снова свободен, но агент ещё не продолжил. Напишите ему или нажмите «Перезапустить и продолжить».» | "The limit of account {account} has room again, but the agent has not gone on yet. Write to it or press “Restart and go on”." |
 | Header, `limit_refused_again` | «Лимит отказал снова, хотя на аккаунте показано место. Напишите агенту или нажмите «Перезапустить и продолжить».» | "The limit refused again although the account shows room. Write to the agent or press “Restart and go on”." |
 | Button | «Перезапустить и продолжить» | "Restart and go on" |
 | Price, to confirm | «Сессия останется той же. Неотправленный черновик, сообщения в очереди и фоновые команды агента пропадут.» | "The session stays the same. An unsent draft, queued messages and the agent's background commands will be lost." |
