@@ -888,19 +888,34 @@ mod tests {
     fn the_window_goes_once_the_store_is_closed_and_not_before() {
         // The process stays for its last client: nothing came of the stop yet.
         let (stop, stopped) = mpsc::channel();
-        let gone = stopped_or_closed(&stopped, looks(&[STOPPING, STOPPING, CLOSED]));
+        let (mut found, mut seen) = (looks(&[STOPPING, STOPPING, CLOSED]), Vec::new());
+        let gone = stopped_or_closed(&stopped, || {
+            let phase = found();
+            seen.extend(phase.as_ref().ok().copied());
+            phase
+        });
         assert_eq!(gone.unwrap(), Stopped::Graceful);
+        assert_eq!(seen, [STOPPING, STOPPING, CLOSED]);
         drop(stop);
 
-        // The stop fails before that: the window stays and says so.
+        // The stop fails after some looks at a store that is still open: the window stays and says so.
         let (stop, stopped) = mpsc::channel();
-        stop.send(Err(PlatformError::Timeout {
-            what: "wait for the killed core",
-            after: Duration::from_secs(48),
-        }))
-        .unwrap();
-        let failed = stopped_or_closed(&stopped, looks(&[STOPPING]));
-        assert!(matches!(failed, Err(PlatformError::Timeout { .. })));
+        let mut looked = 0;
+        let failed = stopped_or_closed(&stopped, || {
+            looked += 1;
+            if looked == 3 {
+                stop.send(Err(PlatformError::Timeout {
+                    what: "wait for the killed core",
+                    after: Duration::from_secs(48),
+                }))
+                .unwrap();
+            }
+            Ok(STOPPING)
+        });
+        assert!(
+            matches!(failed, Err(PlatformError::Timeout { .. })),
+            "{failed:?}"
+        );
 
         // So it does when nobody can tell what came of the stop.
         let (stop, stopped) = mpsc::channel();
