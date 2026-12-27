@@ -146,9 +146,11 @@ async fn a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer() {
     if !has_a_probe() {
         return;
     }
+    // Drive the initial recovery look explicitly. This test clears the charge answer to
+    // seed a vendor-only confirmation and needs the same episode to stay open during that setup.
     let core = Core::start_fixture(
         FakeContainment::Cgroup,
-        RECOVERY,
+        "recovery_tick_ms = 600000\n",
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
     let (core, vendor, mut owner, pair) = with_pair(core).await;
@@ -162,6 +164,7 @@ async fn a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer() {
     account.reading(&core, 100, reset);
     check_gates(&core, &pair.project);
     stopped(&core, terminal).await;
+    crate::supervisor::duty::tick(&core.service());
     waits_for(&core, "limit").await;
 
     // With no answer from the person, only the vendor's confirmation allows recovery.
