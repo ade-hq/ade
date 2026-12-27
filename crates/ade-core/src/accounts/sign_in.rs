@@ -632,7 +632,8 @@ impl Service {
         Some(told.unwrap_or_else(|| unknown(at)))
     }
 
-    /// Remembers the answer. The windows get the account where it shows another payer now.
+    /// Remembers the answer. The windows get the account where it shows another payer now. A lost
+    /// sign-in shows no such word: the windows get that account once the new sign-in is stored.
     pub(super) fn client_told(&self, row: &AccountRecord, live: &AccountSignIn) {
         if !self.accounts.proofs.told(row, live) {
             return;
@@ -643,6 +644,7 @@ impl Service {
         let store = store.lock().expect("store poisoned");
         if let Ok(current) = super::get(&store, &row.account.id)
             && current.file_id == row.file_id
+            && !super::is_lost(&current)
         {
             self.publish_account(current, false);
         }

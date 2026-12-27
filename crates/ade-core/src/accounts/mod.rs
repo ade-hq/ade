@@ -167,6 +167,14 @@ struct Home {
     location: HomeLocation,
 }
 
+/// Whether the stored sign-in is lost: the account shows that, whatever its client has said since.
+fn is_lost(row: &AccountRecord) -> bool {
+    matches!(
+        row.account.sign_in.state,
+        SignInState::SignedOut | SignInState::Expired
+    )
+}
+
 impl Service {
     pub(crate) fn observed_client_version(&self, client: AccountClient) -> Option<String> {
         let env = self.platform.shells.base_environment(false).ok()?;
@@ -1020,11 +1028,7 @@ impl Service {
     /// so. Once it has named the plan again, the time of that check is shown. A lost sign-in stays
     /// what it is.
     fn shows_a_key(&self, row: &mut AccountRecord) {
-        let lost = matches!(
-            row.account.sign_in.state,
-            SignInState::SignedOut | SignInState::Expired
-        );
-        if lost {
+        if is_lost(row) {
             return;
         }
         if let Some(live) = self.accounts.proofs.named_key(row) {
