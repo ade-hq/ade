@@ -1,0 +1,89 @@
+name: ADE-1000 vendor limit product proof
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-1000-product"]
+
+permissions:
+  contents: read
+
+env:
+  ADE_1000_HEAD: b6c4f1c1913790e5ce0dbd63b572a972c4e3e54a
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  check:
+    name: Clippy on the exact delivery head
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: b6c4f1c1913790e5ce0dbd63b572a972c4e3e54a
+          persist-credentials: false
+      - name: Verify the delivery source
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$ADE_1000_HEAD"
+          test -z "$(git status --porcelain)"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Clippy with warnings denied
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+
+  timing:
+    name: Vendor limit cases (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+          - os: windows-2025
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: b6c4f1c1913790e5ce0dbd63b572a972c4e3e54a
+          persist-credentials: false
+      - name: Verify the delivery source
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$ADE_1000_HEAD"
+          test -z "$(git status --porcelain)"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Run the preserved vendor windows, share recovery and owner confirmation
+        run: |
+          result=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "announced_reset::vendor_window::" -- --show-output > vendor-window.log 2>&1 || result=$?
+          cat vendor-window.log
+          test "$result" = 0
+          grep -q '^test result: ok. 4 passed;' vendor-window.log
