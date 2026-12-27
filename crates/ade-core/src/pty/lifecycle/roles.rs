@@ -1163,8 +1163,10 @@ impl Manager {
         let gates = Gates::of(&receipt.request.principal);
         let mut held_client = None;
         let mut unchecked = None;
+        let mut refresh_until = None;
         let (managed_plan, chosen) = {
-            let store = store.lock().expect("store poisoned");
+            let shared = store;
+            let store = shared.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
@@ -1211,15 +1213,34 @@ impl Manager {
                 if let Some(all) = plan.as_ref().filter(|plan| plan.plan.accounts.is_some()) {
                     let kind = start_kind(&store, caller, args, &receipt.request.principal, had)?;
                     let asker = super::managed_plan::Asker::of(&store, &receipt.request.principal)?;
-                    unchecked = super::managed_plan::unchecked_account(
-                        service,
-                        &store,
-                        (&project.id, &all.plan),
-                        kind,
-                        (bound, args.client.or(usual)),
-                        None,
-                        &asker,
-                    )?;
+                    let unchecked_account = |db: &Store| {
+                        super::managed_plan::unchecked_account(
+                            service,
+                            db,
+                            (&project.id, &all.plan),
+                            kind,
+                            (bound, args.client.or(usual)),
+                            None,
+                            &asker,
+                        )
+                    };
+                    unchecked = unchecked_account(&store)?;
+                    if unchecked.is_some() && asker == super::managed_plan::Asker::Person {
+                        drop(store);
+                        let until = std::time::Instant::now() + service.accounts.vendor_timeout;
+                        refresh_until = Some(until);
+                        super::managed_plan::renew_charges_before_unchecked(
+                            service, shared, &all.plan, bound, until,
+                        )?;
+                        let store = shared.lock().expect("store poisoned");
+                        if let Some(result) = receipt.check(&*store)? {
+                            return Ok(result);
+                        }
+                        if super::managed_plan::read(&store, &project.id)?.as_ref() != Some(all) {
+                            return Err(super::managed_plan::changed());
+                        }
+                        unchecked = unchecked_account(&store)?;
+                    }
                     if unchecked.is_some() {
                         plan = None;
                     }
@@ -1709,7 +1730,12 @@ impl Manager {
             let by_person = super::managed_plan::is_person(&receipt.request.principal);
             let mut walk = super::managed_plan::Walk::begins(service, !by_person);
             let pick = loop {
-                let choice = (asker.clone(), excluded.clone(), asked.clone());
+                let choice = (
+                    asker.clone(),
+                    excluded.clone(),
+                    asked.clone(),
+                    refresh_until,
+                );
                 let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
                 let pick = match super::managed_plan::choose_asked(
                     service, store, plan, request, offered, cwd, choice,

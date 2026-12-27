@@ -7126,6 +7126,7 @@ export type Common_ExtraCharges = {
   checked_at?: Common_Timestamp;
   ask_codex_top_up?: boolean;
   codex_top_up?: Common_CodexTopUp;
+  last_known?: Common_LastKnownExtraCharges;
 };
 
 export type Common_AccountHome = {
@@ -8822,6 +8823,13 @@ export type Events_project_load = {
 export type Events_process_load = {
   cpu_hundredths: number | null;
   rss_bytes: number;
+};
+
+export type Common_LastKnownExtraCharges = {
+  overage: "none" | "possible" | "unknown";
+  source: "person" | "claude_usage" | "codex_credits" | "antigravity_settings";
+  checked_at: Common_Timestamp;
+  check_failed?: boolean;
 };
 
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";

@@ -131,8 +131,7 @@ async fn an_expired_claude_no_is_unchecked_and_the_next_yes_notifies_again() {
     assert_eq!(notices(&core, &account), 2);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_owner_plan_start_does_not_renew_expired_extra_charge_evidence() {
+async fn person_presses_start(all_accounts: bool, reply: ClaudeReply, starts: bool) {
     if !claude_usage_is_supported() {
         return;
     }
@@ -145,23 +144,81 @@ async fn an_owner_plan_start_does_not_renew_expired_extra_charge_evidence() {
     let mut owner = core.owner().await;
     let project = core.project("team");
     let account = register(&core, &mut owner, AccountClient::ClaudeCode, "unknown").await;
-    plan(&core, &project, &[(&account, None)], &[], false);
+    if all_accounts {
+        works_on_all(&core, &project);
+    } else {
+        plan(&core, &project, &[(&account, None)], &[], false);
+    }
     read(&mut owner, &account).await;
     let checked = listed(&mut owner, &account).await;
     assert_eq!(checked["overage"], "none");
-    let checked = crate::wire::accounts::parse_limit_timestamp(
-        checked["extra_charges"]["checked_at"].as_str().unwrap(),
-    )
-    .unwrap();
+    let at = checked["extra_charges"]["checked_at"].as_str().unwrap();
+    let checked = crate::wire::accounts::parse_limit_timestamp(at).unwrap();
     wait("the account's reported answer has expired", || {
         (now() > checked + EXPIRY_MS).then_some(())
     })
     .await;
+    let expired = listed(&mut owner, &account).await;
+    assert_eq!(expired["overage"], "unknown");
+    assert_eq!(expired["extra_charges"]["last_known"]["overage"], "none");
+    assert_eq!(expired["extra_charges"]["last_known"]["checked_at"], at);
+    assert_ne!(expired["extra_charges"]["last_known"]["check_failed"], true);
 
+    *vendor.reply.lock().unwrap() = reply;
     let before = vendor.reads.load(Ordering::SeqCst);
+    let mut window = directory_test_picker(&core).await;
+    ok(&window
+        .req(
+            "account.plan.preview",
+            json!({"project_id":project, "target":"new_agent", "client":"claude_code"}),
+        )
+        .await);
+    assert_eq!(vendor.reads.load(Ordering::SeqCst), before, "preview");
     let response = start(&mut owner, &project, "worker").await;
-    assert_eq!(response["error"]["code"], "no_account", "{response}");
-    assert_eq!(vendor.reads.load(Ordering::SeqCst), before);
-    assert_eq!(listed(&mut owner, &account).await["overage"], "unknown");
-    assert_no_launch(&core);
+    assert_eq!(
+        vendor.reads.load(Ordering::SeqCst),
+        before + 1,
+        "{response}"
+    );
+    if starts {
+        assert_account(ok(&response), &account);
+        wait("the plan's Claude process starts", || {
+            (vendor.launches.load(Ordering::SeqCst) == 1).then_some(())
+        })
+        .await;
+        let response = owner
+            .req("pick.history", json!({"project_id":project, "limit":20}))
+            .await;
+        let entries = ok(&response)["entries"].as_array().unwrap();
+        assert!(
+            entries.iter().any(|entry| {
+                entry["record"]["result"]["selection"]["account_id"] == account.id
+            }),
+            "{response}"
+        );
+    } else {
+        assert_eq!(response["error"]["code"], "no_account", "{response}");
+        let view = listed(&mut owner, &account).await;
+        assert_eq!(view["overage"], "unknown");
+        let last = &view["extra_charges"]["last_known"];
+        assert_eq!(last["overage"], "none");
+        assert_eq!(last["checked_at"], at);
+        assert_eq!(last["check_failed"], true);
+        assert_eq!(vendor.launches.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pressed_listed_plan_renews_a_no_before_starting() {
+    person_presses_start(false, ClaudeReply::Enabled(json!(false)), true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pressed_all_accounts_plan_renews_a_no_before_unchecked_fallback() {
+    person_presses_start(true, ClaudeReply::Enabled(json!(false)), true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pressed_listed_plan_refuses_when_the_latest_check_has_no_extra_charge_answer() {
+    person_presses_start(false, ClaudeReply::Missing, false).await;
 }

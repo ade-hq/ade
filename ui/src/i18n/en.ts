@@ -6340,6 +6340,19 @@ export const en = {
   accounts: {
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
+      checked: (at: string) => `No extra charges. Checked at ${at}.`,
+      checkedEnabled: (at: string) => `Extra charges are on. Checked at ${at}.`,
+      creditsMayBeSpent: (at: string) =>
+        `There are credits on the balance, and work may spend them. Checked at ${at}.`,
+      byYourAnswer: "No extra charges, by your answer.",
+      checkFailed: "It could not be checked just now.",
+      checkAgain: "Check again",
+      enabled: "Extra charges are on: usage after the limit costs money",
+      credits: (balance: string) => `Credit balance: ${balance}`,
+      automaticTopUp: (name: string) =>
+        `Is automatic top-up on for “${name}”? It has no credits now, but with top-up on OpenAI can buy them by itself.`,
+      topUpWhere: "Settings, Usage",
+      topUp: { off: "Off", on: "On", dont_know: "I don't know" },
       /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */
       leftToPerson,
       /** The same two of accounts that are signed in with a token. */

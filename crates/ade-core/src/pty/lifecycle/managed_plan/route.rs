@@ -829,7 +829,21 @@ impl Press {
     /// The account without the person's choice: the session's own one while it has room, then the
     /// plan's pick. The pick stands from here on, whatever other account gets better meanwhile.
     fn by_plan(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Route> {
-        if let Some((client, account_id)) = self.unchecked(service, db)? {
+        let mut unchecked = self.unchecked(service, db)?;
+        let refresh_until = if !preview && self.asker == Asker::Person && unchecked.is_some() {
+            let until = std::time::Instant::now() + service.accounts.vendor_timeout;
+            let bound = self
+                .source
+                .as_ref()
+                .map(|source| source.client)
+                .or(self.client);
+            super::renew_charges_before_unchecked(service, db, &self.plan.plan, bound, until)?;
+            unchecked = self.unchecked(service, db)?;
+            Some(until)
+        } else {
+            None
+        };
+        if let Some((client, account_id)) = unchecked {
             if let Some(source) = &self.source {
                 self.own_account(service, db, source, preview)?;
             } else {
@@ -914,6 +928,7 @@ impl Press {
                     Scan {
                         excluded: excluded.clone(),
                         refresh: !preview,
+                        refresh_until,
                         own: own.clone(),
                         proven: None,
                         asker: self.asker.clone(),
@@ -1082,6 +1097,7 @@ pub(in crate::pty::lifecycle) fn again(
     let scan = Scan {
         excluded,
         refresh: true,
+        refresh_until: None,
         own: None,
         proven: None,
         // Only a person replaces an agent so.

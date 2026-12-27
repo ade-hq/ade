@@ -254,7 +254,7 @@ impl Store {
             row.account.limits.clone().filter(|reading| {
                 passes || plan && reading.source == LimitSource::ClaudeStatusline
             });
-        self.save_limit_state(row, reading, Some(failure), None, at, evidence.map(Some))
+        self.save_limit_state(row, reading, Some(failure), None, at, Some(evidence))
     }
 
     /// `failure` beside a reading: the client gave these numbers, but nothing newer.

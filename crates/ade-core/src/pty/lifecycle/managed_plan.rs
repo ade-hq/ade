@@ -1,6 +1,6 @@
 //! Prepare the native picker's inputs for an account-plan launch.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{collections::BTreeSet, path::Path, time::Instant};
 
 use crate::accounts::moves::BillingCheck;
 use crate::{
@@ -206,6 +206,38 @@ pub(super) fn unchecked_account(
         .position(|(client, _)| Some(*client) == usual)
         .or_else(|| open.iter().position(|(client, _)| does(*client)));
     Ok(at.map(|at| open.swap_remove(at)))
+}
+
+/// A press on an all-accounts plan can otherwise take the unchecked route before the picker
+/// gets to renew the evidence. The caller re-evaluates that route under the store lock afterwards.
+pub(super) fn renew_charges_before_unchecked(
+    service: &Service,
+    db: &SharedStore,
+    plan: &AccountPlan,
+    bound: Option<AccountClient>,
+    until: Instant,
+) -> Result<()> {
+    let accounts = {
+        let store = db.lock().expect("store poisoned");
+        let mut accounts = Vec::new();
+        for (id, _) in gate::managed::entries(plan) {
+            if let Some(row) = store.account(id).map_err(store_failure)?
+                && bound.is_none_or(|client| client == row.account.client)
+                && row.account.limit_ceiling_percent != Some(0)
+                && service.extra_charges_need_reading(&row)
+            {
+                accounts.push(row.account.id);
+            }
+        }
+        accounts
+    };
+    for id in accounts {
+        if Instant::now() >= until {
+            break;
+        }
+        let _ = service.read_limits_for_start(&id);
+    }
+    Ok(())
 }
 
 pub(super) fn kind(role: &AdapterRole) -> Kind {
@@ -1550,11 +1582,12 @@ pub(super) fn choose_asked(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (asker, excluded, asked): (Asker, BTreeSet<String>, Asked),
+    (asker, excluded, asked, refresh_until): (Asker, BTreeSet<String>, Asked, Option<Instant>),
 ) -> Result<Pick> {
     let scan = Scan {
         excluded,
         refresh: true,
+        refresh_until,
         own: None,
         proven: None,
         asker,
@@ -1578,6 +1611,7 @@ pub(super) fn choose_after_reset(
     let scan = Scan {
         excluded,
         refresh: true,
+        refresh_until: None,
         own: None,
         proven: proven.map(str::to_owned),
         asker: Asker::Core,
@@ -1706,6 +1740,7 @@ fn own_account(store: &Store, principal: &Principal) -> Result<Option<String>> {
 struct Scan {
     excluded: BTreeSet<String>,
     refresh: bool,
+    refresh_until: Option<Instant>,
     own: Option<OwnAccount>,
     proven: Option<String>,
     /// Whether it may fall back to an account that nobody can ask, or that has said nothing yet.
@@ -1863,13 +1898,14 @@ fn prepare(
         _ => None,
     };
     let mut own_token = None;
-    let refresh_until = std::time::Instant::now() + service.accounts.vendor_timeout;
+    let refresh_until = scan
+        .refresh_until
+        .unwrap_or_else(|| Instant::now() + service.accounts.vendor_timeout);
     for mut row in accounts {
-        if scan.refresh
-            && !matches!(scan.asker, Asker::Person)
+        let renewed_charges = scan.refresh
             && service.extra_charges_need_reading(&row)
-            && std::time::Instant::now() < refresh_until
-        {
+            && Instant::now() < refresh_until;
+        if renewed_charges {
             let _ = service.read_limits_for_start(&row.account.id);
             let Some(refreshed) = db
                 .lock()
@@ -1947,8 +1983,9 @@ fn prepare(
             }
             if (token || verified)
                 && scan.refresh
+                && !renewed_charges
                 && client.definition().capabilities.limit_probe.is_some()
-                && std::time::Instant::now() < refresh_until
+                && Instant::now() < refresh_until
                 && (match request.purpose {
                     pick::Purpose::Start => service.start_verdict(&row),
                     pick::Purpose::Move => service.recovery_verdict(&row),
@@ -2170,7 +2207,7 @@ pub(super) fn check_pause(
 const PAUSED_WORDS: &str = "The project is paused. The pause can be lifted on the owner's \
      computer: Settings → Model selection.";
 
-fn changed() -> super::Failure {
+pub(super) fn changed() -> super::Failure {
     error(
         ErrorCode::Conflict,
         "The account pick changed before launch",
@@ -2385,6 +2422,7 @@ pub(crate) fn first_account(
     let scan = Scan {
         excluded: BTreeSet::new(),
         refresh: false,
+        refresh_until: None,
         own: None,
         proven: None,
         asker: Asker::Person,
@@ -2576,6 +2614,7 @@ pub(crate) fn preview(
     let scan = Scan {
         excluded: active_id.into_iter().map(str::to_owned).collect(),
         refresh: false,
+        refresh_until: None,
         own: None,
         proven: None,
         asker: Asker::Core,
@@ -2906,6 +2945,7 @@ pub(super) fn start_hint(
         Scan {
             excluded: BTreeSet::new(),
             refresh: false,
+            refresh_until: None,
             own: None,
             proven: None,
             asker: Asker::Person,

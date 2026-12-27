@@ -16,7 +16,12 @@ import type { LimitsAccount } from "../usage/usage-source";
 import type { ChosenAccount } from "./account-choice";
 import { accountSettingsId, planReason } from "./AccountPlanStatus";
 import { reportedKind } from "./clients";
-import { askedAccounts, payerUnseen, signedInByToken } from "./extra-charges";
+import {
+  askedAccounts,
+  payerUnseen,
+  programChargeLine,
+  signedInByToken,
+} from "./extra-charges";
 import {
   limitLeavesOut,
   notCounted,
@@ -221,10 +226,13 @@ export function AccountChoiceRow(props: {
     if (props.now || signedOut()) return null;
     if (reportedKind(account().sign_in) === "api_key") return words.signedByKey;
     if (askedAccounts([account()]).length > 0) {
-      if (account().overage === "possible") return words.possible;
+      if (account().overage === "possible")
+        return programChargeLine(account()) ?? words.possible;
       if (signedInByToken(account())) return words.byToken;
       if (payerUnseen(account()))
         return words.payerUnseen(strings.accounts.clients[account().client]);
+      const chargeEvidence = programChargeLine(account());
+      if (chargeEvidence) return chargeEvidence;
       if (account().overage === "unknown") return words.unchecked;
     }
     return props.known?.unavailable === "metered"

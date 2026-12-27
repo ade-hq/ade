@@ -6,7 +6,7 @@ use crate::{
     supervisor::{Service, now},
     wire::accounts::{
         Account, AccountClient, AccountKind, AccountOverage, AccountSignIn, CodexCredits,
-        CodexTopUp, ExtraChargeSource, ExtraCharges, SignInState,
+        CodexTopUp, ExtraChargeSource, ExtraCharges, LastKnownExtraCharges, SignInState,
     },
 };
 
@@ -163,16 +163,32 @@ impl Answers {
         self.evidence.program = None;
     }
 
-    pub(crate) fn reconcile(&self, account: &mut Account, at: i64, fresh_ms: i64) {
-        let person = self.person(account);
-        let observation = self.evidence.program.filter(|one| one.fresh(at, fresh_ms));
-        let program_answer = observation.and_then(|one| match one.answer {
+    fn program_overage(&self, answer: ProgramAnswer) -> Option<AccountOverage> {
+        match answer {
             ProgramAnswer::Possible => Some(AccountOverage::Possible),
             ProgramAnswer::None => Some(AccountOverage::None),
             ProgramAnswer::ZeroCredits => {
                 (self.codex_top_up == Some(CodexTopUp::Off)).then_some(AccountOverage::None)
             }
-        });
+        }
+    }
+
+    /// Display only: the last program answer, including an expired one. The failure flag lets
+    /// read-only plan summaries leave out an account whose last check did not confirm its answer.
+    pub(crate) fn last_known_extra_charges(&self) -> Option<LastKnownExtraCharges> {
+        let observation = self.evidence.program?;
+        Some(LastKnownExtraCharges {
+            overage: self.program_overage(observation.answer)?,
+            source: observation.source,
+            checked_at: timestamp(observation.at),
+            check_failed: observation.unconfirmed,
+        })
+    }
+
+    pub(crate) fn reconcile(&self, account: &mut Account, at: i64, fresh_ms: i64) {
+        let person = self.person(account);
+        let observation = self.evidence.program.filter(|one| one.fresh(at, fresh_ms));
+        let program_answer = observation.and_then(|one| self.program_overage(one.answer));
         let (answer, source) = if account.kind != AccountKind::Subscription {
             (person, None)
         } else if person == AccountOverage::Possible || self.codex_top_up == Some(CodexTopUp::On) {
@@ -196,7 +212,9 @@ impl Answers {
             && self.codex_top_up.is_none()
             && observation.is_some_and(|one| one.answer == ProgramAnswer::ZeroCredits);
         account.overage = answer;
+        let last_known = self.last_known_extra_charges();
         account.extra_charges = (source.is_some()
+            || last_known.is_some()
             || ask_codex_top_up
             || self.codex_top_up.is_some())
         .then(|| ExtraCharges {
@@ -206,6 +224,7 @@ impl Answers {
                 .map(|one| timestamp(one.at)),
             ask_codex_top_up,
             codex_top_up: self.codex_top_up,
+            last_known,
         });
     }
 }

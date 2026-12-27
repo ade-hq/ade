@@ -3898,7 +3898,20 @@
         "source": { "enum": ["person", "claude_usage", "codex_credits", "antigravity_settings"] },
         "checked_at": { "$ref": "#/$defs/Timestamp" },
         "ask_codex_top_up": { "type": "boolean" },
-        "codex_top_up": { "$ref": "#/$defs/CodexTopUp" }
+        "codex_top_up": { "$ref": "#/$defs/CodexTopUp" },
+        "last_known": { "$ref": "#/$defs/LastKnownExtraCharges" }
+      },
+      "additionalProperties": false
+    },
+    "LastKnownExtraCharges": {
+      "description": "The last program answer for display. Launches use the account's current overage.",
+      "type": "object",
+      "required": ["overage", "source", "checked_at"],
+      "properties": {
+        "overage": { "enum": ["none", "possible", "unknown"] },
+        "source": { "enum": ["person", "claude_usage", "codex_credits", "antigravity_settings"] },
+        "checked_at": { "$ref": "#/$defs/Timestamp" },
+        "check_failed": { "type": "boolean" }
       },
       "additionalProperties": false
     },

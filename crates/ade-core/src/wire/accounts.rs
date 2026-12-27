@@ -306,6 +306,18 @@ pub struct ExtraCharges {
     pub ask_codex_top_up: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex_top_up: Option<CodexTopUp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_known: Option<LastKnownExtraCharges>,
+}
+
+/// A program answer for display. Launches use the account's current effective overage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastKnownExtraCharges {
+    pub overage: AccountOverage,
+    pub source: ExtraChargeSource,
+    pub checked_at: Timestamp,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub check_failed: bool,
 }
 
 /// One of the owner's limits checked against a reading (accounts.md 4.4).

@@ -732,8 +732,10 @@ impl Service {
                 // Numbers from the client's own copy: the service gave nothing new.
                 let old = (ask != Ask::Beside && at - given > PROOF_MS)
                     .then_some(UsageNoneWhy::ClaudeNoAnswer);
-                let evidence = answer.extra_usage.map(|enabled| {
-                    super::extra_usage::Observation::claude(enabled, given.min(asked_at))
+                let evidence = answer.extra_usage.and_then(|enabled| {
+                    (enabled || old.is_none()).then(|| {
+                        super::extra_usage::Observation::claude(enabled, given.min(asked_at))
+                    })
                 });
                 if newer {
                     let reading = self.accounts.limits.reading(source, windows, true, given);
@@ -755,7 +757,10 @@ impl Service {
                         Some(evidence),
                     )
                 } else {
-                    store.save_claude_limits(&mut current, kept, old, at)
+                    match old {
+                        Some(why) => store.save_claude_limit_failure(&mut current, why, at),
+                        None => store.save_claude_limits(&mut current, kept, None, at),
+                    }
                 }
             }
             (Outcome::Unavailable(why @ UsageNoneWhy::ClaudeVersionUnsupported), _, _)
