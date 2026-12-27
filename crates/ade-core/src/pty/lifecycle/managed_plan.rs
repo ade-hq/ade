@@ -3348,7 +3348,7 @@ fn automatic_rows(
                 && charge_read_gates(service, store, &row, &criteria.request.project_id)?.is_some();
             if !may_count_after_recheck {
                 Some(reason)
-            } else if service.token_named(&row)
+            } else if service.signed_in_by_token(&row)
                 || !charge_route_verified(service, row.clone(), cwd)?
             {
                 Some("billing_unverified")
