@@ -252,6 +252,10 @@ async fn a_close_beside_a_silent_client_is_told_while_that_client_still_runs() {
 /// (accounts.md 1.5, rules 6 and 8), so the stop ends it, and the word for the window names nobody.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_close_beside_a_silent_client_with_nothing_to_renew_names_nobody() {
+    // An introduced client stands in the folder there since its registration: the next case.
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        return;
+    }
     let (team, role, _work) = waits_for_the_client().await;
     last_read(&team, 0);
     let before = asked(&team);
@@ -274,6 +278,46 @@ async fn a_close_beside_a_silent_client_with_nothing_to_renew_names_nobody() {
     assert!(folders.wait_idle(Duration::ZERO), "a client goes on");
     assert_eq!(traced(&team.core, "store.closed"), 1);
     assert!(end_is_stored(&saved, &role), "the agent's end is stored");
+}
+
+/// Event: the same, and a person has just checked the account in vain, so the client that is introduced
+/// for such a check still stands in the folder. The status of the look runs beside it, and there it is
+/// not cut off, whatever the numbers prove (accounts.md 1.5, rule 6): both run on after the store has
+/// closed, and the window is told of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_close_beside_a_silent_client_beside_an_introduced_one_lets_both_end() {
+    let (mut team, role, _work) = stopped_beside_a_silent_client(false).await;
+    let home = team.pair.second.home.clone();
+    let check = json!({"account_id": team.pair.second.id});
+    ok(&team.owner.req("account.check_sign_in", check).await);
+    client_says(&team.pair.second, "open");
+    assert_eq!(asked(&team), 2, "the look came before the check had ended");
+    // On Windows its registration has introduced one too.
+    assert!(crate::claude_answers::introduced_in(&home) > 0);
+    assert_no_launch(&team.core);
+    within_the_hour("the one look", || asked(&team) > 2).await;
+    let service = team.core.service();
+    let folders = service.accounts.folders.clone();
+    let saved = team.core.db().path().unwrap().to_owned();
+    let asked_to_stop = team.core.lifetime.stop_in_order(Duration::ZERO);
+    assert!(asked_to_stop.is_err(), "the core has just been asked");
+    let told = wait("the word that the store is closed", || {
+        team.core.lifetime.running().unwrap()?.shutdown_ready
+    })
+    .await;
+    assert_eq!(told.held_client.as_deref(), Some("claude_code"));
+    assert_eq!(traced(&team.core, "store.closed"), 1);
+    assert!(end_is_stored(&saved, &role), "the agent's end is stored");
+    // Cut off, the status would be gone at once, and the introduced one right after it.
+    let until = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < until {
+        assert!(folders.still_running().is_some(), "the status was cut off");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(asked(&team), 3, "questions to the client");
+    client_says(&team.pair.second, "claude.ai");
+    assert!(folders.wait_idle(BOUND), "one of them did not end");
+    assert_eq!(traced(&team.core, "account.client_stop_timeout"), 0);
 }
 
 /// Event: by the time of the look the reading is too old for a move, as one that was 4.5 minutes old

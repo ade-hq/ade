@@ -855,7 +855,8 @@ impl Service {
         };
         let live = match turn.or_else(next_turn) {
             Some(turn) if proved => {
-                let turn = if self.status_renews_nothing() {
+                // Beside an introduced client it runs to its end all the same (rules 6 and 11).
+                let turn = if self.status_renews_nothing() && !turn.beside() {
                     turn.cut_at_stop()
                 } else {
                     turn
