@@ -130,7 +130,8 @@ async fn an_open_wait_hands_over_no_letter_after_the_change() {
         assert!(said["paid_elsewhere"].is_object(), "{by:?}: why: {said}");
         let service = core.service();
         let store = service.store_handle().unwrap();
-        let reader = (service.pty).letter_reader(&service, &store.lock().unwrap(), &role.id);
+        let id = role.id.as_str().unwrap();
+        let reader = (service.pty).letter_reader(&service, &store.lock().unwrap(), id);
         assert_eq!(
             reader,
             ControlApprovalLetter::Unwoken,
