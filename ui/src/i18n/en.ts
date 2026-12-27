@@ -2241,6 +2241,7 @@ export const en = {
         ended: roleState.ended,
         unknown: "State unknown",
       },
+      keyRouteWaiting: "Waiting",
     },
     past: {
       session: "Session",

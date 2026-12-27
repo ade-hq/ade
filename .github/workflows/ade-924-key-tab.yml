@@ -12,7 +12,7 @@ jobs:
     if: github.repository == 'ade-hq/ade'
     name: Clippy and named core cases (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -48,7 +48,14 @@ jobs:
           output=$(mktemp)
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
             'pty::account_key::tests::' | tee "$output"
-          grep -F 'test result: ok. 7 passed; 0 failed' "$output"
+          grep -F 'test result: ok. 9 passed; 0 failed' "$output"
+      - name: Publish and replay terminal views
+        run: |
+          set -euo pipefail
+          output=$(mktemp)
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
+            'events::tests::' | tee "$output"
+          grep -F 'test result: ok. 13 passed; 0 failed' "$output"
       - name: Database copy retention names schema 43
         run: |
           set -euo pipefail
@@ -56,6 +63,10 @@ jobs:
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
             'store::database::tests::an_update_of_one_step_keeps_its_copy_behind_five_newer_files' --exact | tee "$output"
           grep -F 'test result: ok. 1 passed; 0 failed' "$output"
+
+      - name: Controls for a cleared refusal and a retained reason after exit
+        if: runner.os == 'Linux'
+        run: bash .github/probe-924-key-tab/refusal-controls.sh
 
   browser:
     if: github.repository == 'ade-hq/ade'

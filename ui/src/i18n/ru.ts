@@ -2239,6 +2239,7 @@ export const ru: typeof en = {
         ended: "Остановлен",
         unknown: "Состояние неизвестно",
       },
+      keyRouteWaiting: "Ждёт",
     },
     past: {
       session: "Сессия",

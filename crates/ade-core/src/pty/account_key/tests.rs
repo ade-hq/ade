@@ -107,6 +107,41 @@ impl Fixture {
             .get(&self.key, Interaction::NotAllowed)
             .unwrap()
     }
+
+    fn terminal(&self) -> TerminalRecord {
+        let cwd = self
+            .service
+            .platform
+            .paths
+            .canonicalize(&self.path("worktree"))
+            .unwrap();
+        let terminal = TerminalRecord {
+            id: Uuid::now_v7().to_string(),
+            project_id: None,
+            worktree_id: None,
+            cwd: cwd.as_str().into(),
+            cwd_canonical: cwd,
+            shell: Shell {
+                program: "claude".into(),
+                args: vec![],
+            },
+            env_names: vec![],
+            title_user: Some("Worker".into()),
+            size: Size { cols: 80, rows: 24 },
+            state: State::Running,
+            generation: 1,
+            position: 1,
+            created_at: 0,
+            updated_at: 0,
+            closed_at: None,
+        };
+        self.store
+            .lock()
+            .unwrap()
+            .apply(&[Change::PutTerminal(&terminal)])
+            .unwrap();
+        terminal
+    }
 }
 
 fn deliver(key: &SecretValue, address: &TcpListener) {
@@ -275,37 +310,8 @@ fn three_refusals_for_the_same_file_and_host_send_one_notice() {
     let service = &fixture.service;
     service.notifications.test_capture(service);
     let route = fixture.launch(AccountClient::ClaudeCode).unwrap();
-    let cwd = service
-        .platform
-        .paths
-        .canonicalize(&fixture.path("worktree"))
-        .unwrap();
-    let terminal = TerminalRecord {
-        id: Uuid::now_v7().to_string(),
-        project_id: None,
-        worktree_id: None,
-        cwd: cwd.as_str().into(),
-        cwd_canonical: cwd,
-        shell: Shell {
-            program: "claude".into(),
-            args: vec![],
-        },
-        env_names: vec![],
-        title_user: Some("Worker".into()),
-        size: Size { cols: 80, rows: 24 },
-        state: State::Running,
-        generation: 1,
-        position: 1,
-        created_at: 0,
-        updated_at: 0,
-        closed_at: None,
-    };
-    fixture
-        .store
-        .lock()
-        .unwrap()
-        .apply(&[Change::PutTerminal(&terminal)])
-        .unwrap();
+    let terminal = fixture.terminal();
+    let session = service.pty.session(&terminal).unwrap();
     let settings = fixture.path("home/settings.json");
     let change_host = |host: &str| {
         fs::write(
@@ -318,10 +324,10 @@ fn three_refusals_for_the_same_file_and_host_send_one_notice() {
         let failure = route
             .hand_out(service, || panic!("the settings must prevent the read"))
             .expect_err("the helper must refuse the changed file");
-        route.publish(
+        session.publish_key_route_refusal(
             service,
             &fixture.store,
-            &terminal.id,
+            terminal.generation,
             named_refusal(&failure),
         );
     };
@@ -332,26 +338,106 @@ fn three_refusals_for_the_same_file_and_host_send_one_notice() {
     let shown = service.notifications.test_shown();
     assert_eq!(shown.len(), 1);
     assert!(shown[0].contains("first.example"));
-    assert!(route.refusal().unwrap().path.ends_with("settings.json"));
+    assert!(
+        session
+            .key_route_refusal(terminal.generation)
+            .unwrap()
+            .path
+            .ends_with("settings.json")
+    );
 
     change_host("second.example");
     refuse();
     assert_eq!(service.notifications.test_shown().len(), 2);
     assert_eq!(
-        route.refusal().unwrap().host.as_deref(),
+        session
+            .key_route_refusal(terminal.generation)
+            .unwrap()
+            .host
+            .as_deref(),
         Some("second.example")
     );
-    fs::remove_file(&settings).unwrap();
-    assert!(
-        route
-            .hand_out(service, || fixture.read())
-            .unwrap()
-            .is_some()
-    );
-    route.publish(service, &fixture.store, &terminal.id, None);
-    assert!(route.refusal().is_none());
-
+    session.publish_key_route_refusal(service, &fixture.store, terminal.generation, None);
     change_host("first.example");
     refuse();
     assert_eq!(service.notifications.test_shown().len(), 2);
+}
+
+#[test]
+fn a_mended_settings_file_clears_the_same_generations_key_refusal() {
+    let fixture = Fixture::new();
+    let service = &fixture.service;
+    service.notifications.test_capture(service);
+    let terminal = fixture.terminal();
+    let session = service.pty.session(&terminal).unwrap();
+    let route = fixture.launch(AccountClient::ClaudeCode).unwrap();
+    let settings = fixture.path("home/settings.json");
+    fs::write(
+        &settings,
+        json!({"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}).to_string(),
+    )
+    .unwrap();
+    let refusal = route
+        .hand_out(service, || panic!("the settings must prevent the read"))
+        .expect_err("the helper must refuse the changed file");
+    session.publish_key_route_refusal(
+        service,
+        &fixture.store,
+        terminal.generation,
+        named_refusal(&refusal),
+    );
+    let view = || {
+        service
+            .pty
+            .load_view(service, &fixture.store.lock().unwrap(), terminal.clone())
+            .unwrap()
+    };
+    assert!(view().key_route_refusal.is_some());
+    assert_eq!(service.notifications.test_shown().len(), 1);
+
+    fs::write(settings, "{}").unwrap();
+    let key = route.hand_out(service, || fixture.read()).unwrap().unwrap();
+    assert!(key.expose() == fixture.synthetic.expose());
+    session.publish_key_route_refusal(service, &fixture.store, terminal.generation, None);
+    let cleared = view();
+    assert_eq!(cleared.generation, terminal.generation);
+    assert!(cleared.key_route_refusal.is_none());
+    assert_eq!(service.notifications.test_shown().len(), 1);
+}
+
+#[test]
+fn an_ended_generation_keeps_its_key_route_refusal_until_replaced() {
+    let fixture = Fixture::new();
+    let service = &fixture.service;
+    service.notifications.test_capture(service);
+    let mut terminal = fixture.terminal();
+    let session = service.pty.session(&terminal).unwrap();
+    let reason = KeyRouteRefusal {
+        path: "/account/settings.json".into(),
+        vendor: "Anthropic".into(),
+        host: Some("gateway.example".into()),
+    };
+    session.publish_key_route_refusal(
+        service,
+        &fixture.store,
+        terminal.generation,
+        Some(reason.clone()),
+    );
+    let view = |row: &TerminalRecord| {
+        let mut store = fixture.store.lock().unwrap();
+        store.apply(&[Change::PutTerminal(row)]).unwrap();
+        service.pty.load_view(service, &store, row.clone()).unwrap()
+    };
+    let live = view(&terminal);
+    assert_eq!(live.state, State::Running);
+    assert_eq!(live.key_route_refusal.as_ref(), Some(&reason));
+
+    terminal.state = State::Exited;
+    let ended = view(&terminal);
+    assert_eq!(ended.state, State::Exited);
+    assert_eq!(ended.key_route_refusal, Some(reason));
+
+    terminal.generation += 1;
+    terminal.state = State::Running;
+    assert!(view(&terminal).key_route_refusal.is_none());
 }

@@ -2314,7 +2314,7 @@
         },
         "waits": { "$ref": "#/$defs/Waits" },
         "key_route_refusal": {
-          "description": "Settings that caused the running generation's linked key to be withheld. Omitted after a successful hand-out or when the generation ends.",
+          "description": "Settings that caused this generation's linked key to be withheld. Kept with an ordinary exit in the current core. Omitted after a successful hand-out or when a successor generation replaces it.",
           "type": "object",
           "required": ["path", "vendor"],
           "properties": {
