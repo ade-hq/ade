@@ -196,6 +196,7 @@ impl StopText<'_> {
         };
         let silent = (self.ended.unanswered).map_or("", crate::notifications::client_name);
         if self.ended.reason == Reason::NoAccount
+            && self.ended.unanswered.is_none()
             && !goes_on
             && let Some(refusal) = self.move_refusal
         {
