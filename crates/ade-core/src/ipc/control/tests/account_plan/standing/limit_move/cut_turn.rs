@@ -476,7 +476,7 @@ fn assert_reset_switch_off(core: &Core, role: &Role) {
 fn age_cut_limit(core: &Core, pair: &Pair, role: &Role, generation: u64) -> i64 {
     let since = now() - 120 * MINUTE;
     let reset = now() - 30 * MINUTE;
-    under_lock(&core, || {
+    let aged = under_lock(core, || {
         let aged = core
             .db()
             .execute(
@@ -497,12 +497,13 @@ fn age_cut_limit(core: &Core, pair: &Pair, role: &Role, generation: u64) -> i64 
                 ],
             )
             .unwrap();
-        assert_eq!(
-            aged, 1,
-            "the previous limit is carried on the restored session"
-        );
         pair.first.reading_at(core, 100, reset, reset - MINUTE);
+        aged
     });
+    assert_eq!(
+        aged, 1,
+        "the previous limit is carried on the restored session"
+    );
     reset
 }
 

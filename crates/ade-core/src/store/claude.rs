@@ -479,15 +479,23 @@ impl Store {
                     && !self.ended_by_move(&row)?);
             let bound = self.claude_account(terminal, n)?;
             let same = bound.is_some_and(|bound| Some(bound.account_id.as_str()) == account);
+            // Ending the adapter clears its live limit state, but the saved carried limit still
+            // applies when this restored generation never started a turn.
             if same
                 && n + 1 == generation
+                && !past.began_turn()
+                && let Some(carried) = &past.carried_limit
                 && cut.as_ref().is_some_and(|cut| {
                     cut.request.cut_restored_generation == Some(n)
-                        && past
-                            .carried()
-                            .is_some_and(|limit| limit.generation == cut.from_generation)
+                        && carried.generation == cut.from_generation
                 })
-                && let Some(carried) = past.carried()
+                && (past.carried().is_some()
+                    || matches!(
+                        past.ended_in,
+                        Some(
+                            AdapterState::AtLimit | AdapterState::Starting | AdapterState::Unknown
+                        )
+                    ))
             {
                 let mut carried = carried.clone();
                 carried.by_person |= by_person;

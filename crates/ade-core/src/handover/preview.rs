@@ -207,11 +207,7 @@ impl Snapshot {
             messages: service,
         };
         if self.cut_turn {
-            let notice = match crate::notifications::Language::chosen(service) {
-                crate::notifications::Language::English => "The usage limit cut this turn short.",
-                crate::notifications::Language::Russian => "Лимит использования прервал этот ход.",
-            };
-            build.pack_with_notice(Some(notice))
+            build.pack_with_notice(Some("The usage limit cut this turn short."))
         } else {
             build.pack()
         }
