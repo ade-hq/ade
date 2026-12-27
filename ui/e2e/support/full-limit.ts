@@ -2,7 +2,13 @@ import { expect, type Page } from "@playwright/test";
 import { en } from "../../src/i18n/en";
 import { ru } from "../../src/i18n/ru";
 import type { Common_Terminal } from "../../src/ipc/wire.generated";
-import { accounts, addControlCore, roles, terminals } from "./control-core";
+import {
+  accounts,
+  addControlCore,
+  heldRelaunches,
+  roles,
+  terminals,
+} from "./control-core";
 
 const catalog = { en, ru };
 const readAt = "2026-12-27T07:00:00.000Z";
@@ -14,6 +20,7 @@ export async function openFullLimit(
   language: keyof typeof catalog,
   mayPay: boolean,
   shown?: { name: string; resetAt: string; formattedReset: string },
+  place: "global" | "agents" | "overview" = "global",
 ) {
   const account = {
     ...accounts[0]!,
@@ -21,8 +28,14 @@ export async function openFullLimit(
     ...(shown ? { label: shown.name } : {}),
   } as const;
   const resetAt = shown?.resetAt ?? (mayPay ? undefined : resetsAt);
-  const tab = terminals[0]!;
-  const title = language === "en" ? "Worker" : "Разработчик";
+  const overview = place === "overview";
+  const tab = terminals[overview ? 1 : 0]!;
+  const role = roles[overview ? 2 : 1]!;
+  const title = overview
+    ? role.title
+    : language === "en"
+      ? "Worker"
+      : "Разработчик";
   const lost: Common_Terminal = {
     ...tab,
     state: "lost",
@@ -48,9 +61,10 @@ export async function openFullLimit(
     sessions: [],
     consents: [],
     accounts: [account],
-    roles: [{ ...roles[1]!, title }],
+    roles: [{ ...role, title }],
     terminals: [lost],
     launches: ["started"],
+    ...(place !== "global" ? { holdRelaunch: true } : {}),
     fullLimit: {
       account: account.id,
       readAt,
@@ -58,17 +72,40 @@ export async function openFullLimit(
       mayChargeExtra: mayPay,
     },
   });
-  await page.goto("/?section=agents");
+  await page.goto(
+    place === "global"
+      ? "/?section=agents"
+      : `/?project=${tab.project_id}&tab=${place}`,
+  );
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
   const words = catalog[language].core.launchAccount;
   const text = words.fullLimit;
-  const press = page.locator(".global-roster-relaunch").getByRole("button", {
-    name: text.resume,
+  const panel = page.locator(
+    place === "global"
+      ? ".global-roster-relaunch"
+      : place === "agents"
+        ? ".roster-start"
+        : ".project-panel-overview",
+  );
+  const press = panel.getByRole("button", {
+    name:
+      place === "global"
+        ? text.resume
+        : place === "agents"
+          ? catalog[language].team.roster.live.start(title)
+          : catalog[language].terminal.role.start,
     exact: true,
   });
   const dialog = page.getByRole("dialog", { name: text.full(account.label) });
+  const progress = page.getByText(catalog[language].terminal.startingRole, {
+    exact: true,
+  });
   const show = async () => {
     await press.click();
+    if (place !== "global") {
+      await expect.poll(() => heldRelaunches(page)).toBe(1);
+      expect(await heldRelaunches(page, true)).toBe(1);
+    }
     await expect(dialog).toBeVisible();
     await expect(
       dialog.getByText(text.resumeQuestion, { exact: true }),
@@ -92,9 +129,7 @@ export async function openFullLimit(
     await expect(
       page.getByText(catalog[language].terminal.role.busy, { exact: true }),
     ).toHaveCount(0);
-    await expect(
-      page.getByText(catalog[language].terminal.startingRole, { exact: true }),
-    ).toHaveCount(0);
+    await expect(progress).toHaveCount(0);
     await expect(
       dialog.getByRole("button", { name: text.cancel }),
     ).toBeFocused();
@@ -103,6 +138,7 @@ export async function openFullLimit(
   return {
     dialog,
     press,
+    progress,
     text,
     show,
     snapshot: { account: account.id, readAt },
