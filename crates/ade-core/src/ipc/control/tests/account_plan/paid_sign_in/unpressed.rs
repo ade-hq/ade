@@ -290,7 +290,7 @@ async fn a_lead_on_a_token_starts_another_agent_on_its_own_account_only() {
     for (stored, numbered) in [(true, true), (true, false), (false, true)] {
         for now_stands in [Now::Token, Now::Key, Now::Silent] {
             let (case, mut lead) = a_lead_on_its_own_account().await;
-            // The client is asked only where the settings name the token.
+            // Only there does the start wait for a client that gives no answer.
             if now_stands != Now::Key {
                 Names::Token.written(&case.core, &case.own);
             }
