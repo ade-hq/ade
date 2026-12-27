@@ -4,6 +4,7 @@
 
 use crate::{
     accounts::{
+        billing_route::CodexBilling,
         claude_usage::PROOF_MS,
         gate,
         moves::{BillingCheck, RouteFailure},
@@ -379,9 +380,21 @@ struct RouteQuestion {
     account: AccountRecord,
     cwd: PathBuf,
     env: Environment,
-    codex_openai_thread: bool,
+    session: Option<String>,
     /// The start rests on an announced time alone.
     on_time: bool,
+}
+
+fn continuation_billing<'a>(
+    service: &Service,
+    account: &AccountRecord,
+    session: Option<&'a str>,
+) -> Option<CodexBilling<'a>> {
+    if account.account.client == AccountClient::Codex {
+        service.codex_resume_billing(account, session?, false).ok()
+    } else {
+        Some(CodexBilling::New)
+    }
 }
 
 struct RouteAnswer {
@@ -422,12 +435,18 @@ impl Heard {
             }
             Question::Route(question) => {
                 self.routes += 1;
-                let billing = BillingCheck {
-                    env: &question.env,
-                    codex_openai_thread: question.codex_openai_thread,
-                };
                 let (account, cwd) = (&question.account, &question.cwd);
-                let told = service.own_recovery_route(account, cwd, billing, question.on_time);
+                let told = continuation_billing(service, account, question.session.as_deref())
+                    .ok_or(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute))
+                    .and_then(|codex| {
+                        service.own_recovery_route(
+                            account,
+                            cwd,
+                            &question.env,
+                            codex,
+                            question.on_time,
+                        )
+                    });
                 self.route = Some(RouteAnswer {
                     route: route_key(&question.account),
                     on_time: question.on_time,
@@ -1274,20 +1293,10 @@ impl Manager {
             let until = blockers.iter().filter_map(|(_, reset)| *reset).max();
             return replace(wait(reason, until.filter(|_| known), known));
         }
-        // The billing route and the live sign-in, as a move checks its target.
-        let adapter = store
-            .lock()
-            .expect("store poisoned")
-            .claude_generation(&row.id, row.generation)
-            .map_err(store_failure)?;
+        // Prove the billing route and live sign-in for this continuation.
         let env = super::super::moves::billing_environment(service, binding.client)?;
-        let codex_openai_thread = binding.client == AccountClient::Codex
-            && adapter
-                .as_ref()
-                .is_some_and(|adapter| super::super::moves::codex_openai_thread(service, adapter));
-        let billing = BillingCheck {
-            env: &env,
-            codex_openai_thread,
+        let Some(codex) = continuation_billing(service, &account, binding.id.as_deref()) else {
+            return replace(Attempt::GiveUp(RecoveryEndReason::BillingRoute));
         };
         let route = route_key(&account);
         let cwd = row.cwd_canonical.as_path();
@@ -1312,12 +1321,14 @@ impl Manager {
             };
         let told = match heard.told(&route, on_time) {
             // The person can have changed the settings since the question.
-            Some(told) => told.and_then(|()| service.recovery_route_stands(&account, cwd, billing)),
+            Some(told) => {
+                told.and_then(|()| service.recovery_route_stands(&account, cwd, &env, codex))
+            }
             None if heard.routes < 2 => {
                 heard.open = Some(Question::Route(Box::new(RouteQuestion {
                     cwd: cwd.to_owned(),
                     env: env.clone(),
-                    codex_openai_thread,
+                    session: binding.id.clone(),
                     account,
                     on_time,
                 })));
@@ -1394,11 +1405,12 @@ impl Manager {
         // The route the check proved is the one this spawn gets: the billing
         // preparation edits the launch's own environment, as R3 does for its
         // target, before the admission commits.
-        if !super::super::moves::pin_own_billing_route(
+        if !super::super::moves::pin_plan_billing_route(
             service,
             &account,
             &mut launch.plan,
-            codex_openai_thread,
+            codex,
+            true,
         ) {
             return Ok(Attempt::GiveUp(RecoveryEndReason::BillingRoute));
         }

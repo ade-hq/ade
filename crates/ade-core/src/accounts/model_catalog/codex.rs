@@ -405,19 +405,17 @@ struct Binary {
 impl Binary {
     fn resolve(service: &Service, env: &Environment) -> Local<Self> {
         let path = detection::program(&service.platform, CLIENT, env).ok_or(Why::Unsupported)?;
+        let paths = &service.platform.paths;
+        let file = paths.file_id(&path).map_err(|_| Why::Unsupported)?;
         if service
             .preferred_codex_launcher()
-            .is_some_and(|preferred| preferred != path)
+            .is_some_and(|preferred| paths.file_id(&preferred).ok().as_ref() != Some(&file))
         {
             return Err(Why::Unsupported);
         }
         let meta = fs::metadata(&path).map_err(|_| Why::Unsupported)?;
         Ok(Self {
-            file: service
-                .platform
-                .paths
-                .file_id(&path)
-                .map_err(|_| Why::Unsupported)?,
+            file,
             path,
             len: meta.len(),
             modified: meta.modified().ok(),
