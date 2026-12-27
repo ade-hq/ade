@@ -5548,6 +5548,7 @@ async function verifyCoreForLimitsCapture(page: Page, locale: "ru" | "en") {
   if (drawer) {
     await page.keyboard.press("Escape");
     await expect(page.locator(".drawer")).not.toBeVisible();
+    await expect(menu).toBeFocused();
     await menu.blur();
     await expect(menu).not.toBeFocused();
   }
@@ -5726,8 +5727,8 @@ test("ADE-947 captures both Limits tables at 800 and 1200", async ({
       await expect(layout.locator("[data-account]")).toHaveCount(8);
       await expect(layout.locator("[data-slowed]")).toHaveCount(5);
       await expect(
-        layout.locator(`[data-account="${paceLong}"]`),
-      ).toContainText(/99\s%/);
+        layout.locator(`[data-account="${paceLong}"] .usage-percent`).first(),
+      ).toHaveText(/^99\s?%$/);
       await expect(
         page.locator(".usage-matrix tbody tr").first(),
       ).toBeVisible();
@@ -5778,13 +5779,22 @@ test("ADE-947 measures all four desktop groups", async ({ context }, info) => {
     const bottom = await rows
       .last()
       .evaluate((element) => element.getBoundingClientRect().bottom);
-    console.log("ADE-947 GALLERY", info.project.name, locale, bottom);
+    const tableBottom = await table.evaluate(
+      (element) => element.getBoundingClientRect().bottom,
+    );
+    console.log(
+      "ADE-947 GALLERY",
+      info.project.name,
+      locale,
+      JSON.stringify({ bottom, tableBottom }),
+    );
     if (info.project.name === "webkit")
       await shot(page, {
         path: info.outputPath(`ade-947-gallery-${locale}-1440.png`),
         animations: "disabled",
       });
     expect(bottom).toBeLessThanOrEqual(2195);
+    expect(tableBottom).toBeLessThanOrEqual(2195);
     await expect(table).toBeInViewport({ ratio: 1 });
     await page.close();
   }
