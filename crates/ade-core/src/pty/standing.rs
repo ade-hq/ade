@@ -1061,6 +1061,11 @@ impl Manager {
         }
     }
 
+    pub(crate) fn age_reset_asks(&self, by: i64) {
+        let mut roles = self.standing.roles.lock().expect("standing roles poisoned");
+        roles.values_mut().for_each(|one| one.age_asks(by));
+    }
+
     pub(crate) fn age_reset_proofs(&self, by: i64) {
         let mut roles = self.standing.roles.lock().expect("standing roles poisoned");
         roles.values_mut().for_each(|one| one.age_proof(by));

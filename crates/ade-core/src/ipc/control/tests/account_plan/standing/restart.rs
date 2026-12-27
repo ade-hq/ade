@@ -1387,6 +1387,50 @@ async fn a_used_up_window_and_later_room_give_one_go_more() {
     restarted_for_room(&core, role);
 }
 
+/// After a refused go a used-up window in the account's own answer is waited out: at its reset
+/// the core asks by itself, and the room it reads there gives the one go more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_reset_of_a_window_used_up_after_a_refused_go_is_asked_about() {
+    if !has_a_probe() {
+        return;
+    }
+    let often = looks_often("reading_min_interval_ms = 1\n");
+    let (core, vendor, mut owner, pair) = with_pair(often).await;
+    let role = refused_after_room(&core, &mut owner, &pair).await;
+    vendor.says(60, now() + 300 * MINUTE);
+    five_hour(&core, &pair.first, (100, now() + 3000), now());
+    let asked = vendor.asked_of(&pair.first);
+    two_looks(&core).await;
+    assert_eq!(vendor.asked_of(&pair.first), asked);
+    assert_no_launch(&core);
+    restarted_for_room(&core, role);
+}
+
+/// An answer that ends nothing, here a window above the move bound whose reset has passed, is
+/// asked for again, and room in a later answer ends the limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_that_proves_nothing_is_asked_for_again() {
+    if !has_a_probe() {
+        return;
+    }
+    let often = looks_often("reading_min_interval_ms = 1\n");
+    let (core, vendor, mut owner, pair) = with_pair(often).await;
+    vendor.says(95, now() - MINUTE);
+    let _role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    wait("the question at the limit", || {
+        (vendor.asked_of(&pair.first) > 0).then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    let proved = traced(&core, PROVED);
+    vendor.says(60, now() + 300 * MINUTE);
+    core.service().pty.age_reset_asks(2 * MINUTE);
+    wait("the proof", || {
+        (traced(&core, PROVED) > proved).then_some(())
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn what_keeps_the_go_for_room_back_is_named() {
     if !has_a_probe() {
