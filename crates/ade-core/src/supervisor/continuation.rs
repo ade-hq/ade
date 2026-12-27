@@ -288,6 +288,7 @@ impl Service {
             return Ok(true);
         };
         let (project, fresh_ms) = (target.project_id.as_deref(), self.accounts.limits.fresh_ms);
+        self.print_payer("decision", &account);
         let refused = match self.start_verdict(&account) {
             LimitVerdict::Room => {
                 gate::start_refusal(store, &account, project, now(), fresh_ms)?.is_some()

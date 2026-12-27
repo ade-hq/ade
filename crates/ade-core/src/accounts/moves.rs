@@ -308,6 +308,20 @@ impl Service {
             && shown(Whose::Any).is_err()
     }
 
+    pub(crate) fn print_payer(&self, when: &str, row: &AccountRecord) {
+        let proofs = &self.accounts.proofs;
+        eprintln!(
+            "PRINT {when} {} at {}: stored {:?}, payer {:?}, denied {:?}, names_the_plan {}, by token {}",
+            row.account.id,
+            now(),
+            row.account.sign_in,
+            row.account.payer(),
+            proofs.denied(row),
+            proofs.names_the_plan(row),
+            self.signed_in_by_token(row),
+        );
+    }
+
     /// Whether Claude Code signs in with a token there, by what it said last or by what is stored.
     fn signed_in_by_token(&self, row: &AccountRecord) -> bool {
         match self.accounts.proofs.denied(row) {

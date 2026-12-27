@@ -100,6 +100,12 @@ halves)
   half "what is stored is not looked at" "$line=right: [\"account\"]"
   change $C/accounts/moves.rs "&& !self.accounts.proofs.names_the_plan(row)" ""
   half "the plan that the client names does not count" "$again=approval_required" ;;
+# The scene as it is: who told the core of the sign-in, and what it goes by at the decision.
+print)
+  cargo test --locked -p ade-core $F --lib -- $line --nocapture --test-threads 1 > run.log 2>&1
+  grep -aA14 -E '^error(\[|: could not compile)' run.log | head -80
+  grep -aA32 "PRINT\|panicked at\|^test " run.log | cut -c1-1200 | head -900
+  grep -aq "PRINT decision" run.log || failed=1 ;;
 *) echo "no such part: $PART"; failed=1 ;;
 esac
 exit "$failed"

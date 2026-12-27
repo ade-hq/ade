@@ -12,8 +12,15 @@ async fn a_reset_writes_no_line_to_a_dialogue_where_no_settings_name_the_token()
     };
     let role = dialogue.limited(&core, &mut owner, &pair).await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    let print = |when: &str| {
+        let row = store(&core).lock().unwrap().account(&pair.first.id);
+        core.service().print_payer(when, &row.unwrap().unwrap());
+    };
+    print("before the row is rewritten");
     signed_in_with(&core, &pair.first, "oauth_token");
+    print("after the row is rewritten");
     has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    print("after the second look");
     decided(&core, &role, &["account"]).await;
     let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
     two_looks(&core).await;

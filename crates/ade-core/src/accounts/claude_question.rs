@@ -222,6 +222,16 @@ impl Proofs {
         };
         let plan = live.state == SignInState::SignedIn && live.method.as_deref() == Some(word);
         let id = &row.account.id;
+        let trace = std::backtrace::Backtrace::force_capture().to_string();
+        let callers: Vec<_> = (trace.lines().map(str::trim))
+            .filter(|line| line.contains("ade_core::") && !line.contains("Proofs"))
+            .take(14)
+            .collect();
+        eprintln!(
+            "PRINT told {} at {}: {live:?}, plan {plan}, by {callers:#?}",
+            id,
+            now()
+        );
         let mut denied = self.denied.lock().expect("proofs poisoned");
         let mut plans = self.plans.lock().expect("proofs poisoned");
         if plan {
