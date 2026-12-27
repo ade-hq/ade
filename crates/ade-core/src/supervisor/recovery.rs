@@ -84,6 +84,9 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
     service.trace("operations.settle");
     for operation in store.operations_for_recovery()? {
         if operation.finished.is_none() {
+            if service.recover_key_retirement(&mut store, &operation) {
+                continue;
+            }
             if !service.recover_pending_key(&store, &operation)? {
                 continue;
             }

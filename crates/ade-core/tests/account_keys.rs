@@ -8,13 +8,15 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
     path::Path,
+    sync::{Arc, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use ade_core::supervisor::run_with_account_key_vendor;
 use ade_platform::{
-    Interaction, IpcStream, SecretKey,
+    Interaction, IpcStream, Platform, PlatformError, SecretKey, SecretList, SecretStore,
+    SecretStoreState, SecretValue,
     fake::{FakeConfig, FakeHandle, platform},
 };
 use serde_json::{Value, json};
@@ -105,13 +107,21 @@ impl Vendor {
 
 fn start(root: &Path, vendor: &Vendor) -> (Core, FakeHandle, Box<dyn IpcStream>) {
     let (platform, machine) = platform(FakeConfig::new(root)).unwrap();
+    serve(platform, machine, vendor)
+}
+
+fn serve(
+    platform: Platform,
+    machine: FakeHandle,
+    vendor: &Vendor,
+) -> (Core, FakeHandle, Box<dyn IpcStream>) {
     let address = vendor.origin.clone();
     let core = Core::start_with(platform, machine.another_instance(), |platform| {
         run_with_account_key_vendor(platform, address)
     });
     let mut stream = core.connect();
     let mut hello = hello();
-    hello["features"] = json!(["accounts"]);
+    hello["features"] = json!(["accounts", "account_model_catalog"]);
     core.write(&mut *stream, &hello);
     assert_eq!(core.read(&mut *stream)["t"], "welcome");
     core.wait_initialized(&mut *stream);
@@ -149,6 +159,158 @@ fn add(core: &Core, stream: &mut dyn IpcStream, stand_in: &str) -> (Uuid, Value)
 
 fn synthetic_key() -> String {
     format!("stand-in-{}", Uuid::now_v7().simple())
+}
+
+struct HoldDeletion {
+    store: Arc<dyn SecretStore>,
+    held: Mutex<Option<SecretKey>>,
+}
+
+impl SecretStore for HoldDeletion {
+    fn status(&self) -> SecretStoreState {
+        self.store.status()
+    }
+
+    fn get(
+        &self,
+        key: &SecretKey,
+        interaction: Interaction,
+    ) -> Result<Option<SecretValue>, PlatformError> {
+        self.store.get(key, interaction)
+    }
+
+    fn set(
+        &self,
+        key: &SecretKey,
+        label: &str,
+        value: &SecretValue,
+        interaction: Interaction,
+    ) -> Result<(), PlatformError> {
+        self.store.set(key, label, value, interaction)
+    }
+
+    fn delete(&self, key: &SecretKey, interaction: Interaction) -> Result<bool, PlatformError> {
+        if self.held.lock().unwrap().as_ref() == Some(key) {
+            return Err(PlatformError::SecretStore {
+                state: SecretStoreState::Locked,
+            });
+        }
+        self.store.delete(key, interaction)
+    }
+
+    fn list(&self, interaction: Interaction) -> Result<SecretList, PlatformError> {
+        self.store.list(interaction)
+    }
+}
+
+#[test]
+fn replacement_does_not_succeed_until_the_previous_entry_is_deleted() {
+    let root = tempfile::tempdir().unwrap();
+    let old = synthetic_key();
+    let replacement = synthetic_key();
+    let vendor = Vendor::start(vec![(&old, 200), (&replacement, 200), (&replacement, 200)]);
+    let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+    let store = Arc::new(HoldDeletion {
+        store: platform.secrets.clone(),
+        held: Mutex::new(None),
+    });
+    platform.secrets = store.clone();
+    let (mut core, _, mut stream) = serve(platform, machine, &vendor);
+    let (added, id) = add(&core, &mut *stream, &old);
+    let previous = SecretKey {
+        account: format!("account-key:{}:{added}", id.as_str().unwrap()),
+    };
+    *store.held.lock().unwrap() = Some(previous.clone());
+
+    let operation = Uuid::now_v7();
+    let pending = write(
+        &core,
+        &mut *stream,
+        "account.key_replace",
+        operation,
+        json!({"account_id": id, "key": replacement}),
+    );
+    assert_eq!(pending["error"]["code"], "op_in_progress");
+    let receipt = core.request(
+        &mut *stream,
+        3,
+        "operation.get",
+        json!({"op_id": operation}),
+    );
+    assert_eq!(
+        receipt["result"]["operation"]["outcome"]["state"],
+        "running"
+    );
+    let checked = core.request(
+        &mut *stream,
+        4,
+        "account.key_check",
+        json!({"account_id": id}),
+    );
+    assert_eq!(checked["result"]["payer"], "key");
+
+    *store.held.lock().unwrap() = None;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let completed = loop {
+        let reply = core.request(
+            &mut *stream,
+            5,
+            "operation.get",
+            json!({"op_id": operation}),
+        );
+        let outcome = &reply["result"]["operation"]["outcome"];
+        if outcome["state"] == "succeeded" {
+            break outcome["result"].clone();
+        }
+        assert_eq!(outcome["state"], "running");
+        assert!(Instant::now() < deadline, "key retirement never retried");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(completed["account"]["id"], id);
+    assert!(
+        store
+            .get(&previous, Interaction::NotAllowed)
+            .unwrap()
+            .is_none()
+    );
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn removing_an_account_deletes_its_selected_and_staged_entries() {
+    let root = tempfile::tempdir().unwrap();
+    let key = synthetic_key();
+    let vendor = Vendor::start(vec![(&key, 200)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let (_, id) = add(&core, &mut *stream, &key);
+    let store = machine.another_instance().secrets;
+    let prefix = format!("account-key:{}:", id.as_str().unwrap());
+    let staged = SecretKey {
+        account: format!("{prefix}{}", Uuid::now_v7()),
+    };
+    let staging_key = SecretValue::new(synthetic_key().into_bytes()).unwrap();
+    store
+        .set(&staged, "Stand-in", &staging_key, Interaction::NotAllowed)
+        .unwrap();
+    let removed = write(
+        &core,
+        &mut *stream,
+        "account.remove",
+        Uuid::now_v7(),
+        json!({"account_id": id}),
+    );
+    assert_eq!(removed["result"]["account_id"], id);
+    assert!(
+        !store
+            .list(Interaction::NotAllowed)
+            .unwrap()
+            .keys
+            .iter()
+            .any(|entry| entry.account.starts_with(&prefix))
+    );
+    core.stop(&mut *stream);
+    vendor.finish();
 }
 
 #[test]
@@ -205,9 +367,16 @@ fn a_key_is_checked_stored_and_refused_before_a_limit() {
         !receipt.to_string().contains(&key),
         "key in operation receipt"
     );
-    let refused = core.request(
+    let catalogue = core.request(
         &mut *stream,
         4,
+        "account.model_options",
+        json!({"client": "claude_code", "account_id": id}),
+    );
+    assert_eq!(catalogue["result"]["models"][0]["id"], "test-model");
+    let refused = core.request(
+        &mut *stream,
+        5,
         "account.resolve",
         json!({"client": "claude_code", "account_id": id}),
     );
@@ -222,6 +391,33 @@ fn a_key_is_checked_stored_and_refused_before_a_limit() {
             .any(|bytes| bytes == key.as_bytes()),
         "key in the database"
     );
+    vendor.finish();
+}
+
+#[test]
+fn a_person_cannot_open_a_terminal_bound_to_a_key_without_a_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let key = synthetic_key();
+    let vendor = Vendor::start(vec![(&key, 200)]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+    let (_, id) = add(&core, &mut *stream, &key);
+    let refused = write(
+        &core,
+        &mut *stream,
+        "terminal.create",
+        Uuid::now_v7(),
+        json!({
+            "cwd": {"kind": "path", "path": root.path()},
+            "accounts": [{"client": "claude_code", "account_id": id, "resolved_by": "explicit"}]
+        }),
+    );
+    assert!(
+        refused["error"]["code"] == "account_unusable"
+            && refused["error"]["details"]["reason"] == "key_spending_off"
+            && refused["error"]["admitted"] == false,
+        "a manual terminal must refuse an owned key without a limit"
+    );
+    core.stop(&mut *stream);
     vendor.finish();
 }
 

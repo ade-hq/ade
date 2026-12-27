@@ -1,6 +1,7 @@
 //! Lifecycle of an API key supplied in the Accounts window.
 
 use ade_platform::{Interaction, SecretValue};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -12,7 +13,9 @@ use super::{
 };
 use crate::{
     ipc::{error, object, receipts::Receipt},
-    store::{AccountRecord, Change, OperationRecord, OperationTarget, Store, StoreError},
+    store::{
+        AccountRecord, Change, Completion, OperationRecord, OperationTarget, Store, StoreError,
+    },
     wire::{
         JsonObject,
         account_keys::{
@@ -27,18 +30,28 @@ use crate::{
     },
 };
 
+const RETIRING_KEY: &str = "retiring_previous_key";
+
+#[derive(Deserialize, Serialize)]
+struct KeyReplacement {
+    previous_slot: Option<Uuid>,
+    result: JsonObject,
+}
+
 impl Service {
     /// A start on an account of 1.9 needs a limit in force, even after a backup is restored.
     pub(crate) fn require_start_key(&self, row: &AccountRecord) -> Result<()> {
-        if row.account.key.is_none() {
-            return Ok(());
+        if let Some(reason) = self.key_start_issue(row) {
+            return Err(unusable(&row.account.id, reason));
         }
+        Ok(())
+    }
+
+    pub(crate) fn key_start_issue(&self, row: &AccountRecord) -> Option<&'static str> {
+        row.account.key.as_ref()?;
         let mut observed = row.clone();
         self.observe_owned_key(&mut observed);
-        Err(unusable(
-            &row.account.id,
-            super::unusable_reason(&observed.account).expect("owned key accounts cannot start"),
-        ))
+        super::unusable_reason(&observed.account)
     }
 
     pub(super) fn observe_owned_key(&self, row: &mut AccountRecord) {
@@ -70,6 +83,24 @@ impl Service {
 
     pub(super) fn delete_owned_key(&self, row: &mut AccountRecord) -> Result<()> {
         if let Some(key) = &mut row.account.key {
+            let secrets = self.platform.secrets.as_ref();
+            let entries = secrets
+                .list(Interaction::Allowed)
+                .map_err(|cause| store_failure(cause.into()))?;
+            if entries.partial {
+                return Err(store_failure(KeyStoreError::Locked));
+            }
+            let prefix = format!("account-key:{}:", row.account.id);
+            for entry in entries.keys {
+                if let Some(slot) = entry.account.strip_prefix(&prefix)
+                    && let Ok(slot) = Uuid::parse_str(slot)
+                    && Some(slot) != key.slot
+                {
+                    self.account_key_slot(&row.account.id, slot)
+                        .delete(Interaction::Allowed)
+                        .map_err(store_failure)?;
+                }
+            }
             if let Some(slot) = key.slot {
                 self.account_key_slot(&row.account.id, slot)
                     .delete(Interaction::Allowed)
@@ -120,6 +151,11 @@ impl Service {
         let progress = progress();
         {
             let mut store = handle.lock().expect("store poisoned");
+            let _pass = self
+                .lan
+                .fence
+                .pass(principal)
+                .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
             if let Some(replayed) = receipt.admit(&mut store, &progress, &[])? {
                 return Ok(replayed);
             }
@@ -191,7 +227,7 @@ impl Service {
         Ok(result)
     }
 
-    pub(crate) fn account_key_check(&self, id: &str) -> Result<KeyChecked> {
+    pub(crate) fn account_key_check(&self, principal: &Principal, id: &str) -> Result<KeyChecked> {
         let _mutation = self
             .accounts
             .key_mutation
@@ -224,6 +260,11 @@ impl Service {
         };
 
         let mut store = handle.lock().expect("store poisoned");
+        let _pass = self
+            .lan
+            .fence
+            .pass(principal)
+            .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
         let mut row = get_key_account(&store, id)?;
         let at = now();
         let mut key = key_metadata(&row)?.clone();
@@ -267,9 +308,20 @@ impl Service {
         let id = &args.account_id;
         let receipt = scoped(receipt, id);
         let row = {
-            let store = handle.lock().expect("store poisoned");
-            if let Some(replayed) = receipt.check(&*store)? {
-                return Ok(replayed);
+            let mut store = handle.lock().expect("store poisoned");
+            match receipt.check(&*store) {
+                Ok(Some(replayed)) => return Ok(replayed),
+                Ok(None) => {}
+                Err(failure) if failure.code == ErrorCode::OpInProgress => {
+                    let pending = store
+                        .operation_row(receipt.request.op_id)
+                        .map_err(store_error)?;
+                    if let Some(pending) = pending.filter(is_key_retirement) {
+                        return self.finish_key_retirement(&mut store, &pending);
+                    }
+                    return Err(failure);
+                }
+                Err(failure) => return Err(failure),
             }
             get_key_account(&store, id)?
         };
@@ -283,6 +335,11 @@ impl Service {
         let progress = progress();
         {
             let mut store = handle.lock().expect("store poisoned");
+            let _pass = self
+                .lan
+                .fence
+                .pass(principal)
+                .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
             if let Some(replayed) = receipt.admit(&mut store, &progress, &[])? {
                 return Ok(replayed);
             }
@@ -308,33 +365,46 @@ impl Service {
             payer: Payer::Key,
             models: models.clone(),
         });
-        if let Err(failure) = self.finish_account_write(
-            &mut store,
-            &receipt,
-            &progress,
-            &result,
+        let mut retiring = progress.clone();
+        retiring.phase = Some(RETIRING_KEY.into());
+        retiring.plan = Some(object(KeyReplacement {
+            previous_slot: previous.slot,
+            result,
+        }));
+        if let Err(cause) = store.update_operation(
+            receipt.request.op_id,
+            &retiring,
+            None,
+            at,
             &[Change::PutAccount(&row)],
         ) {
-            drop(store);
-            slot.delete(Interaction::NotAllowed)
-                .map_err(store_failure)?;
-            return Err(failure);
+            let _ = slot.delete(Interaction::NotAllowed);
+            return Err(self.fail_account_write(
+                &mut store,
+                &receipt,
+                &progress,
+                store_error(cause),
+            ));
         }
         self.remember_key_models(&row, models);
         self.publish_account(row, false);
-        drop(store);
-        if let Some(old) = previous.slot
-            && self
-                .account_key_slot(id, old)
-                .delete(Interaction::NotAllowed)
-                .is_err()
-        {
-            self.trace("account.key_cleanup_pending");
+        let pending = store
+            .operation_row(receipt.request.op_id)
+            .map_err(store_error)?
+            .ok_or_else(internal)?;
+        let result = self.finish_key_retirement(&mut store, &pending);
+        if result.is_err() {
+            self.retry_key_retirement(receipt.request.op_id);
         }
-        Ok(result)
+        result
     }
 
-    pub(crate) fn account_key_remove(&self, receipt: &Receipt, id: &str) -> Result<JsonObject> {
+    pub(crate) fn account_key_remove(
+        &self,
+        receipt: &Receipt,
+        principal: &Principal,
+        id: &str,
+    ) -> Result<JsonObject> {
         let _mutation = self
             .accounts
             .key_mutation
@@ -345,6 +415,11 @@ impl Service {
         let progress = progress();
         {
             let mut store = handle.lock().expect("store poisoned");
+            let _pass = self
+                .lan
+                .fence
+                .pass(principal)
+                .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
             if let Some(replayed) = receipt.check(&*store)? {
                 return Ok(replayed);
             }
@@ -415,6 +490,90 @@ impl Service {
             Some(slot) => self.account_key_slot(id, slot).read(interaction),
             None => Ok(None),
         }
+    }
+
+    fn finish_key_retirement(
+        &self,
+        store: &mut Store,
+        operation: &OperationRecord,
+    ) -> Result<JsonObject> {
+        let target = operation.request.target.as_ref().ok_or_else(internal)?;
+        let plan = operation.progress.plan.as_ref().ok_or_else(internal)?;
+        let replacement: KeyReplacement =
+            serde_json::from_value(serde_json::Value::Object(plan.clone()))
+                .map_err(|_| internal())?;
+        if let Some(previous) = replacement.previous_slot
+            && self
+                .account_key_slot(&target.id, previous)
+                .delete(Interaction::NotAllowed)
+                .is_err()
+        {
+            self.trace("account.key_cleanup_pending");
+            return Err(key_retirement_pending());
+        }
+        let receipt = Receipt {
+            request: operation.request.clone(),
+        };
+        let completion = Completion::Succeeded(replacement.result.clone());
+        store
+            .update_operation(
+                receipt.request.op_id,
+                &progress(),
+                Some(&completion),
+                now(),
+                &[],
+            )
+            .map_err(|_| key_retirement_pending())?;
+        self.publish_account_receipt(store, &receipt);
+        Ok(replacement.result)
+    }
+
+    fn retry_key_retirement(&self, id: Uuid) {
+        let Some(service) = self.self_weak.get().cloned() else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("account-key-retirement".into())
+            .spawn(move || {
+                for delay in [1, 5, 30] {
+                    std::thread::sleep(std::time::Duration::from_secs(delay));
+                    let Some(service) = service.upgrade() else {
+                        return;
+                    };
+                    let _mutation = service
+                        .accounts
+                        .key_mutation
+                        .lock()
+                        .expect("key mutation lock");
+                    let Some(store) = service.store_handle() else {
+                        return;
+                    };
+                    let mut store = store.lock().expect("store poisoned");
+                    match store.operation_row(id) {
+                        Ok(Some(row)) if is_key_retirement(&row) => {
+                            if service.finish_key_retirement(&mut store, &row).is_ok() {
+                                return;
+                            }
+                        }
+                        Ok(_) => return,
+                        Err(_) => continue,
+                    }
+                }
+            });
+    }
+
+    pub(crate) fn recover_key_retirement(
+        &self,
+        store: &mut Store,
+        operation: &OperationRecord,
+    ) -> bool {
+        if !is_key_retirement(operation) {
+            return false;
+        }
+        if self.finish_key_retirement(store, operation).is_err() {
+            self.retry_key_retirement(operation.request.op_id);
+        }
+        true
     }
 
     pub(crate) fn recover_pending_key(
@@ -495,6 +654,23 @@ impl Service {
         }
         Ok(())
     }
+}
+
+fn is_key_retirement(operation: &OperationRecord) -> bool {
+    operation.finished.is_none()
+        && operation.request.op == REPLACE
+        && operation.progress.phase.as_deref() == Some(RETIRING_KEY)
+}
+
+fn key_retirement_pending() -> Error<ErrorCode> {
+    let mut failure = error(
+        ErrorCode::OpInProgress,
+        "The previous key still needs to be removed",
+        true,
+        json!({}),
+    );
+    failure.admitted = true;
+    failure
 }
 
 fn get_key_account(store: &crate::store::Store, id: &str) -> Result<AccountRecord> {

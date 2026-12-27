@@ -209,6 +209,8 @@ A second `account.sign_in` for the same account while its tab is starting or run
 
 `account.key_add` takes a key for Claude Code or Codex. The core asks the vendor for the key's models, and only a key that answers is stored. It then creates an account in a folder of its own (2.4) with `kind: api_key` and spending off. The key is stored before the account is saved; when either fails, both are undone. Nothing starts on the account until the person sets a limit and turns its spending on (4.5).
 
+Each account selects one entry in the system secret store under service `ADE`. ADE allocates the entry name from the account ID and an operation ID. Those identifiers contain no part or hash of the key. A replacement first writes a separate entry, then selects it in one database commit with the receipt's pending phase and spending off. The core deletes the previous entry after the commit and reports success only after deletion. It retries failed deletion, including after a restart. A launch reads the entry currently selected by the account row and never falls back to another entry. Deleting the key or removing the account deletes its selected entry and any entry left by a staged replacement.
+
 A key that ADE meets in a folder or in the environment is never copied into the store and never turns spending on.
 
 ## 2. Detection and homes

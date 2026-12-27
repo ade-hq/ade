@@ -2068,15 +2068,17 @@ fn dispatch_module(
         Request::AccountKeyAdd(call) => {
             service.account_key_add(receipt.ok_or_else(internal)?, principal, &call.args)
         }
-        Request::AccountKeyCheck(call) => {
-            service.account_key_check(&call.args.account_id).map(object)
-        }
+        Request::AccountKeyCheck(call) => service
+            .account_key_check(principal, &call.args.account_id)
+            .map(object),
         Request::AccountKeyReplace(call) => {
             service.account_key_replace(receipt.ok_or_else(internal)?, principal, &call.args)
         }
-        Request::AccountKeyRemove(call) => {
-            service.account_key_remove(receipt.ok_or_else(internal)?, &call.args.account_id)
-        }
+        Request::AccountKeyRemove(call) => service.account_key_remove(
+            receipt.ok_or_else(internal)?,
+            principal,
+            &call.args.account_id,
+        ),
         Request::AccountGeneratorGet(call) => {
             service.generator_options(store, &call.args).map(object)
         }

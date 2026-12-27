@@ -102,7 +102,7 @@ pub(crate) struct Catalogs {
 struct Scopes {
     api: HashMap<String, Arc<Refresh>>,
     codex: codex::State,
-    keys: HashMap<String, Snapshot>,
+    keys: HashMap<String, (uuid::Uuid, Snapshot)>,
 }
 
 impl Catalogs {
@@ -537,6 +537,9 @@ impl Service {
     }
 
     pub(super) fn remember_key_models(&self, row: &AccountRecord, rows: Vec<AccountModelOption>) {
+        let Some(slot) = row.account.key.as_ref().and_then(|key| key.slot) else {
+            return;
+        };
         let mut scopes = self
             .accounts
             .model_catalogs
@@ -545,11 +548,14 @@ impl Service {
             .expect("catalogue scopes poisoned");
         scopes.keys.insert(
             row.account.id.clone(),
-            Snapshot {
-                rows,
-                source: Source::VendorApi,
-                fetched_at: Some(now()),
-            },
+            (
+                slot,
+                Snapshot {
+                    rows,
+                    source: Source::VendorApi,
+                    fetched_at: Some(now()),
+                },
+            ),
         );
     }
 
@@ -560,13 +566,15 @@ impl Service {
     fn owned_key_catalogue(&self, row: &AccountRecord) -> Catalogue {
         let mut observed = row.clone();
         self.observe_owned_key(&mut observed);
-        if observed
+        let Some(slot) = observed
             .account
             .key
-            .is_none_or(|key| key.state != AccountKeyState::Stored)
-        {
+            .as_ref()
+            .filter(|key| key.state == AccountKeyState::Stored)
+            .and_then(|key| key.slot)
+        else {
             return Catalogue::local(Err(Why::AuthRequired), true);
-        }
+        };
         let scopes = self
             .accounts
             .model_catalogs
@@ -577,7 +585,8 @@ impl Service {
             scopes
                 .keys
                 .get(&row.account.id)
-                .cloned()
+                .filter(|(cached, _)| *cached == slot)
+                .map(|(_, snapshot)| snapshot.clone())
                 .ok_or(Why::SourceFailed),
             true,
         )
@@ -628,6 +637,7 @@ impl Service {
             for id in launch.accounts(client).filter(|id| seen.insert(*id)) {
                 if let Some(row) = store.account(id).map_err(super::store_error)?
                     && row.account.client == client
+                    && row.account.key.is_none()
                     && !signed_out(&row)
                 {
                     accounts.push(row);
@@ -642,7 +652,7 @@ impl Service {
             .accounts()
             .map_err(super::store_error)?
             .into_iter()
-            .filter(|row| row.account.client == client)
+            .filter(|row| row.account.client == client && row.account.key.is_none())
             .collect();
         Ok(PickTupleInput::Accounts(accounts))
     }
@@ -907,7 +917,7 @@ impl Service {
         if let Some(row) = row.as_ref().filter(|row| row.account.key.is_some()) {
             let catalogue = self.owned_key_catalogue(row);
             if args.mode == ModelRefreshMode::Force || catalogue.status(now()) != Status::Ready {
-                self.account_key_check(&row.account.id)?;
+                self.account_key_check(principal, &row.account.id)?;
             }
             return self.read_model_catalog_passive(&selection);
         }

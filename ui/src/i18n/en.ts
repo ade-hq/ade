@@ -1084,6 +1084,10 @@ export const en = {
         "The program for this account is not installed on this computer",
       signed_out: "The account is signed out",
       expired: "The account's sign-in has expired",
+      key_missing: "The key is missing on this device.",
+      key_locked: "Unlock the system password store to use this key.",
+      key_rejected: "The vendor rejected this key.",
+      key_spending_off: "Set a spending limit before starting on this key.",
       // ADE-183: a start the ceiling or the project's share holds (accounts.md 4.4).
       ceiling_reached:
         "The account reached the ceiling set for its subscription: no new sessions start on it until the limit resets",
@@ -8459,6 +8463,10 @@ export const en = {
         no_account: "the role has no account",
         account_policy: "the account is not allowed here",
         account_removed: "the account was removed",
+        key_spending_off: "the key needs a spending limit",
+        key_missing: "the key is missing on this device",
+        key_locked: "the system password store is locked",
+        key_rejected: "the vendor rejected the key",
         metered: "work on this account can cost money",
         sign_in: "the account needs a sign-in",
         checkout: "the worktree is gone",
