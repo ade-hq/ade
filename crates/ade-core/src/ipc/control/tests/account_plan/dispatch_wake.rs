@@ -1291,3 +1291,81 @@ async fn an_unread_dispatch_notice_uses_the_migrated_role_title() {
     assert_eq!(unread["role"], worker["role"]["key"], "{response}");
     assert_eq!(unread["title"], "Lead 2", "{response}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_queued_dispatch_does_not_resume_after_codex_credits_turn_on() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "reading_min_interval_ms = 1\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, first, _) = team.codex(&core, &launches).await;
+    let (idle, _) = team.resume(&first, &launches).await;
+    let args = team
+        .assignment(&idle, "Queued while the subscription pays")
+        .await;
+    let task = args["task_id"].clone();
+    let answer = |has_credits| {
+        json!({"rateLimits":{
+            "limitId":"codex",
+            "credits":{"hasCredits":has_credits,"balance":if has_credits {"10"} else {"0"},"unlimited":false},
+            "primary":{"usedPercent":20,"windowDurationMins":300,"resetsAt":now()/1000+3600}
+        }})
+    };
+    let file = account.home.join(CODEX_LIMIT_ANSWER);
+    let read = json!({"account_id":account.id});
+    fs::write(&file, answer(false).to_string()).unwrap();
+    ok(&team.owner.req("account.read_limits", read.clone()).await);
+    let store = core.service().store_handle().unwrap();
+    let metered = || {
+        store
+            .lock()
+            .unwrap()
+            .account(&account.id)
+            .unwrap()
+            .unwrap()
+            .account
+            .is_metered()
+    };
+    assert!(!metered(), "the saved reading allows the initial dispatch");
+
+    // The task is admitted to the queue before the subscription's terms change.
+    // Hold the project's launch turn so the background resume sees the saved change.
+    let operations = core.service().pty.project_role_operations(&team.project);
+    let (release, released) = mpsc::channel::<()>();
+    let (held, holding) = mpsc::channel();
+    let keeper = thread::spawn(move || {
+        let _project = operations.lock().unwrap();
+        held.send(()).unwrap();
+        let _ = released.recv_timeout(BOUND);
+    });
+    holding.recv_timeout(BOUND).unwrap();
+    let queued = dispatch(&mut team.owner, args).await;
+    let dispatch_id = ok(&queued)["queued_dispatch"]["op_id"]
+        .as_str()
+        .expect("the person's dispatch is queued");
+    fs::write(&file, answer(true).to_string()).unwrap();
+    ok(&team.owner.req("account.read_limits", read).await);
+    assert!(metered(), "the new credit reading must hold the start");
+    release.send(()).unwrap();
+    keeper.join().unwrap();
+
+    let refused = tokio::time::timeout(BOUND, async {
+        loop {
+            let detail = task_detail(&mut team.owner, &task).await;
+            let entry = &detail["queued_dispatches"][0];
+            assert_eq!(entry["op_id"], dispatch_id);
+            if entry["state"] != "queued" {
+                return entry.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the queued start must report its refusal");
+    assert_eq!(refused["state"], "refused", "{refused}");
+    assert_eq!(refused["error"]["code"], "metered_target", "{refused}");
+    assert!(launches.recv_timeout(Duration::from_millis(100)).is_err());
+}
