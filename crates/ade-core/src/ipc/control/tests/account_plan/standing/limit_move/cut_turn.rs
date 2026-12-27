@@ -534,7 +534,7 @@ async fn assert_continued(
 ) {
     let continued = last_launch(core);
     assert_resume(&continued, &pair.first, restored);
-    let line = continuation::line(RecoveryCause::Reset, Language::English);
+    let line = told_to_go_on(core, false);
     assert_eq!(first_message(&continued), Some(line.as_str()));
     let terminal = json!({"id":role.terminal["id"],"generation":generation});
     let _peer = verified_claude(core, &terminal, &continued, true).await;
