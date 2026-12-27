@@ -25,7 +25,12 @@ export async function openFullLimit(
   shown?: { name: string; resetAt: string; formattedReset: string },
   place: "global" | "agents" | "overview" | "terminals" = "global",
   access:
-    "click" | "keyboard" | "legacy" | "changing-terms" | "fresh" = "click",
+    | "click"
+    | "keyboard"
+    | "legacy"
+    | "changing-terms"
+    | "fresh"
+    | "restored" = "click",
   neighbors: readonly { role: Common_AdapterRole; tab: Common_Terminal }[] = [],
 ) {
   const account = {
@@ -77,6 +82,7 @@ export async function openFullLimit(
       resetsAt: resetAt,
       mayChargeExtra: mayPay,
       ...(access === "fresh" ? { fresh: true } : {}),
+      ...(access === "restored" ? { reason: "restore_limit" as const } : {}),
       ...(access === "legacy" ? { legacy: true } : {}),
       ...(access === "changing-terms" ? { chargeAfterFirstYes: true } : {}),
     },

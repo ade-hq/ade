@@ -83,6 +83,46 @@ test(
   },
 );
 
+test(
+  "a restored tab offers confirmation before resuming",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { dialog, press, text, snapshot } = await openFullLimit(
+      page,
+      1200,
+      "en",
+      false,
+      undefined,
+      "terminals",
+      "restored",
+    );
+    const relaunches = async () =>
+      (await controlRequests(page)).filter(({ op }) => op === "agent.relaunch");
+
+    await expect(
+      dialog.getByRole("button", { name: text.cancel }),
+    ).toBeFocused();
+    expect(await relaunches()).toHaveLength(1);
+    expect((await relaunches())[0]?.args).not.toHaveProperty(
+      "confirm_full_limit",
+    );
+    await dialog
+      .getByRole("button", { name: text.resume, exact: true })
+      .click();
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(() => heldRelaunches(page)).toBe(1);
+    expect(await heldRelaunches(page, true)).toBe(1);
+    await expect(press).toHaveCount(0);
+    const attempts = await relaunches();
+    expect(attempts).toHaveLength(2);
+    expect(attempts[1]?.args).toMatchObject({
+      session: "resume",
+      expect_account_id: snapshot.account,
+      confirm_full_limit: { read_at: snapshot.readAt },
+    });
+  },
+);
+
 for (const place of ["agents", "overview"] as const) {
   test(
     `${place} shows launch progress only after the full-limit confirmation`,

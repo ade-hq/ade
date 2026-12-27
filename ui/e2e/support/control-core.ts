@@ -713,6 +713,7 @@ export type ControlSetup = {
     fresh?: true;
     chargeAfterFirstYes?: true;
     legacy?: true;
+    reason?: "restore_limit";
   };
   /** Hold the role snapshot until the case lets the core answer. */
   holdRoleList?: boolean;
@@ -1881,7 +1882,7 @@ function controlBridge(setup: BridgeSetup) {
           )
             return refuse(id, "account_unusable", {
               account_id: account,
-              reason: "vendor_limit_reached",
+              reason: setup.fullLimit.reason ?? "vendor_limit_reached",
               resets_at: resetsAt,
               confirm_full_limit: {
                 read_at: readAt,
