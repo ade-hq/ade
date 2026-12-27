@@ -467,7 +467,7 @@ export function SavedRoleStart(props: {
       </Show>
       <Switch
         fallback={
-          <>
+          <div class="saved-role-account-check">
             <p class="muted" role="status">
               {strings.accounts.plan.checking}
             </p>
@@ -486,7 +486,7 @@ export function SavedRoleStart(props: {
                 {strings.wizard.agents.retry}
               </button>
             </Show>
-          </>
+          </div>
         }
       >
         <Match when={props.role.local}>
@@ -665,7 +665,7 @@ export function SavedRoleStart(props: {
         </Match>
         <Match when={failure()}>
           {(failed) => (
-            <>
+            <div class="saved-role-account-check">
               <ErrorMessage error={failed().error} lineOnly />
               <button
                 ref={actionRef}
@@ -675,7 +675,7 @@ export function SavedRoleStart(props: {
               >
                 {strings.wizard.agents.retry}
               </button>
-            </>
+            </div>
           )}
         </Match>
         <Match when={result()}>
