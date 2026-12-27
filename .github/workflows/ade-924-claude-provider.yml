@@ -1,0 +1,70 @@
+name: ADE-924 Claude provider isolation
+on:
+  push:
+    branches: [DXVSI/probe-ade-924-claude-provider]
+permissions:
+  contents: read
+jobs:
+  claude-provider:
+    name: Claude provider isolation (${{ matrix.version }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: "2.1.358"
+            sha256: b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
+          - version: "2.1.345"
+            sha256: ae700e8ead0ca546017716bb07d708b13647de63e0cb9218eed14f3ec59139d6
+    env:
+      PROBE_VERSION: ${{ matrix.version }}
+      PROBE_SHA256: ${{ matrix.sha256 }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Fetch the version pinned by Claude Real
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/ade-924-claude"
+          mkdir -m 700 "$dir"
+          curl --fail --silent --show-error --location --max-time 60 \
+            "https://downloads.claude.ai/claude-code-releases/$PROBE_VERSION/linux-x64/claude" \
+            --output "$dir/$PROBE_VERSION"
+          printf '%s  %s\n' "$PROBE_SHA256" "$dir/$PROBE_VERSION" | sha256sum --check --strict
+          chmod 700 "$dir/$PROBE_VERSION"
+      - name: Build adehq's actual account-key helper
+        shell: bash
+        run: |
+          bash scripts/ci/hosted-setup.sh bun build
+          bun install --frozen-lockfile
+          bun run build
+          cargo build --locked -p ade-core --bin ade-core --features test-loopback
+      - name: Run the two local stand-ins and the official CLI without a network
+        timeout-minutes: 14
+        shell: bash
+        run: |
+          set -euo pipefail
+          probe_home="$RUNNER_TEMP/ade-924-probe-home"
+          mkdir -m 700 "$probe_home"
+          sudo unshare --net -- bash -eu -c '
+            ip link set lo up
+            up=$(ip -o link show up)
+            other_up=$(printf "%s\n" "$up" | cut -d: -f2 | tr -d " " | grep -vx lo || :)
+            [[ -z "$other_up" ]]
+            ipv4_default=$(ip route show default)
+            ipv6_default=$(ip -6 route show default)
+            [[ -z "$ipv4_default" && -z "$ipv6_default" ]]
+            exec sudo -u "$1" -- env -i HOME="$2" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+              "$3" "$4" "$5" "$6" "$7"
+          ' _ "$(id -un)" "$probe_home" "$(command -v node)" \
+            "$GITHUB_WORKSPACE/.github/probe-924-provider/run.mjs" \
+            "$GITHUB_WORKSPACE/target/debug/ade-core" \
+            "$RUNNER_TEMP/ade-924-claude/$PROBE_VERSION" "$PROBE_VERSION"

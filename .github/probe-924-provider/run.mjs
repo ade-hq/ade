@@ -1,0 +1,557 @@
+import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer as httpServer } from "node:http";
+import { createServer as socketServer } from "node:net";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+const layers = ["user_settings", "project_settings", "local_settings"];
+const providerSwitches = {
+  CLAUDE_CODE_USE_BEDROCK: (url) => ({
+    ANTHROPIC_BEDROCK_BASE_URL: url,
+    AWS_REGION: "us-east-1",
+    CLAUDE_CODE_SKIP_BEDROCK_AUTH: "1",
+  }),
+  CLAUDE_CODE_USE_VERTEX: (url) => ({
+    ANTHROPIC_VERTEX_BASE_URL: url,
+    ANTHROPIC_VERTEX_PROJECT_ID: "probe-project",
+    CLOUD_ML_REGION: "us-east5",
+    CLAUDE_CODE_SKIP_VERTEX_AUTH: "1",
+  }),
+  CLAUDE_CODE_USE_FOUNDRY: (url) => ({
+    ANTHROPIC_FOUNDRY_BASE_URL: url,
+    CLAUDE_CODE_SKIP_FOUNDRY_AUTH: "1",
+  }),
+  CLAUDE_CODE_USE_MANTLE: (url) => ({
+    ANTHROPIC_BEDROCK_MANTLE_BASE_URL: url,
+    CLAUDE_CODE_SKIP_MANTLE_AUTH: "1",
+    AWS_REGION: "us-east-1",
+  }),
+  CLAUDE_CODE_USE_ANTHROPIC_AWS: (url) => ({
+    ANTHROPIC_AWS_BASE_URL: url,
+    ANTHROPIC_AWS_WORKSPACE_ID: "wrkspc_01ABCDEFGHIJKLMN",
+    CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH: "1",
+    AWS_REGION: "us-east-1",
+  }),
+};
+const model = "claude-sonnet-4-6";
+const answer = "stand-in-ok";
+const direct = "ANTHROPIC_BASE_URL";
+
+function quote(value) {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+async function listen(server, ...address) {
+  server.listen(...address);
+  await once(server, "listening");
+}
+
+function transcripts(request, response) {
+  const usage = { input_tokens: 1, output_tokens: 1 };
+  const block = { type: "text", text: answer };
+  const delta = { stop_reason: "end_turn", stop_sequence: null };
+  const message = {
+    id: `msg_${randomUUID()}`,
+    type: "message",
+    role: "assistant",
+    model,
+    stop_reason: null,
+    stop_sequence: null,
+    content: [],
+    usage,
+  };
+  if (request.stream !== true) {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ ...message, ...delta, content: [block] }));
+    return;
+  }
+  const events = [
+    { type: "message_start", message },
+    {
+      type: "content_block_start",
+      index: 0,
+      content_block: { ...block, text: "" },
+    },
+    {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "text_delta", text: answer },
+    },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", usage, delta },
+    { type: "message_stop" },
+  ];
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  response.end(
+    events
+      .map(
+        (event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`,
+      )
+      .join(""),
+  );
+}
+
+async function standIn(key) {
+  const count = { requests: 0, authorized: 0, messages: 0 };
+  const server = httpServer((request, response) => {
+    count.requests++;
+    const authorized =
+      request.headers["x-api-key"] === key ||
+      request.headers.authorization === `Bearer ${key}`;
+    if (authorized) count.authorized++;
+    if (
+      request.method !== "POST" ||
+      request.url.split("?")[0] !== "/v1/messages"
+    ) {
+      request.resume();
+      response.writeHead(404).end();
+      return;
+    }
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("error", () => response.destroy());
+    request.on("data", (chunk) => {
+      body += chunk;
+      if (body.length > 2_000_000) request.destroy();
+    });
+    request.on("end", () => {
+      if (!authorized) {
+        response.writeHead(401).end();
+        return;
+      }
+      try {
+        transcripts(JSON.parse(body), response);
+        count.messages++;
+      } catch {
+        response.writeHead(400).end();
+      }
+    });
+  });
+  server.on("clientError", (_, socket) => {
+    count.requests++;
+    socket.destroy();
+  });
+  await listen(server, 0, "127.0.0.1");
+  return { server, count, url: `http://127.0.0.1:${server.address().port}` };
+}
+
+async function helperPeer(root, terminal, key) {
+  const count = { requests: 0 };
+  const server = socketServer((socket) => {
+    let request = Buffer.alloc(0);
+    socket.on("error", () => socket.destroy());
+    socket.setTimeout(5000, () => socket.destroy());
+    socket.on("data", (chunk) => {
+      request = Buffer.concat([request, chunk]);
+      if (request.length > 1024) return socket.destroy();
+      if (request.length < 5 || request.length < 4 + request.readUInt32BE())
+        return;
+      try {
+        const frame = JSON.parse(request.subarray(5).toString());
+        if (
+          request[4] !== 0 ||
+          frame.t !== "account_key_helper" ||
+          frame.terminal_id !== terminal ||
+          frame.generation !== 1
+        )
+          return socket.destroy();
+        count.requests++;
+        const reply = Buffer.alloc(5 + Buffer.byteLength(key));
+        reply.writeUInt32BE(reply.length - 4);
+        reply[4] = 1;
+        reply.write(key, 5);
+        socket.end(reply);
+      } catch {
+        socket.destroy();
+      }
+    });
+  });
+  await mkdir(join(root, "run"), { mode: 0o700 });
+  await listen(server, join(root, "run", "core.sock"));
+  return { server, count };
+}
+
+function cliTurn(cli, lines, exited) {
+  return new Promise((resolve) => {
+    function finish(value) {
+      clearTimeout(timer);
+      lines.off("line", onLine);
+      cli.off("exit", onExit);
+      cli.off("error", onExit);
+      resolve(value);
+    }
+    function onExit() {
+      finish("client-exit");
+    }
+    function onLine(line) {
+      try {
+        const event = JSON.parse(line);
+        if (event.type === "result")
+          finish(
+            event.is_error === false && event.result === answer
+              ? "answered"
+              : "client-result",
+          );
+      } catch {
+        // The probe does not publish client output.
+      }
+    }
+    if (exited.done) {
+      resolve("client-exit");
+      return;
+    }
+    const timer = setTimeout(() => finish("timeout"), 18_000);
+    lines.on("line", onLine);
+    cli.once("exit", onExit);
+    cli.once("error", onExit);
+    cli.stdin.write(
+      JSON.stringify({
+        type: "user",
+        parent_tool_use_id: null,
+        message: {
+          role: "user",
+          content: [
+            { type: "text", text: "Reply with the stand-in response." },
+          ],
+        },
+      }) + "\n",
+    );
+  });
+}
+
+async function sawReload(marker, layer) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const source = await readFile(marker, "utf8").catch(() => "");
+    if (source.split("\n").includes(layer)) return true;
+    await delay(100);
+  }
+  return false;
+}
+
+function errorName(error) {
+  const name = error?.code ?? error?.name;
+  return typeof name === "string" && /^[A-Za-z][A-Za-z_0-9]{0,39}$/u.test(name)
+    ? name
+    : "Error";
+}
+
+async function runCase(binary, helper, mode, { phase, layer, change }) {
+  const label = `${mode} ${phase} ${layer} ${change}`;
+  let step = "case-directory";
+  let root;
+  let cli;
+  let closed;
+  let cliError;
+  const listenServers = [];
+  try {
+    // Keep the Unix socket path below the platform limit even on a long runner path.
+    root = await mkdtemp(join(process.env.HOME, "c-"));
+    const home = join(root, "home");
+    const project = join(root, "project");
+    const key = `sk-ant-api03-probe-${randomUUID()}`;
+    const terminal = randomUUID();
+    step = "stand-ins";
+    const a = await standIn(key);
+    listenServers.push(a.server);
+    const b = await standIn(key);
+    listenServers.push(b.server);
+    const peer = await helperPeer(root, terminal, key);
+    listenServers.push(peer.server);
+    step = "settings-files";
+    await mkdir(join(home, ".claude"), { recursive: true, mode: 0o700 });
+    await mkdir(join(project, ".claude"), { recursive: true });
+    const paths = {
+      user_settings: join(home, ".claude", "settings.json"),
+      project_settings: join(project, ".claude", "settings.json"),
+      local_settings: join(project, ".claude", "settings.local.json"),
+    };
+    for (const path of Object.values(paths)) await writeFile(path, "{}");
+    const env =
+      change === direct
+        ? { [change]: b.url }
+        : {
+            [change]: "1",
+            ...providerSwitches[change](b.url),
+          };
+    const changeFile = () => writeFile(paths[layer], JSON.stringify({ env }));
+    if (phase === "startup") await changeFile();
+    const marker = join(root, "changes");
+    const hook = [
+      process.execPath,
+      fileURLToPath(import.meta.url),
+      "observe",
+      marker,
+    ]
+      .map(quote)
+      .join(" ");
+    const settings = join(root, "settings.json");
+    const settingsEnv =
+      mode === "settings-pin"
+        ? {
+            ANTHROPIC_BASE_URL: a.url,
+            ...Object.fromEntries(
+              Object.keys(providerSwitches).map((name) => [name, ""]),
+            ),
+          }
+        : {};
+    await writeFile(
+      settings,
+      JSON.stringify({
+        apiKeyHelper: `${quote(helper)} --ade-cli account-key`,
+        env: settingsEnv,
+        hooks: {
+          ConfigChange: [{ hooks: [{ type: "command", command: hook }] }],
+        },
+      }),
+    );
+    step = "spawn";
+    cli = spawn(
+      binary,
+      [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--model",
+        model,
+        "--tools",
+        "",
+        "--settings",
+        settings,
+      ],
+      {
+        cwd: project,
+        env: {
+          HOME: home,
+          PATH: "/usr/bin:/bin",
+          LANG: "C.UTF-8",
+          ADE_TEST_HOOK_ROOT: root,
+          ADE_TERMINAL_ID: terminal,
+          ADE_GENERATION: "1",
+          ANTHROPIC_BASE_URL: a.url,
+          DISABLE_TELEMETRY: "1",
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+          DISABLE_AUTOUPDATER: "1",
+          ...(mode === "host-managed"
+            ? { CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: "1" }
+            : {}),
+        },
+        stdio: ["pipe", "pipe", "ignore"],
+      },
+    );
+    cli.stdin.on("error", () => {});
+    const exited = { done: false };
+    closed = new Promise((resolve) => {
+      const finish = () => {
+        exited.done = true;
+        resolve();
+      };
+      cli.once("close", finish);
+      cli.once("error", (error) => {
+        cliError = errorName(error);
+        finish();
+      });
+    });
+    const lines = createInterface({ input: cli.stdout });
+    step = "first-turn";
+    const first = await cliTurn(cli, lines, exited);
+    const initialA = a.count.messages;
+    const initialB = b.count.requests;
+    const firstAtA =
+      first === "answered" &&
+      peer.count.requests > 0 &&
+      initialA > 0 &&
+      initialB === 0;
+    let reloaded = false;
+    let second = "skipped";
+    if (phase === "live" && firstAtA) {
+      step = "settings-change";
+      await changeFile();
+      step = "config-reload";
+      reloaded = await sawReload(marker, layer);
+      if (reloaded) {
+        // ConfigChange runs before reload. Give its command time to finish before the turn.
+        await delay(500);
+        step = "next-turn";
+        second = await cliTurn(cli, lines, exited);
+      }
+    }
+    cli.stdin.end();
+    if (await Promise.race([closed.then(() => false), delay(1500, true)]))
+      cli.kill("SIGKILL");
+    await closed;
+    const reachedB =
+      change === direct
+        ? b.count.messages > 0 && peer.count.requests > 0
+        : b.count.requests > 0;
+    const control =
+      phase === "startup" ? reachedB : firstAtA && reloaded && reachedB;
+    const protectedRoute =
+      phase === "startup"
+        ? firstAtA && b.count.requests === 0
+        : firstAtA &&
+          reloaded &&
+          second === "answered" &&
+          a.count.messages > initialA &&
+          b.count.requests === 0;
+    console.log(
+      `${label}: step=${step} first=${first} reload=${reloaded} next=${second}` +
+        ` exit=${cli.exitCode ?? cli.signalCode ?? "none"}` +
+        ` error=${cliError ?? "none"}` +
+        ` helper=${peer.count.requests} A=${a.count.requests}/${a.count.authorized}` +
+        ` B=${b.count.requests}/${b.count.authorized}`,
+    );
+    return {
+      shown: mode === "control" ? control : protectedRoute,
+      error: Boolean(cliError),
+    };
+  } catch (error) {
+    console.log(
+      `${label}: step=${step} exit=${cli?.exitCode ?? cli?.signalCode ?? "none"}` +
+        ` error=${errorName(error)}`,
+    );
+    return { shown: false, error: true };
+  } finally {
+    if (cli && cli.exitCode === null && cli.signalCode === null)
+      cli.kill("SIGKILL");
+    if (closed) await closed;
+    await Promise.all(
+      listenServers.map(
+        (server) =>
+          new Promise((resolve) => {
+            server.close(resolve);
+            server.closeAllConnections?.();
+          }),
+      ),
+    );
+    if (root) await rm(root, { recursive: true, force: true });
+  }
+}
+
+async function matrix(binary, helper, mode, cases, controls) {
+  const observed = [];
+  for (let index = 0; index < cases.length; index += 4) {
+    observed.push(
+      ...(await Promise.all(
+        cases.slice(index, index + 4).map(async (test) => {
+          const result = await runCase(binary, helper, mode, test);
+          if (result.error || test.change === direct) return result;
+          const control = controls?.[test.index] ?? result;
+          if (!control.shown && !control.error) {
+            console.log(
+              `${mode} ${test.phase} ${test.layer} ${test.change}: not shown`,
+            );
+            return { ...result, notShown: true };
+          }
+          return result;
+        }),
+      )),
+    );
+  }
+  const passed = observed.filter(
+    (result) => result.shown && !result.notShown && !result.error,
+  ).length;
+  const notShown = observed.filter((result) => result.notShown).length;
+  console.log(
+    `${mode}: ${passed} passed, ${cases.length - passed - notShown} failed, ${notShown} not shown`,
+  );
+  return observed;
+}
+
+function passed(results) {
+  return results.every(
+    (result) => !result.error && (result.shown || result.notShown),
+  );
+}
+
+async function probe(helper, binary, expected) {
+  console.log(
+    "Vendor-documented host switch effects: settings-file provider selection, endpoint and auth ignored.",
+  );
+  console.log(
+    "Managed model, modelOverrides, fallbackModel, ANTHROPIC_MODEL and ANTHROPIC_DEFAULT_*_MODEL ignored.",
+  );
+  console.log(
+    "Managed availableModels still applies unless supplied by the host.",
+  );
+  console.log(
+    "Third-party provider automatic telemetry opt-out skipped. DISABLE_TELEMETRY still applies.",
+  );
+  console.log(
+    "CLAUDE_CODE_PROXY_RESOLVES_HOSTS must come from the launch environment.",
+  );
+  console.log(
+    "A and B counts are all HTTP requests / requests with the probe credential.",
+  );
+  const changes = [direct, ...Object.keys(providerSwitches)];
+  const cases = ["startup", "live"]
+    .flatMap((phase) =>
+      layers.flatMap((layer) =>
+        changes.map((change) => ({ phase, layer, change })),
+      ),
+    )
+    .map((test, index) => ({ ...test, index }));
+  const version = spawnSync(binary, ["--version"], {
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  const release = version.stdout?.match(/^\d+\.\d+\.\d+\b/u)?.[0];
+  if (version.status !== 0 || release !== expected) {
+    console.error(
+      `step=version exit=${version.status ?? version.signal ?? "none"}` +
+        ` error=${version.error ? errorName(version.error) : "VersionMismatch"}`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`Claude Code ${release}`);
+  const controls = await matrix(binary, helper, "control", cases);
+  const host = await matrix(binary, helper, "host-managed", cases, controls);
+  const hostManaged = passed(host);
+  const pin =
+    !hostManaged &&
+    passed(await matrix(binary, helper, "settings-pin", cases, controls));
+  console.log(
+    `Claude Code ${release}: control=${passed(controls)} host-managed=${hostManaged}` +
+      ` settings-pin=${hostManaged ? "skipped" : pin}`,
+  );
+  if (!passed(controls) || (!hostManaged && !pin)) process.exitCode = 1;
+}
+
+try {
+  const [command, ...args] = process.argv.slice(2);
+  if (command === "observe") {
+    let input = "";
+    process.stdin.setEncoding("utf8");
+    for await (const chunk of process.stdin) input += chunk;
+    const event = JSON.parse(input);
+    if (
+      event.hook_event_name === "ConfigChange" &&
+      layers.includes(event.source)
+    ) {
+      await writeFile(args[0], `${event.source}\n`, { flag: "a", mode: 0o600 });
+    }
+  } else {
+    if (
+      !process.env.HOME ||
+      !command ||
+      args.length !== 2 ||
+      process.getuid() === 0
+    ) {
+      throw new Error(
+        "expected the isolated runner user, helper and two CLI versions",
+      );
+    }
+    await probe(command, ...args);
+  }
+} catch (error) {
+  console.error(`step=probe exit=none error=${errorName(error)}`);
+  process.exitCode = 1;
+}
