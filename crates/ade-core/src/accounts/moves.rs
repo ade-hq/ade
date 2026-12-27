@@ -426,7 +426,7 @@ impl Service {
     fn check_move_target(&self, request: &TargetRequest<'_>, asks: Asks) -> Result<AccountRecord> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let id = request.target;
-        let (row, source, departure) = {
+        let (mut row, source, departure) = {
             let store = handle.lock().expect("store poisoned");
             let row = get(&store, id)?;
             super::gate::refuse_held(&store, id)?;
@@ -548,8 +548,11 @@ impl Service {
             }
             _ => {}
         }
-        // 4. Non-metered is a positive finding: a subscription whose owner
-        // said it has no overage, and the sign-in the client reports now.
+        if asks != Asks::Nothing && !request.by_hand && self.extra_charges_need_reading(&row) {
+            let _ = self.read_limits_for_start(id);
+            row = get(&handle.lock().expect("store poisoned"), id)?;
+        }
+        // 4. The target has a subscription with no extra charges and a plan sign-in now.
         if !non_metered(&row) {
             return Err(metered(&row, request.confirm_spend));
         }

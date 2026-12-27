@@ -86,12 +86,9 @@ pub(in crate::pty::lifecycle) fn mark(
     for known in standing.iter().flat_map(|block| &block.skipped) {
         let id = &known.account_id;
         // Its last question passed while another account's time was still to come.
-        if known.unanswered.is_some() && known.until.is_none() && left_out.contains(id) {
-            over = true;
-            skipped.push(known.clone());
-            continue;
-        }
-        if known.unanswered.is_some() && known.until.is_some() && keys.contains(id) {
+        let untold = known.unanswered.is_some() && known.until.is_none() && left_out.contains(id);
+        let waits = known.unanswered.is_some() && known.until.is_some();
+        if (waits || untold) && keys.contains(id) {
             over = true;
             skipped.retain(|skip| skip.account_id != *id);
             skipped.push(AccountMoveSkip {
@@ -104,18 +101,23 @@ pub(in crate::pty::lifecycle) fn mark(
             });
             continue;
         }
+        if untold {
+            over = true;
+            skipped.push(known.clone());
+            continue;
+        }
         let another_version =
             |skip: &AccountMoveSkip| skip.account_id == *id && skip.client_version.is_some();
         if skipped.iter().any(another_version) {
             continue;
         }
         // An account without a reading gets a time too (`move_skips`), which brings no new one here.
-        let waits = |skip: &AccountMoveSkip| {
+        let of_its_own = |skip: &AccountMoveSkip| {
             skip.account_id == *id
                 && skip.until.is_some()
                 && skip.reason != MoveSkipReason::ReadingUnknown
         };
-        if known.unanswered.is_some() && known.until.is_some() && !skipped.iter().any(waits) {
+        if waits && !skipped.iter().any(of_its_own) {
             let account = store.account(id).map_err(store_failure)?;
             if account.is_some_and(|account| gets_no_numbers(&account)) {
                 silent.insert(id.clone(), true);
@@ -312,6 +314,7 @@ pub(in crate::pty::lifecycle) fn end(
         &role.id,
         (&row.id, generation),
         Some(&block),
+        true,
         at,
     )?;
     let project = store.project(&role.project_id).map_err(store_failure)?;

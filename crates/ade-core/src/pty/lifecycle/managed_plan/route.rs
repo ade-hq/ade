@@ -675,12 +675,23 @@ impl Press {
         if gate::managed::entry(&self.plan.plan, id).is_none() {
             return Err(unusable(id, "outside_plan"));
         }
-        let row = {
-            let store = db.lock().expect("store poisoned");
-            store.account(id).map_err(store_failure)?
+        let read = || {
+            db.lock()
+                .expect("store poisoned")
+                .account(id)
+                .map_err(store_failure)
         };
+        let mut row = read()?;
         // An agent's press asks the client again below. Elsewhere what it named last counts.
         let asks = self.unpressed && !preview;
+        if asks
+            && row
+                .as_ref()
+                .is_some_and(|row| service.extra_charges_need_reading(row))
+        {
+            let _ = service.read_limits_for_start(id);
+            row = read()?;
+        }
         let key = |row: &AccountRecord| {
             row.account.payer() == Payer::Key || !asks && service.accounts.proofs.names_a_key(row)
         };
@@ -818,7 +829,24 @@ impl Press {
     /// The account without the person's choice: the session's own one while it has room, then the
     /// plan's pick. The pick stands from here on, whatever other account gets better meanwhile.
     fn by_plan(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Route> {
-        if let Some((client, account_id)) = self.unchecked(service, db)? {
+        let mut pressed = super::PressedCharges::default();
+        let unchecked = loop {
+            let unchecked = self.unchecked(service, db)?;
+            if preview || self.asker != Asker::Person {
+                break unchecked;
+            }
+            let target = pressed.unchecked_target(
+                service,
+                &db.lock().expect("store poisoned"),
+                &self.role.project_id,
+                unchecked.as_ref(),
+            )?;
+            let Some(target) = target else {
+                break unchecked;
+            };
+            pressed.ask(service, target, &self.cwd)?;
+        };
+        if let Some((client, account_id)) = unchecked {
             if let Some(source) = &self.source {
                 self.own_account(service, db, source, preview)?;
             } else {
@@ -910,6 +938,7 @@ impl Press {
                         new_project: false,
                     },
                     self.asked.clone(),
+                    (!preview).then_some(&mut pressed),
                 ),
             ) {
                 Ok(pick) => pick,
@@ -1078,8 +1107,18 @@ pub(in crate::pty::lifecycle) fn again(
         new_agent: false,
         new_project: false,
     };
-    // It goes on with the decision the replacement was admitted with.
-    choose_with(service, db, plan, request, review, cwd, (scan, None)).map(Some)
+    // The person confirms the same account and model, with a new budget to check that route.
+    let mut pressed = super::PressedCharges::default();
+    choose_with(
+        service,
+        db,
+        plan,
+        request,
+        review,
+        cwd,
+        (scan, None, asked.then_some(&mut pressed)),
+    )
+    .map(Some)
 }
 
 /// What a form shows before the press: the person's choice and the account without it. It reads
