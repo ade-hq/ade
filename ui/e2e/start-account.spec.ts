@@ -8099,15 +8099,15 @@ test.describe("ADE-1055 quota rounding", () => {
 
           await page.goto("/?section=limits");
           const row = page.locator(
-            `.usage-account-summary[data-account="${measured.id}"]`,
+            `:is(.usage-account-summary, .usage-line)[data-account="${measured.id}"]`,
           );
-          const line = row.locator(
-            `[data-window="${week.name}"] .usage-percent`,
-          );
-          await expect(line).toHaveText(left);
+          const line = `[data-window="${week.name}"] .usage-percent`;
+          await expect(row.locator(line)).toHaveText(left);
           await capture("limits");
           await row.locator("[data-usage-row]").click();
-          await expect(line).toHaveText(left);
+          const detail = page.locator(".usage-account-detail");
+          await expect(detail.locator(line)).toHaveText(left);
+          await detail.scrollIntoViewIfNeeded();
           await capture("limits-expanded");
 
           await page.goto(`/?project=${teamProject.id}&tab=agents`);

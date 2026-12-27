@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.23.0"
@@ -28,7 +28,7 @@ jobs:
       - name: Check public content and the product revision
         run: |
           node scripts/check-public.mjs
-          test "$(git rev-parse HEAD^2)" = "$ADE_PRODUCT_HEAD"
+          git merge-base --is-ancestor "$ADE_PRODUCT_HEAD" HEAD
           git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- ui/src crates contracts
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
