@@ -220,7 +220,8 @@ test(
   async ({ page }, info) => {
     const named = {
       kind: "address" as const,
-      path: "/work/team/.claude/settings.json",
+      // As long as the path of a project's own settings in a worktree gets.
+      path: "/home/user/project/.worktrees/payment-gateway/dev-pay-1204-refund-history-2026/.claude/settings.local.json",
     };
     const says = ru.windowClose.payerHidden("Personal");
     const { words, anyway } = await opensTheTab(

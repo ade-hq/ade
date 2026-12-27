@@ -682,7 +682,12 @@
 }
 
 @media (max-width: 30rem) {
-  .terminal-head .role-tab-header[data-folded]:has(.role-tab-local) {
+  /* A held agent's reason and button (dialogue.css) need the rows this saves. */
+  .terminal-head
+    .role-tab-header[data-folded]:has(
+      .role-tab-local,
+      .role-tab-state[data-held]
+    ) {
     .role-tab-row {
       display: contents;
     }

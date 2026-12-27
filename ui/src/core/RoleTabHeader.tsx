@@ -1080,10 +1080,9 @@ export function RoleTabHeader(props: {
   const stateClock = createMinuteClock(() =>
     Boolean(props.terminal.background),
   );
+  const held = () => heldBack(props.controls.restoredRoles(), props.terminal);
   /** ADE-1004: the reason took the place of the line that told the time of the stop. */
-  const heldSince = () =>
-    heldBack(props.controls.restoredRoles(), props.terminal) &&
-    props.terminal.exit?.at;
+  const heldSince = () => held() && props.terminal.exit?.at;
   const badge = () => {
     const label =
       blocked() ?? roleStateLabel(props.terminal, recovery(), stateClock());
@@ -2451,6 +2450,7 @@ export function RoleTabHeader(props: {
       data-state={agent().state}
       data-comes-back={back()?.kind}
       data-blocked={blocked() ? "" : undefined}
+      data-held={held() ? "" : undefined}
       data-resumed={
         props.terminal.waits?.reason === "resumed_idle" ? "" : undefined
       }
