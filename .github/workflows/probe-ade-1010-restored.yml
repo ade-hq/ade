@@ -1,0 +1,56 @@
+name: ADE-1010 restored tab confirmation
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-1010-restored-tab"]
+permissions:
+  contents: read
+jobs:
+  browser:
+    name: Restored tab (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      ENGINE: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - name: Prepare the reviewed page
+        run: |
+          test "$(git rev-parse HEAD^)" = 8fb5a4fd2fe92854630bcac16790a9b3a42c0059
+          git diff --exit-code HEAD^ HEAD -- crates ui docs contracts
+          bun install --frozen-lockfile
+          bash scripts/browser-e2e.sh --pull-image
+          sed -i 's/{ tag: "@webkit" }/{}/' ui/e2e/full-limit.spec.ts
+          bun run build
+      - name: Show the question, focus Cancel and resume once
+        run: |
+          set -o pipefail
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/full-limit.spec.ts --grep 'a restored tab offers confirmation before resuming' | tee positive.log
+          grep -F '1 passed' positive.log
+      - name: Without the parser change the question is missing
+        run: |
+          git show HEAD^^:ui/src/core/FullLimitConfirmation.tsx > ui/src/core/FullLimitConfirmation.tsx
+          bun run build
+          status=0
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/full-limit.spec.ts --grep 'a restored tab offers confirmation before resuming' > negative.log 2>&1 || status=$?
+          cat negative.log
+          test "$status" = 1
+          grep -F '1 failed' negative.log
+          grep -F 'await expect(dialog).toBeVisible()' negative.log
