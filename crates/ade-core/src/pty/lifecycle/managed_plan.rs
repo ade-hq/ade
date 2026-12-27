@@ -1955,6 +1955,27 @@ pub(super) fn check_unpressed(
     }
 }
 
+/// How long a start that an agent asked for has walked over the accounts of the plan. Each silent
+/// client keeps it waiting for the bound of one question, and the agent's program waits a minute.
+pub(super) struct Walk {
+    until: Option<std::time::Instant>,
+}
+
+impl Walk {
+    pub(super) fn begins(service: &Service, by_agent: bool) -> Self {
+        // 25 s with the 15 s of a question: the last account begun before it still answers in time.
+        let bound = service.accounts.vendor_timeout * 5 / 3;
+        Self {
+            until: by_agent.then(|| std::time::Instant::now() + bound),
+        }
+    }
+
+    /// Whether no further account is asked.
+    pub(super) fn over(&self) -> bool {
+        (self.until).is_some_and(|until| std::time::Instant::now() >= until)
+    }
+}
+
 /// Whether the client named a token just now on the asking agent's own account, which was chosen as
 /// one of the plan. The next choice then leaves it for last (`Criteria::own_token`).
 pub(super) fn token_named(

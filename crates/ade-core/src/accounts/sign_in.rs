@@ -577,11 +577,22 @@ impl Service {
         cwd: Option<&Path>,
         turn: Turn,
     ) -> Option<AccountSignIn> {
+        let until = Instant::now() + self.accounts.vendor_timeout;
+        self.claude_status_until(row, show_who, cwd, turn, until)
+    }
+
+    pub(super) fn claude_status_until(
+        &self,
+        row: &AccountRecord,
+        show_who: bool,
+        cwd: Option<&Path>,
+        turn: Turn,
+        until: Instant,
+    ) -> Option<AccountSignIn> {
         let at = now();
         let output = match self.claude_status_command(row, cwd) {
             None => None,
             Some(spec) => {
-                let until = Instant::now() + self.accounts.vendor_timeout;
                 let run = whole_run::run(
                     &self.platform,
                     &spec,

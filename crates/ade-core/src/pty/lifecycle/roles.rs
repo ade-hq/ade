@@ -1670,6 +1670,8 @@ impl Manager {
             let mut excluded = std::collections::BTreeSet::new();
             let mut unanswered = None;
             let mut token = false;
+            let by_person = super::managed_plan::is_person(&receipt.request.principal);
+            let walk = super::managed_plan::Walk::begins(service, !by_person);
             let pick = loop {
                 let choice = (asker.clone(), excluded.clone(), asked.clone());
                 let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
@@ -1679,10 +1681,14 @@ impl Manager {
                     Ok(pick) => pick,
                     Err(cause) => return Err(unanswered.unwrap_or(cause)),
                 };
-                if super::managed_plan::is_person(&receipt.request.principal) {
+                if by_person {
                     break pick;
                 }
                 let id = pick.selected.account_id.clone();
+                if walk.over() {
+                    let silent = || super::managed_plan::payer_unanswered(&id);
+                    return Err(unanswered.unwrap_or_else(silent));
+                }
                 match super::managed_plan::check_unpressed(service, store, &pick, cwd) {
                     Ok(()) => break pick,
                     Err(cause) if cause.code != ErrorCode::NoMoveTarget => return Err(cause),

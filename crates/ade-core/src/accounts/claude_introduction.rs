@@ -100,7 +100,8 @@ impl Service {
     /// The sign-in that `claude auth status` reports for the home of `row`, in `cwd` or in the home
     /// itself, asked beside a client that is only introduced. Nothing is stored. No client is ever cut
     /// off, since it can be renewing the sign-in. `None`: one of the two gave no answer in time, or the
-    /// introduced one left before the other had answered. Then nothing is asked without it.
+    /// introduced one left before the other had answered. Then nothing is asked without it. Both share
+    /// one bound, so an account keeps a start waiting no longer than a single question would.
     ///
     /// Settings that name a key answer without any client. Beside settings that are there and cannot be
     /// read none is started either, since it could run a command that they name.
@@ -114,20 +115,26 @@ impl Service {
         if let Some(told) = self.told_by_settings(row, cwd) {
             return told;
         }
+        let until = Instant::now() + self.accounts.vendor_timeout;
         let turn = if turn.beside() {
             turn
         } else {
-            match self.introduce_claude(row, turn) {
+            match self.introduce_claude(row, turn, until) {
                 // There is no client to ask, and the status says so.
                 Err(turn) => turn,
                 Ok(introduced) => introduced?,
             }
         };
-        self.claude_status_now(row, show_who, cwd, turn)
+        self.claude_status_until(row, show_who, cwd, turn, until)
     }
 
     /// The turn beside the introduced client. `Err`: there is none that could start.
-    fn introduce_claude(&self, row: &AccountRecord, turn: Turn) -> Result<Option<Turn>, Turn> {
+    fn introduce_claude(
+        &self,
+        row: &AccountRecord,
+        turn: Turn,
+        until: Instant,
+    ) -> Result<Option<Turn>, Turn> {
         let Some(spec) = self.claude_introduction(row) else {
             return Err(turn);
         };
@@ -142,7 +149,7 @@ impl Service {
             }),
             claude_usage::OUTPUT_BYTES,
             turn,
-            Instant::now() + self.accounts.vendor_timeout,
+            until,
             |_| {},
         );
         Ok(match run {

@@ -713,6 +713,7 @@ impl Press {
                 non_metered: false,
             });
         }
+        let walk = Walk::begins(service, self.unpressed && !preview);
         let mut excluded = BTreeSet::new();
         let mut own = None;
         if let Some(source) = &self.source {
@@ -786,6 +787,9 @@ impl Press {
                 Err(cause) => return Err(forbidden.unwrap_or(cause)),
             };
             let id = pick.selected.account_id.clone();
+            if walk.over() {
+                return Err(forbidden.unwrap_or_else(|| payer_unanswered(&id)));
+            }
             if let Some(source) = &self.source {
                 let admitted = self.carries(service, db, &id)?
                     && (preview
