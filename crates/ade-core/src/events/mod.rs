@@ -174,6 +174,8 @@ struct Outbox {
     probe_limit: Option<(u32, String, Entry)>,
     #[cfg(test)]
     probe_held_limit: Option<(u32, Entry)>,
+    #[cfg(test)]
+    probe_late_limit: Option<(u32, Entry, Option<Instant>)>,
 }
 
 pub(crate) enum Output {
@@ -527,6 +529,20 @@ impl Hub {
                 Fault::ResponseTooLarge(self.limits.max_frame_bytes),
             ));
         }
+        #[cfg(test)]
+        match outbox.probe_late_limit.as_ref().map(|(_, _, due)| *due) {
+            Some(None) => {
+                outbox.probe_late_limit.as_mut().unwrap().2 =
+                    Some(Instant::now() + Duration::from_millis(50));
+                eprintln!("ADE1071 armed third update after the final event before response {id}");
+            }
+            Some(Some(due)) if Instant::now() >= due => {
+                let (sub, entry, _) = outbox.probe_late_limit.take().unwrap();
+                eprintln!("ADE1071 released late third update before response {id}");
+                outbox.event(sub, &entry, &self.epoch, &self.limits);
+            }
+            _ => {}
+        }
         outbox.push(Output::Response { id, text, written }, &self.limits);
         #[cfg(test)]
         if let Some((sub, entry)) = outbox.probe_held_limit.take() {
@@ -712,6 +728,10 @@ impl Hub {
                             }
                             outbox.event(sub, &missing, &self.epoch, &self.limits);
                             continue;
+                        }
+                        "drop-final" => continue,
+                        "late-third" => {
+                            outbox.probe_late_limit = Some((sub, entry.clone(), None));
                         }
                         "third-update" => {
                             outbox.event(sub, &entry, &self.epoch, &self.limits);

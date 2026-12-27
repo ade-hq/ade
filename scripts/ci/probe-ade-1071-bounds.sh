@@ -2,11 +2,11 @@
 set -euo pipefail
 
 case_name=ipc::control::tests::account_plan::standing::stopped_work::no_account::the_limit_tab_follows_a_successor_without_a_retry_date
-log=$(mktemp)
-trap 'rm -f "$log"' EXIT
+mkdir -p ade1071-logs
 
 exercise() {
   local order=$1 count=$2 status=0
+  local log="ade1071-logs/$order.log"
   ADE_1071_ORDER="$order" "$ADE_1071_BINARY" "$case_name" --exact --nocapture >"$log" 2>&1 || status=$?
   cat "$log"
   grep -Fx 'running 1 test' "$log"
@@ -27,8 +27,8 @@ exercise() {
 case "${1:?Name the event order or control}" in
   orders)
     exercise update-first 2
-    exercise read-first 1
-    grep -F 'ADE1071 released update ' "$log"
+    exercise read-first 2
+    grep -F 'ADE1071 released update ' ade1071-logs/read-first.log
     ;;
   duplicate)
     exercise duplicate 2 'assertion failed: updates.windows(2).all(|pair| pair[0] != pair[1])'
@@ -38,5 +38,13 @@ case "${1:?Name the event order or control}" in
     ;;
   third-update)
     exercise third-update 3 'expected at most two stopped-tab updates:'
+    ;;
+  drop-final)
+    exercise drop-final 1 'stopped tab did not show its successor without a retry date before BOUND:'
+    ;;
+  late-third)
+    exercise late-third 3 'expected at most two stopped-tab updates:'
+    grep -F 'ADE1071 armed third update after the final event' ade1071-logs/late-third.log
+    grep -F 'ADE1071 released late third update' ade1071-logs/late-third.log
     ;;
 esac

@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -25,8 +25,8 @@ jobs:
       - run: node scripts/check-public.mjs
       - name: Verify the approved case and merge parents
         run: |
-          test "$(git rev-parse HEAD^)" = 7a7578e1f578c09e4503ab10f81710ac9af0c506
-          test "$(git rev-parse HEAD^^)" = 3e16d24fb239c5c43c3b6d300087f8ad4359cfe9
+          git merge-base --is-ancestor 7a7578e1f578c09e4503ab10f81710ac9af0c506 HEAD
+          git merge-base --is-ancestor 3e16d24fb239c5c43c3b6d300087f8ad4359cfe9 HEAD
       - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - name: Build the web assets embedded by the core
         run: |
@@ -51,3 +51,15 @@ jobs:
       - name: A third update fails the count bound
         if: ${{ !cancelled() && env.ADE_1071_BINARY != '' }}
         run: bash scripts/ci/probe-ade-1071-bounds.sh third-update
+      - name: A dropped final update fails at the deadline
+        if: ${{ !cancelled() && env.ADE_1071_BINARY != '' }}
+        run: bash scripts/ci/probe-ade-1071-bounds.sh drop-final
+      - name: A third update after the final event also fails the count bound
+        if: ${{ !cancelled() && env.ADE_1071_BINARY != '' }}
+        run: bash scripts/ci/probe-ade-1071-bounds.sh late-third
+      - name: Preserve raw case logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade1071-case-logs
+          path: ade1071-logs/

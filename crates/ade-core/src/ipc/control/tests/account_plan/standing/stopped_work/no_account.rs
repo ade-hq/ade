@@ -894,7 +894,33 @@ async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
     service
         .pty
         .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
-    let updates = limit_updates_for(&mut events, &worker.started["terminal"]).await;
+    let terminal = &worker.started["terminal"];
+    let mut updates = Vec::new();
+    let final_update = tokio::time::timeout(BOUND, async {
+        loop {
+            updates.extend(limit_updates_for(&mut events, terminal).await);
+            if updates.last().is_some_and(|tab| {
+                tab["account_move_blocked"]["skipped"]
+                    .as_array()
+                    .is_some_and(|skips| {
+                        skips.iter().any(|skip| {
+                            skip["account_id"] == pair.second.id
+                                && skip["until"].is_null()
+                                && skip["client_version"] == "too_old"
+                        })
+                    })
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    if final_update.is_ok() {
+        // Watch for another update across three recovery ticks, then drain the outbox.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        updates.extend(limit_updates_for(&mut events, terminal).await);
+    }
     if std::env::var_os("ADE_1071_ORDER").is_some() {
         eprintln!("ADE1071 observed {} stopped-tab updates", updates.len());
     }
@@ -902,9 +928,6 @@ async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
         updates.len() <= 2,
         "expected at most two stopped-tab updates: {updates:?}"
     );
-    let last = updates
-        .last()
-        .expect("switching on moves sends the stopped tab with its known successor");
     assert!(updates.iter().all(|tab| tab["limit_goes_on"] == true));
     assert!(updates.windows(2).all(|pair| pair[0] != pair[1]));
     for tab in &updates {
@@ -917,6 +940,13 @@ async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
             "each stopped-tab update names the successor: {tab}"
         );
     }
+    assert!(
+        final_update.is_ok(),
+        "stopped tab did not show its successor without a retry date before BOUND: {updates:?}"
+    );
+    let last = updates
+        .last()
+        .expect("switching on moves sends the stopped tab with its known successor");
     let successor = last["account_move_blocked"]["skipped"]
         .as_array()
         .unwrap()
