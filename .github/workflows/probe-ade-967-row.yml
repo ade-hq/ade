@@ -1,0 +1,134 @@
+name: probe ADE-967 the last commits on group 80
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-967-row-z"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  cases:
+    name: ${{ matrix.part }}, ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["ubuntu-24.04"]
+        part: ["nobody is signed in"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/z_row.patch "$RUNNER_TEMP/"
+          git checkout -q --detach e274624ffed52a3b91e61fbe6bb131de054308ea
+          echo "TREE UNDER TEST $(git rev-parse HEAD)"
+          git apply "$RUNNER_TEMP/z_row.patch"
+          git add -A crates && echo "WITH THE COMMITS, tree $(git write-tree)"
+          [ "$(git write-tree)" = 16719853847f16338cf08f17bbfc500b2e902b14 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The case three times
+        if: ${{ matrix.part == 'nobody is signed in' }}
+        run: |
+          red=0
+          for i in 1 2 3; do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::paid_sign_in::unpressed::a_lead_starts_nobody_where_only_the_client_knows_that_nobody_is_signed_in" --nocapture > one.log 2>&1 || true
+            echo "##### the case, $i"
+            { grep -aE '^test result|^error|panicked at|^[A-Za-z]+ says ' one.log || true; } | cut -c1-420 | head -60
+            [ "$(grep -acE '^[A-Za-z]+ says .*signed_out' one.log)" = 9 ] || { red=1; echo 'NOT NINE'; }
+            grep -aqE '^test result: ok\. 1 passed' one.log || { red=1; tail -80 one.log; }
+          done
+          [ "$red" = 0 ]
+      - name: The group whose stand-in has a new answer, once
+        if: ${{ always() && matrix.part == 'nobody is signed in' }}
+        run: |
+          red=0
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::paid_sign_in::" > group.log 2>&1 || red=1
+          { grep -aE '^test result|^error|panicked at|FAILED' group.log || true; } | cut -c1-300
+          grep -aqE '^test result: ok\. [1-9]' group.log || { red=1; tail -80 group.log; }
+          [ "$red" = 0 ]
+      - name: Red half, the client is not asked before a lead's start
+        if: ${{ always() && matrix.part == 'nobody is signed in' }}
+        run: |
+          F=crates/ade-core/src/accounts/moves.rs
+          grep -c '        // The approval knows of these without the client.' "$F"
+          sed -i 's|^        // The approval knows of these without the client.|        if true { return Ok(()); }|' "$F"
+          git diff -- "$F" | grep '^[-+] '
+          cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::paid_sign_in::unpressed::a_lead_starts_nobody_where_only_the_client_knows_that_nobody_is_signed_in" --nocapture > half.log 2>&1 || true
+          { grep -aE -A6 '^test result|^error|panicked at|^[A-Za-z]+ says ' half.log || true; } | cut -c1-420 | head -60
+          grep -aqE '^test result: FAILED\. 0 passed; 1 failed' half.log
+          echo "the start that must not be:"
+          grep -aE '^ClaudeCode says nobody, NamedForANewAgent: who 0, limits 0, .*"ok":true' half.log | cut -c1-200
+      - name: Row 5 three times, all its neighbours once
+        if: ${{ matrix.part == 'the way back' }}
+        run: |
+          red=0
+          for i in 1 2 3; do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::a_key_signed_in_outside_adehq_is_no_way_back" --nocapture > one.log 2>&1 || true
+            echo "##### row 5, $i"
+            { grep -aE '^test result|^error|panicked at|: a start on' one.log || true; } | cut -c1-300
+            grep -aqE '^test result: ok\. 1 passed' one.log || { red=1; tail -60 one.log; }
+          done
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::" > group.log 2>&1 || red=1
+          echo "##### the neighbours"
+          { grep -aE '^test result|^error|panicked at|FAILED' group.log || true; } | cut -c1-300
+          grep -aqE '^test result: ok\. [1-9]' group.log || { red=1; tail -80 group.log; }
+          [ "$red" = 0 ]
+  clippy:
+    name: format and Clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/z_row.patch "$RUNNER_TEMP/"
+          git checkout -q --detach e274624ffed52a3b91e61fbe6bb131de054308ea
+          echo "TREE UNDER TEST $(git rev-parse HEAD)"
+          git apply "$RUNNER_TEMP/z_row.patch"
+          git add -A crates && echo "WITH THE COMMITS, tree $(git write-tree)"
+          [ "$(git write-tree)" = 16719853847f16338cf08f17bbfc500b2e902b14 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: rustup component add clippy rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
