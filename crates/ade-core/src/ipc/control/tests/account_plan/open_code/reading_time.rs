@@ -50,7 +50,12 @@ async fn a_held_opencode_answer_keeps_the_time_of_its_question() {
     let before = now();
     let read = thread::spawn(move || service.read_account_limits(&id).unwrap());
     wait("OpenCode received the quota question", || {
-        (server.asked() == 1 && now() > before).then_some(())
+        (server.asked() == 1).then_some(())
+    })
+    .await;
+    let reached = now();
+    wait("the question predates the cutoff", || {
+        (now() > reached).then_some(())
     })
     .await;
     // OpenCode's quota route describes a workspace. Its adapter has no standing quota stop.

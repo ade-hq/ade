@@ -47,7 +47,12 @@ async fn a_held_claude_answer_keeps_the_time_of_its_question() {
     let before = now();
     let read = std::thread::spawn(move || service.read_limits_beside_session(&id).unwrap());
     wait("Claude received the quota question", || {
-        (vendor.asked_of(&account) > questions && now() > before).then_some(())
+        (vendor.asked_of(&account) > questions).then_some(())
+    })
+    .await;
+    let reached = now();
+    wait("the question predates the stop", || {
+        (now() > reached).then_some(())
     })
     .await;
     role.reports("StopFailure", json!({"error":"rate_limit"}))

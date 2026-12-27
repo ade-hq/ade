@@ -31,8 +31,9 @@ async fn a_held_antigravity_answer_keeps_the_time_of_its_question() {
     let before = now();
     let read = std::thread::spawn(move || service.check_sign_in(&id, None).unwrap());
     awaiting.recv_timeout(BOUND).unwrap();
+    let reached = now();
     wait("Antigravity's question predates the stop", || {
-        (now() > before).then_some(())
+        (now() > reached).then_some(())
     })
     .await;
     agent.reports(

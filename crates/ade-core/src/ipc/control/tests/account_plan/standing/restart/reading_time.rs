@@ -184,7 +184,7 @@ async fn check(question: Question) {
     service.pty.age_reset_proofs(MINUTE + 1000);
     service.pty.look_at_limits(&service);
     let resumed = launches
-        .try_recv()
+        .recv_timeout(BOUND)
         .expect("a question after the stop sends Codex on");
     assert_eq!(resumed.session, role.launch.session);
 }
