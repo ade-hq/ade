@@ -154,7 +154,7 @@ fn stays(
             overloaded,
             cause: Some(TaskEventDataCause::Move),
             failed_start: failed_start.as_deref(),
-            skipped: None,
+            move_refusal: None,
         };
         tell_record(service, store, task, &assignments, assignment, told, at)?;
     }

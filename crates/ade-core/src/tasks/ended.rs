@@ -10,7 +10,7 @@ use crate::{
     },
     ipc::{Caller, internal},
     store::{
-        Change, Millis, Store, StoreError, TerminalRecord,
+        Change, Millis, MoveCoverage, MoveLetter, Store, StoreError, TerminalRecord,
         tasks::{TaskMutation, TaskRecord, TaskWrite, millis},
     },
     supervisor::{Service, timestamp},
@@ -751,7 +751,7 @@ fn tell(
         overloaded: stop.overloaded,
         cause: None,
         failed_start: None,
-        skipped: None,
+        move_refusal: None,
     };
     tell_record(service, store, task, assignments, assignment, told, at)
 }
@@ -764,8 +764,8 @@ struct Told<'a> {
     /// `move` after a press that failed (`failed_press`).
     cause: Option<TaskEventDataCause>,
     failed_start: Option<&'a str>,
-    /// The current move decision, including a decision with no spares.
-    skipped: Option<&'a [AccountMoveSkip]>,
+    /// None when the letter is reading a previously recorded stop.
+    move_refusal: Option<(&'a [AccountMoveSkip], &'a MoveLetter)>,
 }
 
 fn tell_record(
@@ -783,7 +783,7 @@ fn tell_record(
         overloaded,
         cause,
         failed_start,
-        skipped,
+        move_refusal,
     } = told;
     let role = match &assignment.holder {
         TaskHolder::Role { role_id } => store.role(role_id).map_err(|_| internal())?,
@@ -812,7 +812,9 @@ fn tell_record(
         };
         match kept {
             Some(refusal) => Some(refusal),
-            None => refusal_for_stop(store, &ended, skipped)?,
+            // An ended hold is not the reason a later press could not bring the agent back.
+            None if after_press && ended.wait_over == Some(true) => None,
+            None => refusal_for_stop(store, &ended, move_refusal)?,
         }
     } else {
         None
@@ -889,30 +891,35 @@ fn tell_record(
 fn refusal_for_stop(
     store: &Store,
     ended: &TaskWorkerEnded,
-    skipped: Option<&[AccountMoveSkip]>,
+    refusal: Option<(&[AccountMoveSkip], &MoveLetter)>,
 ) -> Result<Option<String>, TaskFault> {
-    let block = match (skipped, &ended.wait) {
-        (None, Some(id)) => store.move_block_for_letter(id).map_err(|_| internal())?,
-        _ => None,
-    };
-    let reasons = skipped.or_else(|| {
-        block
-            .as_ref()
-            .filter(|block| !block.skipped.is_empty())
-            .map(|block| block.skipped.as_slice())
-    });
-    if let Some(reasons) = reasons {
-        return Ok(Some(move_refusal(reasons, |id| {
+    let text = |skips: &[AccountMoveSkip], letter: &MoveLetter| match letter.coverage {
+        Some(MoveCoverage::NoSpare) => Some(NO_ROOM.into()),
+        Some(MoveCoverage::Unknown) => None,
+        _ if skips.is_empty() => None,
+        _ => Some(move_refusal(skips, &letter.billing, |id| {
             store
                 .account(id)
                 .ok()
                 .flatten()
                 .map(|row| row.account.label)
-        })));
+        })),
+    };
+    if let Some((skips, letter)) = refusal {
+        return Ok(text(skips, letter));
+    }
+    let saved = match &ended.wait {
+        Some(id) => store.move_block_for_letter(id).map_err(|_| internal())?,
+        None => None,
+    };
+    if let Some((block, letter)) = &saved
+        && (letter.coverage.is_some() || !block.skipped.is_empty())
+    {
+        return Ok(text(&block.skipped, letter));
     }
     // An old block can have no rows. Only say there was no spare if the account
     // history shows that no other account existed when it was recorded.
-    Ok(block.and_then(|block| {
+    Ok(saved.and_then(|(block, _)| {
         let at = millis(&block.created_at).ok()?;
         let accounts = store.history_accounts().ok()?;
         accounts
@@ -927,8 +934,8 @@ fn refusal_for_stop(
 }
 
 pub(crate) enum MoveDecision<'a> {
-    Waiting(&'a AccountMoveBlocked),
-    NoWait(&'a [AccountMoveSkip]),
+    Waiting(&'a AccountMoveBlocked, &'a MoveLetter),
+    NoWait(&'a [AccountMoveSkip], &'a MoveLetter),
 }
 
 /// No account can take the agent (waiting.md 1). It is told as the block is written: the core stops
@@ -945,9 +952,9 @@ pub(crate) fn no_account(
     questions_over: bool,
     at: Millis,
 ) -> Result<(), TaskFault> {
-    let (block, skipped) = match decision {
-        MoveDecision::Waiting(block) => (Some(block), block.skipped.as_slice()),
-        MoveDecision::NoWait(skipped) => (None, skipped),
+    let (block, skipped, letter) = match decision {
+        MoveDecision::Waiting(block, letter) => (Some(block), block.skipped.as_slice(), letter),
+        MoveDecision::NoWait(skipped, letter) => (None, skipped, letter),
     };
     for id in store.task_open_for_role(role).map_err(|_| internal())? {
         let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
@@ -1000,7 +1007,7 @@ pub(crate) fn no_account(
                     overloaded: stop.overloaded,
                     cause: None,
                     failed_start: None,
-                    skipped: Some(skipped),
+                    move_refusal: Some((skipped, letter)),
                 };
                 tell_record(service, store, task, &assignments, assignment, told, at)?;
             }

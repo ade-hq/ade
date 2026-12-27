@@ -65,6 +65,113 @@ async fn a_stop_letter_at_the_prompt_does_not_count_another_projects_account() {
     only_account(true, true).await;
 }
 
+async fn paused_with_a_spare(at_prompt: bool) {
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account =
+        Account::register(&core, &mut owner, "first", AccountClient::ClaudeCode, false).await;
+    let spare =
+        Account::register(&core, &mut owner, "spare", AccountClient::ClaudeCode, false).await;
+    for account in [&account, &spare] {
+        account.reading(&core, 20, now() + 60 * MINUTE);
+    }
+    plan(
+        &core,
+        &project,
+        &[(&account, None), (&spare, None)],
+        &[],
+        true,
+    );
+    let (seat, launch) = core
+        .launch(&mut owner, &project, &account.id, "lead", "lead")
+        .await;
+    let mut lead = Lead::of(&core, &project, &seat, &launch).await;
+    let (started, launch) = core
+        .launch(&mut owner, &project, &account.id, "worker", "worker")
+        .await;
+    let work = lead.gives(&started).await;
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &launch, false).await;
+    core.pause_project(&project);
+    if at_prompt {
+        reach_limit_at_prompt(&core, &account, terminal, &launch, &mut peer).await;
+    } else {
+        idle(&core, &mut peer, terminal, &launch).await;
+        account.reading(&core, 100, now() + 60 * MINUTE);
+        check_gates(&core, &project);
+    }
+    stopped(&core, terminal).await;
+    letter(
+        &core,
+        &work,
+        "Its usage limit is used up. The reason why no other account took it is not known.",
+    )
+    .await;
+    assert!(!work.told(&core)[0].1.contains(USED_UP));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_letter_at_turn_end_on_a_paused_project_does_not_claim_no_room() {
+    paused_with_a_spare(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_letter_at_the_prompt_on_a_paused_project_does_not_claim_no_room() {
+    paused_with_a_spare(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_wait_keeps_billing_out_of_its_skipped_list() {
+    use crate::{
+        store::{MoveCoverage, MoveLetter, MoveSkipBilling},
+        wire::accounts::AccountMoveBlocked,
+    };
+
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, _) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let at = now();
+    let skipped = json!([{"account_id": pair.second.id, "reason": "metered"}]);
+    let block: AccountMoveBlocked = serde_json::from_value(json!({
+        "block_id": Uuid::now_v7(), "terminal_id": started["terminal"]["id"],
+        "role_id": started["role"]["id"], "client": "claude_code", "from_account_id": pair.first.id,
+        "evidence": {"signal": "slowed", "detail": "fixture", "reading": null},
+        "skipped": skipped, "created_at": timestamp(at),
+    }))
+    .unwrap();
+    let letter = MoveLetter {
+        coverage: Some(MoveCoverage::Weighed),
+        billing: [(pair.second.id, MoveSkipBilling::UncheckedOverage)].into(),
+    };
+    let shared = store(&core);
+    let db = shared.lock().unwrap();
+    db.record_move_block_with_letter(&block, block.role_id.as_deref().unwrap(), at, &letter)
+        .unwrap();
+    let raw: String = core
+        .db()
+        .query_row(
+            "SELECT skipped FROM account_move_blocks WHERE block_id = ?1",
+            [&block.block_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), skipped);
+    let (saved, facts) = db.move_block_for_letter(&block.block_id).unwrap().unwrap();
+    assert_eq!(serde_json::to_value(&saved).unwrap()["skipped"], skipped);
+    assert!(matches!(facts.coverage, Some(MoveCoverage::Weighed)));
+    assert_eq!(facts.billing, letter.billing);
+}
+
 async fn reach_limit_at_prompt(
     core: &Core,
     account: &Account,
