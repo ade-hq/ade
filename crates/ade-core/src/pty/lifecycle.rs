@@ -759,7 +759,11 @@ impl Manager {
                     self.pass_gate(&format!("{account}/before-spawn"));
                     let store = store.lock().expect("store poisoned");
                     if let Some(held) = service.holds_for_key(&store, account)? {
-                        held_by_key.set(Some(held.named_at));
+                        held_by_key.set(Some(crate::agents::claude::HeldStart {
+                            named_at: held.named_at,
+                            account_id: account.clone(),
+                            tab: generation.n,
+                        }));
                         return Err(held.refusal);
                     }
                 }
@@ -988,12 +992,13 @@ impl Manager {
                         .end(service, &row.id, row.generation, gone);
                 }
                 let mut store = store.lock().expect("store poisoned");
+                let held = held_by_key.take();
                 if let Some(mut adapter) = store
                     .claude_generation(&row.id, row.generation)
                     .map_err(store_failure)?
                 {
                     adapter.end_unstarted(at);
-                    adapter.held_by_key = held_by_key.get();
+                    adapter.held_by_key = held;
                     store
                         .save_claude(&row.id, &adapter)
                         .map_err(store_failure)?;
@@ -1010,6 +1015,10 @@ impl Manager {
                         row.project_id.as_deref(),
                         &adapter.binding.role_id,
                     );
+                } else if let Some(held) = &held {
+                    store
+                        .mark_held_by_key(&row.id, held)
+                        .map_err(store_failure)?;
                 }
                 let since = store.task_max_event().map_err(store_failure)?;
                 let mut changes = vec![

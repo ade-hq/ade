@@ -47,16 +47,31 @@ impl Case {
         Held(self.core.service().pty.park_look_at(&account.id, beside))
     }
 
-    /// Another question about the account hears a key.
+    /// Another question about the account: whether it is refused, and whether the client has named a key.
+    async fn another_question(&self, account: &Account) -> (bool, bool) {
+        let codex = account.client == AccountClient::Codex;
+        self.asks_of(account, move |service, row, cwd, billing| {
+            // Without a provider that is known, Codex would be refused before it is asked.
+            let billing = crate::accounts::moves::BillingCheck {
+                codex_openai_thread: codex,
+                ..billing
+            };
+            let refused = service.check_payer(row, cwd, billing).is_err();
+            (refused, service.accounts.proofs.names_a_key(row))
+        })
+        .await
+    }
+
     async fn hears_a_key(&self, account: &Account) {
         says(self, account, methods(account.client).1[0]);
-        let heard = self
-            .asks_of(account, |service, row, cwd, billing| {
-                let refused = service.check_payer(row, cwd, billing).is_err();
-                (refused, service.accounts.proofs.names_a_key(row))
-            })
-            .await;
+        let heard = self.another_question(account).await;
         assert_eq!(heard, (true, true), "the client names a key");
+    }
+
+    async fn hears_the_plan(&self, account: &Account) {
+        says(self, account, methods(account.client).0);
+        let heard = self.another_question(account).await;
+        assert_eq!(heard, (false, false), "the plan pays again");
     }
 
     /// The start stands before its last look, hears of the key there and goes on.
@@ -76,8 +91,52 @@ impl Case {
         own.expect("the tab").clone()
     }
 
-    /// Nobody was started in generation `next`, and the tab says that a key held the agent.
-    async fn is_held(&self, terminal: &Value, look: Look, next: u64) -> Value {
+    /// The agent comes to the limit of its account and rests there, the one state in which a person's
+    /// move is taken. No gate ends the session before that press.
+    async fn rests_at_its_limit(&self, role: &mut Working) {
+        let terminal = role.started["terminal"].clone();
+        let at_limit = || {
+            let state = adapter(&self.core, &terminal)?["binding"]["state"].clone();
+            (state == "at_limit").then_some(())
+        };
+        if self.own.client == AccountClient::Codex {
+            // Codex's own record of a turn that ended at the limit, and numbers that agree with it.
+            let name = format!("rollout-2026-12-18T00-00-00-{}.jsonl", role.launch.session);
+            let path = self.own.home.join("sessions/2026/12/18").join(name);
+            let limit =
+                json!({"message": "Fixture limit", "codex_error_info": "usage_limit_exceeded"});
+            for (event, error) in [("task_started", Value::Null), ("task_complete", limit)] {
+                let row = json!({"type": "event_msg", "timestamp": timestamp(now()),
+                    "payload": {"type": event, "turn_id": "turn", "error": error}});
+                let mut record = fs::OpenOptions::new().append(true).open(&path).unwrap();
+                std::io::Write::write_all(&mut record, format!("{row}\n").as_bytes()).unwrap();
+            }
+            wait("Codex at its limit", at_limit).await;
+            self.own.reading(&self.core, 100, now() + HOUR);
+            return;
+        }
+        let failure = json!({"hook_event_name": "StopFailure", "error": "rate_limit",
+            "session_id": role.launch.session});
+        hook(&mut role.peer, &terminal, "StopFailure", failure).await;
+        wait("Claude Code at its limit", at_limit).await;
+        // Without a prompt id the line is no new answer, so the account's numbers keep their room.
+        let window = json!({"used_percentage": 100, "resets_at": (now() + HOUR) / 1000});
+        let line = json!({"session_id": role.launch.session, "rate_limits": {"five_hour": window}});
+        let report = json!({"t": "ntf", "op": "adapter.report", "args": {
+            "terminal_id": terminal["id"], "generation": terminal["generation"],
+            "source": "claude_statusline", "event": null, "payload": line, "truncated": false,
+            "payload_bytes": line.to_string().len()}});
+        role.peer.send(&report).await;
+        wait("the full window", || {
+            let limit = adapter(&self.core, &terminal)?["binding"]["limit"].clone();
+            (limit["kind"] == "usage_limit").then_some(())
+        })
+        .await;
+        idle(&self.core, &mut role.peer, &terminal, &role.launch).await;
+    }
+
+    /// Nobody was started in generation `next` on `account`, and the tab says that a key held the agent.
+    async fn is_held(&self, terminal: &Value, account: &Account, look: Look, next: u64) -> Value {
         let generation = match look {
             Look::AtTheStore => next - 1,
             Look::BesideTheProcess => next,
@@ -97,6 +156,7 @@ impl Case {
         };
         assert_eq!(tab["generation"], generation, "the other look held it");
         assert_ne!(tab["state"], "running", "{tab}");
+        assert_eq!(tab["agent"]["key_account_id"], account.id, "{tab}");
         let at = tab["agent"]["key_named_at"].as_str().expect("its time");
         let ago = now() - parse_time(at);
         assert!((0..MINUTE).contains(&ago), "named {ago} ms ago");
@@ -129,7 +189,7 @@ async fn a_relaunch_of_an_agent(client: AccountClient) {
         );
         println!("{client:?}, {look:?}: {answer}");
         assert_eq!(answer["error"]["code"], "metered_target", "{answer}");
-        case.is_held(role.terminal(), look, 2).await;
+        case.is_held(role.terminal(), &case.own, look, 2).await;
         assert_eq!(stored_error(&case, role.terminal(), 1), before);
 
         let next = if look == Look::AtTheStore { 1 } else { 2 };
@@ -190,10 +250,11 @@ async fn a_key_before_the_last_look_holds_a_new_agent_of_an_agent_codex() {
 async fn a_way_back_of_a_move(client: AccountClient) {
     for look in LOOKS {
         let mut case = Case::configured(client, "move_confirm_ms = 2000\n").await;
-        let role = case.working().await;
+        let mut role = case.working().await;
         let both = [(&case.own, None), (&case.other, None)];
         plan(&case.core, &case.project, &both, &[], false);
         case.since_the_reading(&case.own, Now::Plan);
+        case.rests_at_its_limit(&mut role).await;
         let held = case.holds_at(&case.own, look);
         let to = json!({"terminal_id": role.terminal()["id"], "expect_generation": 1,
             "to_account_id": case.other.id});
@@ -201,7 +262,7 @@ async fn a_way_back_of_a_move(client: AccountClient) {
         let target = case.launched();
         assert_eq!(target.session, role.launch.session, "the move has begun");
         case.hears_a_key_before(&held, &case.own).await;
-        case.is_held(role.terminal(), look, 3).await;
+        case.is_held(role.terminal(), &case.own, look, 3).await;
         wait("the end of the move", || {
             (move_states(&case.core, role.terminal()) == ["failed"]).then_some(())
         })
@@ -236,22 +297,30 @@ async fn a_recovery(client: AccountClient) {
         plan(&case.core, &case.project, &[(&case.own, None)], &[], false);
         case.since_the_reading(&case.own, Now::Plan);
         let before = questions(&case.own);
-        fs::write(case.own.home.join(HANGS), "").unwrap();
+        // Claude Code is asked for its limits first, and they say who pays. Where nobody can ask for
+        // them, on Windows, and with Codex the question is who is signed in.
+        let hangs = [HANGS, HANGS_AT_LIMITS].map(|mark| case.own.home.join(mark));
+        for mark in &hangs {
+            fs::write(mark, "").unwrap();
+        }
         let Working { started, peer, .. } = role;
         drop(peer);
         case.core.restart();
         wait("the question of the recovery", || {
-            (questions(&case.own) > before).then_some(())
+            let limits = case.own.home.join(STANDS_AT_LIMITS).exists();
+            (limits || questions(&case.own) > before).then_some(())
         })
         .await;
         let held = case.holds_at(&case.own, look);
-        fs::remove_file(case.own.home.join(HANGS)).unwrap();
+        for mark in &hangs {
+            fs::remove_file(mark).unwrap();
+        }
         case.hears_a_key_before(&held, &case.own).await;
         let mut owner = case.core.owner().await;
         let last = wait_recovery(&mut owner, &case.project, &started, "failed").await;
         println!("{client:?}, {look:?}: {last}");
         assert_eq!(last["reason"], "billing_route", "{last}");
-        case.is_held(&started["terminal"], look, 2).await;
+        case.is_held(&started["terminal"], &case.own, look, 2).await;
         tokio::time::sleep(Duration::from_secs(1)).await;
         case.nobody_launched();
     }
@@ -268,7 +337,8 @@ async fn a_key_before_the_last_look_holds_a_recovery_codex() {
 }
 
 /// Event: an agent comes to the limit of its account, and the plan begins a new session on the other one,
-/// where a key becomes known after the question.
+/// where a key becomes known after the question. The agent keeps its session, and one press takes it up
+/// where it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_before_the_last_look_holds_a_new_session_after_a_stop() {
     for look in LOOKS {
@@ -286,14 +356,32 @@ async fn a_key_before_the_last_look_holds_a_new_session_after_a_stop() {
         case.own.reading(&case.core, 100, now() + HOUR);
         check_gates(&case.core, &case.project);
         case.hears_a_key_before(&held, &case.other).await;
-        case.is_held(role.terminal(), look, 2).await;
+        let tab = case.is_held(role.terminal(), &case.other, look, 2).await;
+        let session = &tab["agent"]["session"]["id"];
+        assert_eq!(
+            *session, role.launch.session,
+            "the agent that stands: {tab}"
+        );
+        assert_eq!(tab["accounts"][0]["account_id"], case.own.id, "{tab}");
         // Time for another try of the plan, which asks first.
         tokio::time::sleep(Duration::from_secs(2)).await;
         case.nobody_launched();
+
+        case.own.reading(&case.core, 20, now() + HOUR);
+        let stood = tab["generation"].as_u64().unwrap();
+        let press = json!({"session": "resume", "account_id": case.own.id});
+        let pressed = role.relaunch(&mut case.owner, stood, press).await;
+        assert_account(ok(&pressed), &case.own);
+        assert_eq!(case.launched().session, role.launch.session);
+        let tab = case.tab(role.terminal()).await;
+        for word in ["last_error", "key_named_at", "key_account_id"] {
+            assert_eq!(tab["agent"][word], Value::Null, "{tab}");
+        }
     }
 }
 
-/// Event: a lead gives its resting worker a task, and the queue starts the worker for it.
+/// Event: a lead gives its resting worker a task, and the queue starts the worker for it. Before anything
+/// is stored the person is asked, as for a new agent. Beside the process nobody can be asked any more.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_before_the_last_look_holds_the_start_for_a_task() {
     for look in LOOKS {
@@ -310,7 +398,24 @@ async fn a_key_before_the_last_look_holds_the_start_for_a_task() {
             "to": {"kind": "role", "role_id": role.started["role"]["id"]}});
         ok(&lead.mutation("task.dispatch", given, Uuid::now_v7()).await);
         case.hears_a_key_before(&held, &case.own).await;
-        case.is_held(role.terminal(), look, 2).await;
+        if look == Look::AtTheStore {
+            wait("the question to the person", || {
+                let reason = "SELECT reason FROM task_dispatch_queue";
+                let reason: Option<String> =
+                    (case.core.db().query_row(reason, [], |row| row.get(0))).ok()?;
+                (reason.as_deref() == Some("approval_pending")).then_some(())
+            })
+            .await;
+            let args = json!({"project_id": case.project});
+            let list = case.owner.req("control.approval.list", args).await;
+            let cards = ok(&list)["approvals"].as_array().unwrap().clone();
+            let mut tasks = cards.iter().filter(|card| card["op"] == "task.dispatch");
+            let card = tasks.next().expect("the question");
+            assert_eq!(card["reasons"], json!(["api_account"]), "{card}");
+            assert!(tasks.next().is_none(), "asked once: {list}");
+        } else {
+            case.is_held(role.terminal(), &case.own, look, 2).await;
+        }
         tokio::time::sleep(Duration::from_secs(2)).await;
         case.nobody_launched();
     }
@@ -399,7 +504,7 @@ async fn a_yes_to_an_unknown_payer(client: AccountClient) {
         let answer = lead.read().await;
         println!("{client:?}, {look:?}: {answer}");
         assert_eq!(answer["error"]["code"], "metered_target", "{answer}");
-        case.is_held(role.terminal(), look, 2).await;
+        case.is_held(role.terminal(), &case.own, look, 2).await;
     }
 }
 
@@ -437,7 +542,7 @@ async fn a_newer_check(client: AccountClient) {
         asks_for(&case, &mut lead, &role, Road::Resumed),
         case.hears_a_key_before(&held, &case.own)
     );
-    let tab = case.is_held(role.terminal(), look, 2).await;
+    let tab = case.is_held(role.terminal(), &case.own, look, 2).await;
     let named = parse_time(tab["agent"]["key_named_at"].as_str().unwrap());
     let (by_plan, keys) = methods(client);
     let (shown, before) = checked(&case).await;
@@ -447,8 +552,7 @@ async fn a_newer_check(client: AccountClient) {
         "nothing newer than the key: {shown}"
     );
 
-    says(&case, &case.own, by_plan);
-    case.asks_who_pays().await.expect("the plan pays again");
+    case.hears_the_plan(&case.own).await;
     let (shown, stored) = checked(&case).await;
     println!("{client:?}: {shown}, stored {stored}, the key {named}");
     assert_eq!(shown["method"], by_plan, "{shown}");
@@ -483,8 +587,7 @@ async fn a_check_beside_unreadable_settings_says_so_after_the_plan_was_named_aga
     let mut case = Case::new(AccountClient::ClaudeCode).await;
     case.since_the_reading(&case.own, Now::Plan);
     case.hears_a_key(&case.own).await;
-    says(&case, &case.own, "claude.ai");
-    case.asks_who_pays().await.expect("the plan pays again");
+    case.hears_the_plan(&case.own).await;
     let (shown, stored) = checked(&case).await;
     assert!(parse_time(shown["checked_at"].as_str().unwrap()) > stored);
     fs::write(case.own.home.join("settings.json"), "{").unwrap();
@@ -516,7 +619,8 @@ async fn a_return(client: AccountClient) {
         let held = case.holds_at(&case.own, look);
         fs::remove_file(case.own.home.join(HANGS)).unwrap();
         case.hears_a_key_before(&held, &case.own).await;
-        case.is_held(&agent.started["terminal"], look, 2).await;
+        case.is_held(&agent.started["terminal"], &case.own, look, 2)
+            .await;
         let mut owner = case.core.owner().await;
         if look == Look::AtTheStore {
             assert_eq!(agent.line(&case.core).await, "unavailable", "{client:?}");
@@ -550,8 +654,8 @@ async fn a_close_taken_back(client: AccountClient) {
     case.hears_a_key(&case.own).await;
     let mut window = case.closes().await;
     ok(&window.req("core.cancel_window_close", json!({})).await);
-    case.is_held(&agent.started["terminal"], Look::AtTheStore, 2)
-        .await;
+    let terminal = &agent.started["terminal"];
+    case.is_held(terminal, &case.own, Look::AtTheStore, 2).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     case.nobody_launched();
     let press = agent.is_pressed(&case, &case.own, Some("key")).await;

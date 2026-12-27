@@ -836,12 +836,17 @@ export function RoleTabHeader(props: {
       props.terminal.gate_waits_until,
       clock(),
     );
+  const accountOf = (id: string | undefined) =>
+    props.controls
+      .accounts()
+      ?.list()
+      .find((account) => account.id === id) ??
+    accounts().find((account) => account.id === id);
   /** The role account's reading, as the core last published it or listed it. */
-  const readingAccount = () =>
-    liveAccount() ??
-    accounts().find((account) => account.id === currentAccount());
+  const readingAccount = () => accountOf(currentAccount());
   /** ADE-1034: why the last look did not start the agent. */
-  const heldWords = () => heldByKey(props.terminal, readingAccount());
+  const heldWords = () =>
+    heldByKey(props.terminal, accountOf(agent().key_account_id));
   /** A key in the place of the plan, unless the row or the recovery says it already. */
   const keyWords = () => {
     if (local() || props.sandbox) return undefined;

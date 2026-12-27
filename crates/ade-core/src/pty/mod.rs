@@ -1105,6 +1105,13 @@ impl Manager {
     ) -> std::result::Result<Terminal, StoreError> {
         let mut terminal = terminal_view(row, generations)?;
         let mut adapter = store.claude_generation(&terminal.id, terminal.generation)?;
+        if adapter.is_none()
+            && (generations.iter())
+                .find(|one| one.n == terminal.generation)
+                .is_some_and(|one| one.end_reason == Some(crate::store::EndReason::SpawnFailed))
+        {
+            adapter = store.held_agent(&terminal.id, terminal.generation)?;
+        }
         let bindings = store.terminal_accounts(&terminal.id)?;
         if !bindings.is_empty() {
             terminal.accounts = Some(bindings);
@@ -1249,12 +1256,12 @@ impl Manager {
             if adapter.ended_unreported {
                 binding.notes.push(AdapterNote::EndedUnreported);
             }
-            binding.usage = store.generation_usage(&terminal.id, Some(terminal.generation))?;
+            binding.usage = store.generation_usage(&terminal.id, Some(adapter.generation))?;
             terminal.restore_limit = store
                 .restore_limit(&terminal.id, terminal.generation)?
                 .map(|resets_at| crate::wire::terminals::RestoreLimit { resets_at });
             terminal.accounts = store
-                .claude_account(&terminal.id, terminal.generation)?
+                .claude_account(&terminal.id, adapter.generation)?
                 .map(|binding| vec![binding]);
             let model_change = adapter
                 .session_model
@@ -1270,10 +1277,12 @@ impl Manager {
             }
             terminal.agent = Some(crate::wire::terminals::TerminalAgent {
                 binding: adapter.binding,
-                sandbox: Some(store.generation_sandbox(&terminal.id, terminal.generation)?),
+                sandbox: Some(store.generation_sandbox(&terminal.id, adapter.generation)?),
                 observed_model: adapter.observed_model,
                 model_change,
-                key_named_at: adapter.held_by_key.map(crate::supervisor::timestamp),
+                key_named_at: (adapter.held_by_key.as_ref())
+                    .map(|held| crate::supervisor::timestamp(held.named_at)),
+                key_account_id: adapter.held_by_key.map(|held| held.account_id),
             });
         }
         Ok(terminal)

@@ -118,7 +118,7 @@ function StoppedCard(props: {
   terminal: Common_Terminal;
   /** Why adehq does not start the agent. The words about a plain stop give it their place. */
   held: Session_RestoreEntry | undefined;
-  /** The account of the agent, whose newer check can tell more than that row. */
+  /** The account of the start that was held, whose newer check can tell more than that row. */
   account: Common_Account | undefined;
   transcript: string | undefined;
   expanded: boolean;
@@ -1594,9 +1594,7 @@ export function ProjectTerminals(props: {
           account={props.controls
             .accounts()
             ?.list()
-            .find(
-              (account) => account.id === current().accounts?.[0]?.account_id,
-            )}
+            .find((account) => account.id === current().agent?.key_account_id)}
           transcript={transcriptShown() ? transcriptId : undefined}
           expanded={transcriptOpen()}
           disabled={!client()}

@@ -48,6 +48,7 @@ const held: Common_Terminal = {
     state_since: ago(10),
     last_error: "payer_key",
     key_named_at: NAMED,
+    key_account_id: mainAccount,
     session: {
       ...source.agent!.session,
       verification: "verified",
@@ -57,15 +58,19 @@ const held: Common_Terminal = {
 };
 
 const own = accounts.find((item) => item.id === mainAccount)!;
+const other = accounts.find(
+  (item) => item.id !== mainAccount && item.client === own.client,
+)!;
 const account = (
   method: string,
   checked_at: string,
   kind: Common_Account["kind"] = "subscription",
+  of = own,
 ): Common_Account => ({
-  ...own,
+  ...of,
   kind,
   overage: "none",
-  sign_in: { ...own.sign_in, method, checked_at },
+  sign_in: { ...of.sign_in, state: "signed_in", method, checked_at },
 });
 
 async function opensTheTab(
@@ -220,5 +225,39 @@ test(
     // The page does hear of the account: as a subscription it has the line.
     await changeAccount(page, account("api_key", ago(1)));
     await stands(tab, text.keyReported("Claude Code"));
+  },
+);
+
+test(
+  "a held start on another account takes no word of the agent's own one",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const text = ru.terminal.role;
+    const then = text.heldByKey(NAMED);
+    const tab = await opensTheTab(
+      page,
+      { width: 390, height: 844, language: "ru" },
+      { ...held, agent: { ...held.agent!, key_account_id: other.id } },
+      account("api_key", NAMED, "subscription", other),
+    );
+    await stands(tab, then);
+    // The agent's own account names the subscription at a newer check. The tab's own event comes
+    // after it, so its time in the words says that the page has heard of both.
+    await changeAccount(page, account("claude.ai", ago(1)));
+    await publishTerminal(page, {
+      ...held,
+      agent: {
+        ...held.agent!,
+        key_named_at: EARLIER,
+        key_account_id: other.id,
+      },
+    });
+    await stands(tab, text.heldByKey(EARLIER));
+
+    await changeAccount(
+      page,
+      account("claude.ai", ago(1), "subscription", other),
+    );
+    await stands(tab, `${text.heldByKey(EARLIER)} ${text.planAgain}`);
   },
 );

@@ -16,8 +16,8 @@ use super::{
 use crate::{
     agents::{opencode::choice::Model, overload::Overload, turn_end::ToldUnread},
     claude::{
-        CarriedLimit, Confirmation, Generation, LaunchPlan, ProfileDirectory, ProfileScope,
-        Transcript, UsageRecord, compaction,
+        CarriedLimit, Confirmation, Generation, HeldStart, LaunchPlan, ProfileDirectory,
+        ProfileScope, Transcript, UsageRecord, compaction,
     },
     pick::{Allowed, CAPACITY_BLOCK_MS, CapacityBlock},
     supervisor::now,
@@ -716,20 +716,49 @@ impl Store {
         Ok(())
     }
 
-    /// A start after this generation was refused, since the client had named a key at `named_at`.
+    /// Notes a held start on the agent's newest record. The generation that the tab stands in can
+    /// have none: a new session in the place of another leaves its record once its process runs.
     pub(crate) fn mark_held_by_key(
         &self,
         terminal: &str,
-        generation: u64,
-        named_at: i64,
+        held: &HeldStart,
     ) -> Result<(), StoreError> {
         self.connection.execute(
             "UPDATE generations
-             SET launch = json_set(launch, '$.adapter.held_by_key', ?3)
-             WHERE terminal_id = ?1 AND n = ?2 AND json_type(launch, '$.adapter') = 'object'",
-            params![terminal, sqlite_integer(generation)?, named_at],
+             SET launch = json_set(launch, '$.adapter.held_by_key', json(?3))
+             WHERE terminal_id = ?1
+               AND n = (SELECT max(n) FROM generations
+                        WHERE terminal_id = ?1 AND n <= ?2
+                          AND json_type(launch, '$.adapter') = 'object')",
+            params![
+                terminal,
+                sqlite_integer(held.tab)?,
+                serde_json::to_string(held)?
+            ],
         )?;
         Ok(())
+    }
+
+    /// The agent of a tab whose generation has no record of its own, where a held start says why.
+    pub(crate) fn held_agent(
+        &self,
+        terminal: &str,
+        generation: u64,
+    ) -> Result<Option<Generation>, StoreError> {
+        let stood: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT n FROM generations WHERE terminal_id = ?1 AND n < ?2
+                   AND json_extract(launch, '$.adapter.held_by_key.tab') = ?2
+                 ORDER BY n DESC LIMIT 1",
+                params![terminal, sqlite_integer(generation)?],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match stood {
+            Some(stood) => self.claude_generation(terminal, unsigned(stood)?),
+            None => Ok(None),
+        }
     }
 
     /// `save_claude`, and when `with_cursors` is set, in the same transaction

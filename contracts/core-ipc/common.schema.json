@@ -2536,6 +2536,10 @@
         "key_named_at": {
           "description": "When the client was asked and named a key in the place of the subscription (accounts.md 4.4). Present while last_error is payer_key: the core did not start this agent for it, since nobody had pressed.",
           "$ref": "#/$defs/Timestamp"
+        },
+        "key_account_id": {
+          "description": "The account of the start that was held, present together with key_named_at. The agent can have worked on another one, which accounts names.",
+          "$ref": "#/$defs/Uuid7"
         }
       }
     },

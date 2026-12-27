@@ -224,6 +224,17 @@ fn default_move_confirm_ms() -> u64 {
     MOVE_CONFIRM_MS
 }
 
+/// A start that nobody pressed and that adehq did not make, since the client had named a key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct HeldStart {
+    /// When the client was asked and named the key.
+    pub(crate) named_at: i64,
+    /// The account of that start. The agent can have worked on another one.
+    pub(crate) account_id: String,
+    /// The generation that the tab stood in by then.
+    pub(crate) tab: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Generation {
     pub binding: AdapterBinding,
@@ -242,11 +253,10 @@ pub struct Generation {
     /// (accounts.md 5.3).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) brought_back: bool,
-    /// adehq did not start the agent after this generation, or in it, since the client had named a
-    /// key at this time and nobody had pressed. The view says it as `last_error`; what stood there
-    /// stays stored.
+    /// adehq did not start the agent after this generation, or in it. The view says it as
+    /// `last_error`; what stood there stays stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) held_by_key: Option<i64>,
+    pub(crate) held_by_key: Option<HeldStart>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) compaction_hooks: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

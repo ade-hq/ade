@@ -214,6 +214,8 @@ pub struct TerminalAgent {
     pub model_change: Option<super::agents::AdapterModelChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_named_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_account_id: Option<String>,
 }
 
 impl std::ops::Deref for TerminalAgent {

@@ -4471,6 +4471,7 @@ export type Common_AdapterBinding = {
   gate_stop?: Common_AccountGateStop;
   model_change?: Common_AdapterModelChange;
   key_named_at?: Common_Timestamp;
+  key_account_id?: Common_Uuid7;
 };
 
 export type Common_AccountMoveBlocked = {

@@ -32,7 +32,8 @@ export function reportsKey(
 /**
  * Why adehq did not start the agent: at a check its program had named a key. That tells of that check
  * alone. That the subscription pays again is said only by a newer one, and an account that merely
- * shows no key says nothing.
+ * shows no key says nothing. `account` is the one of the held start (`key_account_id`), which is not
+ * always the one that the agent worked on.
  */
 export function heldByKey(
   terminal: Pick<Common_Terminal, "state"> & {

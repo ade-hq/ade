@@ -3248,7 +3248,7 @@ impl Manager {
             if let Some(account) = &unless_key
                 && let Some(held) = service.holds_for_key(&store, account)?
             {
-                self.tell_held_by_key(service, &store, &row, held.named_at)?;
+                self.tell_held_by_key(service, &store, &row, account, held.named_at)?;
                 return Err(held.refusal);
             }
             // After the look: a key changes these terms too, and the agent that has stopped for the start
@@ -3644,13 +3644,21 @@ impl Manager {
         service: &Service,
         store: &Store,
         next: &TerminalRecord,
+        account: &str,
         named_at: i64,
     ) -> Result<()> {
         let Some(stood) = next.generation.checked_sub(1).filter(|stood| *stood > 0) else {
             return Ok(());
         };
         store
-            .mark_held_by_key(&next.id, stood, named_at)
+            .mark_held_by_key(
+                &next.id,
+                &crate::agents::claude::HeldStart {
+                    named_at,
+                    account_id: account.to_owned(),
+                    tab: stood,
+                },
+            )
             .map_err(store_failure)?;
         if let Some(row) = store.terminal(&next.id).map_err(store_failure)? {
             self.publish_updated(service, store, row)?;
