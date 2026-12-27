@@ -250,15 +250,6 @@ impl Core {
                             .open(asked)
                             .unwrap();
                         std::io::Write::write_all(&mut file, b".").unwrap();
-                        // When each question came, and what was answered.
-                        let when = home.as_ref().unwrap().join("asked-at");
-                        let mut when = fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(when)
-                            .unwrap();
-                        let line = format!("{} {}\n", now(), method.as_deref().unwrap());
-                        std::io::Write::write_all(&mut when, line.as_bytes()).unwrap();
                     }
                     let method = method.as_deref().unwrap_or("claude.ai");
                     note(&format!("who is signed in: {method}"));
