@@ -9,10 +9,12 @@ use super::common::{Error, Timestamp, Uuid7};
 pub(crate) fn strip_terminal_bindings(result: &mut super::JsonObject) {
     if let Some(Value::Object(terminal)) = result.get_mut("terminal") {
         terminal.remove("accounts");
+        terminal.remove("agent_tab");
     }
     if let Some(Value::Array(terminals)) = result.get_mut("terminals") {
         for terminal in terminals.iter_mut().filter_map(Value::as_object_mut) {
             terminal.remove("accounts");
+            terminal.remove("agent_tab");
         }
     }
 }

@@ -166,13 +166,8 @@ impl LaunchAccount {
         cwd: &Path,
         scoped: &Environment,
     ) -> Result<(PathBuf, String), Error<ErrorCode>> {
-        [AccountClient::OpenCode2.program(), "opencode"]
-            .into_iter()
-            .find_map(|name| {
-                let program = platform
-                    .shells
-                    .resolve_program(OsStr::new(name), scoped)
-                    .ok()?;
+        crate::clients::start::opencode_candidates(platform, scoped)
+            .find_map(|program| {
                 let version = detect_version(platform, &program, cwd, scoped)?;
                 let version = crate::agents::opencode::version_in(&version);
                 crate::agents::opencode::pinned(version).then(|| (program, version.to_owned()))

@@ -37,6 +37,17 @@ export type TerminalAgentChoice = {
 
 const text = strings.terminal;
 
+export function terminalAgentPayment(account: Common_Account) {
+  const confirmKey = reportedKind(account.sign_in) === "api_key";
+  const cost = confirmKey
+    ? strings.core.launchAccount.paidStart
+    : (accountCostHint(account) ??
+      (!clientFacts[account.client].payerShown
+        ? strings.core.launchAccount.maybePaidStart
+        : undefined));
+  return { cost, confirmKey };
+}
+
 /** Read while the terminal pane is active. Opening the menu uses that answer. */
 export function createTerminalAgentMenu(
   client: () => CoreClient | undefined,
@@ -180,17 +191,11 @@ export function createTerminalAgentMenu(
       return { state: "unavailable", hint };
     const account = picked?.account;
     if (!account) return { state: "unavailable", hint };
-    const cost =
-      accountCostHint(account) ??
-      (!clientFacts[name].payerShown
-        ? strings.core.launchAccount.maybePaidStart
-        : undefined);
     return {
       state: "ready",
       hint,
       account,
-      cost,
-      confirmKey: reportedKind(account.sign_in) === "api_key",
+      ...terminalAgentPayment(account),
     };
   }
 

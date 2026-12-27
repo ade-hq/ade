@@ -1925,6 +1925,7 @@ export type Common_Terminal = {
   gate_waits_until?: Common_Timestamp;
   background?: Common_Background;
   accounts?: Common_AccountBinding[];
+  agent_tab?: true;
   agent?: Common_AdapterBinding;
   hand_session?: {
     client?: Common_AccountClient;

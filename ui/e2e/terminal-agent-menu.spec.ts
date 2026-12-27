@@ -1,10 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { Common_Terminal } from "../src/ipc/wire.generated";
 import {
   accounts,
   addControlCore,
   ago,
   controlRequests,
   singleId,
+  terminals,
 } from "./support/control-core";
 
 const programs = [
@@ -15,6 +17,21 @@ const programs = [
   { client: "open_code2", program: "opencode2", name: "OpenCode 2" },
 ] as const;
 
+const codexAccount = "01a254bc-f780-7004-8004-5eed00001001";
+const openCodeAccount = "01a254bc-f780-7004-8004-5eed00001004";
+const stoppedTab: Common_Terminal = {
+  ...terminals[1]!,
+  agent: undefined,
+  agent_tab: true,
+  title: "Research tab",
+  title_user: "Research tab",
+  shell: { program: "/fixture/bin/codex", args: [] },
+  accounts: [
+    { account_id: codexAccount, client: "codex", resolved_by: "explicit" },
+  ],
+  state: "exited",
+};
+
 async function openMenu(
   page: Page,
   options: {
@@ -23,6 +40,7 @@ async function openMenu(
     missingAccount?: boolean;
     missingProgram?: boolean;
     key?: boolean;
+    restart?: boolean;
   } = {},
 ) {
   const language = options.language ?? "en";
@@ -38,7 +56,7 @@ async function openMenu(
     consents: [],
     sessions: [],
     roles: [],
-    terminals: [],
+    terminals: options.restart ? [stoppedTab] : [],
     accounts: programs
       .filter(
         ({ client }) => !options.missingAccount || client !== "open_code2",
@@ -70,7 +88,9 @@ async function openMenu(
       checked_at: ago(0),
     })),
   });
-  await page.goto(`/?project=${singleId}&tab=terminals`);
+  await page.goto(
+    `/?project=${singleId}&tab=terminals${options.restart ? `&terminal=${stoppedTab.id}` : ""}`,
+  );
   const title =
     language === "en" ? "Terminal with an agent" : "Терминал с агентом";
   await page.getByRole("button", { name: title }).click();
@@ -93,6 +113,27 @@ test("@webkit the five agent launch rows fit on a phone", async ({ page }) => {
   await expect(
     menu.getByRole("button", { name: "Build a team", exact: true }),
   ).toBeInViewport({ ratio: 1 });
+
+  await page.setViewportSize({ width: 390, height: 380 });
+  await expect
+    .poll(() =>
+      menu.evaluate((list) => {
+        const box = list.getBoundingClientRect();
+        return (
+          box.top >= 0 &&
+          box.bottom <= innerHeight &&
+          list.scrollHeight > list.clientHeight &&
+          getComputedStyle(list).touchAction === "pan-y"
+        );
+      }),
+    )
+    .toBe(true);
+  const team = menu.getByRole("button", { name: "Build a team", exact: true });
+  await team.scrollIntoViewIfNeeded();
+  await expect(team).toBeInViewport({ ratio: 1 });
+  await expect
+    .poll(() => menu.evaluate((list) => list.scrollTop))
+    .toBeGreaterThan(0);
 });
 
 const launchButton = (name: string) => `Start ${name} as a separate agent`;
@@ -148,11 +189,12 @@ test(
           args: {
             agent: {
               client: "codex",
-              account_id: "01a254bc-f780-7004-8004-5eed00001001",
+              account_id: codexAccount,
             },
           },
         },
       ]);
+    await expect(dialog).toBeHidden();
     await page.getByRole("button", { name: "Terminal with an agent" }).click();
     const antigravity = menu.getByRole("button", {
       name: launchButton("Antigravity"),
@@ -190,6 +232,18 @@ test(
       exact: true,
     });
     await expect(start).toBeDisabled();
+    await expect
+      .poll(() => controlRequests(page))
+      .toContainEqual(
+        expect.objectContaining({
+          op: "account.model_options",
+          args: expect.objectContaining({
+            client: "open_code2",
+            account_id: openCodeAccount,
+            project_id: singleId,
+          }),
+        }),
+      );
     await dialog.getByRole("combobox", { name: "Model", exact: true }).click();
     await dialog.getByRole("option", { name: "fixture/model" }).click();
     await start.click();
@@ -200,11 +254,53 @@ test(
           args: {
             agent: {
               client: "open_code2",
-              account_id: "01a254bc-f780-7004-8004-5eed00001004",
+              account_id: openCodeAccount,
               model: "fixture/model",
             },
           },
         },
       ]);
+  },
+);
+
+test(
+  "the stopped tab and command palette ask again when its saved account reports a key",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    await openMenu(page, { width: 1200, key: true, restart: true });
+    await page.keyboard.press("Escape");
+    const restarts = async () =>
+      (await controlRequests(page)).filter(
+        (request) => request.op === "terminal.respawn",
+      );
+    const dialog = page.getByRole("dialog", { name: "Codex" });
+    await page
+      .locator(".terminal-standalone-menu")
+      .getByRole("button", { name: "More actions", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Start again", exact: true })
+      .click();
+    await expect(dialog.getByText(/work costs money/)).toBeVisible();
+    expect(await restarts()).toEqual([]);
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+
+    await page.keyboard.press("Control+K");
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    await palette.getByRole("combobox").fill("Start again");
+    await palette
+      .getByRole("option", { name: "Start again", exact: true })
+      .click();
+    await expect(dialog.getByText(/work costs money/)).toBeVisible();
+    expect(await restarts()).toEqual([]);
+    await dialog
+      .getByRole("button", { name: "Start again", exact: true })
+      .click();
+    await expect
+      .poll(restarts)
+      .toMatchObject([
+        { args: { terminal_id: stoppedTab.id, expect_generation: 1 } },
+      ]);
+    await expect(dialog).toBeHidden();
   },
 );

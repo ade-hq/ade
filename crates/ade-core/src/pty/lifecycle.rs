@@ -441,7 +441,7 @@ impl Manager {
                 row.env_names.push(SIGN_IN_MARK.into());
             }
             if agent.is_some() {
-                row.env_names.push(agent_tab::MARK.into());
+                row.env_names.push(TerminalRecord::AGENT_TAB_MARK.into());
             }
             row.state = State::Starting;
             row.updated_at = at;

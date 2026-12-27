@@ -12,6 +12,7 @@ use ade_platform::{Environment, LaunchSpec, Platform, is_runnable_file};
 
 use super::{generator as ownership, scan};
 use crate::{
+    claude::LaunchAccount,
     clients::start,
     homes::detect::Sign,
     store::AccountRecord,
@@ -51,12 +52,10 @@ fn find(
     if !client.definition().launch_available {
         return Err(None);
     }
+    if client == AccountClient::OpenCode2 {
+        return start::opencode_candidates(platform, env).next().ok_or(None);
+    }
     start::find(platform, client, env).or_else(|unusable| {
-        if client == AccountClient::OpenCode2
-            && let Ok(alias) = platform.shells.resolve_program(OsStr::new("opencode"), env)
-        {
-            return Ok(alias);
-        }
         start::vendor_place(client, platform.paths.home(), env)
             .filter(|path| is_runnable_file(path))
             .ok_or(unusable)
@@ -133,13 +132,20 @@ pub(super) fn detect(
                     ));
                 }
             }
-            let found = find(platform, client, env);
+            let (found, version) = if client == AccountClient::OpenCode2 {
+                match LaunchAccount::qualified_opencode(platform, home, env) {
+                    Ok((path, version)) => (Ok(path), Some(version)),
+                    Err(_) => (Err(find(platform, client, env).ok()), None),
+                }
+            } else {
+                let found = find(platform, client, env);
+                let version = found
+                    .as_deref()
+                    .ok()
+                    .and_then(|program| read_version(client, program));
+                (found, version)
+            };
             let missing = found.is_err();
-            let version = found
-                .as_deref()
-                .ok()
-                .filter(|_| client != AccountClient::OpenCode2)
-                .and_then(|program| read_version(client, program));
             AccountClientInfo {
                 local_server,
                 client,

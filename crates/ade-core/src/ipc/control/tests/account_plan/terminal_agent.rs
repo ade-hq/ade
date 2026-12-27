@@ -36,25 +36,21 @@ async fn start(
 
 fn stand_in(
     core: &Core,
-    client: AccountClient,
-    name: &str,
+    program: PathBuf,
+    version: &'static str,
 ) -> mpsc::Receiver<(Environment, Vec<String>)> {
-    let program = core.root.path().join("bin").join(name);
     fs::write(&program, "").unwrap();
     let (send, received) = mpsc::channel();
     core.machine.register_program(
         program,
         Arc::new(move |ctx: ProcCtx, args| {
             if args == ["--version"] {
-                let version = match client {
-                    AccountClient::OpenCode2 => "opencode v2.5.1\n",
-                    AccountClient::ClaudeCode => "2.1.341 (Claude Code)\n",
-                    AccountClient::Codex => "codex-cli 0.122.0\n",
-                    AccountClient::QwenCode => "0.16.0\n",
-                    AccountClient::Antigravity => unreachable!(),
-                };
                 ctx.write_out(version.as_bytes()).unwrap();
-            } else if args.is_empty() || args.first().is_some_and(|arg| arg == "--model") {
+            } else if ctx
+                .environment()
+                .get(OsStr::new("ADE_TERMINAL_ID"))
+                .is_some()
+            {
                 send.send((ctx.environment().clone(), args)).unwrap();
             }
         }),
@@ -65,6 +61,7 @@ fn stand_in(
 fn own_tab(response: &Value, account: &Account) -> Value {
     let terminal = &ok(response)["terminal"];
     assert!(terminal["agent"].is_null(), "{terminal}");
+    assert_eq!(terminal["agent_tab"], true, "{terminal}");
     assert_eq!(
         terminal["accounts"],
         json!([{"client":account.client,"account_id":account.id,"resolved_by":"explicit"}]),
@@ -78,12 +75,20 @@ async fn a_person_opens_separate_claude_codex_qwen_and_antigravity_tabs() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = owner(&core).await;
     let project = core.project("team");
-    for (client, home_variable) in [
-        (AccountClient::ClaudeCode, "CLAUDE_CONFIG_DIR"),
-        (AccountClient::Codex, "CODEX_HOME"),
-        (AccountClient::QwenCode, "QWEN_HOME"),
+    for (client, home_variable, version) in [
+        (
+            AccountClient::ClaudeCode,
+            "CLAUDE_CONFIG_DIR",
+            "2.1.341 (Claude Code)\n",
+        ),
+        (AccountClient::Codex, "CODEX_HOME", "codex-cli 0.122.0\n"),
+        (AccountClient::QwenCode, "QWEN_HOME", "0.16.0\n"),
     ] {
-        let launches = stand_in(&core, client, client.program());
+        let launches = stand_in(
+            &core,
+            core.root.path().join("bin").join(client.program()),
+            version,
+        );
         let first_name = format!("{}-first", client.program());
         let selected_name = format!("{}-selected", client.program());
         let fallback = Account::register(&core, &mut owner, &first_name, client, false).await;
@@ -92,16 +97,18 @@ async fn a_person_opens_separate_claude_codex_qwen_and_antigravity_tabs() {
             fallback.reading(&core, 30, now() + FIVE_HOURS);
             selected.reading(&core, 30, now() + FIVE_HOURS);
         }
-        own_tab(
+        let tab = own_tab(
             &start(&mut owner, &project, client, &selected.id, None).await,
             &selected,
         );
-        let (env, args) = launches.recv_timeout(BOUND).unwrap();
+        let (env, _) = launches.recv_timeout(BOUND).unwrap_or_else(|error| {
+            panic!("{} did not open its terminal: {error}", client.program())
+        });
         assert_eq!(
             env.get(OsStr::new(home_variable)),
             Some(selected.home.as_os_str())
         );
-        assert!(args.is_empty());
+        assert_eq!(tab["shell"]["args"], json!([]));
 
         if client == AccountClient::ClaudeCode {
             selected.reading(&core, 100, now() + FIVE_HOURS);
@@ -127,7 +134,11 @@ async fn a_separate_opencode_tab_requires_its_model_and_reuses_its_account() {
     let mut owner = owner(&core).await;
     let project = core.project("team");
     let client = AccountClient::OpenCode2;
-    let launches = stand_in(&core, client, "opencode");
+    let launches = stand_in(
+        &core,
+        core.root.path().join("bin/opencode"),
+        "opencode v2.5.1\n",
+    );
     if !client.definition().launch_available {
         let refused = start(&mut owner, &project, client, &project, Some(MODEL)).await;
         assert_eq!(
@@ -140,7 +151,7 @@ async fn a_separate_opencode_tab_requires_its_model_and_reuses_its_account() {
     let selected = Account::register(&core, &mut owner, "isolated", client, false).await;
     let refused = start(&mut owner, &project, client, &selected.id, None).await;
     assert_eq!(
-        refused["error"]["details"]["pointer"], "/args/agent/model",
+        refused["error"]["details"]["at"], "/args/agent/model",
         "{refused}"
     );
     assert!(launches.try_recv().is_err());
@@ -175,4 +186,54 @@ async fn a_separate_opencode_tab_requires_its_model_and_reuses_its_account() {
         .await;
     assert_eq!(own_tab(&restarted, &selected)["generation"], 2);
     check_launch();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opencode_one_on_path_is_unavailable_and_the_vendor_install_takes_precedence() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = owner(&core).await;
+    let project = core.project("team");
+    let client = AccountClient::OpenCode2;
+    let selected = Account::register(&core, &mut owner, "isolated", client, false).await;
+    let path_program = core.root.path().join("bin/opencode");
+    let old = stand_in(&core, path_program.clone(), "1.4.0\n");
+
+    let detect = |response: &Value| {
+        ok(response)["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|info| info["client"] == "open_code2")
+            .unwrap()
+            .clone()
+    };
+    let found = detect(&owner.req("account.detect", json!({})).await);
+    assert_eq!(found["installed"], false, "{found}");
+    let refused = start(&mut owner, &project, client, &selected.id, Some(MODEL)).await;
+    assert_eq!(
+        refused["error"]["code"], "client_not_installed",
+        "{refused}"
+    );
+    assert!(old.try_recv().is_err());
+
+    let vendor = core
+        .service()
+        .platform
+        .paths
+        .home()
+        .join(".local/bin/opencode2");
+    fs::create_dir_all(vendor.parent().unwrap()).unwrap();
+    let vendor_launch = stand_in(&core, vendor.clone(), "opencode v2.5.1\n");
+    fs::set_permissions(&vendor, fs::Permissions::from_mode(0o700)).unwrap();
+    let competing = stand_in(&core, path_program, "opencode v2.4.1\n");
+    let found = detect(&owner.req("account.detect", json!({})).await);
+    assert_eq!(found["installed"], true, "{found}");
+    assert_eq!(found["program"], vendor.to_str().unwrap(), "{found}");
+    let response = start(&mut owner, &project, client, &selected.id, Some(MODEL)).await;
+    own_tab(&response, &selected);
+    vendor_launch.recv_timeout(BOUND).unwrap();
+    assert!(competing.try_recv().is_err());
 }

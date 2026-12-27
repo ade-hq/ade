@@ -122,6 +122,21 @@ pub(crate) fn vendor_place(
     Some(path)
 }
 
+pub(crate) fn opencode_candidates(
+    platform: &Platform,
+    env: &Environment,
+) -> impl Iterator<Item = PathBuf> {
+    let client = AccountClient::OpenCode2;
+    let named = find(platform, client, env).ok();
+    let vendor = vendor_place(client, platform.paths.home(), env)
+        .filter(|path| named.as_ref() != Some(path) && is_runnable_file(path));
+    let alias = platform
+        .shells
+        .resolve_program(OsStr::new("opencode"), env)
+        .ok();
+    [named, vendor, alias].into_iter().flatten()
+}
+
 /// `found` in PATH's order and the vendor's file, if it exists: a program on PATH, the vendor's
 /// program, a command file on PATH that can start, the vendor's command file.
 fn choose(

@@ -21,8 +21,6 @@ use super::{
     not_found, now, store_failure, terminal_environment,
 };
 
-pub(super) const MARK: &str = "ADE_AGENT_TAB";
-
 pub(super) fn binding(args: &AgentLaunchArgs) -> AccountBinding {
     AccountBinding {
         client: args.client,
@@ -32,7 +30,7 @@ pub(super) fn binding(args: &AgentLaunchArgs) -> AccountBinding {
 }
 
 pub(super) fn previous(store: &Store, row: &TerminalRecord) -> Result<Option<AgentLaunchArgs>> {
-    if !row.env_names.iter().any(|name| name == MARK) {
+    if !row.is_agent_tab() {
         return Ok(None);
     }
     let bindings = store.terminal_accounts(&row.id).map_err(store_failure)?;
