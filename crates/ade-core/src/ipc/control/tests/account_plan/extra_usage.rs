@@ -2,6 +2,8 @@ use super::{all_accounts::works_on_all, *};
 
 mod review;
 
+pub(super) const HOUR_MS: i64 = 3_600_000;
+
 const CODEX_LIMITS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/limits-parity/codex-rate-limits.json"

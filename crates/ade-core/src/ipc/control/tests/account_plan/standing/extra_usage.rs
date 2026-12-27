@@ -1,5 +1,5 @@
 use super::*;
-use crate::ipc::control::tests::account_plan::extra_usage::notices;
+use crate::ipc::control::tests::account_plan::extra_usage::{HOUR_MS, notices};
 
 pub(super) async fn with_extra_usage() -> (Core, Arc<Vendor>, Client, Pair) {
     let fixture = with_pair(looks_often("reading_min_interval_ms = 1\n")).await;
@@ -241,7 +241,7 @@ async fn confirming_a_replacement_back_to_the_plan_renews_its_expired_answer() {
     let terminal = &started["terminal"];
     let mut peer = verified_claude(&core, terminal, &launch, false).await;
     idle(&core, &mut peer, terminal, &launch).await;
-    pair.first.reading(&core, 100, now() + HOUR);
+    pair.first.reading(&core, 100, now() + HOUR_MS);
     extra_usage_for(&vendor, &mut owner, &pair.second, false).await;
     let response = owner
         .mutation(

@@ -249,7 +249,7 @@ async fn first_pressed_read(has_limits: bool, silent: bool) {
     let account = register(&core, &mut owner, AccountClient::ClaudeCode, "unknown").await;
     plan(&core, &project, &[(&account, None)], &[], false);
     if has_limits {
-        account.reading(&core, 20, now() + HOUR);
+        account.reading(&core, 20, now() + HOUR_MS);
     }
     let account_before = listed(&mut owner, &account).await;
     assert_eq!(account_before["sign_in"]["state"], "signed_in");
