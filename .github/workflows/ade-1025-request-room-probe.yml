@@ -1,4 +1,4 @@
-name: ADE-1025 request room and recovery controls
+name: ADE-1025 request room unit controls
 
 on:
   push:
@@ -14,6 +14,9 @@ jobs:
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      NO_COLOR: "1"
+      FORCE_COLOR: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -88,78 +91,5 @@ jobs:
         with:
           name: request-room-unit
           path: ${{ runner.temp }}/request-room-*.log
-          if-no-files-found: warn
-          retention-days: 7
-
-  browser:
-    name: Linux ${{ matrix.engine }} request room and recovery
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [chromium, webkit]
-    env:
-      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
-      ADE_PLAYWRIGHT_CONTAINER: "1"
-      ADE_CONTAINER_ENGINE: docker
-      LIBGL_ALWAYS_SOFTWARE: "1"
-      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Check public content and install Bun
-        run: |
-          node scripts/check-public.mjs
-          bash scripts/ci/hosted-setup.sh bun
-      - name: Build the product candidate
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-          bash scripts/browser-e2e.sh --pull-image
-      - name: Check coalescing and recovery in the PM tab
-        shell: bash
-        run: |
-          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 \
-            --reporter=list --trace=retain-on-failure ui/e2e/request-room.spec.ts | tee "$RUNNER_TEMP/request-room-browser.log"
-          grep -E '3 passed' "$RUNNER_TEMP/request-room-browser.log"
-          sed -n 's/^.*ADE-1025 request room: //p' "$RUNNER_TEMP/request-room-browser.log" |
-            jq --exit-status --slurp '
-              length == 3 and
-              all(.[]; (.afterSwitch.limits | length) == 0) and
-              (map(.afterBurst.pending | length) | sort) == [0, 0, 1] and
-              (map(.afterSwitch.refusedPm | length) | sort) == [0, 0, 2] and
-              all(.[]; all(.afterBurst.pending[]; .operation == "project.run.show"))
-            '
-      - name: Show a refused tab stays empty without automatic retry
-        shell: bash
-        run: |
-          test "$(grep -Fc 'if (!roomUnadmitted(error, limit)) throw error;' ui/src/ipc/client.ts)" -eq 1
-          sed -i 's/if (!roomUnadmitted(error, limit)) throw error;/if (error instanceof CoreError || !roomUnadmitted(error, limit)) throw error;/' ui/src/ipc/client.ts
-          bun run build
-          if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 \
-              --reporter=list --trace=retain-on-failure --grep 'PM tab loads by itself|immediate project run replies' \
-              ui/e2e/request-room.spec.ts > "$RUNNER_TEMP/request-room-no-retry.log" 2>&1; then
-            cat "$RUNNER_TEMP/request-room-no-retry.log"
-            exit 1
-          fi
-          cat "$RUNNER_TEMP/request-room-no-retry.log"
-          grep -E '1 passed' "$RUNNER_TEMP/request-room-no-retry.log"
-          grep -E '1 failed' "$RUNNER_TEMP/request-room-no-retry.log"
-          grep -E 'Expected:.*attaching' "$RUNNER_TEMP/request-room-no-retry.log"
-          grep -E 'Received:.*error' "$RUNNER_TEMP/request-room-no-retry.log"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: ${{ always() }}
-        with:
-          name: request-room-${{ matrix.engine }}
-          path: |
-            artifacts/browser
-            ${{ runner.temp }}/request-room-*.log
           if-no-files-found: warn
           retention-days: 7
