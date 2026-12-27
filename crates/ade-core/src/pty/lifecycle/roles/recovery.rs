@@ -2135,9 +2135,13 @@ impl Manager {
                 asked: asked_at,
                 fresh_after_billing: None,
             };
+            let retry_fresh = matches!(
+                &request.intent,
+                crate::pick::Intent::Successor(successor) if successor.fresh.contains(&account.account.id)
+            );
             let resume = if exact.resume_supported
                 && pick.selected.tuple.client == exact.binding.client
-                && pick.selected.session != crate::pick::SessionUse::New
+                && !retry_fresh
             {
                 self.resume_on_successor(
                     service,

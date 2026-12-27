@@ -1296,6 +1296,7 @@ result=0
 node scripts/ci/windows-tests.mjs "$RUNNER_TEMP/windows-unit-tests" || result=$?
 if ((result)); then
   echo "Windows unit test judgement is red." >> "$GITHUB_STEP_SUMMARY"
+  node scripts/ci/windows-disk-clock.mjs report "$RUNNER_TEMP/windows-unit-tests/"{2-rust,3-loopback,4-desktop} || true
 else
   echo "Windows unit test judgement is green." >> "$GITHUB_STEP_SUMMARY"
 fi
@@ -1399,9 +1400,15 @@ function requireWindowsUnitTests(jobs, wholeTest) {
       ]),
       own.map(([suite, file, flags]) => [
         condition,
-        `set +e
+        suite === "test:ui"
+          ? `set +e
 bun run ${suite} ${flags} 2>&1 | tee -i out/${file}.log
-echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit`,
+echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit`
+          : `node scripts/ci/windows-disk-clock.mjs run out/${file} bash -c '
+  set +e
+  bun run ${suite} ${flags} 2>&1 | tee -i out/${file}.log
+  echo "${"$"}{PIPESTATUS[0]}" > out/${file}.exit
+'`,
         true,
       ]),
       `${id} must run each of its Windows suites once and keep its log and exit code`,

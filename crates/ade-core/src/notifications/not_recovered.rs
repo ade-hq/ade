@@ -12,6 +12,17 @@ use crate::{
     },
 };
 
+fn fresh_after_billing_russian(outcome: FreshAfterBilling) -> &'static str {
+    match outcome {
+        FreshAfterBilling::WithContext => {
+            "Прежний разговор не продолжен: не удалось подтвердить, что за него платит подписка. Начата новая сессия, контекст ей передан. Прежний сохранён."
+        }
+        FreshAfterBilling::WithoutContext => {
+            "Прежний разговор не продолжен: не удалось подтвердить, что за него платит подписка. Начата новая сессия без контекста. Прежний сохранён."
+        }
+    }
+}
+
 impl Notifications {
     pub(crate) fn recovery_waiting_for_charges(
         &self,
@@ -103,7 +114,7 @@ impl Notifications {
         let language = Language::chosen(service);
         let (unnamed, text) = match language {
             Language::English => ("A role", outcome.english()),
-            Language::Russian => ("Роль", outcome.russian()),
+            Language::Russian => ("Роль", fresh_after_billing_russian(outcome)),
         };
         let project = project.as_deref().unwrap_or("adehq");
         let role = role.as_deref().unwrap_or(unnamed);
