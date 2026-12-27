@@ -283,8 +283,9 @@ time plus the window's length. The same proof applies to Codex.
   only where that one is non-metered (accounts.md 1.4).
 
 Once the original reset is 30 minutes past, the agent's tab shows the reason its latest return
-check left it on the spare account. A reset or hold time appears when that check has one. The line
-clears when the agent returns and sends no notification.
+check left it on the spare account. A reset or hold time appears while that time is still ahead.
+The tab mentions another check only when a retry is due. A consumed return without a known reason
+leaves no line. The line clears when the agent returns and sends no notification.
 
 **In the history.** A decision that gives the agent another pair than its own has `own`: that pair as
 `{client, model, effort}`. The accounts weighed for it are the first rows of `considered`, each with
