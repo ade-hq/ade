@@ -9081,3 +9081,288 @@ test(
     ).toBeVisible();
   },
 );
+
+const liveChargeSizes = [
+  ["ru", 390],
+  ["ru", 1440],
+  ["en", 390],
+] as const;
+const liveChargeEngines = {
+  annotation: {
+    type: "why-engines",
+    description:
+      "Desktop and phone must show the same account state and usable charge controls.",
+  },
+};
+
+function liveChargeTerminal(
+  active: Common_Account,
+  state: "running" | "exited" = "running",
+): Common_Terminal {
+  const source = terminals[0]!;
+  return {
+    ...source,
+    state,
+    generation: 2,
+    accounts: [
+      { client: "codex", account_id: active.id, resolved_by: "explicit" },
+    ],
+    agent: {
+      ...source.agent!,
+      client: "codex",
+      model: "gpt-5.6",
+      state: "waiting_input",
+      limit: null,
+      session: {
+        ...source.agent!.session,
+        client: "codex",
+        id: "7d1908e8-0f34-4ec7-9435-f6c3e4ccb485",
+        verification: "verified",
+        resumable: true,
+      },
+    },
+  };
+}
+
+function liveChargeRefusal(
+  terminal: Common_Terminal,
+  from: Common_Account,
+  target: Common_Account,
+  reason: "billing_route_unknown" | "signed_out",
+): Common_Terminal {
+  return {
+    ...terminal,
+    account_move_blocked: {
+      block_id: "01a254bc-f780-7011-8011-5eed00000476",
+      terminal_id: terminal.id,
+      role_id: terminal.agent!.role_id,
+      client: "codex",
+      from_account_id: from.id,
+      evidence: {
+        signal: "codex_usage_limit_exceeded",
+        detail: "Limit reached",
+        reading: null,
+      },
+      skipped: [{ account_id: target.id, reason }],
+      created_at: new Date().toISOString(),
+    },
+  };
+}
+
+for (const [language, width] of liveChargeSizes) {
+  const words = catalogs[language];
+
+  test(
+    `ADE-1068 changed Codex identity retires the displayed answer (${language} ${width})`,
+    liveChargeEngines,
+    async ({ page }, info) => {
+      await addLateAnswers(page);
+      const { active, spare } = moveCheckReviewScene();
+      const checkedAt = new Date().toISOString();
+      const known: Common_Account = {
+        ...spare,
+        overage: "none",
+        sign_in: { ...spare.sign_in, identity: "First Codex sign-in" },
+        extra_charges: {
+          source: "codex_credits",
+          checked_at: checkedAt,
+          last_known: {
+            source: "codex_credits",
+            checked_at: checkedAt,
+            overage: "none",
+          },
+        },
+      };
+      await open(page, language, width, {
+        accounts: [active, known],
+        planOf: [active, known],
+        previews: {
+          new: preview(known, "start"),
+          resume: preview(known, "resume"),
+        },
+      });
+      await page.goto("/?section=settings&settings=accounts");
+      const row = page.locator(`#account-${spare.id}`);
+      await row
+        .getByRole("button", { name: words.accounts.details(spare.label) })
+        .click();
+      const old = row.getByText(
+        words.accounts.extraCharges.checked(checkedAt),
+        {
+          exact: true,
+        },
+      );
+      await expect(old).toBeVisible();
+
+      await publishEvent(page, "account.updated", 10, {
+        account: {
+          ...spare,
+          sign_in: { ...spare.sign_in, identity: "Second Codex sign-in" },
+        } satisfies Common_Account,
+      });
+      await expect(
+        row.getByText(
+          `${words.accounts.kind.subscription}, ${words.accounts.overage.unknown}`,
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(old).toHaveCount(0);
+      const check = row.getByRole("button", {
+        name: words.accounts.extraCharges.check,
+        exact: true,
+      });
+      await expect(check).toBeVisible();
+      await check.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(`ade-1068-${language}-${width}-retired.png`),
+      });
+
+      await holdAnswers(page, "account.read_limits");
+      await check.click();
+      await answerIsLate(page);
+      await expect(
+        page
+          .getByRole("dialog")
+          .getByText(words.core.launchAccount.checkingCharges, {
+            exact: true,
+          }),
+      ).toBeVisible();
+      await shot(page, {
+        path: info.outputPath(`ade-1068-${language}-${width}-checking.png`),
+      });
+      await releaseAnswers(page);
+    },
+  );
+
+  test(
+    `ADE-1068 named Codex key has its own label and no Check (${language} ${width})`,
+    liveChargeEngines,
+    async ({ page }, info) => {
+      const { active, spare, blocked } = moveCheckReviewScene();
+      const key: Common_Account = {
+        ...spare,
+        sign_in: { ...spare.sign_in, method: "apiKey" },
+      };
+      const terminal = liveChargeRefusal(
+        liveChargeTerminal(active),
+        active,
+        key,
+        "billing_route_unknown",
+      );
+      await open(page, language, width, {
+        accounts: [active, key],
+        planOf: [active, key],
+        previews: { new: blocked, resume: blocked },
+        terminal,
+      });
+      const header = page.locator(".role-tab-header");
+      await expect(
+        header.getByRole("listitem").filter({ hasText: key.label }),
+      ).toHaveText(`${key.label} · ${words.accounts.kind.api_key}`);
+      await expect(
+        header.getByRole("button", {
+          name: words.accounts.extraCharges.check,
+          exact: true,
+        }),
+      ).toHaveCount(0);
+      await shot(page, {
+        path: info.outputPath(`ade-1068-${language}-${width}-key.png`),
+      });
+
+      await page.goto("/?section=settings&settings=accounts");
+      const row = page.locator(`#account-${key.id}`);
+      await row
+        .getByRole("button", { name: words.accounts.details(key.label) })
+        .click();
+      await expect(
+        row.getByText(words.accounts.kind.api_key, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        row.getByRole("button", {
+          name: words.accounts.extraCharges.check,
+          exact: true,
+        }),
+      ).toHaveCount(0);
+    },
+  );
+
+  test(
+    `ADE-1068 live sign-out supersedes an older charge-only move preview (${language} ${width})`,
+    liveChargeEngines,
+    async ({ page }, info) => {
+      await addLateAnswers(page);
+      const { active, spare, blocked } = moveCheckReviewScene();
+      const terminal = liveChargeTerminal(active);
+      await open(page, language, width, {
+        accounts: [active, spare],
+        planOf: [active, spare],
+        previews: { new: blocked, resume: blocked },
+        terminal,
+      });
+      const header = page.locator(".role-tab-header");
+      const check = header.getByRole("button", {
+        name: words.accounts.extraCharges.check,
+        exact: true,
+      });
+      await expect(check).toBeVisible();
+      await shot(page, {
+        path: info.outputPath(`ade-1068-${language}-${width}-move-check.png`),
+      });
+      await publishEvent(page, "terminal.updated", 10, {
+        terminal: liveChargeRefusal(terminal, active, spare, "signed_out"),
+      });
+      await expect(
+        header.getByRole("listitem").filter({ hasText: spare.label }),
+      ).toHaveText(
+        `${spare.label} · ${words.terminal.role.moveSkipped.signed_out}`,
+      );
+      await expect(check).toHaveCount(0);
+      await shot(page, {
+        path: info.outputPath(`ade-1068-${language}-${width}-signed-out.png`),
+      });
+    },
+  );
+}
+
+for (const same of [true, false]) {
+  test(
+    `ADE-1068 a stopped tab's Start and move notices ${same ? "share one Check" : "keep separate Checks for separate accounts"}`,
+    liveChargeEngines,
+    async ({ page }) => {
+      const { active, spare, blocked } = moveCheckReviewScene();
+      const start = same ? spare : { ...spare, id: chosen.id, label: "Alder" };
+      const listed = same ? [active, spare] : [active, spare, start];
+      await open(
+        page,
+        "en",
+        390,
+        {
+          accounts: listed,
+          planOf: listed,
+          previews: { new: blocked, resume: preview(start, "resume") },
+          terminal: liveChargeTerminal(active, "exited"),
+        },
+        "terminals",
+        false,
+      );
+      const header = page.locator(".role-tab-header");
+      await expect(
+        header.getByText(en.core.launchAccount.overageUnknown(start.label), {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(
+        header.getByText(
+          `${en.core.launchAccount.currentLimitNearlyUsed(active.label)} ${en.core.launchAccount.moveChecksProgram(spare.label, "90%")}`,
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(
+        header.getByRole("button", {
+          name: en.accounts.extraCharges.check,
+          exact: true,
+        }),
+      ).toHaveCount(same ? 1 : 2);
+    },
+  );
+}
