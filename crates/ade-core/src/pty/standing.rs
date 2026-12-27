@@ -5,6 +5,7 @@
 
 use std::sync::{Arc, atomic::Ordering};
 
+use ade_platform::FileId;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -18,6 +19,7 @@ use crate::{
     accounts::{
         gate::{self, Gates},
         moves::{metered_refusal, no_answer},
+        sign_in_mark::Mark,
     },
     agents::{
         codex_binding,
@@ -31,8 +33,8 @@ use crate::{
     ipc::{error, not_found, object, receipts::Receipt},
     pick::Hold,
     store::{
-        Change, EndReason, HistoryRow, OperationRequest, OperationScope, RecoveryWrite,
-        hash_arguments,
+        AccountRecord, Change, EndReason, HistoryRow, OperationRequest, OperationScope,
+        RecoveryWrite, hash_arguments,
     },
     supervisor::{Service, duty, now},
     wire::{
@@ -59,6 +61,32 @@ const RETRY_MS: i64 = 60_000;
 const LOOK_AGAIN: &str = "look_again";
 /// Why a line that may go out does not: the client has to say first who pays.
 const ASK_FIRST: &str = "ask_first";
+/// The same: somebody has signed in there since the client said it.
+const SIGNED_IN_SINCE: &str = "signed_in_since";
+
+/// Who pays for the line to a dialogue, as far as this look knows.
+enum Pays {
+    /// The client has not been asked yet.
+    Unasked,
+    /// The plan, for as long as this sign-in is in the folder.
+    Plan(SignedIn),
+    Another,
+}
+
+/// The sign-in that an answer was given for.
+struct SignedIn {
+    folder: FileId,
+    mark: Mark,
+}
+
+impl SignedIn {
+    /// Whether the account still has it. Only the files are looked at, so this may run under a lock.
+    fn still_stands(&self, service: &Service, row: Option<&AccountRecord>) -> bool {
+        row.is_some_and(|row| {
+            row.file_id == self.folder && self.mark.is_still(&service.sign_in_mark(row))
+        })
+    }
+}
 
 /// Whether the core itself asks for this restart. No person and no agent has this kind, so every
 /// admission that a person may pass by holds for the core.
@@ -82,6 +110,19 @@ fn ask_first() -> Failure {
         true,
         json!({"reason": ASK_FIRST}),
     )
+}
+
+fn signed_in_since() -> Failure {
+    error(
+        ErrorCode::Conflict,
+        "Somebody has signed in since the client said who pays for the agent's turn",
+        true,
+        json!({"reason": SIGNED_IN_SINCE}),
+    )
+}
+
+fn failed_for(cause: &Failure, reason: &str) -> bool {
+    cause.details.get("reason") == Some(&json!(reason))
 }
 
 fn wait_over() -> Failure {
@@ -414,7 +455,8 @@ impl Manager {
 
     /// Whether the line goes to a dialogue that stands after its reset. The client is asked who pays
     /// right before the line that nothing else keeps back, with no lock held: a key can have been
-    /// signed in outside adehq while the agent stood.
+    /// signed in outside adehq while the agent stood. The answer counts only for the sign-in that it
+    /// was given for, which is looked at once more as the line is written.
     fn decide(
         &self,
         service: &Service,
@@ -422,15 +464,17 @@ impl Manager {
         role: &AtLimit,
         reset: (i64, i64),
     ) -> Result<Option<Outcome>> {
-        match self.tell(service, store, role, reset, None) {
-            Err(cause) if cause.details.get("reason") == Some(&json!(ASK_FIRST)) => {}
+        match self.tell(service, store, role, reset, &Pays::Unasked) {
+            Err(cause) if failed_for(&cause, ASK_FIRST) => {}
             told => return told,
         }
         let record = (store.lock().expect("store poisoned"))
             .account(&role.account)
-            .map_err(store_failure)?;
+            .map_err(store_failure)?
+            .ok_or_else(|| not_found("account", &role.account))?;
+        let before = service.sign_in_mark(&record);
         // One answer serves every dialogue of the account.
-        let refused = if record.is_some_and(|record| service.plan_just_named(&record)) {
+        let refused = if service.plan_just_named(&record) {
             None
         } else {
             self.payer_obstacle(service, store, role)?
@@ -439,7 +483,26 @@ impl Manager {
             service.trace("recovery.standing_line_unanswered");
             return Ok(Some(Outcome::Unanswered));
         }
-        self.tell(service, store, role, reset, Some(refused.is_none()))
+        let pays = match refused {
+            Some(_) => Pays::Another,
+            // Where the settings name a token the client names no plan, so its answer has no mark.
+            None => Pays::Plan(SignedIn {
+                mark: (service.accounts.proofs.plan_mark(&record)).unwrap_or(before),
+                folder: record.file_id,
+            }),
+        };
+        #[cfg(test)]
+        self.pass_gate(&format!("{}/line", role.terminal));
+        match self.tell(service, store, role, reset, &pays) {
+            Err(cause) if failed_for(&cause, SIGNED_IN_SINCE) => {
+                service.trace("recovery.standing_line_signed_in_since");
+                // The next look asks again. Where the sign-in is another one then too, or cannot be
+                // read, nobody can say who pays, and the client is asked a minute later.
+                let again = self.with_standing(role, |one| one.retry_at.replace(now()).is_some());
+                Ok(again.then_some(Outcome::Unanswered))
+            }
+            told => told,
+        }
     }
 
     /// What the settings, the environment and the client itself say now against a turn that the plan
@@ -695,16 +758,16 @@ impl Manager {
     }
 
     /// Gives a dialogue that stands after the reset the line, where the person allowed that.
-    /// `None` while something else has the dialogue, or its transport is not ready yet. `pays`: what
-    /// the client has just said of the plan. Before it was asked, a line that nothing else keeps
-    /// back fails with `ASK_FIRST`.
+    /// `None` while something else has the dialogue, or its transport is not ready yet. A line that
+    /// nothing else keeps back fails with `ASK_FIRST` before the client was asked, and with
+    /// `SIGNED_IN_SINCE` where its answer was given for another sign-in.
     fn tell(
         &self,
         service: &Service,
         store: &SharedStore,
         role: &AtLimit,
         (resets_at, stands_at): (i64, i64),
-        pays: Option<bool>,
+        pays: &Pays,
     ) -> Result<Option<Outcome>> {
         let offline = || conflict("managed_dialogue_offline");
         let session = self.get(&role.terminal).ok_or_else(offline)?;
@@ -755,10 +818,9 @@ impl Manager {
                     let refused = service.refuses_turn(&guard, record, &target, false);
                     refused.map_err(store_failure)?
                         || match pays {
-                            None => has_another_payer(service, record, cwd),
-                            Some(pays) => {
-                                !pays || paid_elsewhere(service, record, open, cwd).is_some()
-                            }
+                            Pays::Unasked => has_another_payer(service, record, cwd),
+                            Pays::Plan(_) => paid_elsewhere(service, record, open, cwd).is_some(),
+                            Pays::Another => true,
                         }
                 }
             }
@@ -822,8 +884,12 @@ impl Manager {
             .as_mut()
             .ok_or_else(offline)?
             .go_on_with(turn, &text, (taken, false), kept, || {
-                if pays.is_none() {
-                    return Err(ask_first());
+                match pays {
+                    Pays::Unasked => return Err(ask_first()),
+                    Pays::Plan(answer) if !answer.still_stands(service, record.as_ref()) => {
+                        return Err(signed_in_since());
+                    }
+                    Pays::Plan(_) | Pays::Another => {}
                 }
                 // Before the turn is saved: a core that stops in between leaves a row whose turn
                 // the queue does not have, so the line was never sent.
@@ -1205,6 +1271,11 @@ impl Manager {
     /// Holds one more try to bring a stopped agent back before its first question.
     pub(crate) fn park_try_of(&self, terminal: &str) -> Arc<Gate> {
         self.park(&format!("{terminal}/tries"))
+    }
+
+    /// Holds the look at a dialogue between the answer to who pays and the line.
+    pub(crate) fn park_line_of(&self, terminal: &str) -> Arc<Gate> {
+        self.park(&format!("{terminal}/line"))
     }
 
     fn park(&self, id: &str) -> Arc<Gate> {

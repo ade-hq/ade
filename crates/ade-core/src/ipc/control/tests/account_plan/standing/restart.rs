@@ -312,6 +312,13 @@ impl Parked {
         Self(core.service().pty.park_attempt_of(role))
     }
 
+    /// The next look that would write the line to the role's dialogue, held once the client has said
+    /// who pays.
+    fn line(core: &Core, role: &Role) -> Self {
+        let terminal = role.terminal["id"].as_str().unwrap();
+        Self(core.service().pty.park_line_of(terminal))
+    }
+
     fn arrives(&self) {
         assert!(self.0.parks_within(BOUND), "waiting for the restart");
     }

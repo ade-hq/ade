@@ -13,11 +13,16 @@ async fn at_its_limit(
     let dialogue = Dialogue::install(core).await?;
     let role = dialogue.limited(core, owner, pair).await;
     allow(owner, &role, "ade", &["reset"], 0).await;
+    // The core has read the account at the limit by then, so no reading of its own takes these numbers.
+    two_looks(core).await;
     vendor.says(2, now() + 300 * MINUTE);
     let check = json!({"account_id": pair.first.id});
     let checked = owner.req("account.check_sign_in", check).await;
     let told = &ok(&checked)["account"]["sign_in"];
     assert_eq!(told["method"], "claude.ai", "{checked}");
+    // No more numbers: a reading of the core's own would show the room only now, and the agent has a
+    // minute from then on.
+    *vendor.five_hour.lock().unwrap() = None;
     core.service().accounts.proofs.age_plans(ago);
     Some((dialogue, role))
 }
@@ -120,4 +125,93 @@ async fn an_answer_of_this_minute_serves_the_line_while_the_same_sign_in_is_ther
         let asked = asked_who(&vendor) - before;
         assert_eq!(asked, usize::from(key), "a key since: {key}");
     }
+}
+
+/// The person signs in with the plan again outside adehq: only the file in the folder changes.
+fn signs_in_again(pair: &Pair, written: &str) {
+    fs::write(pair.first.home.join(".credentials.json"), written).unwrap();
+}
+
+/// Event: the client has named the plan, for this line or a moment ago, and before the line is
+/// written somebody signs in outside adehq. That answer does not count any more. Nothing is written
+/// and no payer is named, and the next look asks again: the client names the plan, and the line comes
+/// once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_in_after_the_answer_holds_the_line_until_the_plan_is_named_again() {
+    if ade_platform::host_os() == ade_platform::HostOs::Macos {
+        // The sign-in is in the keychain there, where adehq does not look.
+        return;
+    }
+    for ago in [2 * MINUTE, 0] {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let set = at_its_limit(&core, &vendor, &mut owner, &pair, ago).await;
+        let Some((dialogue, role)) = set else {
+            return;
+        };
+        let before = asked_who(&vendor);
+        let line = Parked::line(&core, &role);
+        has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+        assert!(line.0.parks_within(BOUND), "{ago}: the look at the line");
+        let first = asked_who(&vendor) - before;
+        assert_eq!(first, usize::from(ago > 0), "{ago}: questions before it");
+
+        let next = Parked::line(&core, &role);
+        signs_in_again(&pair, "{}");
+        drop(line);
+        assert!(
+            next.0.parks_within(BOUND),
+            "{ago}: the look that asks again"
+        );
+        assert_eq!(dialogue.told(), 0, "{ago}");
+        assert_eq!(reasons(&core, &role), Vec::<String>::new(), "{ago}");
+        let wait = waits(&mut owner, &pair, &role).await;
+        assert_eq!(wait["obstacle"], Value::Null, "{ago}: {wait}");
+        assert_eq!(wait["paid_elsewhere"], Value::Null, "{ago}: {wait}");
+        drop(next);
+        decided(&core, &role, &["sent", "delivered"]).await;
+        assert_eq!(dialogue.told(), 1, "{ago}");
+        let asked = asked_who(&vendor) - before;
+        assert_eq!(asked, first + 1, "{ago}: questions in all");
+    }
+}
+
+/// Event: somebody signs in again after the second answer too. The client is not asked at every look
+/// then: the tab says that nobody knows who is signed in, and a minute later it is asked once more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_in_that_changes_again_is_asked_about_a_minute_later() {
+    if ade_platform::host_os() == ade_platform::HostOs::Macos {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let set = at_its_limit(&core, &vendor, &mut owner, &pair, 2 * MINUTE).await;
+    let Some((dialogue, role)) = set else {
+        return;
+    };
+    let before = asked_who(&vendor);
+    let mut line = Parked::line(&core, &role);
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    for (n, written) in ["{}", "{ }"].into_iter().enumerate() {
+        assert!(line.0.parks_within(BOUND), "the look at the line, {n}");
+        assert_eq!(asked_who(&vendor) - before, n + 1, "questions, {n}");
+        let next = Parked::line(&core, &role);
+        signs_in_again(&pair, written);
+        // The one before is dropped, which lets that look go on.
+        line = next;
+    }
+    let wait = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    assert_eq!(wait["obstacle"], "sign_in_unanswered", "{wait}");
+    assert_eq!(wait["paid_elsewhere"], Value::Null, "{wait}");
+    two_looks(&core).await;
+    assert_eq!(
+        asked_who(&vendor) - before,
+        2,
+        "not before the minute is over"
+    );
+    assert_eq!(dialogue.told(), 0);
+
+    core.service().pty.age_reset_proofs(MINUTE);
+    drop(line);
+    decided(&core, &role, &["sent", "delivered"]).await;
+    assert_eq!(dialogue.told(), 1);
+    assert_eq!(asked_who(&vendor) - before, 3, "questions in all");
 }
