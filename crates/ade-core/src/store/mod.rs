@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ade_platform::{
-    BootId, CanonicalPath, ExitStatus, FileId, InstanceGuard, InstancePhase, PlatformError,
-    ProcessIdentity, RecordedTree,
+    BootId, CanonicalPath, ExitStatus, FileId, InstanceGuard, PlatformError, ProcessIdentity,
+    RecordedTree,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -524,6 +524,7 @@ pub enum Change<'a> {
     /// The client that a person chose for the role of this tab, or `None` for the plan's.
     SetChosenClient(&'a str, Option<crate::wire::agents::AccountClient>),
     PutClaudeLaunch(&'a claude::PreparedLaunch),
+    PutAdapterState(&'a str, &'a crate::claude::Generation),
     PutMove(&'a MoveRecord),
     PutDeparture(Departure<'a>),
     PutTaskPolicy(&'a str, &'a crate::wire::tasks::TaskPolicy),
@@ -568,6 +569,13 @@ pub enum Change<'a> {
     PutProjectRun(&'a crate::project_run::Run),
     /// A recovery policy, episode, history rows and notice written together (recovery.md).
     PutRecovery(RecoveryWrite<'a>),
+    /// A running role generation ended during an orderly core drain (recovery.md).
+    RecoveryDrain {
+        terminal: &'a str,
+        generation: u64,
+        at: Millis,
+        at_limit: bool,
+    },
     /// A generation ended while its adapter held a verified limit (recovery.md).
     RecoveryLimit {
         terminal: &'a str,
@@ -582,19 +590,6 @@ pub enum Change<'a> {
 pub struct Retention {
     pub operations: usize,
     pub terminals: usize,
-}
-
-/// The store's share of the instance guard. In an ordered stop its end tells the window that the
-/// store is closed, whoever drops the store last (core-ipc 1.5).
-struct HeldInstance(Arc<InstanceGuard>);
-
-impl Drop for HeldInstance {
-    fn drop(&mut self) {
-        if self.0.record().phase == InstancePhase::Stopping {
-            // A window that does not hear it waits for the end of the process.
-            let _ = self.0.set_phase(InstancePhase::Closed);
-        }
-    }
 }
 
 /// The core's SQLite connection (§6.2). It shares the supervisor's instance
@@ -612,11 +607,17 @@ pub struct Store {
     /// Hears of each commit of usage buckets (usage.md 5.6).
     usage_sink: Option<UsageSink>,
     /// Fields drop in order: the instance lock goes only after `connection` has closed.
-    _instance: Option<HeldInstance>,
+    _instance: Option<Arc<InstanceGuard>>,
 }
 
 impl Store {
     pub(crate) fn hold_instance(&mut self, guard: Arc<InstanceGuard>) {
-        self._instance = Some(HeldInstance(guard));
+        self._instance = Some(guard);
+    }
+
+    pub(crate) fn close_for_shutdown(self) -> Result<(), StoreError> {
+        self.connection
+            .close()
+            .map_err(|(_, error)| StoreError::Sqlite(error))
     }
 }

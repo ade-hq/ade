@@ -5,6 +5,7 @@ import type { LimitsAccount } from "./usage-source";
 /** When the shown reading was taken; nothing for an account without one. */
 export function ReadTime(props: {
   account: Pick<LimitsAccount, "reading" | "home">;
+  format?: (time: string) => string;
 }) {
   const at = () =>
     "read_at" in props.account.reading && !props.account.home
@@ -14,7 +15,7 @@ export function ReadTime(props: {
   // beside the next reading's percent (ADE-680).
   return (
     <Show when={at()} keyed>
-      {(time) => strings.usage.moment(time)}
+      {(time) => (props.format ?? strings.usage.moment)(time)}
     </Show>
   );
 }

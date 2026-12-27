@@ -8,10 +8,10 @@ import {
   takesOver,
   type BuildCheck,
   type CoreActions,
-  type CoreConnection,
 } from "../data/projects-source";
 import { startReason, type StartCause } from "../data/start-reason";
 import { strings } from "../strings";
+import { clientNames } from "../terminal/agents";
 import { ErrorMessage, useCore } from "./parts";
 
 const text = strings.core;
@@ -24,20 +24,25 @@ function reasonWords(cause: StartCause): readonly string[] {
   return words[cause] ?? text.noCore.browser.unknown;
 }
 
-/** Whether the window waits for the core of the last time to close. */
-function isClosing(connection: CoreConnection): boolean {
-  return connection.state === "connecting" && connection.closing === true;
-}
-
 export function CoreStatus() {
   const core = useCore();
+  const restartWords = (actions: CoreActions) => {
+    const status = actions.shutdownReady();
+    if (!status) return text.build.restarting;
+    const client = Object.entries(clientNames).find(
+      ([id]) => id === status.held_client,
+    )?.[1];
+    return client
+      ? text.build.waitingForSignIn(client)
+      : text.build.waitingForExit;
+  };
   return (
     <Show when={core}>
       {(actions) => (
         <Switch>
           <Match when={actions().restart().step === "restarting"}>
             <p class="core-status" role="status" data-core="restarting">
-              {text.build.restarting}
+              {restartWords(actions())}
             </p>
           </Match>
           <Match
@@ -86,15 +91,14 @@ export function CoreStatus() {
               />
             )}
           </Match>
-          <Match
-            when={
-              isClosing(actions().connection()) && !actions().startupStore()
-            }
-          >
-            <div class="core-status" role="status" data-core="closing">
-              <p>{text.previousCloses[0]}</p>
-              <p>{text.previousCloses[1]}</p>
-            </div>
+          <Match when={actions().waitingForPreviousCore()}>
+            <p
+              class="core-status"
+              role="status"
+              data-core="waiting-for-previous"
+            >
+              {text.waitingForPreviousCore}
+            </p>
           </Match>
           <Match
             when={

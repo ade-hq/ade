@@ -38,11 +38,6 @@ const noAnswer: Failure = {
   detail: "connect to the core did not finish within 10s",
   cause: "no_answer",
 };
-const previousCore: Failure = {
-  code: "core_unreachable",
-  detail: "wait for the previous core did not finish within 1s",
-  cause: "previous_core",
-};
 const exited: Failure = {
   code: "core_unreachable",
   detail: "Windows core: the detached core exited (101)",
@@ -529,41 +524,6 @@ test("a newer reason replaces the last one, and a core takes it away", async ({
   await retry.click();
   await expect(page.locator("[data-core]")).toHaveCount(0);
 });
-
-test(
-  "adehq that still closes from the last time says so and opens by itself",
-  { tag: "@webkit" },
-  async ({ page }, info) => {
-    await page.setViewportSize({ width: 1200, height: 900 });
-    await open(page, { lang: "ru", failure: previousCore });
-    const strip = page.locator('[data-core="closing"]');
-    await expect(strip).toHaveText(
-      "adehq ещё закрывается после прошлого запуска.Это займёт до минуты, потом он откроется сам.",
-    );
-    // It stays through the next tries, and nothing tells of a problem.
-    await page.waitForTimeout(2_500);
-    await expect(strip).toBeVisible();
-    // Under the header's whole first row: the search keeps its words.
-    const actions = await page.locator(".topbar-actions").boundingBox();
-    const box = await strip.boundingBox();
-    expect((actions?.y ?? 0) + (actions?.height ?? 0)).toBeLessThanOrEqual(
-      box?.y ?? 0,
-    );
-    const cut = await page
-      .locator(".topbar-search-text")
-      .evaluate((words) => words.scrollWidth - words.clientWidth);
-    expect(cut).toBeLessThanOrEqual(0);
-    await frame(page, info, "closing", "ru", 1200);
-    await page.evaluate(() => (window.ADE_TEST_START.mode = "ok"));
-    await expect(page.locator("[data-core]")).toHaveCount(0);
-    expect(
-      await page.evaluate(() => {
-        const { sawFailed, recorded } = window.ADE_TEST_START;
-        return { sawFailed, recorded };
-      }),
-    ).toEqual({ sawFailed: false, recorded: [] });
-  },
-);
 
 test("a healthy start shows no reason at any moment", async ({ page }) => {
   await open(page, { mode: "hold" });

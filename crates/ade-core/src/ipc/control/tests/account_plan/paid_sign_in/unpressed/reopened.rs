@@ -868,7 +868,7 @@ async fn a_close_waits_only_for_the_process_beside_an_introduced_client() {
 async fn is_told_that_it_closed(case: &Case) {
     wait("the word that the store is closed", || {
         let record = case.core.lifetime.running().unwrap()?;
-        (record.phase == ade_platform::InstancePhase::Closed).then_some(())
+        record.shutdown_ready.map(drop)
     })
     .await;
 }

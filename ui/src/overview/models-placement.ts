@@ -12,10 +12,13 @@ export type ModelsPreview<Inventory = undefined> =
   | "failed"
   | undefined;
 
-export function watchModelsPlacement<Inventory>(
+export function watchModelsPlacement<
+  Inventory extends LimitsInventory | undefined,
+>(
   projectId: () => string,
   preview: () => ModelsPreview<Inventory>,
   onPlacement: (projectId: string, place: ModelsPlacement) => void,
+  expanded?: () => boolean,
 ) {
   const decision = createMemo<
     | {
@@ -61,7 +64,19 @@ export function watchModelsPlacement<Inventory>(
     };
   });
 
-  const place = createMemo(() => decision()?.place ?? "below");
+  const place = createMemo(() => {
+    const kept = decision();
+    const inventory = kept?.inventory;
+    // The user's press can make room for both cards with two working rows.
+    // Use the same held answer as Expense, even while a new reply is pending.
+    if (
+      expanded?.() &&
+      inventory?.active === 2 &&
+      previewSpendRoom(inventory, true) === "wide"
+    )
+      return "beside";
+    return kept?.place ?? "below";
+  });
   createEffect(
     () => [projectId(), place()] as const,
     ([id, next]) => {

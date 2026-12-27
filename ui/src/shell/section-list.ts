@@ -5,7 +5,12 @@
 import { createSignal, onSettled, type Accessor } from "solid-js";
 import { readRegistry, type Registry } from "../registry";
 import type { strings } from "../strings";
-import { dropUsageParams } from "../usage/address";
+import {
+  dropUsageParams,
+  moveLegacySpend,
+  readUsagePlace,
+  setUsageLanding,
+} from "../usage/address";
 import { keepRow } from "./list-place";
 import {
   ChartIcon,
@@ -108,7 +113,7 @@ export function sectionUrl(section: Section): URL {
   // Настройки keeps its open section (`?settings=`) only while it is shown.
   if (section !== "settings") url.searchParams.delete("settings");
   // A rail link opens «Лимиты» and «Ресурсы» for all projects.
-  dropUsageParams(url);
+  setUsageLanding(url, section);
   url.hash = "";
   return url;
 }
@@ -162,6 +167,13 @@ export function createSections(): Sections {
       dropUsageParams(url);
       history.replaceState(history.state, "", url);
     }
+    if (value === "resources") {
+      const url = new URL(location.href);
+      if (moveLegacySpend(url)) {
+        value = "limits";
+        history.replaceState(history.state, "", url);
+      }
+    }
     return entries.find((entry) => entry.id === value)?.id ?? "projects";
   };
   const [section, setSection] = createSignal<Section>(readSection());
@@ -182,8 +194,13 @@ export function createSections(): Sections {
     open(next) {
       if (!entries.some((entry) => entry.id === next)) return;
       if (next === readSection()) {
-        // «Лимиты» from a project's limits leads to everyone's.
-        if (new URLSearchParams(location.search).has("scope")) {
+        const search = location.search;
+        const by = next === "limits" ? readUsagePlace(search).by : null;
+        // The Limits rail returns from a project or a breakdown to all limits.
+        if (
+          new URLSearchParams(search).has("scope") ||
+          (by !== null && by !== "matrix")
+        ) {
           history.pushState(null, "", sectionUrl(next));
           window.dispatchEvent(new PopStateEvent("popstate"));
         }

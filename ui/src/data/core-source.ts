@@ -6,6 +6,7 @@ import { shownRoleTitle } from "../team/role-titles";
 import { showLocalIcons } from "../clients/marks";
 import { nameAccounts } from "../core/comes-back";
 import { readStoreStartup, type StoreStartup } from "../core/store-diagnostics";
+import type { ShutdownReady } from "../ipc/carriers";
 import {
   ClosedHere,
   CoreClient,
@@ -149,7 +150,10 @@ export function projectList(projects: readonly Common_Project[]): Project[] {
 
 export interface CoreSourceOptions {
   /** With `early`, a connection may ask for it right behind its hello. */
-  connect: (early?: EarlyReads) => Promise<CoreClient>;
+  connect: (
+    early?: EarlyReads,
+    onPreviousCore?: (waiting: boolean) => void,
+  ) => Promise<CoreClient>;
   /** The welcome of the last connection, where the page before this one kept it. */
   known?: Wire["welcome"];
   listRepositories: (root: string) => Promise<readonly Repository[]>;
@@ -158,7 +162,7 @@ export interface CoreSourceOptions {
   /** This window's build and its sibling core's (ADE-10r); without it the window never reports a mismatch. */
   desktopBuild?: () => Promise<DesktopBuild>;
   /** Stops the core and starts its sibling (the desktop bridge's `core_restart`). */
-  restartCore?: () => Promise<void>;
+  restartCore?: (send: (status: ShutdownReady | null) => void) => Promise<void>;
   /** How long a restart waits for the replacement's first answer. */
   restartBoundMs?: number;
   /** Keeps why there is no core, once per change; the desktop writes its log. */
@@ -220,10 +224,6 @@ const READY_BOUND_MS = 600_000;
 const STATUS_BOUND_MS = 30_000;
 /** How often a window looks whether the core has opened a store that was held. */
 const HELD_STORE_PAUSE_MS = 2_000;
-/** How soon a start is tried again while the core of the last time closes. */
-const PREVIOUS_CORE_PAUSE_MS = 1_000;
-/** For how long that is ordinary, and no problem to tell (core-ipc 4.10). */
-const PREVIOUS_CORE_MS = 60_000;
 /** The same for the first snapshot, which is larger and may cross a phone's link. */
 const SNAPSHOT_BOUND_MS = 60_000;
 /** A connection that held this long was a working one: its end is news again. */
@@ -311,6 +311,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     state: "connecting",
     last: null,
   });
+  const [waitingForPreviousCore, setPreviousCoreWait] = createSignal(false);
   const [doubted, setDoubted] = createSignal(false);
   const [elsewhere, setElsewhere] = createSignal<(() => void) | undefined>(
     undefined,
@@ -354,6 +355,9 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   // The connected core's `welcome.core.build`; null when it names none (a core before ADE-10r).
   const [coreBuild, setCoreBuild] = createSignal<string | null>(null);
   const [restart, setRestart] = createSignal<RestartState>({ step: "idle" });
+  const [shutdownReady, setShutdownReady] = createSignal<ShutdownReady | null>(
+    null,
+  );
   // control.md 3.3: what `core.status` says of role control; null for a core
   // before CT-1, which names nothing.
   const [controlOffer, setControlOffer] =
@@ -563,21 +567,18 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   }
 
   async function run() {
-    // Since when the core of the last time is closing.
-    let previous: number | undefined;
-    const connecting = () =>
-      setConnection(
-        previous !== undefined && !last
-          ? { state: "connecting", last, closing: true }
-          : { state: "connecting", last },
-      );
     for (let attempt = 0; !stopped; attempt++) {
-      connecting();
+      setConnection({ state: "connecting", last });
       let connected: CoreClient | undefined;
       let ended: Error | undefined;
       let liveSince: number | undefined;
+      let opening = true;
       try {
-        connected = await options.connect(early());
+        connected = await options.connect(early(), (waiting) => {
+          if (opening && !stopped) setPreviousCoreWait(waiting);
+        });
+        opening = false;
+        setPreviousCoreWait(false);
         if (stopped) {
           connected.close();
           return;
@@ -627,7 +628,6 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           everLive = true;
           setSnapshotKnown(true);
           last = null;
-          previous = undefined;
           liveSince = Date.now();
           known = connected.welcome;
           show(connected);
@@ -659,6 +659,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           void followHeldStore(connected, lost);
         throw await lost;
       } catch (problem) {
+        opening = false;
+        setPreviousCoreWait(false);
         // What ended the connection says more than what then found it closed.
         const error =
           ended &&
@@ -674,21 +676,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         // without a core, whose own reason and tries say more.
         if (replacement?.answered) replacement.settle(null);
         if (stopped) return;
-        const { cause } = startReason(error);
-        // Another try still under way says nothing of the previous core.
-        if (cause === "previous_core") previous ??= Date.now();
-        else if (cause !== "pending") previous = undefined;
-        const waits =
-          previous !== undefined && Date.now() - previous < PREVIOUS_CORE_MS;
-        const retryInMs = waits
-          ? PREVIOUS_CORE_PAUSE_MS
-          : Math.min(10_000, 1_000 * 2 ** Math.min(attempt, 4));
-        if (waits) {
-          show(undefined);
-          unconnected = givenAway;
-          last = null;
-          connecting();
-        } else if (error instanceof ClosedHere) {
+        const retryInMs = Math.min(10_000, 1_000 * 2 ** Math.min(attempt, 4));
+        if (error instanceof ClosedHere) {
           // Such as a phone's page that went to the background.
           if (liveSince !== undefined) holdValues();
           setConnection({ state: "connecting", last });
@@ -696,7 +685,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           show(undefined);
           unconnected = givenAway;
           // Another try still under way hides why the one before it failed.
-          if (!last || cause !== "pending") last = { error };
+          if (!last || startReason(error).cause !== "pending") last = { error };
           if (liveSince !== undefined && Date.now() - liveSince > HELD_MS)
             recorded = undefined;
           record(error);
@@ -1158,6 +1147,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     },
     liveRoles,
     connection: seen,
+    waitingForPreviousCore,
     coreState() {
       const startup = startupStore();
       if (startup) return startup.core;
@@ -1245,6 +1235,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         : { own: build.own, core, remedy: buildRemedy(build) };
     },
     restart,
+    shutdownReady,
     async requestRestart() {
       setRestart({ step: "counting" });
       try {
@@ -1288,7 +1279,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       };
       replacement = waiting;
       try {
-        await options.restartCore();
+        await options.restartCore((status) => {
+          if (replacement === waiting) setShutdownReady(status);
+        });
+        setShutdownReady(null);
         // The old connection ends with the old core; connect to the new one at once.
         wake.resolve();
         if (!waiting.answered)
@@ -1305,6 +1299,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       } finally {
         clearTimeout(waiting.timer);
         replacement = undefined;
+        setShutdownReady(null);
       }
     },
     cancelRestart() {

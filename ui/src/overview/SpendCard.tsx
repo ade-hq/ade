@@ -63,8 +63,7 @@ export function SpendCard(props: { projectId: string; open: boolean }) {
     if (problem) return usage.problems[problem];
     return watch.result() ? usage.spend.emptyText : usage.loading;
   };
-  const href = () =>
-    usageHref("resources", { part: "spend", scope: props.projectId });
+  const href = () => usageHref("limits", { scope: props.projectId });
   return (
     <RowBlock
       area="spend"

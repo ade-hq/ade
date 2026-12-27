@@ -24,11 +24,6 @@ const exited = new BridgeError(
   "Windows core: the detached core exited (101)",
   "exited",
 );
-const previousCore = new BridgeError(
-  "core_unreachable",
-  "wait for the previous core did not finish within 1s",
-  "previous_core",
-);
 const pending = new BridgeError(
   "core_unreachable",
   "core startup: a previous start is still within its window",
@@ -226,60 +221,6 @@ describe("why there is no core", () => {
       const error = shown(source)?.error;
       expect(error).toBeInstanceOf(CoreSilent);
       expect(startReason(error).cause).toBe("no_answer");
-    } finally {
-      source.stop();
-    }
-  });
-
-  it("waits a minute for the core of the last time before it is a problem", async () => {
-    vi.useFakeTimers();
-    const reasons: string[] = [];
-    const source = createCoreSource({
-      connect: () => Promise.reject(previousCore),
-      listRepositories: async () => [],
-      recordReason: (reason) => reasons.push(reason),
-    });
-    source.start();
-    try {
-      for (let second = 0; second < 60; second += 1) {
-        await vi.advanceTimersByTimeAsync(second === 0 ? 10 : 1_000);
-        flush();
-        expect(source.core.connection()).toEqual({
-          state: "connecting",
-          last: null,
-          closing: true,
-        });
-      }
-      expect(reasons).toEqual([]);
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(shown(source)?.error).toBe(previousCore);
-      expect(reasons).toHaveLength(1);
-    } finally {
-      source.stop();
-    }
-  });
-
-  it("opens by itself once the core of the last time has closed", async () => {
-    vi.useFakeTimers();
-    const core = new CoreHarness();
-    serve(core);
-    let tries = 0;
-    const source = createCoreSource({
-      connect: () => {
-        tries += 1;
-        return tries < 4 ? Promise.reject(previousCore) : core.connect();
-      },
-      listRepositories: async () => [],
-    });
-    source.start();
-    try {
-      await vi.advanceTimersByTimeAsync(2_500);
-      flush();
-      expect(source.core.connection()).toMatchObject({ closing: true });
-      await vi.advanceTimersByTimeAsync(1_500);
-      flush();
-      expect(source.core.connection()).toEqual({ state: "live" });
-      expect(tries).toBe(4);
     } finally {
       source.stop();
     }

@@ -468,11 +468,7 @@ export const en = {
       },
     },
     connecting: "Connecting to the adehq core…",
-    /** adehq was opened again while its last run still closes (ADE-1004). */
-    previousCloses: [
-      "adehq is still closing from the last time.",
-      "This takes up to a minute, then it opens by itself.",
-    ],
+    waitingForPreviousCore: "Waiting for the previous adehq to close…",
     /** One browser holds one connection: another window has it (ADE-748). */
     elsewhere: {
       line: "adehq is open in another window. This one is not being updated.",
@@ -1045,6 +1041,9 @@ export const en = {
       confirmRestart: "Yes, restart",
       cancel: "Cancel",
       restarting: "Restarting the core and waiting for the new one…",
+      waitingForSignIn: (client: string) =>
+        `The agents have stopped. Waiting for ${client} to finish checking sign-in. This can take up to 35 seconds.`,
+      waitingForExit: "The agents have stopped. Waiting for the core to close…",
       development:
         "This window is a development build working with the installed core. There is no need to restart the core from here.",
       reopen:
@@ -5783,6 +5782,16 @@ export const en = {
     list: (parts: readonly string[]) => parts.join(", "),
     moment: (time: string) => moment(time),
     limits: {
+      accountsTitle: "Accounts",
+      periodSpend: "Spend for the period",
+      liveForecast: "Current limits and forecast",
+      currentWithMonth:
+        "Limits and forecasts are current. The period only changes spend.",
+      countedThroughAde: "Spend counts only work through adehq.",
+      noRecordedSpend: "No spend recorded for this period",
+      spendDetails: "Spend by model, role and task kind",
+      matrixTotalsNote:
+        "The matrix total can also include spend from removed accounts and spend without an account.",
       observations: {
         codexCredits: "Codex credits",
         fullResets: "Full resets",
@@ -5815,6 +5824,11 @@ export const en = {
         lasts_until_reset: "Lasts until reset",
         runs_out_before_reset: "Runs out before reset",
         not_enough_data: "Forecast: not enough data",
+        short: {
+          lasts_until_reset: "Lasts until reset",
+          runs_out_before_reset: "Runs out early",
+          not_enough_data: "Not enough data",
+        },
         riskShort: (time: string | null) =>
           time ? `runs out ${at(time)}` : "runs out before reset",
         pace: (rate: number, minutes: number) =>
@@ -5858,6 +5872,8 @@ export const en = {
       reading: "reading…",
       read: "Refresh",
       readLabel: (account: string) => `Refresh limits: ${account}`,
+      agyOpenForRefresh:
+        "No limits. Check that agy is installed and signed in. Open the account, then select Refresh.",
       usedLabel: "used",
       readFailed: "Could not read this account's limits.",
       qwenOpen: "Open Qwen window",

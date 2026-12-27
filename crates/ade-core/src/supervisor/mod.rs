@@ -27,7 +27,7 @@ use std::{
 
 use ade_platform::{
     CanonicalPath, EnvSource, InstanceGuard, InstancePhase, IpcConnection, IpcListener, Platform,
-    PlatformError, SHUTDOWN_BUDGET, Stage, accept_error_passes,
+    PlatformError, SHUTDOWN_BUDGET, ShutdownReady, Stage, accept_error_passes,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
@@ -1464,11 +1464,13 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             service.trace("requests.drain_timeout");
         }
         let stopping = service.clone();
-        tokio::task::spawn_blocking(move || {
-            stopping.pty.stop_all(&stopping);
-            if stopping.commit_window_close().is_err() {
+        let prepared = tokio::task::spawn_blocking(move || {
+            let terminals = stopping.pty.stop_all(&stopping);
+            let restore = stopping.commit_window_close();
+            if restore.is_err() {
                 stopping.trace("window_close.commit_failed");
             }
+            terminals && restore.unwrap_or(false)
         })
         .await
         .map_err(|_| StartError::internal())?;
@@ -1504,10 +1506,40 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         // current filesystem operation. The store stays open until it joins.
         while daily_backup.join_next().await.is_some() {}
         let closing = service.clone();
+        let prepared = prepared && notified.is_ok() && result.is_ok();
         tokio::task::spawn_blocking(move || {
             drop(io);
-            drop(closing.store.write().expect("store slot poisoned").take());
-            closing.trace("store.closed");
+            let store = closing.store.write().expect("store slot poisoned").take();
+            let closed = match store {
+                None => true,
+                Some(store) => Arc::try_unwrap(store).is_ok_and(|store| {
+                    store
+                        .into_inner()
+                        .expect("store poisoned")
+                        .close_for_shutdown()
+                        .is_ok()
+                }),
+            };
+            if closed {
+                closing.trace("store.closed");
+                if prepared {
+                    let held_client = closing.accounts.folders.still_running().and_then(|client| {
+                        match serde_json::to_value(client).ok()? {
+                            Value::String(id) => Some(id),
+                            _ => None,
+                        }
+                    });
+                    if closing
+                        .guard
+                        .set_shutdown_ready(ShutdownReady { held_client })
+                        .is_err()
+                    {
+                        closing.trace("core.shutdown_ready_failed");
+                    }
+                }
+            } else {
+                closing.trace("store.close_unconfirmed");
+            }
             closing.platform.trace.flush(Duration::from_secs(2));
         })
         .await

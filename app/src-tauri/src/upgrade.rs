@@ -8,13 +8,15 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[cfg(not(feature = "e2e"))]
+use ade_platform::ShutdownReady;
 use ade_platform::portable::names::CORE_EXE;
 use ade_platform::{Platform, without_console};
 use serde::Serialize;
 
 use crate::bridge::Bridge;
 #[cfg(not(feature = "e2e"))]
-use crate::bridge::{BridgeError, CoreStarts};
+use crate::bridge::{BridgeError, CoreStarts, StopTarget, shutdown_ready};
 
 /// How long `ade-core --version` may take before the window counts the sibling as unusable.
 pub(crate) const VERSION_BOUND: Duration = Duration::from_secs(5);
@@ -96,7 +98,12 @@ pub async fn desktop_build(bridge: tauri::State<'_, Bridge>) -> Result<DesktopBu
 /// window's build first: otherwise nothing is stopped. The window asks the owner before it calls
 /// this, and finishes the restart only on the new core's `welcome`.
 #[cfg(not(feature = "e2e"))]
-fn restart(platform: &Platform, starts: &CoreStarts) -> Result<(), ade_platform::PlatformError> {
+fn restart(
+    platform: &Platform,
+    starts: &CoreStarts,
+    target: StopTarget,
+    stopped: impl FnOnce(),
+) -> Result<(), ade_platform::PlatformError> {
     let admission = starts.admit()?;
     let own = ade_platform::build_id();
     match sibling_build(platform) {
@@ -112,18 +119,46 @@ fn restart(platform: &Platform, starts: &CoreStarts) -> Result<(), ade_platform:
         }
     }
     let replacement = starts.begin_replacement(admission)?;
-    replacement.stop(platform)?;
+    replacement.stop(platform, target)?;
+    stopped();
     replacement.start(platform)
 }
 
 /// Not in an e2e build: its test core belongs to the script, and the window has no way to stop it.
 #[cfg(not(feature = "e2e"))]
 #[tauri::command]
-pub async fn core_restart(bridge: tauri::State<'_, Bridge>) -> Result<(), BridgeError> {
+pub async fn core_restart(
+    webview: tauri::Webview,
+    bridge: tauri::State<'_, Bridge>,
+    progress: Option<tauri::ipc::JavaScriptChannelId>,
+) -> Result<(), BridgeError> {
+    let progress = progress.map(|id| id.channel_on::<_, Option<ShutdownReady>>(webview));
     let platform = bridge.platform()?;
+    let lifetime = platform.lifetime.clone();
     let starts = bridge.core_starts.clone();
-    tauri::async_runtime::spawn_blocking(move || restart(&platform, &starts))
-        .await
+    let (target, watch) = StopTarget::watch();
+    let (stopped, mut stop_done) = tokio::sync::oneshot::channel();
+    let mut restarting = tauri::async_runtime::spawn_blocking(move || {
+        restart(&platform, &starts, target, || {
+            let _ = stopped.send(());
+        })
+    });
+    let result = tokio::select! {
+        biased;
+        result = &mut restarting => result,
+        _ = &mut stop_done => restarting.await,
+        Some(status) = shutdown_ready(lifetime, watch) => {
+            if let Some(progress) = &progress {
+                let _ = progress.send(Some(status));
+            }
+            let _ = stop_done.await;
+            if let Some(progress) = &progress {
+                let _ = progress.send(None);
+            }
+            restarting.await
+        }
+    };
+    result
         .map_err(BridgeError::unreachable)?
         .map_err(BridgeError::unreachable)
 }
@@ -158,7 +193,13 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ade-desktop-restart-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let (platform, _handle) = fake::platform(FakeConfig::new(&root)).unwrap();
-        let refused = restart(&platform, &CoreStarts::default()).unwrap_err();
+        let refused = restart(
+            &platform,
+            &CoreStarts::default(),
+            StopTarget::watch().0,
+            || {},
+        )
+        .unwrap_err();
         assert!(
             matches!(refused, ade_platform::PlatformError::Conflict { .. }),
             "{refused:?}"

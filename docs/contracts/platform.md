@@ -915,12 +915,14 @@ pub trait CoreLifetime: Send + Sync {
     /// Idempotent (decision 1): returns the running core when one is live. Bounded by START_BOUND, plus
     /// the wait the caller asks for. Never waits for the core's own readiness (ADE-9b's `hello`).
     fn start(&self, wait: StartWait) -> Result<Started, PlatformError>;
+    fn start_for_desktop(&self, wait: StartWait, waiting: &mut dyn FnMut()) -> Result<Started, PlatformError>;
     /// The record of a live core, checked against the OS (3.1); None when no recorded core lives.
     fn running(&self) -> Result<Option<InstanceRecord>, PlatformError>;
     /// Asks the recorded core to stop, waits up to `budget`, then forces it, and returns once that
     /// instance has ended. Blocking, bounded by budget + 3 s. Never signals a process whose identity
     /// differs from the record.
     fn stop(&self, budget: Duration) -> Result<Stopped, PlatformError>;
+    fn stop_for_desktop(&self, budget: Duration, target: &mut dyn FnMut(&ProcessIdentity)) -> Result<Stopped, PlatformError>;
     /// `stop(budget)` that never forces, for an installer, which leaves everything as it is when the
     /// core does not end: Timeout after `budget`, Conflict at once when the core cannot hear the
     /// request. A core that was asked may still end later. Windows only so far; Unsupported elsewhere.
@@ -938,9 +940,9 @@ pub trait CoreLifetime: Send + Sync {
 pub struct InstanceGuard { /* private */ }
 impl InstanceGuard {
     pub fn record(&self) -> &InstanceRecord;
-    /// The core calls it after `bind` (Serving), when its ordered shutdown begins (Stopping) and once
-    /// its store is closed (Closed).
+    /// The core calls it after `bind` (Serving) and when its ordered shutdown begins (Stopping).
     pub fn set_phase(&self, phase: InstancePhase) -> Result<(), PlatformError>;
+    pub fn set_shutdown_ready(&self, status: ShutdownReady) -> Result<(), PlatformError>;
 }
 
 /// Decision 19. Written only by the lock holder, as `<runtime>/core.instance` (JSON, mode 0600 on
@@ -953,9 +955,16 @@ pub struct InstanceRecord {
     pub phase: InstancePhase,
     /// Windows: the core's Remote Desktop Services session (`ProcessIdToSessionId`). None elsewhere.
     pub session: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shutdown_ready: Option<ShutdownReady>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ShutdownReady {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_client: Option<String>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum InstancePhase { Starting, Serving, Stopping, Closed }
+pub enum InstancePhase { Starting, Serving, Stopping }
 
 pub enum StopCause { ServiceManager, StopRequest, SessionEnding, Signal(i32) }
 pub enum StartWait { No, ServiceReady(Duration) }
@@ -975,8 +984,7 @@ The instance record (decision 19) lives in its own file because an exclusive Win
 - no live record: no core runs, or one is between taking the lock and writing its record; `start()` starts one and waits within `START_BOUND` for a live record. If a core was in fact starting, the new one loses the lock and exits 3, and the record that appears is the first core's;
 - `Starting`: the core holds the lock but has not bound its endpoint; `start()` returns `AlreadyRunning` and the caller's `connect(timeout)` waits for the endpoint (2.2);
 - `Serving`: the endpoint is bound; `connect` reaches it;
-- `Stopping`: the ordered shutdown has begun; `start()` waits up to `START_BOUND` for the instance to end, then starts a new one;
-- `Closed`: the same, and the store is closed. The process can stay for a client that it must not cut off (core-ipc 1.5). The app takes its window away at this word; `stop()`, a new core and everything that needs the store or the program file wait for the end of the process.
+- `Stopping`: the ordered shutdown has begun. `start()` waits up to `START_BOUND` for the instance to end. Desktop startup uses the longer wait in 3.2.
 
 Decision 1's handle to the running instance is the pair: `Started::AlreadyRunning { record }` says which process it is and where it listens, and `LocalIpc::connect` gives the live channel to that endpoint. On Linux and Windows the client's server check (2.4) reads the server's pid, and the bridge compares it with `record.process.pid`; on macOS, where the audit token may not answer, the uid check of 2.4 and the record's identity check stand alone.
 
@@ -989,6 +997,9 @@ Decision 1's handle to the running instance is the pair: `Started::AlreadyRunnin
 | `ExitTimeOut` | 45 s | the same limit for launchd, in the LaunchAgent's plist. Without the key it is "system-defined" ([launchd.plist(5), mirror](https://keith.github.io/xcode-man-pages/launchd.plist.5.html)). It counts when launchd stops the agent, not for `stop()`, which signals the process itself |
 | default `stop()` budget | 45 s | what the app passes when it has no reason to differ; `stop(budget)` forces at the caller's `budget` on every OS, also under systemd (3.3) |
 | `START_BOUND` | 10 s | how long `start()` waits for a core that holds the lock but has not yet bound its endpoint, or for Windows to release a dead core's lock |
+| `PREVIOUS_CORE_BOUND` | 45 s | the desktop's wait for a live `Stopping` instance. Its window shows the wait. After the old instance ends, normal native startup has its own `START_BOUND`. The instance lock remains the arbiter of which process can use the data directory |
+
+The stopping core may write the optional `shutdown_ready` object once its terminal stop and restore commit have settled and SQLite is closed (core-ipc.md 1.5). The record still has `phase: "Stopping"` and still names the same process. `held_client` is the stable account client ID if the core knows which client it still holds. An empty object also establishes shutdown readiness. Every native reader uses Serde: older readers ignore the additional object field and read the known `Stopping` phase. An unknown phase value fails deserialization. Readers use the object only from a live record for the process selected by their stop request.
 
 If ADE-9b's bound rises above 35 s, these rise with it; ADE-9b may also ask to shrink them (the budget must remain above its bound).
 
@@ -1452,7 +1463,7 @@ The engine differences that touch this contract or every screen:
 - The system's colour scheme (ADE-204, `src/desktop.rs`). The window states it to the page before the page loads, again once it has loaded, and on each change of the window's theme. On Linux `system_scheme()` reads `color-scheme` of `org.freedesktop.appearance` from the desktop portal ([Settings portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Settings.html)): 1 is dark, 2 is light, and any other value, or no portal, states no preference. The window's own theme cannot say that there: tao 0.38 answers light for no preference (`platform_impl/linux/portal.rs`). A portal that does not answer within a second, as while it starts at login, or that fails, is no answer and not "no preference": the page is not told and keeps what it has, before the first answer its own media query. The window reads again after 1, 2, 4, 8 and 15 s until the system answers or a later read begins, and the answer of an older read never replaces a newer one's (ADE-608). Windows and macOS always state a scheme, and the window's theme is it. There the system also draws the window's frame, and the page tells the window the choice of `theme` (core-ipc.md 20) when it opens and on each change (`window_theme`): a chosen theme is the frame's too, and `system` gives the frame back to the system. While a theme is chosen, the window's theme answers with it in tao 0.38 (`current_theme`, `platform_impl/windows/window.rs`, `platform_impl/macos/window_delegate.rs`), so the window reads and tells nothing then, and reads the system's again after the choice is taken back.
 - A start that ends before the page is in the window (ADE-480, `src/desktop_log.rs`, `app/src-tauri/src/failed_start.rs`) writes its reason into `desktop.log` in the logs directory (4.2), at most 64 KiB with the newest reason last, and ends with a non-zero code. Then a second process of the same executable (`--start-failed <log>`) shows one system message with the log's path: `MessageBoxW` on Windows, `CFUserNotificationDisplayAlert` on macOS, a GTK dialog on Linux. It shows nothing without a display, in the Windows services' session or in a macOS session without graphics. `ADE_NO_START_MESSAGE=1` keeps the message off a machine nobody sits at; `ADE_SMOKE_TEST=1` and the e2e build do the same. A panic after the window opened leaves only its place in the file, because its words can quote a dialogue.
 - A window without a core (ADE-507, `ui/src/data/start-reason.ts`). The top bar says what happened and what to do, with the error's own line below it to select and copy. The reason stays while the next try runs and goes when the core answers; only a quiet line beside it changes. Until a window or a browser has read the list of projects once, the page says that it is loading them and shows neither the empty state, nor the setup checks, nor the add button. Once the list was read, empty or not, a lost connection leaves it as it was, with the checks and the add button disabled. The desktop window adds each change of the reason, not each try, to `desktop.log` as `the window has no core: <cause>: <line>`. A core that ended in order and a start still under way are not written. A browser starts no core, so its words send the person to the computer, and it writes no log.
-- A start that hangs is given up, and the person is told, after: 60 s for `core_open`, past the sum of the bridge's own limits (3.2, core-ipc.md 2.2); 15 s from an open connection to `welcome`; 30 s for `core.status`, which the core answers from memory, also while its store migrates; 60 s for the first snapshot; 10 minutes for a core that keeps answering `starting`, as it does through a migration. "Restart core" gives the new core 60 s for its first answer; after it, the same limits and reasons apply. The page itself has 60 s from the start of the process to report `ui_ready`, which it does before it turns to the core; then the reason goes to `desktop.log`, the message above is shown, and the process ends unless the page came meanwhile.
+- A start that hangs is given up, and the person is told, after: 90 s for `core_open`, covering the wait for the previous core and the bridge's own limits (3.2, core-ipc.md 2.2); 15 s from an open connection to `welcome`; 30 s for `core.status`, which the core answers from memory, also while its store migrates; 60 s for the first snapshot; 10 minutes for a core that keeps answering `starting`, as it does through a migration. "Restart core" gives the new core 60 s for its first answer; after it, the same limits and reasons apply. The page itself has 60 s from the start of the process to report `ui_ready`, which it does before it turns to the core; then the reason goes to `desktop.log`, the message above is shown, and the process ends unless the page came meanwhile.
 - WebView2 that answers `0x800700AA` (busy: the browser process of the last window is still closing) gets one more try after 3 s. If that fails too, the start ends as above. ADE never deletes WebView2's data folder.
 - The window's end (`APP_OUTLIVES_WINDOW`, `on_quit_request`, `src/desktop.rs`). On Linux and Windows the app ends when its window closes, and nothing else ends it. On macOS it stays in the Dock, where a click opens the window again or restores a minimized one, and a quit is a request of its own: AppKit asks the app delegate's `applicationShouldTerminate:`, which tao 0.38 does not implement, so the platform adds it. While the app closes its window first (core-ipc.md 4.10) the answer is `NSTerminateCancel`, and the app ends itself afterwards. A quit Apple event with a reason (`kAEQuitReason`) comes from the end of the login session and is allowed at once, so that adehq never holds up a logout.
 - Output actions copy to the clipboard of the device displaying ADE. The browser and desktop WebView try the Clipboard API in the initiating tap when available. If it is absent, including on plain HTTP LAN, the view attempts legacy copy synchronously in that tap. A denied or unavailable copy leaves the value selected in a read-only text area outside the terminal.
@@ -1775,7 +1786,7 @@ What this contract assumes ADE-9b decides or does; the report of this card lists
 - The core's `none` comes only from `UnitState::proves_empty()` on the state read after a stop; every other result, a session-mode normal end included, is `possible` until 1.5.1's evidence table clears it. The same holds for Git trees, and no Git reconciliation removes or rewrites a checkout while its tree is `possible` (decision 16). The core kills only `Survivors::exact` entries, and only in its own crash recovery on Linux and Windows; `related` ones keep the record `possible`, and a record clears only on a `complete` answer with neither (1.5.2).
 - Before every migration the core calls `publish_backup` (4.9) with `VACUUM INTO` on a `synchronous` FULL connection as `write` and its read-only checks (`integrity_check`, `application_id`, and `user_version` against the version in the file's own name) as `verify`, answering `Invalid` only when a check proves the file unusable and an error when a check could not finish, and starts the migration only on Ok. Leftovers are settled by `publish_backup`'s first step and never count; the core shows `retained` files to the owner. The switch to WAL outside any transaction and the restart of an interrupted first-run initialization are ADE-9b's (decision 17).
 - The core infers a reboot only from `BootId::proves_reboot_since`, and a changed file id at the same canonical path follows 4.3's revalidation rule (decisions 10 and 18).
-- The core calls `set_phase(Serving)` after `bind` and `set_phase(Stopping)` when its ordered shutdown begins; the end of the store tells `set_phase(Closed)`; offline stop and restore go through `stop` and `stop_and_hold`, never through a bare pid (decision 19).
+- The core calls `set_phase(Serving)` after `bind` and `set_phase(Stopping)` when its ordered shutdown begins; offline stop and restore go through `stop` and `stop_and_hold`, never through a bare pid (decision 19).
 - The core passes a new `PtyOutput` per spawn and fences the old one before it publishes a generation's final sequence, either inside its own sink, as `core-ipc.md` 5.1 does, or with `detach_output`. It maps `input_unsettled` to its `pty_io`, closes that terminal, and counts a late `Settled::Input` in its `written` accounting (1.4.3).
 - Task folder names follow the slug rule of 4.4, Windows device names included; paths are stored as display, canonical and file id; non-UTF-8 and UNC paths are refused, with the wire reason from `PathRefusal::wire_reason` (decision 10).
 - The core binary exits 3 with one JSON line on a refused second start, refuses to start without `XDG_RUNTIME_DIR`, and reports application readiness in `welcome` (decisions 1 to 3).

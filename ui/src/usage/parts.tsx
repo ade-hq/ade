@@ -15,7 +15,7 @@ import { Bar, usageTone } from "../overview/parts";
 import { ChevronDown } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
-import { resourceParts, usageHref, type ResourcePart } from "./address";
+import { usageHref, type ResourcePart, type UsagePlace } from "./address";
 import { Forecast } from "./Forecast";
 import {
   coverageTexts,
@@ -120,7 +120,10 @@ export function ResourceChoice(props: {
   return (
     <Choice
       label={text.partsLabel}
-      options={resourceParts.map((id) => ({ id, label: text.parts[id] }))}
+      options={(["models", "load"] as const).map((id) => ({
+        id,
+        label: text.parts[id],
+      }))}
       value={props.value}
       onChange={props.onChange}
       scroll
@@ -132,9 +135,15 @@ export function ResourceChoice(props: {
 export function ScopeBar(props: {
   section: "limits" | "resources";
   part?: ResourcePart;
+  place?: UsagePlace;
   name: string;
 }) {
-  const href = () => usageHref(props.section, { part: props.part ?? "spend" });
+  const href = () =>
+    usageHref(props.section, {
+      ...props.place,
+      part: props.part ?? props.place?.part ?? "spend",
+      scope: null,
+    });
   return (
     <p class="usage-scope">
       <span class="muted">{text.scope}</span>{" "}
@@ -341,6 +350,7 @@ export function WindowValue(props: {
   window: LimitWindow;
   muted?: boolean;
   detail?: boolean;
+  summary?: boolean;
   /** Another line of the detail says when this window runs out. */
   paced?: boolean;
   /** What new agents have left in it. */
@@ -348,7 +358,9 @@ export function WindowValue(props: {
 }) {
   const view = () => windowView(props.window);
   const forecast = () =>
-    props.detail && !props.paced ? props.window.forecast : undefined;
+    (props.summary || props.detail) && !props.paced
+      ? props.window.forecast
+      : undefined;
   const unreportedPercent = () =>
     forecast()?.verdict === "not_enough_data" &&
     props.window.used_percent === null &&
@@ -383,6 +395,7 @@ export function WindowValue(props: {
         forecast={forecast()}
         resetsAt={props.window.resets_at}
         unreportedPercent={unreportedPercent()}
+        summary={props.summary}
       />
     </span>
   );

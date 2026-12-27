@@ -221,7 +221,12 @@ const rowsBesideLimits = 3;
 export function besideLimits(
   placed: { blocks: PlacedBlock[]; rows: string[] },
   models: ModelsPlacement,
-): { blocks: PlacedBlock[]; rows: string[]; spendColumn?: SpendColumn } {
+): {
+  blocks: PlacedBlock[];
+  rows: string[];
+  spendColumn?: SpendColumn;
+  sharedLimitRows?: string[];
+} {
   const ci = placed.blocks.find((block) => block.id === "ci");
   const limits = placed.blocks.find((block) => block.id === "limits");
   if (
@@ -271,6 +276,8 @@ export function besideLimits(
     spend?.row === finalRow + 1 &&
     spend.columns === gridColumns &&
     spend.rows === 1;
+  const shareStrip =
+    last === "models" && under[0]?.id === "worktree" && under[1]?.id === "load";
   const tracks = (flexibleRow: number) =>
     placed.rows.map((track, index) =>
       index === flexibleRow ? "minmax(max-content, 1fr)" : track,
@@ -289,6 +296,17 @@ export function besideLimits(
           : block,
     ),
     rows: tracks(finalRow),
+    ...(shareStrip && {
+      // The three min-content tracks can grow for the spanning Limits
+      // card. Models has a fixed maximum and keeps its content height.
+      sharedLimitRows: placed.rows.map((track, index) =>
+        index === finalRow
+          ? "minmax(min-content, 0px)"
+          : index >= limits.row && index < finalRow
+            ? "min-content"
+            : track,
+      ),
+    }),
     ...(packSpend && {
       spendColumn: {
         rows: tracks(finalRow + 1),
