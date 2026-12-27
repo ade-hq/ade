@@ -59,6 +59,13 @@ test("an agent whose client has not said who pays is counted apart", () => {
     { ...entry, state: "payer_silent" },
   ]);
   expect(counts).toMatchObject({ continued: 1, checking: 2, silent: 1 });
+  // A key stops an agent just as silence does. Any other cause is a session that is not restored.
+  expect(
+    countRestores([
+      { ...entry, state: "unavailable", reason: "key" },
+      { ...entry, state: "unavailable" },
+    ]),
+  ).toMatchObject({ silent: 1, skipped: 1 });
   expect(ru.windowClose.summaryCount(counts)).toBe(
     "Восстановлен 1 агент: 1 продолжает, 2 проверяются, 1 не запущен",
   );

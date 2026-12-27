@@ -106,6 +106,8 @@ fn plain_refusal() -> crate::wire::common::Error<ErrorCode> {
 
 /// In the details of a skip: the client on the account did not answer in time.
 const UNANSWERED: &str = "unanswered";
+/// The client itself has named a key in place of the plan.
+const NAMES_KEY: &str = "names_key";
 /// The client was asked for its status alone, and no later step for the account asks at all: whether
 /// it said nothing.
 const ASKED_ALONE: &str = "asked_alone";
@@ -131,6 +133,18 @@ fn left_out(row: &AccountRecord, cause: RouteFailure) -> crate::wire::common::Er
 /// Whether this refusal says only that the client did not answer.
 pub(crate) fn no_answer(refusal: &crate::wire::common::Error<ErrorCode>) -> bool {
     refusal.details.contains_key(UNANSWERED)
+}
+
+/// Whether the client has answered, and named a key in place of the plan.
+pub(crate) fn names_key(refusal: &crate::wire::common::Error<ErrorCode>) -> bool {
+    refusal.details.contains_key(NAMES_KEY)
+}
+
+/// The refusal of an account whose client is signed in otherwise than with the plan.
+fn left_out_by_key(row: &AccountRecord) -> crate::wire::common::Error<ErrorCode> {
+    let mut refusal = left_out(row, RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
+    refusal.details.insert(NAMES_KEY.into(), json!(true));
+    refusal
 }
 
 /// Whether `check_own_payer` goes by what is stored of this account, since nobody can ask its client.
@@ -587,6 +601,7 @@ impl Service {
                 request.cwd,
                 self.accounts.vendor_timeout,
                 now(),
+                &|| self.accounts.folders.stops(),
             );
             if !live.is_some_and(|live| {
                 live.state == SignInState::SignedIn && live.method.as_deref() == Some("chatgpt")
@@ -770,10 +785,7 @@ impl Service {
             return match self.accounts.proofs.denied(row) {
                 None => Ok(()),
                 Some(live) if whose == Whose::AgentsOwn && names_a_token(row, &live) => Ok(()),
-                Some(live) if live.state == SignInState::SignedIn => Err(left_out(
-                    row,
-                    RouteFailure::GiveUp(RecoveryEndReason::BillingRoute),
-                )),
+                Some(live) if live.state == SignInState::SignedIn => Err(left_out_by_key(row)),
                 Some(_) => Err(left_out(
                     row,
                     RouteFailure::GiveUp(RecoveryEndReason::SignIn),
@@ -781,7 +793,16 @@ impl Service {
             };
         }
         self.route(row, cwd, billing, Start::Unpressed, whose)
-            .map_err(|cause| left_out(row, cause))
+            .map_err(|cause| match cause {
+                // The settings are in order, so it was the client that named another payer.
+                RouteFailure::GiveUp(RecoveryEndReason::BillingRoute)
+                    if whose == Whose::AgentsOwn
+                        && self.route_stands(row, cwd, billing, whose).is_ok() =>
+                {
+                    left_out_by_key(row)
+                }
+                cause => left_out(row, cause),
+            })
     }
 
     /// `check_new_session` with the answers of `recovery_route`.
@@ -863,6 +884,7 @@ impl Service {
                     cwd,
                     self.accounts.vendor_timeout,
                     now(),
+                    &|| self.accounts.folders.stops(),
                 )
                 .unwrap_or_else(|| AccountSignIn {
                     state: SignInState::Unknown,

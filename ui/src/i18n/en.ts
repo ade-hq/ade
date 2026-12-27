@@ -342,6 +342,7 @@ export const en = {
     removed: "Role or project removed",
     unavailable: "Could not restore the session",
     checkingPayer: "Checking who pays: the plan or a key",
+    keyPays: "Not started: an API key pays on this account",
     payerSilent: (client: string) =>
       `Not started: ${client} did not say who pays`,
     dismissSummary: "Dismiss summary",

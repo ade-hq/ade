@@ -10,7 +10,7 @@ use crate::{
     wire::{
         accounts::{Account, AccountKind, AccountOverage, LimitVerdict, parse_limit_timestamp},
         agents::{AdapterBinding, AdapterLimit, AdapterState},
-        session::RestoreOutcome,
+        session::{RestoreOutcome, UnavailableReason},
     },
 };
 
@@ -125,6 +125,7 @@ pub(crate) fn capture(
         tabs: Vec::new(),
         roles: Vec::new(),
         committed: false,
+        opening: None,
     };
     for row in store.terminals(None, false)? {
         list.tabs.push(row.id.clone());
@@ -474,11 +475,11 @@ impl Manager {
                 || row.cwd != entry.cwd
                 || row.worktree_id != entry.worktree_id
             {
-                return told(RestoreOutcome::Unavailable);
+                return told(RestoreOutcome::Unavailable { reason: None });
             }
             let location = role_location(service, &store, &project.id, &role_cwd(&row))?;
             if location.cwd != row.cwd_canonical {
-                return told(RestoreOutcome::Unavailable);
+                return told(RestoreOutcome::Unavailable { reason: None });
             }
             if let Some(reset) = waiting_limit(service, &store, entry)? {
                 return told(RestoreOutcome::WaitingLimit { resets_at: reset });
@@ -486,7 +487,7 @@ impl Manager {
             let resume = if entry.can_resume {
                 let binding = verified_binding(&role)?;
                 if binding.client != entry.session.client || binding.id != entry.session.id {
-                    return told(RestoreOutcome::Unavailable);
+                    return told(RestoreOutcome::Unavailable { reason: None });
                 }
                 check_lease(&store, &role, &row, binding, false)?;
                 Some(binding.clone())
@@ -499,8 +500,9 @@ impl Manager {
                 && can_name_a_payer(&account.account)
             {
                 let (session, cwd) = (entry.session.id.as_deref(), row.cwd_canonical.as_path());
-                if paid_elsewhere(service, &account, session, cwd).is_some() {
-                    return told(RestoreOutcome::Unavailable);
+                if let Some(named) = paid_elsewhere(service, &account, session, cwd) {
+                    let reason = named.is_key().then_some(UnavailableReason::Key);
+                    return told(RestoreOutcome::Unavailable { reason });
                 }
                 if payer == Payer::Unasked {
                     return Ok(Returned::Waits);

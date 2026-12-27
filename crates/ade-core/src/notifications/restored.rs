@@ -7,7 +7,7 @@ use chrono::{DateTime, Local};
 use super::{Language, Notifications, agent::client_name, stopped::russian_date};
 use crate::{
     supervisor::Service,
-    wire::session::{RestoreEntry, RestoreOutcome},
+    wire::session::{RestoreEntry, RestoreOutcome, UnavailableReason},
 };
 
 impl Notifications {
@@ -90,7 +90,14 @@ fn state(entry: &RestoreEntry, language: Language) -> (usize, String) {
             "role or project removed".into(),
             "роль или проект удалены".into(),
         ),
-        RestoreOutcome::Unavailable => (
+        RestoreOutcome::Unavailable {
+            reason: Some(UnavailableReason::Key),
+        } => (
+            6,
+            "not started: an API key pays on this account".into(),
+            "не запущен: на этом аккаунте платит ключ API".into(),
+        ),
+        RestoreOutcome::Unavailable { reason: None } => (
             4,
             "could not restore the session".into(),
             "не удалось восстановить сессию".into(),

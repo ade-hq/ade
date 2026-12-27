@@ -14,7 +14,9 @@ use chrono::{DateTime, Datelike};
 use serde::Deserialize;
 use serde_json::{Number, Value, json};
 
-use super::{detection, home_binding, launch::apply_environment, probe::STOP_GRACE};
+use super::{
+    detection, home_binding, launch::apply_environment, probe::STOP_GRACE, whole_run::STOP_LOOK,
+};
 use crate::{
     store::AccountRecord,
     supervisor::timestamp,
@@ -97,18 +99,23 @@ pub(super) fn sign_in(
     timeout: Duration,
     at: i64,
 ) -> Option<AccountSignIn> {
-    status_at(platform, row, row.canonical.as_path(), timeout, at)
+    status_at(platform, row, row.canonical.as_path(), timeout, at, &|| {
+        false
+    })
 }
 
-/// A move needs a definite sign-in or sign-out to go by.
+/// A move needs a definite sign-in or sign-out to go by. Codex is asked to renew nothing, so it is cut
+/// off as soon as `stops` says that the core is stopping.
 pub(super) fn sign_in_at(
     platform: &Platform,
     row: &AccountRecord,
     cwd: &Path,
     timeout: Duration,
     at: i64,
+    stops: &dyn Fn() -> bool,
 ) -> Option<AccountSignIn> {
-    status_at(platform, row, cwd, timeout, at).filter(|answer| answer.state != SignInState::Unknown)
+    status_at(platform, row, cwd, timeout, at, stops)
+        .filter(|answer| answer.state != SignInState::Unknown)
 }
 
 fn status_at(
@@ -117,9 +124,10 @@ fn status_at(
     cwd: &Path,
     timeout: Duration,
     at: i64,
+    stops: &dyn Fn() -> bool,
 ) -> Option<AccountSignIn> {
     let status: AccountStatus =
-        serde_json::from_value(probe(platform, row, cwd, timeout, ACCOUNT_READ)?).ok()?;
+        serde_json::from_value(probe(platform, row, cwd, timeout, ACCOUNT_READ, stops)?).ok()?;
     let checked_at = Some(timestamp(at));
     if status.account.is_null() {
         // Another provider can work without an OpenAI account. This is an answer even
@@ -175,6 +183,7 @@ pub(super) fn read_report(
         row.canonical.as_path(),
         timeout,
         LIMITS_READ,
+        &|| false,
     )?)
 }
 
@@ -257,6 +266,7 @@ fn probe(
     cwd: &Path,
     timeout: Duration,
     request: &'static str,
+    stops: &dyn Fn() -> bool,
 ) -> Option<Value> {
     if row.account.client != AccountClient::Codex {
         return None;
@@ -275,7 +285,7 @@ fn probe(
     };
     let until = Instant::now() + timeout;
     home_binding::check(platform.paths.as_ref(), row).ok()?;
-    let result = ask(platform, &spec, request, until);
+    let result = ask(platform, &spec, request, until, stops);
     home_binding::check(platform.paths.as_ref(), row).ok()?;
     result
 }
@@ -296,6 +306,7 @@ pub(crate) fn read_settings(
         &spec,
         &format!("{request}\n"),
         Instant::now() + timeout,
+        &|| false,
     )?
     .as_object_mut()?
     .remove("config")
@@ -303,7 +314,16 @@ pub(crate) fn read_settings(
 }
 
 /// Start the app-server of `spec` for one question and stop it again.
-fn ask(platform: &Platform, spec: &LaunchSpec, request: &str, until: Instant) -> Option<Value> {
+fn ask(
+    platform: &Platform,
+    spec: &LaunchSpec,
+    request: &str,
+    until: Instant,
+    stops: &dyn Fn() -> bool,
+) -> Option<Value> {
+    if stops() {
+        return None;
+    }
     let spec = crate::clients::start::expand(platform, spec).ok()?;
     let mut child = platform
         .processes
@@ -320,7 +340,7 @@ fn ask(platform: &Platform, spec: &LaunchSpec, request: &str, until: Instant) ->
         .stdin
         .take()
         .zip(child.stdout.take())
-        .and_then(|(input, output)| exchange(input, output, request, until));
+        .and_then(|(input, output)| exchange(input, output, request, until, stops));
     let _ = child.tree.stop(Signal::Terminate, STOP_GRACE);
     result
 }
@@ -330,6 +350,7 @@ fn exchange(
     output: Box<dyn Read + Send>,
     request: &str,
     until: Instant,
+    stops: &dyn Fn() -> bool,
 ) -> Option<Value> {
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
@@ -348,10 +369,14 @@ fn exchange(
         })
         .ok()?;
     let receive = || {
-        let result = rx
-            .recv_timeout(until.checked_duration_since(Instant::now())?)
-            .ok()?;
-        (Instant::now() < until).then_some(result)
+        loop {
+            let left = until.checked_duration_since(Instant::now())?;
+            match rx.recv_timeout(left.min(STOP_LOOK)) {
+                Ok(result) => return (Instant::now() < until).then_some(result),
+                Err(mpsc::RecvTimeoutError::Timeout) if !stops() => {}
+                Err(_) => return None,
+            }
+        }
     };
     if Instant::now() >= until {
         return None;

@@ -560,7 +560,8 @@ impl Service {
 
     /// The client did not answer in time. The last reading stays, with its own time.
     fn no_claude_answer(&self, row: &AccountRecord, ask: Ask) -> Result<()> {
-        if ask != Ask::Idle {
+        // Of a question that a stop of the core has cut short nothing is known.
+        if ask != Ask::Idle || self.accounts.folders.stops() {
             return Ok(());
         }
         let handle = self.store_handle().ok_or_else(internal)?;
@@ -777,6 +778,7 @@ impl Service {
                     | UsageNoneWhy::ClaudeCaptureIncomplete
             )
         };
+        let proved = matches!(asked, Asked::Said(Some(Said::Fresh), _));
         let turn = match asked {
             Asked::Said(Some(Said::Nobody | Said::Refused), _) => return Ok(Live::Nobody),
             Asked::Said(Some(Said::Named | Said::Fresh), _) if start == Start::Again => {
@@ -806,6 +808,7 @@ impl Service {
             Asked::Said(..) | Asked::NoAnswer => return Ok(Live::NoAnswer),
         };
         let live = match turn.or_else(next_turn) {
+            Some(turn) if proved => self.live_status(row, cwd, turn.proved()),
             Some(turn) => self.live_status(row, cwd, turn),
             None => Live::NoAnswer,
         };

@@ -12,9 +12,13 @@ export type RestoreCounts = Record<
 > & {
   /** Their client is asked who pays. */
   checking?: number;
-  /** Their client did not say who pays, so they stand. */
+  /** Their client did not say who pays, or named a key, so they stand. */
   silent?: number;
 };
+
+/** adehq did not start the agent, since a key pays there in place of the plan. */
+export const stoppedByKey = (entry: Session_RestoreEntry) =>
+  entry.state === "unavailable" && entry.reason === "key";
 
 export function countRestores(
   entries: readonly Session_RestoreEntry[],
@@ -28,10 +32,12 @@ export function countRestores(
     checking: 0,
     silent: 0,
   };
-  for (const { state } of entries) {
+  for (const entry of entries) {
+    const { state } = entry;
     if (state === "checking_payer")
       counts.checking = (counts.checking ?? 0) + 1;
-    else if (state === "payer_silent") counts.silent = (counts.silent ?? 0) + 1;
+    else if (state === "payer_silent" || stoppedByKey(entry))
+      counts.silent = (counts.silent ?? 0) + 1;
     else
       counts[
         state === "removed" || state === "unavailable" ? "skipped" : state
@@ -66,7 +72,7 @@ function outcome(entry: Session_RestoreEntry): string {
     case "removed":
       return text.removed;
     case "unavailable":
-      return text.unavailable;
+      return stoppedByKey(entry) ? text.keyPays : text.unavailable;
     case "checking_payer":
       return text.checkingPayer;
     case "payer_silent":

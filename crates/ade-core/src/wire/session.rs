@@ -290,6 +290,14 @@ pub struct SetCloseBehaviorArgs {
     pub behavior: CloseBehavior,
 }
 
+/// Why adehq did not start the agent, although its session is whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnavailableReason {
+    /// The client or the settings name a key that pays in place of the plan.
+    Key,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum RestoreOutcome {
@@ -300,7 +308,10 @@ pub enum RestoreOutcome {
     },
     StartedNew,
     Removed,
-    Unavailable,
+    Unavailable {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<UnavailableReason>,
+    },
     /// The agent comes back by itself once its client says that the plan pays.
     CheckingPayer,
     /// The same, and the client has said nothing for so long that the person is told.

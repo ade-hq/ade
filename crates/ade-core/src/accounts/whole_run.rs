@@ -37,6 +37,8 @@ const LOOK: Duration = Duration::from_millis(20);
 const SAVES: Duration = Duration::from_secs(1);
 /// How long the rest of the output may take after the client's end.
 const OUTPUT_END: Duration = Duration::from_secs(2);
+/// How soon a stop of the core ends the wait for a client.
+pub(super) const STOP_LOOK: Duration = Duration::from_millis(50);
 
 #[derive(Default)]
 struct State {
@@ -62,6 +64,17 @@ pub(crate) struct Folders {
 pub(super) struct Turn {
     folders: Arc<Folders>,
     folder: PathBuf,
+    /// The service has just proved the sign-in: the client has nothing to renew.
+    proved: bool,
+}
+
+impl Turn {
+    /// The same turn for a client that a stop of the core may cut off, since the service has just
+    /// proved the sign-in and nothing is left to renew (accounts.md 1.5, rule 6).
+    pub(super) fn proved(mut self) -> Self {
+        self.proved = true;
+        self
+    }
 }
 
 impl Drop for Turn {
@@ -106,6 +119,7 @@ impl Folders {
         Some(Turn {
             folders: self.clone(),
             folder: folder.to_owned(),
+            proved: false,
         })
     }
 
@@ -150,7 +164,7 @@ impl Folders {
         waited.expect("folders poisoned").0.held.contains(folder)
     }
 
-    fn stops(&self) -> bool {
+    pub(super) fn stops(&self) -> bool {
         self.state.lock().expect("folders poisoned").stopping
     }
 
@@ -235,8 +249,8 @@ pub(super) struct FollowUp {
     pub(super) early: bool,
 }
 
-/// Runs a client in the folder of `turn` and waits for it until `until`. What it says later goes
-/// to `late`, while the folder is still taken.
+/// Runs a client in the folder of `turn` and waits for it until `until`, or until the core stops.
+/// What it says later goes to `late`, while the folder is still taken.
 pub(super) fn run(
     platform: &Platform,
     spec: &LaunchSpec,
@@ -281,6 +295,7 @@ pub(super) fn run(
                 lingers,
                 gives_way: || turn.folders.gives_way(&turn.folder),
                 stops: || turn.folders.stops(),
+                proved: turn.proved,
             };
             let mut proof = None;
             let output = to_its_end(
@@ -303,7 +318,14 @@ pub(super) fn run(
     if started.is_err() {
         return Run::GoesOn;
     }
-    match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+    let told = loop {
+        let left = until.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left.min(STOP_LOOK)) {
+            Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() && !folders.stops() => {}
+            told => break told,
+        }
+    };
+    match told {
         Ok(run) => run,
         Err(cause) => {
             // Before the receiver goes: until then the thread cannot give the turn back.
@@ -321,6 +343,8 @@ struct Heeds<H, L, G, S> {
     lingers: L,
     gives_way: G,
     stops: S,
+    /// Whether a stop may cut it off.
+    proved: bool,
 }
 
 fn to_its_end(
@@ -362,7 +386,7 @@ fn to_its_end(
             let _ = tx.send(read_whole(output, max_bytes));
         });
     }
-    let mut told = false;
+    let (mut told, begun, mut may_cut) = (false, Instant::now(), heeds.proved);
     let (mut said, mut answered, mut spoke) = (Vec::<u8>::new(), false, Instant::now());
     let mut closes = spoke + ENDLESS;
     // When the follow-up is due, and whether it has been written.
@@ -414,9 +438,18 @@ fn to_its_end(
         if done {
             open = None;
         }
-        match child.tree.wait(if open.is_some() { LOOK } else { ENDLESS }) {
+        if may_cut && (heeds.stops)() {
+            may_cut = false;
+            let _ = child.tree.stop(Signal::Terminate, STOP_GRACE);
+        }
+        let look = match may_cut {
+            _ if open.is_some() => LOOK,
+            true => STOP_LOOK,
+            false => ENDLESS,
+        };
+        match child.tree.wait(look) {
             Ok(Some(status)) => break status,
-            Ok(None) if !told && open.is_none() => {
+            Ok(None) if !told && open.is_none() && begun.elapsed() >= ENDLESS => {
                 told = true;
                 let marker = "account.client_does_not_end";
                 trace.emit("ade-core", None, Stage::Core(marker));
