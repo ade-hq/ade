@@ -1143,21 +1143,37 @@ async function otherWindow(page: Page, size?: Scene["size"]) {
     spare.evaluate((one) => one.getBoundingClientRect().height);
   // The account's own ceiling does not change with the draft, and the lines keep their places.
   const ceiling = ru.accounts.gate.ceilingReached(80, later(90));
-  const places = () =>
-    spare.evaluate(
-      (one, texts) =>
-        texts.map((text) => {
+  // Looked at in every frame from before the press, so a line that is gone for a moment is seen too.
+  await spare.evaluate(
+    (one, texts) => {
+      const places: string[] = [];
+      Object.assign(window, { ADE_LINE_PLACES: places });
+      const look = () => {
+        const tops = texts.map((text) => {
           const line = [...one.querySelectorAll("p")].find(
             ({ textContent }) => textContent === text,
           );
           return line
             ? line.getBoundingClientRect().top - one.getBoundingClientRect().top
             : null;
-        }),
-      [ceiling, words.spareNote],
+        });
+        const seen = JSON.stringify(tops);
+        if (places.at(-1) !== seen) places.push(seen);
+        requestAnimationFrame(look);
+      };
+      look();
+    },
+    [ceiling, words.spareNote],
+  );
+  const places = () =>
+    page.evaluate(() =>
+      (
+        window as unknown as { ADE_LINE_PLACES: string[] }
+      ).ADE_LINE_PLACES.slice(),
     );
   const stood = await places();
-  expect(stood).not.toContain(null);
+  expect(stood).toHaveLength(1);
+  expect(stood[0]).not.toContain("null");
   const before = await height();
   await spare.getByRole("combobox", { name: ru.accounts.plan.window }).click();
   await page.getByRole("option", { name: "5 часов" }).click();

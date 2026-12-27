@@ -2,6 +2,7 @@
 # Probe for the page of ADE-946, on its own branch only.
 set -uo pipefail
 failed=0
+broken=0
 C=ui/e2e/account-choice.spec.ts
 E=ui/src/accounts/AccountPlanEditor.tsx
 A=ui/src/accounts/account-choice.ts
@@ -30,7 +31,9 @@ browser() {
 half() {
   echo "=== HALF $1"; git diff -U0 -- ui | grep -a "^[-+@]"; shift
   bun run build > build.log 2>&1 || { tail -30 build.log; exit 1; }
-  browser "$@"; git checkout -q HEAD -- ui
+  browser "$@"
+  if grep -aqE "^ +(✘|x) " run.log; then echo "HALF RED: a case ran and fell"; else echo "HALF PROVES NOTHING: no case fell"; broken=1; fi
+  git checkout -q HEAD -- ui
 }
 unithalf() {
   echo "=== UNIT HALF $1"; git diff -U0 -- ui | grep -a "^[-+@]"; shift
@@ -67,4 +70,5 @@ narrow)
   browser --grep="$FRAMES" $C ui/e2e/new-project.spec.ts ui/e2e/add-role.spec.ts || failed=1 ;;
 wide) browser --grep="$FRAMES" $C ui/e2e/new-project.spec.ts ui/e2e/add-role.spec.ts || failed=1 ;;
 esac
+[ "$broken" = 0 ] || failed=1
 exit "$failed"

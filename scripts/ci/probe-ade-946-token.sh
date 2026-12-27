@@ -2,6 +2,7 @@
 # Probe for a token that starts only by its name (ADE-946), on its own branch only.
 set -uo pipefail
 failed=0
+broken=0
 F="--features test-loopback,sandbox"
 run() {
   echo "=== $*"
@@ -43,8 +44,11 @@ asks() { change $m $')?\n                .is_empty()\n' $')?\n                .i
 cli() { run --no-fail-fast --test ade_cli -- named_model:: --nocapture; }
 half() {
   echo "=== HALF $1"; git diff -U0 -- crates | grep -a "^[-+@]"; shift
-  run --no-fail-fast --lib -- "$@" --nocapture; told
+  run --no-fail-fast --lib -- "$@" --nocapture; told; ran
   git checkout -q HEAD -- crates
+}
+ran() {
+  if grep -aqE "^test result: FAILED" run.log; then echo "HALF RED: a case ran and fell"; else echo "HALF PROVES NOTHING: no case fell"; broken=1; fi
 }
 any() { change $m "payer() == Payer::Token && own != Some(id);" "payer() == Payer::Token && own != Some(id) && id.is_empty();"; }
 hides() { change $m "if does(client) && taken && free" "if does(client) && (taken || !id.is_empty()) && free"; }
@@ -65,12 +69,12 @@ halves-rule)
   answered; half "answered: an answer makes the account nobody's" $PRESS $ASKS
   taken; half "taken: Antigravity counts as an account the plan takes" $UNHID
   silent; half "silent: the agent is not asked who pays" $ASKS
-  failed=0 ;;
+  failed=$broken ;;
 halves-said)
   nobody; echo "=== HALF nobody: an agent hears no way out"; git diff -U0 -- crates | grep -a "^[-+@]"
-  run --no-fail-fast --lib -- $SAYS --nocapture; told; cli; git checkout -q HEAD -- crates
+  run --no-fail-fast --lib -- $SAYS --nocapture; told; ran; cli; ran; git checkout -q HEAD -- crates
   asks; half "asks: nobody is told that the person is asked" $SAYS
   hides; half "hides: a token without extra charges counts as a checked account" $OPEN $WIZARD
-  failed=0 ;;
+  failed=$broken ;;
 esac
 exit "$failed"
