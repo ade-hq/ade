@@ -1275,10 +1275,14 @@ test("@chromium the overview takes a subscription connected later into a project
   const none = card.getByText(ru.accounts.plan.noProjectAccount);
   await expect(none).toBeVisible();
   await event(page, "connects");
+  await expect(none).toHaveCount(0);
+  // The accounts that nobody works on now are folded.
+  await card
+    .getByRole("button", { name: ru.team.tasks.showAll(2), exact: true })
+    .click();
   const added = card.locator(`li[data-account="${work.id}"]`);
   await expect(added).toBeVisible();
   await expect(added).not.toContainText(ru.overview.limits.outsidePlan);
-  await expect(none).toHaveCount(0);
 });
 
 test("@chromium a save whose connection broke leaves what the core has saved on the page", async ({
