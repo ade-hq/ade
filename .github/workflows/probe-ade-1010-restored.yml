@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 4
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -33,8 +33,8 @@ jobs:
       - run: bash scripts/ci/hosted-setup.sh bun
       - name: Prepare the reviewed page
         run: |
-          test "$(git rev-parse HEAD^)" = 4cba05bd44f342050b75ac41127a34926b0e4c7b
-          git diff --exit-code HEAD^ HEAD -- crates ui docs contracts
+          test "$(git rev-parse HEAD~2)" = 4cba05bd44f342050b75ac41127a34926b0e4c7b
+          git diff --exit-code HEAD~2 HEAD -- crates ui docs contracts
           bun install --frozen-lockfile
           bash scripts/browser-e2e.sh --pull-image
           sed -i 's/{ tag: "@webkit" }/{}/' ui/e2e/full-limit.spec.ts
@@ -93,7 +93,7 @@ jobs:
           if-no-files-found: error
       - name: Without the parser change the question is missing
         run: |
-          git show HEAD^^:ui/src/core/FullLimitConfirmation.tsx > ui/src/core/FullLimitConfirmation.tsx
+          git show affdb13a7eba2951d1e80cdd164d397d568fb906:ui/src/core/FullLimitConfirmation.tsx > ui/src/core/FullLimitConfirmation.tsx
           bun run build
           status=0
           bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/full-limit.spec.ts --grep 'a restored tab offers confirmation before resuming' > negative.log 2>&1 || status=$?
