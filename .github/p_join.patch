@@ -766,7 +766,7 @@ index 6cdff818b..6294f069f 100644
              let target = AdapterHandoverTarget {
                  local: args.local.clone(),
 diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan.rs b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
-index 1d8ba1504..b56488c5f 100644
+index bae8ea88c..177f959fa 100644
 --- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
 +++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
 @@ -224,32 +224,41 @@ fn charge_check_value(account_id: &str) -> serde_json::Value {

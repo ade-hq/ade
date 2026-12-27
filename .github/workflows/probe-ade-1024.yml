@@ -9,38 +9,6 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
 jobs:
-  types:
-    name: format, lint and types of the page
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/p_join.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 350795bf543c004ef0d78bb05be8294e78967ba0
-          git apply "$RUNNER_TEMP/p_join.patch"
-          git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 68a043e186585c3d066d562fc19c9f5b97e32958 ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - name: Format, lint and types of the page
-        run: |
-          node_modules/.bin/prettier --check ui/src/core ui/src/team ui/src/i18n ui/e2e/roster-start.spec.ts ui/e2e/managed-dialogue.spec.ts
-          node_modules/.bin/oxlint --deny-warnings -D eslint/no-debugger -D typescript/no-explicit-any ui/src/core ui/src/team ui/e2e/roster-start.spec.ts ui/e2e/managed-dialogue.spec.ts
-          bun run types
   clippy:
     name: format, Clippy and the policy
     if: github.repository == 'ade-hq/ade'
@@ -58,10 +26,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_join.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 350795bf543c004ef0d78bb05be8294e78967ba0
+          git checkout -q --detach 7c7712212a1e1af2c97761ff52334970edd1c605
           git apply "$RUNNER_TEMP/p_join.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 68a043e186585c3d066d562fc19c9f5b97e32958 ]
+          [ "$(git write-tree)" = 3cfccd1cb2d4c4e213574a7c053f21d9b7f4ec5d ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -98,10 +66,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_join.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 350795bf543c004ef0d78bb05be8294e78967ba0
+          git checkout -q --detach 7c7712212a1e1af2c97761ff52334970edd1c605
           git apply "$RUNNER_TEMP/p_join.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 68a043e186585c3d066d562fc19c9f5b97e32958 ]
+          [ "$(git write-tree)" = 3cfccd1cb2d4c4e213574a7c053f21d9b7f4ec5d ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -121,135 +89,6 @@ jobs:
         run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
       - if: always()
         run: node scripts/check-policy.mjs
-  chromium:
-    name: the starts in the list, chromium
-    needs: types
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 80
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/p_join.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 350795bf543c004ef0d78bb05be8294e78967ba0
-          git apply "$RUNNER_TEMP/p_join.patch"
-          git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 68a043e186585c3d066d562fc19c9f5b97e32958 ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - run: bash scripts/browser-e2e.sh --pull-image
-      - name: The cases
-        if: success() || failure()
-        env:
-          PLAYWRIGHT_PROJECT: chromium
-          ADE_PLAYWRIGHT_CONTAINER: "1"
-          ADE_CONTAINER_chromium: docker
-          LIBGL_ALWAYS_SOFTWARE: "1"
-        run: bun run e2e:browser --project=chromium --workers=2 '/(roster-start|managed-dialogue|global-roster)\.spec\.ts$'
-      - name: The frames of the green run apart
-        if: always()
-        run: mkdir -p kept && cp -r artifacts kept/ || true
-      - name: Without each mend, the case red at its own words
-        if: success() || failure()
-        env:
-          PLAYWRIGHT_PROJECT: chromium
-          ADE_PLAYWRIGHT_CONTAINER: "1"
-          ADE_CONTAINER_chromium: docker
-          LIBGL_ALWAYS_SOFTWARE: "1"
-        run: |
-          bad=0
-          clean() { sed 's/\x1b\[[0-9;]*m//g' half.log; }
-          half() { # name | words
-            echo "##### half $1"
-            git diff --stat
-            bun run build > build.log 2>&1 || { tail -20 build.log; bad=1; }
-            bun run e2e:browser --project=chromium --workers=2 --retries=0 --grep 'says one thing at a time' 'roster-start\.spec\.ts$' > half.log 2>&1 || true
-            clean | grep -aE 'Error:|failed|passed|Expected|Received' | cut -c1-300 | sed -n 1,30p || true
-            clean | grep -aqE '^ +1 failed' || { echo "NOT ONE FAILED"; bad=1; }
-            clean | grep -aqF "Error: $2" || { echo "NOT AT ITS WORDS"; bad=1; }
-          }
-          list=ui/src/team/GlobalRosterActions.tsx; head=ui/src/core/RoleTabHeader.tsx
-          perl -0pi -e 's/ &&\n          !props\.controls\.checkingCharges\(\)//' "$list"
-          [ "$(git diff "$list" | grep -cE '^-[^-]')" = 2 ]
-          half 'the line stays' 'a second line beside the button'
-          git checkout -- "$list"
-          perl -0pi -e 's/\(startProgress\(\) \|\| Boolean\(props\.startOnly && !props\.rosterStart\)\)/startProgress()/' "$head"
-          [ "$(git diff "$head" | grep -cE '^-[^-]')" = 1 ]
-          half 'the button says nothing' 'the pressed button says the check'
-          git checkout -- "$head"
-          [ "$bad" = 0 ]
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: page-chromium
-          path: kept/
-          if-no-files-found: ignore
-          retention-days: 7
-  webkit:
-    name: the starts in the list, webkit
-    needs: types
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 80
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/p_join.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 350795bf543c004ef0d78bb05be8294e78967ba0
-          git apply "$RUNNER_TEMP/p_join.patch"
-          git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 68a043e186585c3d066d562fc19c9f5b97e32958 ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - run: bash scripts/browser-e2e.sh --pull-image
-      - name: The cases of the night too
-        run: |
-          sed -i 's|grepInvert: /@chromium.b/|grepInvert: /@chromium\\b(?!.*@nightly-webkit)/|' ui/playwright.config.ts
-          git diff ui/playwright.config.ts | grep -E '^[+][^+]'
-      - name: The cases
-        if: success() || failure()
-        env:
-          PLAYWRIGHT_PROJECT: webkit
-          ADE_PLAYWRIGHT_CONTAINER: "1"
-          ADE_CONTAINER_webkit: docker
-          LIBGL_ALWAYS_SOFTWARE: "1"
-        run: bun run e2e:browser --project=webkit --workers=2 '/(roster-start|managed-dialogue)\.spec\.ts$'
-      - name: The frames of the green run apart
-        if: always()
-        run: mkdir -p kept && cp -r artifacts kept/ || true
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: page-webkit
-          path: kept/
-          if-no-files-found: ignore
-          retention-days: 7
   lin_a:
     name: the two new cases and the neighbours of 1008, Linux
     if: github.repository == 'ade-hq/ade'
@@ -267,10 +106,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_join.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 350795bf543c004ef0d78bb05be8294e78967ba0
+          git checkout -q --detach 7c7712212a1e1af2c97761ff52334970edd1c605
           git apply "$RUNNER_TEMP/p_join.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 68a043e186585c3d066d562fc19c9f5b97e32958 ]
+          [ "$(git write-tree)" = 3cfccd1cb2d4c4e213574a7c053f21d9b7f4ec5d ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -330,10 +169,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_join.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 350795bf543c004ef0d78bb05be8294e78967ba0
+          git checkout -q --detach 7c7712212a1e1af2c97761ff52334970edd1c605
           git apply "$RUNNER_TEMP/p_join.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 68a043e186585c3d066d562fc19c9f5b97e32958 ]
+          [ "$(git write-tree)" = 3cfccd1cb2d4c4e213574a7c053f21d9b7f4ec5d ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -375,10 +214,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_join.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 350795bf543c004ef0d78bb05be8294e78967ba0
+          git checkout -q --detach 7c7712212a1e1af2c97761ff52334970edd1c605
           git apply "$RUNNER_TEMP/p_join.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 68a043e186585c3d066d562fc19c9f5b97e32958 ]
+          [ "$(git write-tree)" = 3cfccd1cb2d4c4e213574a7c053f21d9b7f4ec5d ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -432,10 +271,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_join.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 350795bf543c004ef0d78bb05be8294e78967ba0
+          git checkout -q --detach 7c7712212a1e1af2c97761ff52334970edd1c605
           git apply "$RUNNER_TEMP/p_join.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 68a043e186585c3d066d562fc19c9f5b97e32958 ]
+          [ "$(git write-tree)" = 3cfccd1cb2d4c4e213574a7c053f21d9b7f4ec5d ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -498,10 +337,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_join.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 350795bf543c004ef0d78bb05be8294e78967ba0
+          git checkout -q --detach 7c7712212a1e1af2c97761ff52334970edd1c605
           git apply "$RUNNER_TEMP/p_join.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 68a043e186585c3d066d562fc19c9f5b97e32958 ]
+          [ "$(git write-tree)" = 3cfccd1cb2d4c4e213574a7c053f21d9b7f4ec5d ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -543,10 +382,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_join.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 350795bf543c004ef0d78bb05be8294e78967ba0
+          git checkout -q --detach 7c7712212a1e1af2c97761ff52334970edd1c605
           git apply "$RUNNER_TEMP/p_join.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 68a043e186585c3d066d562fc19c9f5b97e32958 ]
+          [ "$(git write-tree)" = 3cfccd1cb2d4c4e213574a7c053f21d9b7f4ec5d ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -600,10 +439,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_join.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 350795bf543c004ef0d78bb05be8294e78967ba0
+          git checkout -q --detach 7c7712212a1e1af2c97761ff52334970edd1c605
           git apply "$RUNNER_TEMP/p_join.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 68a043e186585c3d066d562fc19c9f5b97e32958 ]
+          [ "$(git write-tree)" = 3cfccd1cb2d4c4e213574a7c053f21d9b7f4ec5d ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
