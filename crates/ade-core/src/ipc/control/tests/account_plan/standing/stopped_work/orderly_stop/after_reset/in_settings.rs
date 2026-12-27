@@ -27,7 +27,13 @@ async fn a_task_at_a_limit_is_not_said_to_go_on_by_itself_where_the_settings_nam
         if let Some(names) = names {
             names.written(&team.core, &team.pair.first);
         }
-        two_looks(&team.core).await;
+        // A newer reading wakes the wait in the recovery's own pass. Of two that begin after the
+        // writes, the first is over.
+        let begun = team.core.service().recovery.passes_begun();
+        wait("a whole pass of the recovery after the room", || {
+            (team.core.service().recovery.passes_begun() >= begun + 2).then_some(())
+        })
+        .await;
         assert_eq!(looked_at(), Some(looked), "{names:?}: adehq looked again");
         let args = json!({"role_id": role.id, "expect_generation": 1, "session": "resume",
             "grace_ms": 0, "account_id": team.pair.first.id});
