@@ -1,0 +1,68 @@
+name: Account wording proof
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-997-words
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: Wording and frames (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build and prepare the browsers
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Wording unit cases
+        if: matrix.engine == 'chromium'
+        run: bun run test:ui ui/src/core/overloaded.test.ts ui/src/core/slowed.test.ts ui/src/core/kept-reserve.test.ts ui/src/team/stop.test.ts
+      - name: Screens for the PM
+        if: matrix.engine == 'webkit' && (success() || failure())
+        run: |
+          bun run e2e:browser --project="$ENGINE" --workers=4 --retries=0 --reporter=list \
+            --output=artifacts/wording-frames --grep "ADE-997 frame:"
+      - name: Upload the screens
+        if: matrix.engine == 'webkit' && always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-997-frames-${{ matrix.engine }}
+          path: artifacts/wording-frames/**/ade-997-*.png
+          retention-days: 7
+      - name: Changed browser specs
+        if: success() || failure()
+        run: |
+          if [[ "$ENGINE" == chromium ]]; then
+            opposite=webkit
+          else
+            opposite=chromium
+          fi
+          bun run e2e:browser --project="$ENGINE" --workers=4 --retries=0 --reporter=list \
+            --grep-invert "ADE-997 frame:|@$opposite\b" \
+            ui/e2e/approvals.spec.ts ui/e2e/add-role.spec.ts ui/e2e/import-rules.spec.ts \
+            ui/e2e/kept-reserve.spec.ts ui/e2e/opencode-start.spec.ts ui/e2e/past-sessions.spec.ts \
+            ui/e2e/role-tab.spec.ts ui/e2e/roster-start.spec.ts ui/e2e/start-account.spec.ts \
+            ui/e2e/stop-reasons.spec.ts

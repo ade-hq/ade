@@ -402,3 +402,29 @@ test.describe("an agent whose other account keeps its reserve", () => {
     });
   }
 });
+
+for (const language of ["ru", "en"] as const)
+  for (const width of [390, 800, 1200])
+    test(`ADE-997 frame: stopped project card, ${language}-${width}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await open(
+        page,
+        language,
+        waitingTab(language, gates.bound, {
+          reason: "slowed",
+          until: today.next,
+        }),
+      );
+      await page.goto("/");
+      const card = page.locator("#projects .project-item").filter({
+        hasText: labels[language].bound.card,
+      });
+      await expect(card).toBeVisible();
+      await card.scrollIntoViewIfNeeded();
+      await shot(page, {
+        path: info.outputPath(`ade-997-project-card-${language}-${width}.png`),
+        animations: "disabled",
+      });
+    });

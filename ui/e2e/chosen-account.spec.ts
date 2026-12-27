@@ -318,3 +318,23 @@ for (const language of ["ru", "en"] as const)
       await frame(page, info, "project-list");
     });
   }
+
+for (const language of ["ru", "en"] as const)
+  for (const width of [390, 800, 1200])
+    test(`ADE-997 frame: Agents, ${language}-${width}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await open(page, language, "dark", "/?section=agents");
+      const roster = page.locator(".global-roster");
+      await expect(
+        roster.locator(`a[data-role="${planned.id}"]`),
+      ).toBeVisible();
+      await expect(
+        roster.locator(`a[data-role="${unpicked.id}"]`),
+      ).toBeVisible();
+      await shot(page, {
+        path: info.outputPath(`ade-997-agents-${language}-${width}.png`),
+        animations: "disabled",
+      });
+    });

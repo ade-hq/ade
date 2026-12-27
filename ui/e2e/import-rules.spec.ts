@@ -1495,3 +1495,96 @@ for (const locale of locales)
     await expect(dialog.getByRole("radio")).toHaveCount(0);
     await expect(dialog.getByRole("status")).toHaveCount(0);
   });
+
+for (const locale of locales)
+  for (const width of [390, 800, 1200])
+    for (const managed of [false, true])
+      test(`ADE-997 frame: import, ${managed ? "keeping" : "adopting"} ${locale}-${width}`, async ({
+        page,
+      }, info) => {
+        const ru = locale === "ru";
+        const name = "Fixture project";
+        const dialog = await openImport(page, width, {
+          locale,
+          previews: [
+            {
+              ...base,
+              pins: [
+                {
+                  name,
+                  project_id: project,
+                  disposition: "keep",
+                  issue: null,
+                  original: ["work"],
+                  reduced: ["work"],
+                  current: managed ? ["Previous account"] : [],
+                  current_share: null,
+                  share: null,
+                  plan: {
+                    managed,
+                    current_auto_move: false,
+                    auto_move: true,
+                    quotas: [],
+                    candidates: [],
+                  },
+                },
+              ],
+            },
+          ],
+          receipts: [],
+        });
+        const row = dialog.locator("article").filter({
+          has: page.getByRole("heading", { name, exact: true }),
+        });
+        if (!managed) {
+          const policy = dialog.locator("h3 + p").filter({
+            hasText: ru
+              ? "Если применить порядок"
+              : "Applying this order makes",
+          });
+          await frame(
+            page,
+            dialog,
+            policy,
+            info.outputPath(`ade-997-import-policy-${locale}-${width}.png`),
+          );
+          await expect(
+            row.getByText(
+              ru
+                ? "Предлагаемый список аккаунтов"
+                : "Proposed list of accounts",
+              { exact: true },
+            ),
+          ).toBeVisible();
+          await frame(
+            page,
+            dialog,
+            row.getByRole("heading", { name, exact: true }),
+            info.outputPath(`ade-997-import-proposed-${locale}-${width}.png`),
+          );
+        }
+        await row
+          .getByRole("checkbox", {
+            name: ru ? "Сохранить этот порядок" : "Apply this order",
+          })
+          .check();
+        const adopted = row.getByText(
+          managed
+            ? ru
+              ? "Проект и дальше работает по своему списку аккаунтов"
+              : "The project keeps using its list of accounts"
+            : ru
+              ? "При сохранении порядок станет списком аккаунтов проекта"
+              : "Applying this order sets the project's list of accounts",
+          { exact: true },
+        );
+        await expect(adopted).toBeVisible();
+        await frame(
+          page,
+          dialog,
+          adopted,
+          info.outputPath(
+            `ade-997-import-${managed ? "keep" : "adopt"}-${locale}-${width}.png`,
+          ),
+        );
+      });

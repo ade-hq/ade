@@ -7420,3 +7420,78 @@ test(
     expect(args).not.toHaveProperty("expect_account_id");
   },
 );
+
+for (const language of ["ru", "en"] as const)
+  for (const width of [390, 800, 1200])
+    for (const state of ["named", "no-room", "unanswered", "refusal"] as const)
+      test(`ADE-997 frame: launch ${state}, ${language}-${width}`, async ({
+        page,
+      }, info) => {
+        const capture = (name: string) =>
+          shot(page, {
+            path: info.outputPath(`ade-997-${name}-${language}-${width}.png`),
+            animations: "disabled",
+          });
+        if (state === "refusal") {
+          const view = await open(page, language, width, {
+            previews: byChoice,
+            refusals: [refusedChoice],
+          });
+          await view.openMenu();
+          await view.press(view.role.newSession);
+          const refusal = page.locator(".launch-refusal");
+          await expect(
+            refusal.getByRole("button", {
+              name: view.words.startByPlan(planned.label),
+            }),
+          ).toBeVisible();
+          await expect(
+            refusal.getByText(view.words.startByPlanNote, { exact: true }),
+          ).toBeVisible();
+          await refusal.scrollIntoViewIfNeeded();
+          await capture(state);
+          return;
+        }
+        const long = codex(
+          "Codex example with a very long account name for this project",
+          9,
+        );
+        const form = await openPlanForm(
+          page,
+          "new role",
+          language,
+          {
+            also: long,
+            previews:
+              state === "unanswered"
+                ? byPlan
+                : {
+                    ...byPlan,
+                    new: preview(state === "named" ? long : null, "start"),
+                  },
+            ...(state === "unanswered" ? { naming: "refuse" as const } : {}),
+          },
+          width,
+        );
+        const words = form.view.words;
+        if (state === "named")
+          await expect(form.account).toContainText(words.byPlan(long.label));
+        else if (state === "no-room")
+          await expect(form.account).toContainText(words.byPlanNone);
+        else {
+          await form.chooseFullAccess();
+          await form.start.click();
+          const note = form.note(
+            catalogs[language].terminal.single.limitsUnavailable,
+          );
+          await expect(note).toBeVisible();
+          await note.scrollIntoViewIfNeeded();
+        }
+        if (state !== "unanswered") await form.account.scrollIntoViewIfNeeded();
+        await capture(`account-${state}`);
+        if (state === "named") {
+          await form.client.click();
+          await expect(page.getByRole("option").first()).toBeVisible();
+          await capture("program");
+        }
+      });
