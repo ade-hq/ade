@@ -125,6 +125,8 @@ struct Session {
     lifecycle: Mutex<()>,
     #[cfg(test)]
     exit_monitor_paused: AtomicBool,
+    #[cfg(test)]
+    before_adapter_store: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     running: Mutex<Option<Arc<Running>>>,
     /// The account move that owns the tab (accounts.md 5.4).
     moving: Mutex<Option<String>>,
@@ -984,6 +986,16 @@ impl Manager {
         session.exit_monitor_paused.store(true, Ordering::Relaxed);
     }
 
+    #[cfg(test)]
+    pub(crate) fn pause_before_adapter_store(
+        &self,
+        id: &str,
+        pause: impl FnOnce() + Send + 'static,
+    ) {
+        let session = self.get(id).expect("terminal to monitor");
+        *session.before_adapter_store.lock().unwrap() = Some(Box::new(pause));
+    }
+
     fn session(&self, row: &TerminalRecord) -> Result<Arc<Session>> {
         let mut sessions = self.sessions.lock().expect("PTY manager poisoned");
         self.check_stopping()?;
@@ -1003,6 +1015,8 @@ impl Manager {
             lifecycle: Mutex::new(()),
             #[cfg(test)]
             exit_monitor_paused: AtomicBool::new(false),
+            #[cfg(test)]
+            before_adapter_store: Mutex::default(),
             running: Mutex::new(None),
             moving: Mutex::new(None),
             move_cancelled: AtomicBool::new(false),

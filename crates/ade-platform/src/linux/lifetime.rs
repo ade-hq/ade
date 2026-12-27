@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use tokio::signal::unix::{Signal, SignalKind, signal};
 
-use crate::api::lifetime::InstanceHold;
+use crate::api::lifetime::{InstanceHold, wait_to_start};
 use crate::fake::fixture::{TEST_PATHS_ENV, TEST_ROOT_ENV, TEST_SUFFIX_ENV};
 use crate::log_file::shorten_core_log;
 use crate::portable::names::{CORE_EXE, SYSTEMD_UNIT_STEM};
@@ -434,11 +434,39 @@ impl LinuxLifetime {
             core_version: crate::build_id().into(),
             phase: InstancePhase::Starting,
             session: None,
+            shutdown_ready: None,
         };
         if publish {
             hold.write_record(&record)?;
         }
         Ok(InstanceGuard::new(record, Box::new(hold)))
+    }
+}
+
+impl LinuxLifetime {
+    fn start_waiting(
+        &self,
+        wait: StartWait,
+        waiting: Option<&mut dyn FnMut()>,
+    ) -> Result<Started, PlatformError> {
+        let (record, deadline) = wait_to_start(self, waiting)?;
+        if let Some(record) = record {
+            return Ok(Started::AlreadyRunning { record });
+        }
+        if self.manager_available(
+            CONTROL_BOUND.min(deadline.saturating_duration_since(Instant::now())),
+        )? {
+            match wait {
+                StartWait::No => self.unit_control(
+                    &["start", "--no-block"],
+                    deadline.saturating_duration_since(Instant::now()),
+                )?,
+                StartWait::ServiceReady(after) => self.unit_control(&["start"], after)?,
+            }
+            Ok(Started::ServiceManager)
+        } else {
+            self.detached(wait, deadline)
+        }
     }
 }
 
@@ -537,30 +565,15 @@ impl CoreLifetime for LinuxLifetime {
     }
 
     fn start(&self, wait: StartWait) -> Result<Started, PlatformError> {
-        let deadline = Instant::now() + START_BOUND;
-        while let Some(record) = self.running()? {
-            if record.phase != InstancePhase::Stopping {
-                return Ok(Started::AlreadyRunning { record });
-            }
-            if Instant::now() >= deadline {
-                return Err(timeout("wait for the previous core", START_BOUND));
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        if self.manager_available(
-            CONTROL_BOUND.min(deadline.saturating_duration_since(Instant::now())),
-        )? {
-            match wait {
-                StartWait::No => self.unit_control(
-                    &["start", "--no-block"],
-                    deadline.saturating_duration_since(Instant::now()),
-                )?,
-                StartWait::ServiceReady(after) => self.unit_control(&["start"], after)?,
-            }
-            Ok(Started::ServiceManager)
-        } else {
-            self.detached(wait, deadline)
-        }
+        self.start_waiting(wait, None)
+    }
+
+    fn start_for_desktop(
+        &self,
+        wait: StartWait,
+        waiting: &mut dyn FnMut(),
+    ) -> Result<Started, PlatformError> {
+        self.start_waiting(wait, Some(waiting))
     }
 
     fn running(&self) -> Result<Option<InstanceRecord>, PlatformError> {
@@ -569,10 +582,19 @@ impl CoreLifetime for LinuxLifetime {
     }
 
     fn stop(&self, budget: Duration) -> Result<Stopped, PlatformError> {
+        self.stop_for_desktop(budget, &mut |_| {})
+    }
+
+    fn stop_for_desktop(
+        &self,
+        budget: Duration,
+        target: &mut dyn FnMut(&ProcessIdentity),
+    ) -> Result<Stopped, PlatformError> {
         let started = Instant::now();
         let Some((record, fd)) = self.live(&self.paths.rendezvous()?)? else {
             return Ok(Stopped::NotRunning);
         };
+        target(&record.process);
         let pid = record.process.pid;
         let managed = self.in_unit(pid)?;
         if managed {

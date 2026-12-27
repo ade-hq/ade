@@ -19,6 +19,7 @@ use ade_platform::{
 };
 
 use super::probe::STOP_GRACE;
+use crate::wire::accounts::AccountClient;
 
 /// Claude Code gives a renewal up after 30 s and may try once more. A client that runs longer than
 /// both is told in the trace, and goes on.
@@ -261,6 +262,13 @@ impl Folders {
     pub(crate) fn begin_stop(&self) {
         self.state.lock().expect("folders poisoned").stopping = true;
         self.freed.notify_all();
+    }
+
+    /// The client for whose end a stop of the core still waits. Only Claude Code runs here: its
+    /// sign-in is lost when it is cut off in a renewal. `None`: nothing is waited for.
+    pub(crate) fn still_running(&self) -> Option<AccountClient> {
+        let state = self.state.lock().expect("folders poisoned");
+        (!state.taken.is_empty()).then_some(AccountClient::ClaudeCode)
     }
 
     /// Waits until every client has ended, up to `bound`.
@@ -642,6 +650,7 @@ mod tests {
             "a start after the stop"
         );
         assert!(!folders.wait_idle(Duration::from_millis(50)));
+        assert_eq!(folders.still_running(), Some(AccountClient::ClaudeCode));
 
         // A turn from before the stop starts nothing either. A start of this program would fail,
         // which is an end and not a client that goes on.
@@ -664,6 +673,7 @@ mod tests {
         let after = run(&platform, &spec, None, 0, turn, until, |_| {});
         assert!(matches!(after, Run::GoesOn), "a client after the stop");
         assert!(folders.wait_idle(Duration::from_secs(20)));
+        assert_eq!(folders.still_running(), None);
     }
 
     #[test]
