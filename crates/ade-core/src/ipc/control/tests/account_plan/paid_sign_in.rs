@@ -321,9 +321,6 @@ fn fake_claude(core: &mut Core, answer: Answer) {
     core.machine.register_program(
         core.root.path().canonicalize().unwrap().join("bin/claude"),
         Arc::new(move |ctx: ProcCtx, args| {
-            if claude_answers::asked(&args) {
-                count_question(&ctx, "CLAUDE_CONFIG_DIR");
-            }
             let words: Vec<_> = args.iter().map(String::as_str).collect();
             let told = *answer.lock().unwrap();
             // A client whose limits nobody can read, and which still says who is signed in.
@@ -337,6 +334,9 @@ fn fake_claude(core: &mut Core, answer: Answer) {
             match words.as_slice() {
                 ["--version"] => ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap(),
                 ["auth", "status"] => {
+                    // Its limits name the plan too, but only this says who pays, and numbers of the
+                    // last minute spare the question for the limits.
+                    count_question(&ctx, "CLAUDE_CONFIG_DIR");
                     let Some(method) =
                         told.filter(|method| !["silent", OLD_NUMBERS].contains(method))
                     else {
