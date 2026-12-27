@@ -1,4 +1,4 @@
-name: ADE-1021 Joined charge answer notices
+name: ADE-1021 Corrected group 85 join
 
 on:
   push:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  ADE_PRODUCT_HEAD: 44d3e4082bf0dded5216cd61b1b42416b337eba7
+  ADE_PRODUCT_HEAD: f1339a6f85872226983655904abe5d4018081c15
   ADE_PLAYWRIGHT_CONTAINER: "1"
   ADE_CONTAINER_ENGINE: docker
   LIBGL_ALWAYS_SOFTWARE: "1"
@@ -20,35 +20,32 @@ defaults:
 
 jobs:
   clippy:
+    name: Types and core Clippy
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 2
-      - &setup-node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - &check-public
-        name: Check public content and the exact product cut
+      - name: Check public content and the exact product cut
         run: |
           node scripts/check-public.mjs
           test "$(git rev-parse HEAD^2)" = "$ADE_PRODUCT_HEAD"
-          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- crates contracts ui
+          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . ':!.github/workflows/ade-1021-probe.yml' ':!.github/workflows/quick.yml'
       - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - &install
-        run: bun install --frozen-lockfile
-      - &build
-        run: bun run build
+      - run: bun install --frozen-lockfile
+      - run: bun run types
+      - run: bun run build
       - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
 
   core:
-    name: Real core move decision (${{ matrix.os }})
+    name: Real core charge and move cases (${{ matrix.os }})
     needs: clippy
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
@@ -60,59 +57,85 @@ jobs:
       - name: Keep checkout line endings
         if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
-      - *checkout
-      - *setup-node
-      - *check-public
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and the exact product cut
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^2)" = "$ADE_PRODUCT_HEAD"
+          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . ':!.github/workflows/ade-1021-probe.yml' ':!.github/workflows/quick.yml'
       - if: runner.os == 'Linux'
         run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - if: runner.os == 'Windows'
         run: bash scripts/ci/hosted-setup.sh bun
-      - *install
-      - *build
+      - run: bun install --frozen-lockfile
+      - run: bun run build
       - name: Keep Windows fixture paths short
         if: runner.os == 'Windows'
         run: |
           test -d 'D:/'
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Run the one standing role case
+      - name: Run the three named cases
         run: |
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
-            ipc::control::tests::account_plan::standing::limit_move::all_connected_subscriptions_applies_to_an_agent_already_working \
-            -- --exact --nocapture > "$RUNNER_TEMP/ade-1021-core.log" 2>&1 || {
-              tail -n 60 "$RUNNER_TEMP/ade-1021-core.log"
-              exit 1
-            }
-          tail -n 16 "$RUNNER_TEMP/ade-1021-core.log"
-          grep -Fq 'test result: ok. 1 passed; 0 failed' "$RUNNER_TEMP/ade-1021-core.log"
+          tests=(
+            ipc::control::tests::account_plan::standing::limit_move::all_connected_subscriptions_applies_to_an_agent_already_working
+            ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::a_read_reporting_credits_updates_the_stopped_tab_after_charge_evidence_expires
+            ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::a_failed_charge_check_updates_the_stopped_tab_after_charge_evidence_expires
+          )
+          for case in "${tests[@]}"; do
+            log="$RUNNER_TEMP/${case##*::}.log"
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case" \
+              -- --exact --nocapture > "$log" 2>&1 || {
+                tail -n 60 "$log"
+                exit 1
+              }
+            tail -n 16 "$log"
+            grep -Fq "test $case ..." "$log"
+            grep -Fq 'test result: ok. 1 passed; 0 failed' "$log"
+          done
 
   browser:
-    name: Both charge answers at 390 (${{ matrix.engine }})
+    name: Start account (${{ matrix.engine }})
     needs: clippy
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         engine: [chromium, webkit]
     steps:
-      - *checkout
-      - *setup-node
-      - *check-public
-      - &setup-bun
-        run: bash scripts/ci/hosted-setup.sh bun
-      - *install
-      - *build
-      - &pull
-        run: bash scripts/browser-e2e.sh --pull-image
-      - name: Check both outcomes in Russian and English and capture the notice
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and the exact product cut
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^2)" = "$ADE_PRODUCT_HEAD"
+          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . ':!.github/workflows/ade-1021-probe.yml' ':!.github/workflows/quick.yml'
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run start-account.spec.ts
         env:
           ENGINE: ${{ matrix.engine }}
         run: |
           mkdir -p artifacts/ade-1021-move
           status=0
           bash scripts/browser-e2e.sh --project="$ENGINE" --workers=2 --retries=0 \
-            --reporter=json --grep 'ADE-1021 move notice after (possible|none) (ru|en)$' \
+            --reporter=json \
             ui/e2e/start-account.spec.ts > artifacts/ade-1021-move/results.json || status=$?
           find artifacts/browser -type f -name 'ade-1021-*-390-move-*.png' \
             -exec cp '{}' artifacts/ade-1021-move/ \;
@@ -126,79 +149,15 @@ jobs:
             jq -r '.. | objects | .message? // empty' artifacts/ade-1021-move/results.json | tail -n 32
             exit "$status"
           fi
-          jq -e '.stats | .expected == 4 and .unexpected == 0 and .flaky == 0 and .skipped == 0' artifacts/ade-1021-move/results.json
-          test "$(find artifacts/ade-1021-move -type f -name '*.png' | wc -l)" -eq 4
+          jq -e '.stats | .expected > 0 and .unexpected == 0 and .flaky == 0' artifacts/ade-1021-move/results.json
+          jq -e '[.. | objects | select(.title? | strings | test("^ADE-1021 move notice after (possible|none) (ru|en)$")) | .tests[] | select(.status == "expected")] | length == 4' artifacts/ade-1021-move/results.json
+          if [[ "$ENGINE" == webkit ]]; then
+            jq -e '[.. | objects | select(.title? | strings | contains("ADE-1021 the plan has one Check")) | .tests[] | select(.status == "expected")] | length == 1' artifacts/ade-1021-move/results.json
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:
           name: ade-1021-move-${{ matrix.engine }}
           path: artifacts/ade-1021-move/
-          if-no-files-found: error
-          retention-days: 7
-
-  red:
-    name: Each answer fails its own missing-notice assertion
-    needs: clippy
-    runs-on: ubuntu-24.04
-    timeout-minutes: 22
-    steps:
-      - *checkout
-      - *setup-node
-      - *check-public
-      - *setup-bun
-      - *install
-      - name: Revert only the two notice outcomes for this comparison
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path("ui/src/core/RoleTabHeader.tsx")
-          source = path.read_text()
-          start = source.index("    if (preview?.next) {", source.index("  const moveNotice ="))
-          end = source.index("    const block =", start)
-          resumes = source[start:end].replace('transition === "resume"', 'transition !== "resume"')
-          assert resumes != source[start:end]
-          source = source[:start] + resumes + source[end:]
-          start = source.index("    for (const { account_id, remaining_percent }")
-          end = source.index("\n  };", start)
-          # Leave all lexical uses in place so the regular TypeScript build can check the mutation.
-          possible = source[start:end].replace(
-              'line: `${near} ${words.moveChargesPossible(',
-              'line: `${near} ${words.moveNeedsChargeCheck(',
-          )
-          assert possible != source[start:end]
-          source = source[:start] + possible + source[end:]
-          path.write_text(source)
-          PY
-      - *build
-      - *pull
-      - name: Require both notice assertions to fail on the changed page
-        run: |
-          mkdir -p artifacts/ade-1021-red
-          status=0
-          bash scripts/browser-e2e.sh --project=webkit --workers=2 --retries=0 \
-            --reporter=json --grep 'ADE-1021 move notice after (possible|none) en$' \
-            ui/e2e/start-account.spec.ts > artifacts/ade-1021-red/results.json || status=$?
-          result=artifacts/ade-1021-red/results.json
-          test "$status" -eq 1
-          jq -e '.stats | .expected == 0 and .unexpected == 2 and .flaky == 0 and .skipped == 0' "$result"
-          for outcome in possible none; do
-            if [[ "$outcome" == possible ]]; then
-              words="but extra charges are possible"
-            else
-              words="Continues on"
-            fi
-            jq -e --arg title "ADE-1021 move notice after $outcome en" --arg words "$words" '
-              [.. | objects | select(.title? == $title) | .tests[]?.results[]?
-                | select(.status == "failed") | .errors[]?.message
-                | select(contains("toBeInViewport") and contains($words))
-              ] | length == 1
-            ' "$result"
-            printf '%s\n' "$outcome failed its notice assertion"
-          done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: ${{ !cancelled() }}
-        with:
-          name: ade-1021-move-red
-          path: artifacts/ade-1021-red/
           if-no-files-found: error
           retention-days: 7

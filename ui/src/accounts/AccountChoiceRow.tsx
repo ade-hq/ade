@@ -2,6 +2,7 @@ import { For, Show, createUniqueId } from "solid-js";
 import { LiftHoldLink } from "../core/parts";
 import type {
   Common_Account,
+  Common_AccountPlanAutomaticAccount,
   Common_AccountPlanGate as Gate,
   Common_AccountPlanLimits as Limits,
 } from "../ipc/wire.generated";
@@ -14,10 +15,15 @@ import { needsSignIn } from "../usage/refresh";
 import { windowName } from "../usage/texts";
 import type { LimitsAccount } from "../usage/usage-source";
 import type { ChosenAccount } from "./account-choice";
-import { accountSettingsId, planReason } from "./AccountPlanStatus";
+import {
+  accountPlanReason,
+  accountSettingsId,
+  planReason,
+} from "./AccountPlanStatus";
 import { reportedKind } from "./clients";
 import {
   askedAccounts,
+  lastNoWithoutCurrentAnswer,
   payerUnseen,
   programChargeLine,
   signedInByToken,
@@ -94,6 +100,7 @@ export function AccountChoiceRow(props: {
   status: Limits | undefined;
   /** Its last one about the account itself, also while the next is awaited. */
   known: Limits | undefined;
+  automatic: Common_AccountPlanAutomaticAccount | undefined;
   disabled: boolean;
   limitOpen: boolean;
   onToggle: () => void;
@@ -174,7 +181,13 @@ export function AccountChoiceRow(props: {
       return [strings.accounts.gate.shareUnknown(percent)];
     return [words.limitIs(percent, name.toLowerCase())];
   };
-  const leftOut = () => !!props.heldUntil || signedOut() || !!chargeExclusion();
+  const leftOut = () =>
+    !!props.heldUntil ||
+    signedOut() ||
+    props.automatic?.charge_note === "unchecked" ||
+    (!props.automatic &&
+      !!lastNoWithoutCurrentAnswer(account())?.check_failed) ||
+    !!chargeExclusion();
   const limitLines = () => {
     const row = props.chosen;
     // A reason against the account stands alone: when a spare one is taken is no news then.
@@ -220,21 +233,47 @@ export function AccountChoiceRow(props: {
   };
   const signInHref = () =>
     `${settingsHref("accounts")}#${accountSettingsId(account().id)}`;
+  const uncheckedChargeLine = () =>
+    lastNoWithoutCurrentAnswer(account()) ? null : words.unchecked;
+  const chargeReadingLine = () => {
+    const last = lastNoWithoutCurrentAnswer(account());
+    if (!last || !props.automatic) return programChargeLine(account());
+    const line =
+      props.automatic.reason === null && !last.check_failed
+        ? words.checkAgainAtStart(last.checked_at)
+        : words.needsNewCheck(last.checked_at);
+    return last.check_failed
+      ? `${line} ${strings.accounts.extraCharges.checkFailed}`
+      : line;
+  };
   /** Why adehq does not take the account by itself, whatever is left there. */
   const chargeExclusion = () => {
     if (!subscription()) return words.key;
     if (props.now || signedOut()) return null;
     if (reportedKind(account().sign_in) === "api_key") return words.signedByKey;
+    if (props.automatic) {
+      const { reason, charge_note } = props.automatic;
+      switch (charge_note) {
+        case "possible":
+          return words.possible;
+        case "token":
+          return words.byToken;
+        case "payer_unseen":
+          return words.payerUnseen(strings.accounts.clients[account().client]);
+        case "unchecked":
+          return uncheckedChargeLine();
+        default:
+          return reason && reason !== "project_paused"
+            ? accountPlanReason(reason, account().client)
+            : null;
+      }
+    }
     if (askedAccounts([account()]).length > 0) {
       if (account().overage === "possible") return words.possible;
       if (signedInByToken(account())) return words.byToken;
       if (payerUnseen(account()))
         return words.payerUnseen(strings.accounts.clients[account().client]);
-      if (account().overage === "unknown") {
-        const last = account().extra_charges?.last_known;
-        if (last?.overage !== "none" || last.check_failed)
-          return words.unchecked;
-      }
+      if (account().overage === "unknown") return uncheckedChargeLine();
     }
     return props.known?.unavailable === "metered"
       ? planReason("metered")
@@ -373,12 +412,13 @@ export function AccountChoiceRow(props: {
         </p>
       </Show>
       <Show when={ceilingLine()}>{(line) => <p>{line()}</p>}</Show>
+      <Show when={props.automatic?.reason === "project_paused"}>
+        <p class="muted">{text.paused}</p>
+      </Show>
       <Show when={chargeExclusion()}>
         {(line) => <p class="muted">{line()}</p>}
       </Show>
-      <Show
-        when={subscription() && !signedOut() && programChargeLine(account())}
-      >
+      <Show when={subscription() && !signedOut() && chargeReadingLine()}>
         {(line) => <p class="muted">{line()}</p>}
       </Show>
       <For each={unmeasuredLines()}>

@@ -25,6 +25,7 @@ import type {
   Common_TaskMergeCheck,
   Common_Terminal,
   Common_Worktree,
+  Owner_pages_decision,
   Owner_pages_proposal,
 } from "../../src/ipc/wire.generated";
 import { addCoreBridge, type FixtureBuild } from "./core-build";
@@ -669,6 +670,7 @@ export type ControlSetup = {
   letters?: Partial<Record<string, Common_ControlApprovalLetter>>;
   /** The core offers the owner's pages: «Агенты» has its sections. */
   ownerPages?: boolean;
+  decisions?: Owner_pages_decision[];
   /** The answer to `project.ci`; without it the core refuses the request. */
   ci?: Result<"project.ci">;
   /** Accounts whose spending past the plan changed after the requests came. */
@@ -1685,6 +1687,16 @@ function controlBridge(setup: BridgeSetup) {
     switch (op) {
       case "core.status":
         return reply(id, { ...status, limits, control });
+      case "decision.list":
+        if (!setup.decisions) break;
+        return reply(id, {
+          decisions: setup.decisions.filter(
+            (row) =>
+              row.project_id === args.project_id &&
+              row.withdrawn === (args.view === "withdrawn"),
+          ),
+          next_cursor: null,
+        });
       case "events.subscribe":
         return reply(id, {
           sub: 1,

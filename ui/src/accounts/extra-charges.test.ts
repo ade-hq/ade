@@ -56,6 +56,29 @@ test("shows the account named by the core alone and clears it when the answer is
   expect(moveChargeCheck(proof, [other])).toBeUndefined();
 });
 
+test("a known clear program answer needs a button only after a failed recheck", () => {
+  const last = {
+    overage: "none",
+    source: "claude_usage",
+    checked_at: "2026-12-27T08:00:00.000Z",
+  } as const;
+  const dated = account("Amber", "unknown", {
+    extra_charges: { last_known: last },
+  });
+  const proof = {
+    charge_check: { account_id: dated.id, remaining_percent: 90 },
+  };
+  expect(moveChargeCheck(proof, [dated])).toBeUndefined();
+  expect(
+    moveChargeCheck(proof, [
+      {
+        ...dated,
+        extra_charges: { last_known: { ...last, check_failed: true } },
+      },
+    ])?.accountId,
+  ).toBe(dated.id);
+});
+
 test("only a subscription marked as able to charge is left to the person", () => {
   const paid = account("paid", "possible");
   const accounts = [

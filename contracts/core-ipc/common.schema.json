@@ -2201,6 +2201,10 @@
           "description": "A reached ceiling or share waits for a command of the agent's own and stops the agent at this time at the latest (accounts.md 4.4). Present only while it waits, with the accounts feature.",
           "$ref": "#/$defs/Timestamp"
         },
+        "limit_goes_on": {
+          "description": "For an agent stopped at its subscription limit, whether the core can try on its own. Absent until determined or without the limit_goes_on feature.",
+          "type": "boolean"
+        },
         "background": { "$ref": "#/$defs/Background" },
         "accounts": {
           "description": "S10 accounts feature (accounts.md 3.3): the account per client this tab exports in its environment and shows. Absent without the feature.",
@@ -4244,6 +4248,19 @@
           "additionalProperties": false
         },
         {
+          "description": "The plan's automatic admission for a new implementation agent, using the saved plan or a draft. Reads local evidence without starting a client.",
+          "type": "object",
+          "properties": {
+            "project_id": {"$ref": "#/$defs/Uuid7"},
+            "target": {"const": "automatic_accounts"},
+            "plan": {"$ref": "#/$defs/AccountPlan"},
+            "role_id": false,
+            "client": false
+          },
+          "required": ["project_id", "target"],
+          "additionalProperties": false
+        },
+        {
           "description": "The account the next press on this role starts on: the person's choice, and next without it (accounts.md 3.4). It asks no vendor.",
           "type": "object",
           "properties": {
@@ -4313,6 +4330,17 @@
       "required": ["from", "to"],
       "additionalProperties": false
     },
+    "AccountPlanAutomaticAccount": {
+      "type": "object",
+      "properties": {
+        "account_id": {"$ref": "#/$defs/Uuid7"},
+        "reason": {"description": "Null when the subscription is eligible or its catalogue is pending.", "type": ["string", "null"]},
+        "catalogue_pending": {"description": "The local Codex cache still needs a verified client version before eligibility can be decided.", "type": "boolean"},
+        "charge_note": {"description": "The existing extra-charge explanation to show for a refused subscription, if any.", "enum": ["unchecked", "possible", "token", "payer_unseen", null]}
+      },
+      "required": ["account_id", "reason", "charge_note"],
+      "additionalProperties": false
+    },
     "account_plan_preview_result": {
       "type": "object",
       "properties": {
@@ -4324,6 +4352,7 @@
         "limits": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanLimits"}},
         "auto_move": {"type": "boolean"},
         "skipped": {"type": "array", "items": {"type": "object", "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}, "reason": {"type": "string"}, "remaining_percent": {"description": "Measured room for a move blocked solely by a current possible-charge answer.", "type": "number", "exclusiveMinimum": 0, "maximum": 100}}, "required": ["account_id", "reason"], "additionalProperties": false}},
+        "automatic_accounts": {"description": "Only for automatic_accounts: each subscription in the chosen plan and its automatic admission.", "type": "array", "items": {"$ref": "#/$defs/AccountPlanAutomaticAccount"}},
         "slowed_from": {"description": "Only with next null: slowing down is why the plan gives no account now. Computed for this answer, not read from a record.", "$ref": "#/$defs/AccountPlanSlowedFrom"},
         "choice": {"description": "Only for the preview of a press.", "anyOf": [{"$ref": "#/$defs/AccountPlanRoleChoice"}, {"type": "null"}]},
         "charge_check": {"description": "When the plan gives no account and an overdue extra-charge answer alone stands in the way, the account to check and its measured remaining quota when available. The preview itself makes no check.", "type": "object", "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}, "remaining_percent": {"type": "number", "exclusiveMinimum": 0, "maximum": 100}}, "required": ["account_id"], "additionalProperties": false}
@@ -4394,8 +4423,9 @@
       "properties": {
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "slowed", "model_overloaded", "unavailable"] },
-        "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out. slowed: when a start is possible there again, and the core tries the move again (accounts.md 5.3). Absent when no reset is known, when the project does not move its agents there, and once the core has tried. model_overloaded: when the core tries the move again (pick.md). Absent once it has. reading_unknown: the next try for an account whose kept reserve has ended and whose limits are still unread (accounts.md 5.3). With `unanswered`: when the core asks that account's client again. Absent otherwise.", "$ref": "#/$defs/Timestamp" },
+        "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out. slowed: when a start is possible there again, and the core tries the move again (accounts.md 5.3). Absent when no reset is known, when the project does not move its agents there, and once the core has tried. model_overloaded: when the core tries the move again (pick.md). Absent once it has. reading_unknown: the next try for an account whose kept reserve has ended and whose limits are still unread (accounts.md 5.3). With `unanswered`: when the core asks that account's client again. With `unread_since`: when it looks again. Absent otherwise.", "$ref": "#/$defs/Timestamp" },
         "unanswered": { "description": "reading_unknown: the account's client did not say who is signed in, so nobody was started there (accounts.md 5.3). With `until` the core asks it again then. Without it the core asks no more, and a person has to start the agent.", "type": "object", "required": ["client", "since"], "properties": { "client": { "$ref": "#/$defs/AccountClient" }, "since": { "description": "When the client was silent for the first time.", "$ref": "#/$defs/Timestamp" } } },
+        "unread_since": { "description": "reading_unknown: when the core first found the account without a reading after its kept reserve (accounts.md 5.3). With `until` it looks again then. Without it the core looks no more, and a person has to start the agent.", "$ref": "#/$defs/Timestamp" },
         "client_version": { "description": "reading_unknown: the installed Claude Code does not tell how much of the account's limit is left (accounts.md 5.3). too_old: older than the question. blocked: this version is not asked any more. The core tries the move again when another version is installed.", "enum": ["too_old", "blocked"] },
         "asked": { "description": "left_on_limit: the refusal of a person's move asked the account then. no_room: it answered in full and showed no room. no_answer: no whole answer came. Absent for a move that adehq makes.", "enum": ["no_room", "no_answer"] }
       }

@@ -1019,7 +1019,7 @@ describe("the core-backed team source", () => {
     ]);
   });
 
-  test("a by-key read the client refuses on a live connection can be asked again (review B21)", async () => {
+  test("a by-key read waits for a place on a full live connection (review B21)", async () => {
     const core = new FakeCore();
     core.tasks = [summary("t1", "ALPHA-1")];
     core.details.set("t9", detail(summary("t9", "ALPHA-9")));
@@ -1033,17 +1033,22 @@ describe("the core-backed team source", () => {
     );
     await tick();
     expect(core.held).toHaveLength(welcome.limits.max_inflight);
-    // The client refuses the next one itself and stays open: a failed
-    // read, not a wait for a connection that is not coming.
-    await expect(link.find("ALPHA-9")).rejects.toThrow(
-      "Core request limit reached",
-    );
-
-    // Once the queue drains, the same client reads it.
+    const asked = link.find("ALPHA-9");
+    const byKey = () =>
+      core
+        .sent("task.get")
+        .filter(
+          ({ args }) =>
+            JSON.stringify(args) ===
+            JSON.stringify({ task: { project_id: projectId, key: "ALPHA-9" } }),
+        );
+    await tick();
+    expect(byKey()).toHaveLength(0);
     core.holding.delete("task.get");
     core.answerHeld("task.get");
     await Promise.all(queued);
-    expect(await link.find("ALPHA-9")).toBe(true);
+    expect(await asked).toBe(true);
+    expect(byKey()).toHaveLength(1);
     expect(last(changes, "ALPHA-9")?.title).toBe("ALPHA-9");
   });
 

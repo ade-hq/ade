@@ -33,6 +33,7 @@ mod project_run;
 mod recovery;
 mod restoration;
 pub(crate) mod search;
+mod slow;
 mod sprints;
 mod strictness;
 pub mod tasks;
@@ -596,6 +597,7 @@ pub struct Retention {
 /// guard, so the lock outlives the connection whoever drops the store last.
 pub struct Store {
     connection: rusqlite::Connection,
+    slow: slow::Clock,
     installation_id: Uuid,
     path: PathBuf,
     unconfirmed_backups: Vec<PathBuf>,
@@ -620,5 +622,10 @@ impl Store {
         self.connection
             .close()
             .map_err(|(_, error)| StoreError::Sqlite(error))
+    }
+
+    /// How long whoever has the lock now waited for it. The log names a long wait.
+    pub(crate) fn waited(&self, waited: std::time::Duration) {
+        self.slow.waited(waited);
     }
 }

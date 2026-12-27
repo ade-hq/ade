@@ -828,10 +828,12 @@ function ApprovalRow(props: {
             <p class="approval-changed">
               {text.termsChanged(
                 accountLabel(),
-                current().kind === "subscription" ||
-                  props.approval.reasons.includes("overage_account")
-                  ? paidWork[current().overage]
-                  : strings.accounts.overage[current().overage],
+                current().kind === "api_key"
+                  ? text.termsMetered
+                  : current().kind === "subscription" ||
+                      props.approval.reasons.includes("overage_account")
+                    ? paidWork[current().overage]
+                    : strings.accounts.overage[current().overage],
               )}
             </p>
           )}

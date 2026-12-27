@@ -310,13 +310,17 @@ pub(crate) fn reread(
     role: &ControlRole,
 ) -> CompactionContextResult {
     let files = sources(settings, Some(role));
-    let Some(mut remaining) = BUDGET.checked_sub(pointer_units(&files)) else {
+    let mut text = if role.set == ControlSet::Pm {
+        format!("{}\n", crate::strictness::text::RECORD_DECISIONS)
+    } else {
+        String::new()
+    };
+    let Some(mut remaining) = BUDGET.checked_sub(pointer_units(&files) + units(&text)) else {
         return CompactionContextResult {
             status: CompactionStatus::Unavailable,
             text: None,
         };
     };
-    let mut text = String::new();
     let mut available = 0;
     let mut partial = false;
     for source in files {

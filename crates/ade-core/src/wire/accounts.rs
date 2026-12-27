@@ -756,6 +756,11 @@ pub struct AccountMoveSkip {
     /// core tries the move again when another version is installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_version: Option<ClientVersion>,
+    /// `reading_unknown`: when the core first found the account without a reading after its kept
+    /// reserve. With `until` it looks again then; without, it looks no more, and the person has to
+    /// start the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_since: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1957,6 +1962,12 @@ pub enum AccountPlanPreviewTarget {
     NewAgent,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountPlanListTarget {
+    AutomaticAccounts,
+}
+
 /// The account the next press on a role starts on (accounts.md 3.4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1980,6 +1991,12 @@ pub enum AccountPlanPreviewArgs {
     Role {
         project_id: Uuid7,
         role_id: Uuid7,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        plan: Option<crate::store::account_plan::AccountPlan>,
+    },
+    AutomaticAccounts {
+        project_id: Uuid7,
+        target: AccountPlanListTarget,
         #[serde(skip_serializing_if = "Option::is_none")]
         plan: Option<crate::store::account_plan::AccountPlan>,
     },

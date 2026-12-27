@@ -26,6 +26,7 @@ import {
   roleGateLine,
   type RoleGate,
 } from "../accounts/gates";
+import { accountLimitWindows, windowLabel } from "../accounts/limit-left";
 import { unmeasured } from "../accounts/unmeasured";
 import { effortLabel } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
@@ -93,6 +94,7 @@ import {
   problemText,
 } from "./HookStatusLine";
 import { strings } from "../strings";
+import { quotaRemaining } from "../i18n/quota";
 import {
   payerUnknown,
   refusedAgain,
@@ -251,14 +253,25 @@ function usageTotal(terminal: Common_Terminal): number {
 export function accountLimitLabel(
   account: Common_Account | undefined,
   now: number,
+  withPeriod = false,
+  model = "",
 ) {
-  const windows = account?.limits?.windows ?? [];
-  const usage = windows.flatMap((window) =>
-    !window.resets_at || Date.parse(window.resets_at) > now
-      ? (window.used_percent ?? [])
-      : [],
+  const current = accountLimitWindows(account, model).filter(
+    (window) => !window.resets_at || Date.parse(window.resets_at) > now,
   );
-  return usage.length ? strings.percentOf(Math.max(...usage)) : undefined;
+  if (current.some((window) => window.reached)) return text.limitReached;
+  const highest = current.reduce<(typeof current)[number] | undefined>(
+    (best, window) =>
+      (window.used_percent ?? -Infinity) > (best?.used_percent ?? -Infinity)
+        ? window
+        : best,
+    undefined,
+  );
+  if (highest?.used_percent == null) return undefined;
+  const remaining = quotaRemaining(highest.used_percent);
+  if (remaining === 0) return text.limitReached;
+  const left = strings.quota.left(remaining);
+  return withPeriod ? `${windowLabel(highest)}: ${left}` : left;
 }
 
 export function TerminalDialogueButton(props: {
@@ -840,7 +853,12 @@ export function RoleTabHeader(props: {
   // Why the role stopped, stops at the end of its turn or cannot start.
   const gateReason = () =>
     commandWaitLine(
-      roleGateLine(agent().gate_stop, gates(), clock()),
+      roleGateLine(
+        agent().gate_stop,
+        gates(),
+        clock(),
+        props.terminal.limit_goes_on,
+      ),
       props.terminal.gate_waits_until,
       clock(),
     );
@@ -848,10 +866,12 @@ export function RoleTabHeader(props: {
   const readingAccount = () =>
     liveAccount() ??
     accounts().find((account) => account.id === currentAccount());
+  const readingWindows = () =>
+    accountLimitWindows(readingAccount(), tabModel() ?? "");
   /** The resets of the limits the session and the account's reading report. */
   const limitResets = () => [
     agent().limit?.resets_at,
-    ...(readingAccount()?.limits?.windows ?? [])
+    ...readingWindows()
       .filter((window) => window.reached)
       .map((window) => window.resets_at),
   ];
@@ -869,7 +889,7 @@ export function RoleTabHeader(props: {
     const own = resetWait() ? undefined : agent().limit;
     const resets = [
       ...(own && current(own.resets_at) ? [own.resets_at] : []),
-      ...(readingAccount()?.limits?.windows ?? [])
+      ...readingWindows()
         .filter(
           (window) =>
             window.reached &&
@@ -1155,7 +1175,7 @@ export function RoleTabHeader(props: {
     if (reachedLimit())
       return badge() === text.state.at_limit ? undefined : text.limitReached;
     if (limitUnread()) return text.limitUnknown;
-    return accountLimitLabel(readingAccount(), clock());
+    return accountLimitLabel(readingAccount(), clock(), true, tabModel() ?? "");
   };
 
   // ADE-73: one action beside «Диалог» and «⋯», the rest in «⋯». ADE-183:

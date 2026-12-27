@@ -3,6 +3,8 @@
 use super::{own_stops::Worker, *};
 use crate::ipc::control::tests::account_plan::choice::nearly_used;
 
+mod charge_notice;
+
 const TRIES: &str = "No account is free. adehq will try again by itself.";
 const HOUR: i64 = 60 * MINUTE;
 
@@ -21,7 +23,10 @@ async fn team() -> (Core, Client, Pair, Worker) {
 
 /// The person switches the recovery after a reset on or off.
 async fn recovers(core: &Core, owner: &mut Client, worker: &Worker, on: bool) {
-    let role = &worker.started["role"]["id"];
+    set_reset_recovery(core, owner, &worker.started["role"]["id"], on).await;
+}
+
+async fn set_reset_recovery(core: &Core, owner: &mut Client, role: &Value, on: bool) {
     let revision = "SELECT coalesce(max(revision), 0) FROM role_recovery WHERE role_id = ?1";
     let revision: i64 = core
         .db()
@@ -279,4 +284,679 @@ async fn whoever_gave_out_the_work_hears_that_the_core_tries_again_when_a_reserv
         assert_eq!(worker.work.told(&core).len(), 1);
         assert_no_launch(&core);
     }
+}
+
+async fn tab_after_limit(client: &mut Client, pair: &Pair, worker: &Worker) -> Value {
+    stopped_limit_tab(client, &pair.project, &worker.started["terminal"]).await
+}
+
+async fn stopped_limit_tab(client: &mut Client, project: &str, terminal: &Value) -> Value {
+    let listed = client
+        .req("terminal.list", json!({"project_id": project}))
+        .await;
+    let tab = ok(&listed)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["id"] == terminal["id"])
+        .unwrap();
+    assert_eq!(tab["agent"]["gate_stop"]["gate"], "vendor_limit");
+    tab.clone()
+}
+
+async fn window_with_limit_answer(core: &Core) -> Client {
+    let features: Vec<_> = FEATURES.iter().copied().chain(["limit_goes_on"]).collect();
+    let (client, welcome) = core.hello(core.owner_pid, None, &features).await;
+    assert!(
+        welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("limit_goes_on")),
+        "{welcome}"
+    );
+    client
+}
+
+async fn limit_tab_events(core: &Core) -> Client {
+    let mut window = window_with_limit_answer(core).await;
+    let subscribed = window
+        .req("events.subscribe", json!({"topics": ["terminals"]}))
+        .await;
+    ok(&subscribed);
+    window
+}
+
+async fn limit_tab_answers(window: &mut Client, worker: &Worker) -> Vec<Value> {
+    limit_answers_for(window, &worker.started["terminal"]).await
+}
+
+async fn limit_answers_for(window: &mut Client, terminal: &Value) -> Vec<Value> {
+    // The outbox sends queued events before the reply to this request. This also
+    // lets us check that a write published no new answer.
+    window.id += 1;
+    let id = window.id;
+    window
+        .send(&json!({"t":"req", "id":id, "op":"core.status", "args":{}}))
+        .await;
+    let mut answers = Vec::new();
+    loop {
+        let frame = window.read().await;
+        if frame["id"] == id {
+            ok(&frame);
+            return answers;
+        }
+        let tab = &frame["data"]["terminal"];
+        if frame["name"] == "terminal.updated" && tab["id"] == terminal["id"] {
+            answers.push(tab["limit_goes_on"].clone());
+        }
+    }
+}
+
+async fn waiting_to_recover() -> (Core, Client, Pair, Worker) {
+    let (core, mut owner, pair, worker) = team().await;
+    recovers(&core, &mut owner, &worker, true).await;
+    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+    pair.first.reading(&core, 100, now() + 3 * HOUR);
+    check_gates(&core, &pair.project);
+    waits_for(&core, "limit").await;
+    (core, owner, pair, worker)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_answers_once_when_the_move_finds_no_account() {
+    let (core, mut owner, pair, worker) = team().await;
+    recovers(&core, &mut owner, &worker, false).await;
+    let mut window = limit_tab_events(&core).await;
+    pair.second.reading(&core, 100, now() + 2 * HOUR);
+    pair.first.reading(&core, 100, now() + 3 * HOUR);
+    check_gates(&core, &pair.project);
+
+    wait("the limit stop after the move gives up", || {
+        core.trace
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| {
+                event.stage == Stage::Core("notifications.gate_stop")
+                    && worker.started["terminal"]["id"] == event.tag
+            })
+            .then_some(())
+    })
+    .await;
+    assert_eq!(
+        limit_tab_answers(&mut window, &worker).await,
+        vec![Value::Null, json!(false)],
+        "the move starts unanswered and sends one manual-start answer when it gives up"
+    );
+    let tab = tab_after_limit(&mut window, &pair, &worker).await;
+    assert!(tab["account_move_blocked"].is_null(), "{tab}");
+    assert_eq!(tab["limit_goes_on"], false, "{tab}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_does_not_disclaim_a_move_that_takes_the_agent() {
+    let (core, mut owner, pair, worker) = team().await;
+    recovers(&core, &mut owner, &worker, false).await;
+    let mut window = limit_tab_events(&core).await;
+    pair.second.reading(&core, 20, now() + 2 * HOUR);
+    pair.first.reading(&core, 100, now() + 3 * HOUR);
+    check_gates(&core, &pair.project);
+
+    wait("the successor starts", || {
+        terminal_generation(&core, &worker.started["terminal"], 2)
+    })
+    .await;
+    assert_resume(&last_launch(&core), &pair.second, &worker.launch);
+    let answers = limit_tab_answers(&mut window, &worker).await;
+    assert_eq!(answers.first(), Some(&Value::Null), "{answers:?}");
+    assert!(!answers.contains(&json!(false)), "{answers:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_answers_once_when_recovery_runs_out_of_time() {
+    let (core, _, pair, worker) = waiting_to_recover().await;
+    let mut window = limit_tab_events(&core).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        true
+    );
+    deadline_passes(&core);
+    wait("recovery closed as failed", || {
+        let sql = "SELECT count(*) FROM recovery_episodes
+                   WHERE state = 'failed' AND closed_at IS NOT NULL";
+        let closed: i64 = core.db().query_row(sql, [], |row| row.get(0)).unwrap();
+        (closed == 1).then_some(())
+    })
+    .await;
+    // The list takes the same store lock as the writer, including its publication.
+    let mut fresh = window_with_limit_answer(&core).await;
+    let tab = tab_after_limit(&mut fresh, &pair, &worker).await;
+    assert_eq!(
+        limit_tab_answers(&mut window, &worker).await,
+        vec![json!(false)],
+        "exhausting the recovery sends the stopped tab once"
+    );
+    assert_eq!(tab["limit_goes_on"], false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_answers_once_when_the_owner_stops_a_waiting_recovery() {
+    let (core, mut owner, pair, worker) = waiting_to_recover().await;
+    let mut window = limit_tab_events(&core).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        true
+    );
+    let stop = json!({
+        "role_id": worker.started["role"]["id"],
+        "expect_generation": worker.started["terminal"]["generation"],
+        "grace_ms": 0
+    });
+    ok(&owner.mutation("agent.stop", stop, Uuid::now_v7()).await);
+    assert_eq!(
+        limit_tab_answers(&mut window, &worker).await,
+        vec![json!(false)],
+        "calling off the recovery sends the stopped tab once"
+    );
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        false
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_follows_recovery_being_turned_off() {
+    let (core, mut owner, pair, worker) = waiting_to_recover().await;
+    let mut window = window_with_limit_answer(&core).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        true
+    );
+    let mut events = limit_tab_events(&core).await;
+
+    recovers(&core, &mut owner, &worker, false).await;
+    assert_eq!(
+        limit_tab_answers(&mut events, &worker).await,
+        vec![json!(false)],
+        "switching off an armed recovery sends the stopped tab once"
+    );
+    recovers(&core, &mut owner, &worker, true).await;
+    assert!(
+        limit_tab_answers(&mut events, &worker).await.is_empty(),
+        "turning recovery on after the end gives no new answer for this stop"
+    );
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        false
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_follows_changed_terms_and_ignores_the_same_reading() {
+    let (core, mut owner, pair, worker) = waiting_to_recover().await;
+    let mut window = window_with_limit_answer(&core).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        true
+    );
+    let mut events = limit_tab_events(&core).await;
+
+    let possible = json!({"account_id":pair.first.id, "overage":"possible"});
+    ok(&owner.req("account.update", possible).await);
+    assert_eq!(
+        limit_tab_answers(&mut events, &worker).await,
+        vec![json!(false)],
+        "possible overage sends the stopped tab once"
+    );
+    for _ in 0..2 {
+        let check = json!({"account_id":pair.first.id});
+        ok(&owner.req("account.check_sign_in", check).await);
+        assert!(
+            limit_tab_answers(&mut events, &worker).await.is_empty(),
+            "reading the same account terms sends no stopped tab"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_follows_the_last_successor_leaving_the_plan() {
+    let (core, mut owner, pair, worker) = team().await;
+    recovers(&core, &mut owner, &worker, true).await;
+    pair.second.reading(&core, 100, now() + 2 * HOUR);
+    pair.first.reading(&core, 100, now() + 3 * HOUR);
+    check_gates(&core, &pair.project);
+    waits_for(&core, "limit").await;
+
+    let overage = json!({"account_id": pair.first.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    let mut window = limit_tab_events(&core).await;
+    assert!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"].is_null(),
+        "the source cannot pay unattended, but the successor can still take the worker"
+    );
+
+    let mut editor = directory_test_picker(&core).await;
+    let shown = editor
+        .req("account.plan.get", json!({"project_id": pair.project}))
+        .await;
+    let saved = json!({
+        "project_id": pair.project, "revision": ok(&shown)["revision"],
+        "plan": {"auto_move": true, "allowed": [{
+            "account_id": pair.first.id, "client": pair.first.client, "spend_cap": null,
+            "limit_share_percent": null, "five_hour_share_percent": null
+        }], "overflow": []}
+    });
+    ok(&editor.req("account.plan.set", saved).await);
+    // Join the same project check as the request before taking the event count.
+    let service = core.service();
+    service
+        .pty
+        .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
+    assert_eq!(
+        limit_tab_answers(&mut window, &worker).await,
+        vec![json!(false)],
+        "removing the last eligible successor sends one manual-start answer"
+    );
+
+    let stop = json!({
+        "role_id": worker.started["role"]["id"],
+        "expect_generation": worker.started["terminal"]["generation"],
+        "grace_ms": 0
+    });
+    ok(&owner.mutation("agent.stop", stop, Uuid::now_v7()).await);
+    assert!(
+        limit_tab_answers(&mut window, &worker).await.is_empty(),
+        "ending that recovery does not repeat the manual-start answer"
+    );
+}
+
+async fn all_accounts_limit_team() -> (Core, Client, Pair, Worker) {
+    // Drive recovery explicitly so background passes cannot supply the account event under test.
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    crate::ipc::control::tests::account_plan::all_accounts::works_on_all(&core, &pair.project);
+    recovers(&core, &mut owner, &worker, true).await;
+    (core, owner, pair, worker)
+}
+
+async fn wait_at_all_accounts_limit(core: &Core, owner: &mut Client, pair: &Pair, worker: &Worker) {
+    pair.second.reading(core, 100, now() + 2 * HOUR);
+    pair.first.reading(core, 100, now() + 3 * HOUR);
+    let service = core.service();
+    service
+        .pty
+        .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
+    stopped(core, &worker.started["terminal"]).await;
+    crate::supervisor::duty::tick(&service);
+    waits_for(core, "limit").await;
+    let overage = json!({"account_id": pair.first.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_follows_a_subscription_becoming_a_key() {
+    let (core, mut owner, pair, worker) = all_accounts_limit_team().await;
+    wait_at_all_accounts_limit(&core, &mut owner, &pair, &worker).await;
+    let mut window = limit_tab_events(&core).await;
+    assert!(tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"].is_null());
+
+    let update = json!({"account_id": pair.second.id, "kind": "api_key"});
+    core.db()
+        .execute_batch(
+            "CREATE TRIGGER deny_key BEFORE UPDATE OF kind ON accounts
+             WHEN NEW.kind = 'api_key' BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END;",
+        )
+        .unwrap();
+    let failed = owner.req("account.update", update.clone()).await;
+    assert_eq!(failed["error"]["code"], "internal", "{failed}");
+    assert!(limit_tab_answers(&mut window, &worker).await.is_empty());
+    assert!(tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"].is_null());
+    core.db().execute_batch("DROP TRIGGER deny_key").unwrap();
+
+    ok(&owner.req("account.update", update).await);
+    let answers = limit_tab_answers(&mut window, &worker).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        false
+    );
+    assert_eq!(
+        answers,
+        vec![json!(false)],
+        "ADE-1032 kind change sends one manual-start answer"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_follows_a_retired_profile() {
+    use crate::wire::accounts::{
+        FEATURE, MODEL_CATALOG_FEATURE, PROFILE_RECOVERY_FEATURE, PROFILE_STATUS_FEATURE,
+    };
+
+    let (core, mut owner, pair, worker) = all_accounts_limit_team().await;
+    let _codex = fake_codex(&core);
+    let old = Account::register(&core, &mut owner, "old-codex", AccountClient::Codex, false).await;
+    old.reading(&core, 100, now() + 2 * HOUR);
+    let overage = json!({"account_id": pair.second.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    wait_at_all_accounts_limit(&core, &mut owner, &pair, &worker).await;
+
+    // As in the profile recovery fixtures, the fake can report the same ID for a path
+    // after replacement. Seed the identity from the previous directory.
+    core.db()
+        .execute(
+            "UPDATE accounts SET home_file_id = ?1 WHERE id = ?2",
+            params!["fixture-prior-home-id", old.id],
+        )
+        .unwrap();
+    let features = [
+        FEATURE,
+        MODEL_CATALOG_FEATURE,
+        PROFILE_STATUS_FEATURE,
+        PROFILE_RECOVERY_FEATURE,
+    ];
+    let (mut profile_owner, welcome) = core.hello(core.owner_pid, None, &features).await;
+    assert!(
+        welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(PROFILE_RECOVERY_FEATURE)),
+        "{welcome}"
+    );
+    let review = profile_owner
+        .req("account.profile.review", json!({"account_id": old.id}))
+        .await;
+    let confirm = json!({
+        "review_id": ok(&review)["review_id"],
+        "accept_new_registration": true
+    });
+    let mut window = limit_tab_events(&core).await;
+    assert!(tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"].is_null());
+
+    let op_id = Uuid::now_v7();
+    ok(&profile_owner
+        .mutation("account.profile.confirm", confirm.clone(), op_id)
+        .await);
+    let answers = limit_tab_answers(&mut window, &worker).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        false
+    );
+    assert_eq!(
+        answers,
+        vec![json!(false)],
+        "ADE-1032 profile retirement sends one manual-start answer"
+    );
+    ok(&profile_owner
+        .mutation("account.profile.confirm", confirm, op_id)
+        .await);
+    assert!(limit_tab_answers(&mut window, &worker).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_follows_a_new_subscription_without_a_sign_in_answer() {
+    let (core, mut owner, pair, worker) = all_accounts_limit_team().await;
+    let overage = json!({"account_id": pair.second.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    wait_at_all_accounts_limit(&core, &mut owner, &pair, &worker).await;
+    let mut window = limit_tab_events(&core).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        false
+    );
+
+    let home = core.root.path().join("new-subscription");
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("auth-method"), "silent").unwrap();
+    Account::register(
+        &core,
+        &mut owner,
+        "new-subscription",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let answers = limit_tab_answers(&mut window, &worker).await;
+    assert!(
+        tab_after_limit(&mut window, &pair, &worker)
+            .await
+            .get("limit_goes_on")
+            .is_none()
+    );
+    assert_eq!(
+        answers,
+        vec![Value::Null],
+        "ADE-1032 new subscription clears the manual-start answer once"
+    );
+
+    let request = json!({
+        "client": "claude_code", "kind": "subscription", "label": "another", "overage": "none"
+    });
+    ok(&owner
+        .mutation("account.create", request, Uuid::now_v7())
+        .await);
+    assert!(limit_tab_answers(&mut window, &worker).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_does_not_change_when_a_created_subscription_is_signed_out() {
+    let (core, mut owner, pair, worker) = all_accounts_limit_team().await;
+    let overage = json!({"account_id": pair.second.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    wait_at_all_accounts_limit(&core, &mut owner, &pair, &worker).await;
+    let mut window = limit_tab_events(&core).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        false
+    );
+
+    core.machine.register_program(
+        core.root.path().canonicalize().unwrap().join("bin/claude"),
+        Arc::new(|ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+            } else if args == ["mcp", "serve"] {
+                claude_answers::answer(&ctx);
+            } else if claude_answers::asked(&args) {
+                // Registration asks about quota first. The signed-out reply leads to auth status.
+                claude_answers::nobody(&ctx);
+            } else if args == ["auth", "status"] || args == ["--safe-mode", "auth", "status"] {
+                let env = ctx.environment();
+                let home = env.get(OsStr::new("CLAUDE_CONFIG_DIR")).unwrap();
+                let answer = json!({"configDirectory": Path::new(home), "authMethod": "none"});
+                ctx.write_out(answer.to_string().as_bytes()).unwrap();
+                ctx.exit(1);
+            }
+        }),
+    );
+    let request = json!({
+        "client": "claude_code", "kind": "subscription", "label": "signed out", "overage": "none"
+    });
+    let created = owner
+        .mutation("account.create", request, Uuid::now_v7())
+        .await;
+    let id = &ok(&created)["account"]["id"];
+    let listed = owner.req("account.list", json!({})).await;
+    let account = ok(&listed)["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|account| &account["id"] == id)
+        .unwrap();
+    assert_eq!(account["sign_in"]["state"], "signed_out");
+    assert_eq!(
+        limit_tab_answers(&mut window, &worker).await,
+        Vec::<Value>::new(),
+        "creating a signed-out subscription leaves the stopped tab alone"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_follows_a_subscription_added_by_import() {
+    let (core, mut owner, pair, worker) = all_accounts_limit_team().await;
+    let overage = json!({"account_id": pair.second.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    wait_at_all_accounts_limit(&core, &mut owner, &pair, &worker).await;
+    let mut window = limit_tab_events(&core).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        false
+    );
+
+    let root = core.root.path();
+    let home = root.join("imported-subscription");
+    fs::create_dir(&home).unwrap();
+    let accounts = root.join("accounts.json");
+    fs::write(
+        &accounts,
+        json!({"accounts":[{"id":"imported","client":"claude","configDir":home}]}).to_string(),
+    )
+    .unwrap();
+    let compact = root.join("compact.json");
+    fs::write(&compact, r#"{"sessions":[]}"#).unwrap();
+    let request = json!({
+        "accounts_path": accounts, "compact_path": compact, "choices": {
+            "holds_reviewed": true, "accounts": [
+                {"kind": "subscription", "overage": "none", "reviewed": true}
+            ]
+        }
+    });
+    let preview = owner.req("account.import.preview", request).await;
+    assert_eq!(ok(&preview)["ready"], true, "{preview}");
+    let confirm = json!({"preview_id": ok(&preview)["preview_id"]});
+    let receipt = owner.req("account.import.confirm", confirm.clone()).await;
+    assert_eq!(ok(&receipt)["accounts"], 1, "{receipt}");
+    assert_eq!(
+        limit_tab_answers(&mut window, &worker).await,
+        vec![Value::Null],
+        "importing a subscription clears the manual-start answer once"
+    );
+    ok(&owner.req("account.import.confirm", confirm).await);
+    assert!(limit_tab_answers(&mut window, &worker).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
+    let (core, mut owner, pair, worker) = team().await;
+    recovers(&core, &mut owner, &worker, false).await;
+    let free = now() + 2 * HOUR;
+    nearly_used(&core, &pair.second, 94, free);
+    pair.first.reading(&core, 100, now() + 3 * HOUR);
+    // The account clock can stop the agent first. Join this project check so it
+    // cannot pick up the later plan change alongside the check for that change.
+    let service = core.service();
+    let scope = GateScope::Project(pair.project.clone());
+    tokio::task::spawn_blocking(move || service.pty.test_enforce_gate_scope(&service, scope))
+        .await
+        .unwrap();
+    says(&core, &worker.work, "at the stop", Some(free), true).await;
+
+    // A successor that waits for a client version is known, but has no retry date.
+    {
+        let store = store(&core);
+        let store = store.lock().unwrap();
+        let terminal = worker.started["terminal"]["id"].as_str().unwrap();
+        let mut block = store.active_move_block(terminal).unwrap().unwrap();
+        let skip = block
+            .skipped
+            .iter_mut()
+            .find(|skip| skip.account_id == pair.second.id)
+            .unwrap();
+        skip.until = None;
+        skip.client_version = Some(crate::wire::accounts::ClientVersion::TooOld);
+        store.update_move_block_skips(&block).unwrap();
+    }
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(&core, &pair.project, &accounts, &[], false);
+    let mut window = window_with_limit_answer(&core).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        false
+    );
+    let mut events = limit_tab_events(&core).await;
+
+    plan(&core, &pair.project, &accounts, &[], true);
+    let service = core.service();
+    service
+        .pty
+        .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
+    assert_eq!(
+        limit_tab_answers(&mut events, &worker).await,
+        vec![json!(true)],
+        "switching on moves sends the stopped tab with its known successor"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_distinguishes_a_successor_retry_from_a_manual_start() {
+    let (core, mut owner, pair, worker) = team().await;
+    recovers(&core, &mut owner, &worker, false).await;
+    let free = now() + 2 * HOUR;
+    nearly_used(&core, &pair.second, 94, free);
+    pair.first.reading(&core, 100, now() + 3 * HOUR);
+    check_gates(&core, &pair.project);
+    says(&core, &worker.work, "at the stop", Some(free), true).await;
+    let mut window = window_with_limit_answer(&core).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        true,
+        "another account can take the agent even with recovery off"
+    );
+    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        false,
+        "without an automatic move or recovery the agent stays stopped"
+    );
+    assert!(
+        tab_after_limit(&mut owner, &pair, &worker)
+            .await
+            .get("limit_goes_on")
+            .is_none()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_knows_which_saved_terms_prevent_recovery() {
+    let (core, _owner, pair, worker) = waiting_to_recover().await;
+    let mut window = window_with_limit_answer(&core).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        true,
+        "a recovery on the subscription has no known billing refusal"
+    );
+
+    let set_overage = "UPDATE accounts SET overage = ?1 WHERE id = ?2";
+    for overage in ["possible", "unknown"] {
+        assert_eq!(
+            core.db()
+                .execute(set_overage, [overage, &pair.first.id])
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+            false,
+            "overage {overage} cannot authorize recovery"
+        );
+    }
+    let payer_unread = "UPDATE accounts SET overage = 'none',
+        sign_in = json_remove(sign_in, '$.method') WHERE id = ?1";
+    assert_eq!(
+        core.db().execute(payer_unread, [&pair.first.id]).unwrap(),
+        1
+    );
+    assert!(
+        tab_after_limit(&mut window, &pair, &worker)
+            .await
+            .get("limit_goes_on")
+            .is_none(),
+        "a payer the client has not reported is still unanswered"
+    );
 }

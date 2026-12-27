@@ -243,35 +243,15 @@ pub(super) fn pin_billing_route(
     plan: &mut LaunchPlan,
     codex_openai_thread: bool,
 ) -> bool {
-    let proven = service.prepare_move_billing(
+    pin_plan_billing_route(
+        service,
         target,
-        &plan.spec.cwd,
-        &mut plan.spec.env,
-        codex_openai_thread,
-    );
-    if proven {
-        pin_provider(target, plan);
-    }
-    proven
-}
-
-/// `pin_billing_route` for a session that goes on under the account it is on.
-pub(super) fn pin_own_billing_route(
-    service: &Service,
-    account: &crate::store::AccountRecord,
-    plan: &mut LaunchPlan,
-    codex_openai_thread: bool,
-) -> bool {
-    let proven = service.prepare_own_billing(
-        account,
-        &plan.spec.cwd,
-        &mut plan.spec.env,
-        codex_openai_thread,
-    );
-    if proven {
-        pin_provider(account, plan);
-    }
-    proven
+        plan,
+        billing_route::CodexBilling::Move {
+            openai: codex_openai_thread,
+        },
+        false,
+    )
 }
 
 fn pin_provider(target: &crate::store::AccountRecord, plan: &mut LaunchPlan) {
@@ -293,6 +273,21 @@ fn pin_provider(target: &crate::store::AccountRecord, plan: &mut LaunchPlan) {
                 .collect::<Vec<_>>()
         );
     }
+}
+
+pub(super) fn pin_plan_billing_route(
+    service: &Service,
+    account: &crate::store::AccountRecord,
+    plan: &mut LaunchPlan,
+    codex: billing_route::CodexBilling<'_>,
+    own: bool,
+) -> bool {
+    let proven =
+        service.prepare_plan_billing(account, &plan.spec.cwd, &mut plan.spec.env, codex, own);
+    if proven {
+        pin_provider(account, plan);
+    }
+    proven
 }
 
 pub(super) fn billing_environment(service: &Service, client: AccountClient) -> Result<Environment> {
@@ -319,13 +314,12 @@ pub(in crate::pty) fn check_own_account_pays(
         return Ok(());
     }
     let env = billing_environment(service, client)?;
+    if client == AccountClient::Codex {
+        return service.check_own_codex_payer(row, cwd, &env, session);
+    }
     let billing = BillingCheck {
         env: &env,
-        // The sessions of a folder that adehq did not create are not in its store, so the provider
-        // that such a session was begun with is not looked up.
-        codex_openai_thread: client == AccountClient::Codex
-            && (crate::accounts::plain_home(&row.account)
-                || billing_route::codex_saved_openai(service, session)),
+        codex_openai_thread: false,
     };
     service.check_own_payer(row, cwd, billing)
 }
@@ -348,14 +342,7 @@ pub(crate) fn paid_elsewhere(
         return row.account.has_no_plan().then(PaidElsewhere::by_key);
     }
     let env = billing_environment(service, client).ok()?;
-    let named = service.paid_elsewhere(row, cwd, &env);
-    named.or_else(|| {
-        // The session was begun with another provider, whatever the settings say now.
-        let another = client == AccountClient::Codex
-            && !crate::accounts::plain_home(&row.account)
-            && billing_route::codex_saved_by_openai(service, session?) == Some(false);
-        another.then(PaidElsewhere::unnamed)
-    })
+    service.paid_elsewhere(row, session, cwd, &env)
 }
 
 /// Whether a move by hand to `target` is known to be paid by its subscription: what the form
@@ -438,6 +425,7 @@ fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
         unanswered: None,
         asked: None,
         client_version: None,
+        unread_since: None,
     }
 }
 
@@ -796,7 +784,7 @@ impl Manager {
                             (terminal_id, generation),
                             silent,
                             &keys,
-                            &left_out,
+                            (&left_out, end_told),
                             &mut skipped,
                         )?;
                     if over {
@@ -1203,6 +1191,8 @@ impl Manager {
         let id = row.id.clone();
         let generation = row.generation;
         drop(tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            service.pty.pass_gate(&format!("{id}/tries"));
             let tried = match prompt {
                 Some(prompt) => {
                     let automatic = Some((prompt, apart));
@@ -1231,7 +1221,7 @@ impl Manager {
         store: &SharedStore,
         args: &MovePreviewArgs,
     ) -> Result<JsonObject> {
-        let (row, adapter, target) = {
+        let (row, adapter, target, codex_source) = {
             let store = store.lock().expect("store poisoned");
             let row = terminal(&store, &args.terminal_id)?;
             ensure_open(&row)?;
@@ -1245,11 +1235,22 @@ impl Manager {
                 .map_err(store_failure)?
                 .filter(|target| target.account.client == adapter.binding.client)
                 .ok_or_else(|| not_found("account", &args.to_account_id))?;
-            (row, adapter, target)
+            let mut codex_source = None;
+            if adapter.binding.client == AccountClient::Codex
+                && let Some(source) = store
+                    .claude_account(&row.id, row.generation)
+                    .map_err(store_failure)?
+            {
+                codex_source = store.account(&source.account_id).map_err(store_failure)?;
+            }
+            (row, adapter, target, codex_source)
         };
         let cwd = row.cwd_canonical.as_path();
+        let can_share = adapter.binding.client != AccountClient::Codex
+            || (codex_source.is_some_and(|source| service.check_codex_move_home(&source).is_ok())
+                && service.check_codex_move_home(&target).is_ok());
         Ok(object(MovePreviewResult {
-            billing_route_verified: billing_by_hand(service, &adapter, &target, cwd)?,
+            billing_route_verified: can_share && billing_by_hand(service, &adapter, &target, cwd)?,
         }))
     }
 
@@ -1504,6 +1505,7 @@ impl Manager {
                             unanswered: None,
                             asked: None,
                             client_version: None,
+                            unread_since: None,
                         });
                     }
                 }
@@ -1587,6 +1589,7 @@ impl Manager {
                                         unanswered: None,
                                         asked: None,
                                         client_version: None,
+                                        unread_since: None,
                                     });
                                     excluded.insert(account_id);
                                     continue;
@@ -1851,6 +1854,8 @@ impl Manager {
                 let tab = (row.id.as_str(), generation);
                 managed_plan::kept_off::tell(service, &store, &role, tab, &keys, &skipped_targets)?;
                 let gate_stop = prompt_gate_stop(&adapter, evidence.reading.as_ref(), limit_until);
+                // The agent runs, so at the end of the hour its tab only stops naming a time.
+                managed_plan::unread::count(&store, &row.id, end_told, &mut skipped_targets)?;
                 let block = AccountMoveBlocked {
                     block_id: Uuid::now_v7().to_string(),
                     terminal_id: row.id.clone(),

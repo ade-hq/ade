@@ -1,25 +1,9 @@
 //! Read-only move notices for subscriptions blocked by extra charges.
 
 use super::{
-    AccountClient, AccountKind, AccountOverage, AccountRecord, BillingCheck, ExtraChargeSource,
-    Path, Payer, Result, Service, SignInState, Store, billing_environment, pick, store_failure,
+    AccountKind, AccountOverage, ExtraChargeSource, Path, Payer, Result, Service, SignInState,
+    Store, charge_route_verified, pick, store_failure,
 };
-
-/// Check whether the account could pay by subscription if extra charges were ruled out.
-pub(super) fn could_pay_by_plan(
-    service: &Service,
-    mut row: AccountRecord,
-    cwd: &Path,
-) -> Result<bool> {
-    let client = row.account.client;
-    row.account.overage = AccountOverage::None;
-    let env = billing_environment(service, client)?;
-    let billing = BillingCheck {
-        env: &env,
-        codex_openai_thread: client == AccountClient::Codex,
-    };
-    Ok(service.move_billing_verified(&row, cwd, billing))
-}
 
 /// A measured candidate which all the other checks would allow.
 pub(super) fn remaining_if_only_metered(candidate: &pick::Candidate, at: i64) -> Option<f64> {
@@ -64,7 +48,7 @@ pub(super) fn known_charge_remaining(
         || account.overage != AccountOverage::Possible
         || account.payer() != Payer::Plan
         || account.sign_in.state != SignInState::SignedIn
-        || !could_pay_by_plan(service, row, cwd)?
+        || !charge_route_verified(service, row, cwd)?
     {
         return Ok(None);
     }

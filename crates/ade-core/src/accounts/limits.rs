@@ -407,7 +407,7 @@ impl Service {
                 .map_err(store_error)?
             {
                 self.notify_extra_charges(previous, &current.account);
-                self.publish_account(current.clone(), false);
+                self.publish_account_after_limit_answer(&store, current.clone());
             }
         }
         Ok(self.limit_result(id, current.account.limits, at))
@@ -597,7 +597,7 @@ impl Service {
         }
         let changed = apply_qwen_effect(&self.accounts.limits, store, &mut row, effect, at)?;
         if changed {
-            self.publish_account(row, false);
+            self.publish_account_after_limit_answer(store, row);
         }
         Ok(())
     }

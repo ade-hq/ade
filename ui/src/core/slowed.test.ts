@@ -135,10 +135,10 @@ describe("a form before the press", () => {
     // The person picked a client: its account is near the limit too.
     expect(unnamedReason(without(), "codex")).toBe(line);
     expect(ru.core.launchAccount.byPlanSlowed(early)).toBe(
-      "По плану проекта: лимит подходящего аккаунта на исходе. Запустить можно будет после 12:25.",
+      "Лимит подходящего аккаунта на исходе. Запустить можно будет после 12:25.",
     );
     expect(en.core.launchAccount.byPlanSlowed(early)).toBe(
-      "By the project plan: the suitable account is close to its limit. You can start it after 12:25.",
+      "The suitable account is close to its limit. You can start it after 12:25.",
     );
   });
 

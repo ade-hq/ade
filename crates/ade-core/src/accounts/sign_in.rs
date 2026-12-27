@@ -139,7 +139,7 @@ impl Method {
 }
 
 impl Service {
-    pub(super) fn account_registered(&self, account: Account) {
+    pub(super) fn account_registered(&self, account: &Account) {
         if reads_sign_in(account.client) {
             self.refresh_when(&account.id, After::Registration, reads_sign_in);
         }
@@ -419,6 +419,7 @@ impl Service {
                     row.limit_failure,
                     Some((UsageNoneWhy::ClaudePlanUnsupported, _))
                 );
+        let limit_terms = crate::tasks::ended::limit_account_terms(&row);
         let silent = sign_in.state == SignInState::Unknown
             && (!replied || client == AccountClient::ClaudeCode);
         let claude_login = client == AccountClient::ClaudeCode
@@ -467,7 +468,7 @@ impl Service {
             self.accounts.model_catalogs.unbind_api(&row.account.id);
         }
         Ok(Some(AccountResult {
-            account: self.publish_account(row, false),
+            account: self.publish_account_with_limit_answer(&store, row, limit_terms),
         }))
     }
 

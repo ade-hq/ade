@@ -173,11 +173,20 @@ type Setup = FixtureBuild & {
   control?: true;
   /** The model lists, by account id. Without them the core cannot give any. */
   models?: Record<string, Result<"account.model_options">>;
+  automaticPlan?: Preview;
+  usageLimits?: Result<"usage.limits">;
 };
 
 function bridge(setup: Setup) {
   localStorage.setItem("ade.ui.language.v1", setup.language);
   const at = new Date().toISOString();
+  const usagePeriod = {
+    as_of: at,
+    from: new Date(Date.parse(at) - 7 * 24 * 3_600_000).toISOString(),
+    to: at,
+    coverage: { model_filter_ignored: false, clients: [] },
+    rates: [],
+  };
   const epoch = "01a254bc-f780-7008-8006-5eed00000485";
   const core = {
     build: setup.build,
@@ -265,6 +274,52 @@ function bridge(setup: Setup) {
         return result({ root: "/projects", projects: [setup.project] });
       case "account.list":
         return result({ accounts: setup.accounts });
+      case "usage.limits":
+        return result(
+          setup.usageLimits ?? {
+            as_of: at,
+            fresh_ms: 600_000,
+            next_change_at: null,
+            accounts: [],
+          },
+        );
+      case "usage.spend": {
+        const { by, period } = args as Args<"usage.spend">;
+        return result({
+          ...usagePeriod,
+          by,
+          period,
+          total: {
+            tokens: {
+              input_tokens: 0,
+              cache_write_tokens: 0,
+              cache_read_tokens: 0,
+              output_tokens: 0,
+              reasoning_tokens: 0,
+            },
+            counted_tokens: 0,
+            sessions: 0,
+            equivalent: {
+              state: "none",
+              amount_micros: 0,
+              currency: "USD",
+              unpriced_tokens: 0,
+              lower_bound: false,
+            },
+          },
+          rows: [],
+          unallocated: [],
+        } satisfies Result<"usage.spend">);
+      }
+      case "usage.models": {
+        const { period } = args as Args<"usage.models">;
+        return result({
+          ...usagePeriod,
+          period,
+          models: [],
+          outcomes: { state: "unavailable", reason: "no_task_journal" },
+        } satisfies Result<"usage.models">);
+      }
       case "terminal.list": {
         const { past_sessions } = args as Args<"terminal.list">;
         const sessions = past_sessions && setup.past?.[past_sessions.client];
@@ -318,7 +373,12 @@ function bridge(setup: Setup) {
           limits: [],
         });
       case "account.plan.preview": {
-        const { session } = args as { session?: "new" | "resume" };
+        const { session, target } = args as {
+          session?: "new" | "resume";
+          target?: string;
+        };
+        if (target === "automatic_accounts" && setup.automaticPlan)
+          return result(setup.automaticPlan);
         const name = () => result(previews[session ?? "new"]);
         const { role_id } = args as { role_id?: string };
         const ofRole = setup.byRole?.[role_id ?? ""];
@@ -533,6 +593,7 @@ function bridge(setup: Setup) {
                   "accounts",
                   "account_plan",
                   "agents",
+                  ...(setup.usageLimits ? ["usage"] : []),
                   ...(setup.control ? ["control"] : []),
                   ...(setup.models ? ["account_model_catalog"] : []),
                 ],
@@ -559,7 +620,17 @@ async function open(
     Pick<Setup, "byRole" | "named" | "models" | "secondPlanRead" | "resolves"> &
     Pick<Setup, "byClient" | "past" | "unplanned" | "control" | "planOf"> &
     Pick<Setup, "planStays" | "unusable"> &
-    Partial<Pick<Setup, "project" | "accounts" | "roles" | "terminal">>,
+    Partial<
+      Pick<
+        Setup,
+        | "project"
+        | "accounts"
+        | "roles"
+        | "terminal"
+        | "automaticPlan"
+        | "usageLimits"
+      >
+    >,
   /** A tab of the project, or the common «Агенты». */
   tab: "terminals" | "agents" | "common list" = "terminals",
   running = true,
@@ -2354,9 +2425,7 @@ for (const kind of ["new role", "project agent"] as const) {
 
       // Still no account: the press is not silent, it says why where it was made.
       const none = view.words.byPlanNone;
-      const note = form.note(
-        noRoom ? none : ru.terminal.single.limitsUnavailable,
-      );
+      const note = form.note(noRoom ? none : ru.terminal.single.limitsNoAnswer);
       await expect(note).toHaveCount(0);
       await start.click();
       await expect(note).toBeInViewport();
@@ -2405,7 +2474,7 @@ test(
       naming: "refuse",
     });
     const { start, view } = form;
-    const note = form.note(ru.terminal.single.limitsUnavailable);
+    const note = form.note(ru.terminal.single.limitsNoAnswer);
     await form.chooseFullAccess();
     await expect(form.model).toBeDisabled();
     await expect(form.lines).toHaveCount(0);
@@ -2507,7 +2576,7 @@ for (const unseen of ["no room", "a failed answer"] as const)
     });
     const none = view.words.byPlanNone;
     const note = page.getByRole("status").filter({
-      hasText: noRoom ? none : ru.terminal.single.limitsUnavailable,
+      hasText: noRoom ? none : ru.terminal.single.limitsNoAnswer,
     });
     await expect(field).toContainText(noRoom ? none : ru.accounts.plan.title);
     if (noRoom) {
@@ -2980,7 +3049,7 @@ for (const unseen of ["no room", "a failed answer"] as const)
       );
       const { row, item, model, start } = waitingRow(page, "ru", upperRole);
       const why = failed
-        ? catalogs.ru.terminal.single.limitsUnavailable
+        ? catalogs.ru.terminal.single.limitsNoAnswer
         : view.words.byPlanNone;
       await expect(row).toContainText(why);
       await expect(model).toHaveText(
@@ -3296,7 +3365,7 @@ test.describe("a waiting role while every limit is used up", () => {
       "agents",
     );
     const { row, model, start } = waitingRow(page, "ru", upperRole);
-    const why = `${view.words.byPlanNone}.${startable.ru}`;
+    const why = `В проекте сейчас нет аккаунта с запасом.${startable.ru}`;
     await expect(row).toContainText(why);
     await expect(start).toBeDisabled();
     await expect(start).toHaveAccessibleDescription(why);
@@ -4253,7 +4322,7 @@ test.describe("a plan whose accounts cannot start", () => {
       const words = catalogs[language].core;
       const at = `${language}-${width}`;
       const spent = refusedByPlan(["vendor_limit_reached"], today.next);
-      const noRoomNow = `${words.launchAccount.byPlanNone}.${startable[language]}`;
+      const noRoomNow = `${language === "ru" ? "В проекте сейчас нет аккаунта с запасом." : "No account of the project has room now."}${startable[language]}`;
 
       test(`A first start with every limit used says so and when, ${language} ${width}`, async ({
         page,
@@ -8044,6 +8113,610 @@ test.describe("ADE-1019 account quota", () => {
     ).toHaveAccessibleDescription("Left: week 1% · as of Dec 26, 14:07");
     await shot(page, { path: info.outputPath("ade-1019-handover-en-800.png") });
   });
+});
+
+test.describe("ADE-1055 quota rounding", () => {
+  test.use({ timezoneId: "UTC" });
+
+  const readAt = "2026-12-27T14:07:00.000Z";
+  const resetsAt = "2026-12-31T08:00:00.000Z";
+  const week = {
+    name: "seven_day",
+    used_percent: 42.5,
+    reached: false,
+    resets_at: resetsAt,
+    window_minutes: 10_080,
+  };
+  const measured: Common_Account = {
+    ...own,
+    label: "Cedar",
+    kind: "subscription",
+    limits: {
+      source: "codex_app_server",
+      verdict: "room",
+      read_at: readAt,
+      windows: [week],
+    },
+  };
+  const spent: Common_Account = {
+    ...planned,
+    label: "Juniper",
+    kind: "subscription",
+    limits: {
+      source: "codex_app_server",
+      verdict: "full",
+      read_at: readAt,
+      windows: [{ ...week, used_percent: 100, reached: true }],
+    },
+  };
+  const unknown: Common_Account = {
+    ...chosen,
+    label: "Willow",
+    kind: "subscription",
+    limits: null,
+  };
+  const options = [measured, spent, unknown];
+  const usageFor = (
+    accounts: readonly Common_Account[],
+  ): Result<"usage.limits"> => ({
+    as_of: readAt,
+    fresh_ms: 600_000,
+    next_change_at: null,
+    accounts: accounts.map(({ id, client, label, kind, limits }) => ({
+      account_id: id,
+      client,
+      label,
+      kind,
+      is_default: id === measured.id,
+      sign_in: "configured",
+      place: id === measured.id ? "bound" : "allowed",
+      reading: limits
+        ? {
+            state: "fresh",
+            source: limits.source,
+            read_at: readAt,
+            completeness: "complete",
+            headline: week.name,
+            windows: limits.windows.map((window) => ({
+              ...window,
+              class: "week",
+              state: "current",
+              ends_at: resetsAt,
+              ends_by: "reset",
+            })),
+          }
+        : { state: "none", why: "no_reading" },
+      projects: [
+        {
+          project_id: teamProject.id,
+          name: teamProject.name,
+          relations:
+            id === measured.id ? ["allowed", "bound", "used"] : ["allowed"],
+          ...(id === measured.id
+            ? {
+                share: {
+                  limit_percent: null,
+                  gate: {
+                    state: "none",
+                    percent: null,
+                    window: week.name,
+                    resets_at: resetsAt,
+                  },
+                  basis: "observed",
+                  inferred_end: false,
+                  attributed_percent: 17,
+                },
+              }
+            : {}),
+        },
+      ],
+    })),
+  });
+  const activePreview = (
+    account: Common_Account,
+    window: typeof week,
+    transition: "start" | "resume",
+  ): Preview => ({
+    ...preview(account, transition),
+    active: { account_id: account.id, client: account.client },
+    limits: [
+      {
+        account_id: account.id,
+        gates: [
+          {
+            kind: "project_share",
+            limit_percent: 30,
+            gate: {
+              state: "under",
+              percent: 24,
+              window: window.name,
+              resets_at: window.resets_at,
+            },
+            vendor_percent: Math.floor(window.used_percent),
+          },
+        ],
+      },
+    ],
+  });
+  const scene = {
+    accounts: options,
+    planOf: options,
+    usageLimits: usageFor(options),
+    previews: {
+      new: activePreview(measured, week, "start"),
+      resume: activePreview(measured, week, "resume"),
+    },
+  };
+
+  const frames = process.env.ADE_1055_FRAMES === "1";
+  const languages = frames ? (["ru", "en"] as const) : (["en"] as const);
+  const widths = frames ? [390, 1200] : [390];
+  for (const language of languages)
+    for (const width of widths)
+      test(
+        `one reading of 42.5% used shows 57% left in the ring, Limits, account list and plan (${language}, ${width})`,
+        {
+          tag: "@webkit",
+          annotation: [
+            {
+              type: "why-widths",
+              description:
+                "The hosted frame capture shows both phone and desktop layouts. The regular suite runs one width.",
+            },
+            {
+              type: "why-languages",
+              description:
+                "The hosted frame capture shows the two approved translations. The regular suite runs one language.",
+            },
+          ],
+        },
+        async ({ page }, info) => {
+          await page.clock.setFixedTime(new Date(readAt));
+          await open(page, language, width, scene, "agents");
+          const words = catalogs[language];
+          const amount = language === "ru" ? "57 %" : "57%";
+          const left = language === "ru" ? "осталось 57 %" : "57% left";
+          const listHint =
+            language === "ru" ? "Осталось: неделя 57 %" : "Left: week 57%";
+          const ringName =
+            language === "ru"
+              ? "Неделя, осталось 57 %, сброс 31 дек., 08:00"
+              : "Week, 57% left, resets Dec 31, 08:00";
+          const capture = async (view: string) => {
+            if (frames)
+              await shot(page, {
+                path: info.outputPath(
+                  `ade-1055-${view}-${language}-${width}.png`,
+                ),
+                animations: "disabled",
+              });
+          };
+
+          await page.goto(`/?project=${teamProject.id}`);
+          const ring = page
+            .getByRole("region", { name: words.overview.limits.title })
+            .locator(`[data-account="${measured.id}"]`)
+            .getByRole("img", { name: ringName, exact: true });
+          await expect(ring).toHaveCount(1);
+          await expect(ring.locator(".ov-limit-value")).toHaveText(amount);
+          await expect(ring.locator(".ov-limit-fill")).toHaveAttribute(
+            "stroke-dasharray",
+            "57.5 100",
+          );
+          await ring.scrollIntoViewIfNeeded();
+          await capture("project-overview");
+
+          await page.goto("/?section=limits");
+          const row = page.locator(
+            `:is(.usage-account-summary, .usage-line)[data-account="${measured.id}"]`,
+          );
+          const line = `[data-window="${week.name}"] .usage-percent`;
+          await expect(row.locator(line)).toHaveText(left);
+          const spentReset = page.locator(
+            `[data-account="${spent.id}"] [data-window="${week.name}"] .usage-window-text`,
+          );
+          await expect(spentReset).toHaveText(
+            language === "ru"
+              ? "исчерпан, сброс 31 дек., 08:00"
+              : "used up, resets Dec 31, 08:00",
+          );
+          if (width === 390) {
+            const reset = await spentReset.evaluate((element) => ({
+              text: element.scrollWidth,
+              box: element.clientWidth,
+            }));
+            expect(reset.text).toBeLessThanOrEqual(reset.box);
+          }
+          await capture("limits");
+          await row.locator("[data-usage-row]").click();
+          const detail = page.locator(".usage-account-detail");
+          await expect(detail.locator(line)).toHaveText(left);
+          await detail.scrollIntoViewIfNeeded();
+          await capture("limits-expanded");
+
+          await page.goto(`/?project=${teamProject.id}&tab=agents`);
+          await page
+            .getByRole("button", { name: words.team.roster.add, exact: true })
+            .click();
+          const form = page.getByRole("form", {
+            name: words.team.roleForm.title,
+          });
+          await form
+            .getByRole("radio", {
+              name: words.team.roleForm.areas.design,
+              exact: true,
+            })
+            .check();
+          await form
+            .getByRole("combobox", {
+              name: words.terminal.single.account,
+              exact: true,
+            })
+            .click();
+          const option = page
+            .getByRole("listbox", { name: words.terminal.single.account })
+            .getByRole("option", { name: measured.label, exact: true });
+          await expect(option.locator(".dropdown-option-hint")).toHaveText(
+            listHint,
+          );
+          await expect(option).toHaveAccessibleDescription(listHint);
+          await capture("account-list");
+
+          await page.goto(
+            `/?project=${teamProject.id}&tab=terminals&terminal=${workerTerminal}`,
+          );
+          await expect(
+            page
+              .locator(".account-plan-usage")
+              .getByText(
+                language === "ru"
+                  ? "У аккаунта осталось 57 % (неделя)"
+                  : "Account has 57% left (week)",
+                { exact: true },
+              ),
+          ).toBeVisible();
+        },
+      );
+
+  test(
+    "ADE-1055 the role and plan show the Sonnet window below 1% even when Opus is spent",
+    {
+      annotation: {
+        type: "why-engines",
+        description:
+          "The compact role details and plan text must remain readable in desktop Chromium and on phones in WebKit.",
+      },
+    },
+    async ({ page }, info) => {
+      const sonnet = {
+        ...week,
+        name: "seven_day_sonnet",
+        model: "Sonnet",
+        window_minutes: 10_080,
+        used_percent: 99.6,
+      };
+      const scopedAccount: Common_Account = {
+        ...claude,
+        label: "Aspen",
+        kind: "subscription",
+        limits: {
+          source: "claude_usage_command",
+          read_at: readAt,
+          verdict: "room",
+          windows: [
+            { ...week, used_percent: 42.5 },
+            sonnet,
+            {
+              ...week,
+              name: "seven_day_opus",
+              model: "Opus",
+              used_percent: 100,
+              reached: true,
+            },
+          ],
+        },
+      };
+      const source = terminals[0]!;
+      const agent = source.agent!;
+      const model = "claude-sonnet-4-6";
+      const scopedPreview = (transition: "start" | "resume") => {
+        const answer = activePreview(scopedAccount, sonnet, transition);
+        return { ...answer, next: { ...answer.next!, model } };
+      };
+      const saved = roles.find((role) => role.id === agent.role_id)!;
+      await page.clock.setFixedTime(new Date(readAt));
+      await open(page, "ru", 390, {
+        accounts: [scopedAccount],
+        planOf: [scopedAccount],
+        roles: [{ ...saved, model }],
+        previews: {
+          new: scopedPreview("start"),
+          resume: scopedPreview("resume"),
+        },
+        terminal: {
+          ...source,
+          state: "running",
+          accounts: [
+            {
+              client: scopedAccount.client,
+              account_id: scopedAccount.id,
+              resolved_by: "explicit",
+            },
+          ],
+          agent: {
+            ...agent,
+            client: scopedAccount.client,
+            model,
+            state: "waiting_input",
+            limit: null,
+            notes: [],
+          },
+        },
+      });
+      const plan = page.locator(".account-plan-usage");
+      const left = plan.getByText(
+        "У аккаунта осталось меньше 1 % (неделя, Sonnet)",
+        {
+          exact: true,
+        },
+      );
+      await expect(left).toBeVisible();
+      await expect(
+        plan.getByText(
+          "Израсходовано 24 % при пределе проекта 30 % (неделя, Sonnet)",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      if (process.env.ADE_1055_REVIEW_FRAMES === "1") {
+        await left.scrollIntoViewIfNeeded();
+        await shot(page, {
+          path: info.outputPath("ade-1055-plan-scoped-ru-390.png"),
+          animations: "disabled",
+        });
+      }
+      await expect(
+        page
+          .locator(".role-tab-facts")
+          .getByText("неделя (Sonnet): осталось меньше 1 %", { exact: true }),
+      ).toBeVisible();
+      if (process.env.ADE_1055_REVIEW_FRAMES === "1") {
+        await shot(page, {
+          path: info.outputPath("ade-1055-role-header-scoped-ru-390.png"),
+          animations: "disabled",
+        });
+      }
+    },
+  );
+
+  const toneAccounts = [
+    { account: measured, left: 12, tone: "warn" },
+    { account: unknown, left: 4, tone: "danger" },
+    { account: spent, left: 0, tone: "danger" },
+  ] as const;
+  const accounts = toneAccounts.map(({ account, left }): Common_Account => ({
+    ...account,
+    limits: {
+      source: "codex_app_server",
+      verdict: left === 0 ? "full" : "room",
+      read_at: readAt,
+      windows: [{ ...week, used_percent: 100 - left, reached: left === 0 }],
+    },
+  }));
+  const toneScene = {
+    ...scene,
+    accounts,
+    planOf: accounts,
+    usageLimits: usageFor(accounts),
+  };
+
+  async function expectTone(
+    target: Locator,
+    property: "color" | "background-color" | "stroke",
+    value: string,
+  ) {
+    const color = await target.evaluate((element, value) => {
+      const probe = document.createElement("span");
+      probe.hidden = true;
+      probe.style.color = value;
+      element.ownerDocument.body.append(probe);
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    }, value);
+    await expect(target).toHaveCSS(property, color);
+  }
+
+  test("ADE-1055 Limits has an empty danger bar and consistent warning colours @webkit", async ({
+    page,
+  }, info) => {
+    await page.clock.setFixedTime(new Date(readAt));
+    await open(page, "ru", 390, toneScene, "agents");
+    await page.goto("/?section=limits");
+    const row = (id: string) =>
+      page.locator(`.usage-account-summary[data-account="${id}"]`);
+    const exhausted = row(spent.id);
+    const bar = exhausted.locator(".ov-bar");
+    await expect(bar.locator(".ov-bar-fill")).toHaveCSS("width", "0px");
+    await expectTone(
+      bar,
+      "background-color",
+      "color-mix(in srgb, var(--danger) 40%, transparent)",
+    );
+    const note = exhausted.getByText("исчерпан", { exact: true });
+    await expect(note).toBeVisible();
+    await expectTone(note, "color", "var(--danger)");
+    await expect(exhausted.locator(".usage-window-text")).toHaveText(
+      "исчерпан, сброс 31 дек., 08:00",
+    );
+    for (const { account, left, tone } of toneAccounts.slice(0, 2)) {
+      const limit = row(account.id);
+      await expect(limit.locator(".usage-percent")).toHaveText(
+        `осталось ${left} %`,
+      );
+      await expectTone(
+        limit.locator(".ov-bar-fill"),
+        "background-color",
+        `var(--${tone})`,
+      );
+    }
+    await shot(page, {
+      path: info.outputPath("ade-1055-quota-tones-limits-ru-390.png"),
+      animations: "disabled",
+    });
+    await row(measured.id).locator("[data-usage-row]").click();
+    await expect(page.locator(".usage-account-detail")).toContainText(
+      /расход за 30\u00a0д/u,
+    );
+  });
+
+  test("ADE-1055 the account plan has an empty danger ring and consistent warning colours @webkit", async ({
+    page,
+  }, info) => {
+    await page.clock.setFixedTime(new Date(readAt));
+    await open(page, "ru", 390, toneScene, "agents");
+    await page.goto(
+      `/?project=${teamProject.id}&tab=settings#project-account-plan`,
+    );
+    const plan = page.locator("#project-account-plan");
+    const ring = (id: string) =>
+      plan.locator(`[data-account="${id}"] .ov-limit-window`);
+    const exhausted = ring(spent.id);
+    await expect(exhausted).toHaveAccessibleName(
+      "Неделя, исчерпан, сброс 31 дек., 08:00",
+    );
+    const fill = exhausted.locator(".ov-limit-fill");
+    await expect(fill).toHaveAttribute("stroke-dasharray", "0 100");
+    await expect(fill).toHaveCSS("visibility", "hidden");
+    const track = exhausted.locator(".ov-limit-track");
+    await expect(track).toHaveCSS("stroke-opacity", "0.4");
+    await expectTone(track, "stroke", "var(--danger)");
+    await expectTone(
+      exhausted.getByText(/^исчерпан$/),
+      "color",
+      "var(--danger)",
+    );
+    for (const { account, left, tone } of toneAccounts.slice(0, 2)) {
+      const limit = ring(account.id);
+      await expect(limit.locator(".ov-limit-value")).toHaveText(`${left} %`);
+      await expectTone(
+        limit.locator(".ov-limit-fill"),
+        "stroke",
+        `var(--${tone})`,
+      );
+    }
+    await ring(measured.id).scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath("ade-1055-quota-tones-plan-ru-390.png"),
+      animations: "disabled",
+      fullPage: true,
+    });
+
+    await page.goto(`/?project=${teamProject.id}`);
+    const overview = page.getByRole("region", {
+      name: ru.overview.limits.title,
+    });
+    await overview
+      .getByRole("button", {
+        name: ru.team.tasks.showAll(accounts.length),
+        exact: true,
+      })
+      .click();
+    const spentWord = overview
+      .locator(`[data-account="${spent.id}"] .ov-limit-window`)
+      .getByText("исчерпан", { exact: true });
+    await expect(spentWord).toBeVisible();
+    await expectTone(spentWord, "color", "var(--danger)");
+  });
+});
+
+test("ADE-1021 the plan has one Check when its automatic and move previews name the same account @webkit", async ({
+  page,
+}) => {
+  await addLateAnswers(page);
+  const active = { ...own, kind: "subscription", overage: "none" } as const;
+  const spare = {
+    ...planned,
+    label: "Willow",
+    kind: "subscription",
+    overage: "unknown",
+    extra_charges: undefined,
+  } as const;
+  const blocked: Preview = {
+    ...preview(null, "resume"),
+    active: { account_id: active.id, client: active.client },
+    charge_check: { account_id: spare.id, remaining_percent: 90 },
+    reason: "metered",
+  };
+  await open(page, "en", 390, {
+    accounts: [active, spare],
+    planOf: [active, spare],
+    previews: { new: blocked, resume: blocked },
+    automaticPlan: {
+      ...preview(null, "start"),
+      automatic_accounts: [
+        { account_id: active.id, reason: null, charge_note: null },
+        { account_id: spare.id, reason: "metered", charge_note: "unchecked" },
+      ],
+    },
+    usageLimits: {
+      as_of: new Date().toISOString(),
+      fresh_ms: 600_000,
+      next_change_at: null,
+      accounts: [
+        {
+          account_id: active.id,
+          client: active.client,
+          label: active.label,
+          kind: active.kind,
+          is_default: true,
+          sign_in: "configured",
+          place: "bound",
+          projects: [
+            {
+              project_id: teamProject.id,
+              name: teamProject.name,
+              relations: ["bound", "allowed"],
+            },
+          ],
+          reading: { state: "none", why: "no_reading" },
+        },
+      ],
+    },
+  });
+  await page.goto(
+    `/?project=${teamProject.id}&tab=settings#project-account-plan`,
+  );
+  const plan = page.locator("#project-account-plan");
+  await expect(
+    plan.getByText(
+      "90% is left on “Willow”. adehq needs to check extra charges before moving there.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  const check = plan.getByRole("button", {
+    name: en.accounts.extraCharges.check,
+    exact: true,
+  });
+  await expect(check).toHaveCount(1);
+  await holdAnswers(page, "account.read_limits");
+  await check.click();
+  await answerIsLate(page);
+  await answerWith(page, "account.read_limits", {
+    account_id: spare.id,
+    reading: null,
+  } satisfies Result<"account.read_limits">);
+  await releaseAnswers(page);
+  await expect(
+    page
+      .getByRole("dialog")
+      .getByRole("group", { name: spare.label, exact: true }),
+  ).toBeVisible();
+  const reads = await page.evaluate(() =>
+    (
+      window as unknown as { ADE_CHARGE_READS: () => unknown[] }
+    ).ADE_CHARGE_READS(),
+  );
+  expect(reads).toEqual([{ account_id: spare.id }]);
 });
 
 // ADE-1021: one 390 px frame in each language for each answer to the same named check.

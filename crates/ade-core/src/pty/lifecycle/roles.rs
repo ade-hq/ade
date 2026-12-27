@@ -1743,7 +1743,6 @@ impl Manager {
             let cwd = location.cwd.as_path();
             let mut excluded = std::collections::BTreeSet::new();
             let mut unanswered = None;
-            let mut token = false;
             let by_person = super::managed_plan::is_person(&receipt.request.principal);
             let mut walk = super::managed_plan::Walk::begins(service, !by_person);
             let pick = loop {
@@ -1775,14 +1774,7 @@ impl Manager {
                         if crate::accounts::moves::no_answer(&cause) {
                             unanswered = Some(super::managed_plan::payer_unanswered(&id));
                         }
-                        // Once: the next choice knows of the token and keeps to its rule.
-                        if !token
-                            && super::managed_plan::token_named(service, store, &pick, &asker)?
-                        {
-                            token = true;
-                        } else {
-                            excluded.insert(id);
-                        }
+                        excluded.insert(id);
                     }
                 }
             };
@@ -2460,6 +2452,36 @@ impl Manager {
             let account = pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
             pick.pin(service, &account, &mut launch.plan)?;
             launch.account_pick = Some(pick);
+        } else if launch.non_metered
+            && !moved
+            && route.as_ref().is_some_and(|route| route.asked)
+            && let Some(binding) = launch
+                .account
+                .as_ref()
+                .filter(|binding| binding.client == AccountClient::Codex)
+            && let Some(resume) = &resume
+        {
+            let account_id = &binding.account_id;
+            let id = resume
+                .id
+                .as_deref()
+                .ok_or_else(|| managed_plan::billing_unverified(account_id))?;
+            let account = store
+                .lock()
+                .expect("store poisoned")
+                .account(account_id)
+                .map_err(store_failure)?;
+            let account = account.ok_or_else(|| not_found("account", account_id))?;
+            let codex = service.codex_resume_billing(&account, id, true)?;
+            if !super::moves::pin_plan_billing_route(
+                service,
+                &account,
+                &mut launch.plan,
+                codex,
+                true,
+            ) {
+                return Err(managed_plan::billing_unverified(account_id));
+            }
         }
         launch.save_profile = args.profile;
         launch.sandbox_override = args.sandbox;

@@ -52,6 +52,7 @@ import type { Dimension, Period, ResourcePart } from "../usage/address";
 import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
+import { createQuotaText, quotaRemaining } from "./quota";
 import { introductions } from "./introductions/en";
 import type { RestoreCounts } from "../core/RestoreSummary";
 
@@ -104,8 +105,41 @@ const {
 
 /** "at 14:00" today, "Dec 12, 14:00" on another day. */
 const at = (iso: string) => (isToday(iso) ? `at ${moment(iso)}` : moment(iso));
-const weeklyQuotaLeft = (week: number, period = "weekly quota") =>
-  `${percentOf(Math.max(0, 100 - week))} of ${period} left`;
+const quota = createQuotaText(percentOf, {
+  left: (amount) => `${amount} left`,
+  used: (amount) => `${amount} used`,
+  lessThan: (amount) => `less than ${amount}`,
+  reached: "Limit reached",
+});
+const projectUsed = (
+  value: number,
+  cap: number | null,
+  period: string | null,
+  weekly = false,
+) => {
+  const scope = period ? ` (${period === "Week" ? "week" : period})` : "";
+  if (cap !== null)
+    return `${quota.used(value)} against the project's ${percentOf(cap)} limit${scope}`;
+  return weekly && period?.toLowerCase() === "week"
+    ? `This project used ${percentOf(value)} of the account's weekly limit`
+    : `This project used ${percentOf(value)} of the account's limit${scope}`;
+};
+const accountQuotaLeft = (remaining: number, period: string) =>
+  remaining > 0
+    ? `Account has ${quota.left(remaining)} (${period})`
+    : `Account limit reached (${period})`;
+const weeklyQuotaLeft = (remaining: number, period = "weekly quota") => {
+  const amount = quota.amount(remaining);
+  return amount === null ? "Limit reached" : `${amount} of ${period} left`;
+};
+
+const roleQuotaUsage = (fiveHour: number, week: number) => {
+  const short = quota.amount(quotaRemaining(fiveHour));
+  const weekly = quota.amount(quotaRemaining(week));
+  if (short !== null && weekly !== null)
+    return `Left: 5h ${short}, week ${weekly}`;
+  return `5h: ${quota.left(quotaRemaining(fiveHour))} · week: ${quota.left(quotaRemaining(week))}`;
+};
 
 /** The same of a `moment` that is ready. */
 const atReady = (time: string) =>
@@ -243,6 +277,13 @@ export const en = {
   skipToList: "Skip to the project list",
   number: (value: number) => numbers.format(value),
   percentOf,
+  quota: {
+    ...quota,
+    projectUsed,
+    overflowUsed: (value: number, cap: number, period: string) =>
+      `Overflow account (${period.toLowerCase()}): ${quota.used(value)} against a ${percentOf(cap)} maximum`,
+    ceiling: (limit: number) => `${percentOf(limit)} ceiling`,
+  },
   money,
   moneyShort,
   portion,
@@ -614,7 +655,7 @@ export const en = {
         `Moved rule ${from} to position ${to}.`,
       row: (number: number) => `Rule ${number}`,
       editJson: "Correct the draft in the JSON view to edit these rules here.",
-      accountPlan: "adehq picks accounts from each project's account plan.",
+      accountPlan: "adehq picks from each project's accounts.",
       ruleOrder:
         "adehq checks each group from top to bottom and uses the first rule it can run.",
       returnToForm: "Close the JSON view to return to the form.",
@@ -1109,7 +1150,6 @@ export const en = {
       day: "day",
       month: "month",
       left: (windows: string) => `Left: ${windows}`,
-      lessThanOne: `less than ${percentOf(1)}`,
       reached: "Limit reached",
       reachedWindow: (window: string) => `Limit reached (${window})`,
       reset: (iso: string, now: number) => {
@@ -1125,34 +1165,31 @@ export const en = {
         `${line} · as of ${moment(iso, new Date(now))}`,
       apiKey: "Paid by API key",
       now: (account: string, line: string) => `Now: ${account}, ${line}`,
-      weekLeft: (used: number) => weeklyQuotaLeft(used, "the week"),
+      weekLeft: (remaining: number) => weeklyQuotaLeft(remaining, "the week"),
     },
     /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
     launchAccount: {
       checkingCharges: "Checking extra charges…",
-      byPlan: (account: string) => `By the project plan: “${account}”`,
-      byPlanNone: "By the project plan: no account has room now",
-      byPlanChargeCheck:
-        "By the project plan: extra charges are checked at the start",
+      byPlan: (account: string) => `Automatic: “${account}”`,
+      byPlanNone: "Automatic: no account has room now",
+      byPlanChargeCheck: "Automatic: extra charges are checked at the start",
       byPlanNoneUntil: (until: string) =>
-        `By the project plan: no account has room now.${startable(until)}`,
-      byPlanNoAccountOf: (client: string) =>
-        `By the project plan: no ${client} account`,
-      byPlanNoModelFor: (client: string) =>
-        `By the project plan: no model for ${client}`,
+        `No account of the project has room now.${startable(until)}`,
+      byPlanNoAccountOf: (client: string) => `Automatic: no ${client} account`,
+      byPlanNoModelFor: (client: string) => `Automatic: no model for ${client}`,
       byPlanOverloaded:
-        "By the project plan: the provider's model is overloaded right now",
+        "Automatic: the provider's model is overloaded right now",
       byPlanOverloadedLine: (until?: string) =>
-        `By the project plan: the provider's model is overloaded right now.${again(until)}`,
+        `The provider's model is overloaded right now.${again(until)}`,
       byPlanSlowed: (until?: string) =>
-        `By the project plan: the suitable account is close to its limit.${startable(until)}`,
+        `The suitable account is close to its limit.${startable(until)}`,
       planPick: (client: string, model: string) =>
-        `The plan starts the agent in ${client} with ${model}.`,
+        `adehq will start the agent in ${client} with ${model}.`,
       /** ADE-582: the core names nobody, and the plan can give any client. */
-      planPicks: "The plan picks",
+      planPicks: "adehq picks",
       /** ADE-605: the same on a card of the common list, which has no column names. */
-      planPicksAll: "The plan picks the program, model and account",
-      planPicksAccount: "The plan picks the account",
+      planPicksAll: "adehq picks the program, model and account",
+      planPicksAccount: "adehq picks the account",
       newPair: (pair: string) => `Program and model: ${pair}.`,
       paidStart: "This account is paid: work costs money.",
       maybePaidStart: "This account may cost money.",
@@ -1169,13 +1206,13 @@ export const en = {
       currentLimitNearlyUsed: (account: string) =>
         `The limit on “${account}” is nearly used up.`,
       /** In a replacement the person picks the client. */
-      planModel: (model: string) => `The plan picks the model: ${model}.`,
+      planModel: (model: string) => `adehq picks the model: ${model}.`,
       newByPlan: (account: string) =>
-        `Starts on “${account}” by the project plan`,
+        `Starts on “${account}”, the account adehq picked`,
       newChosen: (account: string) =>
         `Starts on “${account}”, the account you chose`,
       chosenBlocked: (account: string, reason: string) =>
-        `You chose “${account}”, but ${reason}. Press to start by the plan or change the account.`,
+        `You chose “${account}”, but ${reason}. Press to let adehq choose or to change the account.`,
       same: (account: string) => `Continues on “${account}”`,
       sameMoved: (account: string) =>
         `Continues on “${account}”: the previous account has no room`,
@@ -1208,23 +1245,23 @@ export const en = {
         signedOut: "it is not signed in",
         unavailable: "it is not available now",
       },
-      startByPlan: (account: string) => `Start by the plan: “${account}”`,
+      startByPlan: (account: string) => `Start on “${account}”`,
       startByPlanNote:
-        "This clears the account you chose. From then on the agent follows the project plan.",
-      planNoRoom: "The plan has no account with room now either.",
+        "This clears the account you chose. From then on adehq picks the account.",
+      planNoRoom: "No other account has room now either.",
       planOverloaded: (until?: string) =>
-        `The plan cannot start it now either: the provider's model is overloaded.${again(until)}`,
+        `adehq cannot start the agent now either: the provider's model is overloaded.${again(until)}`,
       chosenClient: {
         noRoom: (client: string, until?: string) =>
-          `The project's plan has no ${client} account with room now.${again(until)}`,
+          `The project has no ${client} account with room now.${again(until)}`,
         held: (client: string, until: string) =>
-          `The project's plan has no free ${client} account: a suitable one is on hold until ${moment(until)}.`,
+          `The project has no free ${client} account: a suitable one is on hold until ${moment(until)}.`,
         noAccount: (client: string) =>
-          `The project plan has no ${client} account. Choose an account or a different agent program.`,
+          `The project has no ${client} account. Choose an account or a different agent program.`,
         noModel: (client: string) =>
-          `The project's plan has no model for ${client}. Choose a model or an account.`,
+          `The model rules have no model for ${client}. Choose a model or an account.`,
         noModelLocked: (client: string) =>
-          `The project's plan has no model for ${client}. Choose an account.`,
+          `The model rules have no model for ${client}. Choose an account.`,
       },
       chooseAnother: "Choose another account",
       changed: (from: string, to: string) =>
@@ -1260,13 +1297,13 @@ export const en = {
     /** ADE-631: the project's plan started nothing. `running`: the role's earlier agent works on. */
     planRefused: {
       limits: (running: boolean, until?: string, replacing?: boolean) =>
-        `${refusedStart(running, replacing)}: the project plan has no account with room in its limits now.${startable(until)}`,
+        `${refusedStart(running, replacing)}: no account of the project has room in its limits now.${startable(until)}`,
       unread: (running: boolean, until?: string, replacing?: boolean) =>
-        `${refusedStart(running, replacing)}: could not read how much of their limits the plan's accounts have left. Refresh them on the Limits page.${startable(until)}`,
+        `${refusedStart(running, replacing)}: could not read how much of their limits the project's accounts have left. Refresh them on the Limits page.${startable(until)}`,
       signIn: (running: boolean, replacing?: boolean) =>
-        `${refusedStart(running, replacing)}: the plan's accounts are not signed in. Sign in under Settings, Accounts.`,
+        `${refusedStart(running, replacing)}: the project's accounts are not signed in. Sign in under Settings, Accounts.`,
       other: (running: boolean, until?: string, replacing?: boolean) =>
-        `${refusedStart(running, replacing)}: the project plan could not choose an account.${startable(until)}`,
+        `${refusedStart(running, replacing)}: adehq could not choose an account.${startable(until)}`,
     },
     /** ADE-946: after a refusal of the plan, the account that only the person starts on. */
     startByHand: (account: string) =>
@@ -1280,10 +1317,10 @@ export const en = {
         "The project is paused. The pause can be lifted on the owner's computer: Settings → Model selection.",
       starts: (line: string) => `The project is paused. ${line}`,
       noPlan:
-        "The project is paused, so the plan starts no agent. To start one anyway, choose an account.",
+        "The project is paused, so adehq starts no agent by itself. To start one anyway, choose an account.",
       /** Where no list of accounts is at hand. */
-      noPlanHere: "The project is paused, so the plan starts no agent.",
-      planItem: "By the project plan: the project is paused",
+      noPlanHere: "The project is paused, so adehq starts no agent by itself.",
+      planItem: "Automatic: the project is paused",
     },
     /** The refusal of a restart after a limit whose wait is over (ADE-484). */
     waitOver: "The agent is no longer waiting, no restart is needed.",
@@ -2025,6 +2062,9 @@ export const en = {
         `${program} did not say who is signed in. ${appName} will ask again ${at(until)}.`,
       moveUnanswered: (program: string) =>
         `The agent did not move to another account: ${program} did not say who is signed in there. Start the agent yourself.`,
+      /** Nobody learned its limits within an hour after its reserve. */
+      moveLimitsUnknown: (account: string) =>
+        `${appName} will not go on by itself: the limits of “${account}” are unknown. Start the agent yourself.`,
       moveHeld: (role: string, until: string) =>
         `${role} cannot continue: the account is on hold until ${moment(until)}.`,
       moveHoldEnded: (role: string) =>
@@ -2185,7 +2225,7 @@ export const en = {
         "Close this session in any terminal outside adehq before continuing.",
       projectAgent: "Continuing this session makes it the project agent.",
       different: (source: string, plan: string) =>
-        `This session is on ${source}. The project plan would use ${plan}.`,
+        `This session is on ${source}. adehq would choose ${plan} now.`,
       stay: (account: string) => `Stay on ${account}`,
       copy: (account: string) => `Copy history and continue on ${account}`,
       only: (account: string) =>
@@ -2250,13 +2290,13 @@ export const en = {
         route: (model: string) =>
           `OpenCode did not accept ${model}. The agent did not start.`,
       },
-      clientByPlan: "By the plan",
+      clientByPlan: "Automatic",
       clientFromPlan:
-        "The project plan picks the agent program. At a limit, the agent may switch to an account for a different program.",
+        "adehq picks the agent program from the project's accounts. At a limit, the agent may switch to an account for a different program.",
       clientStays: (program: string) =>
-        `The agent stays on ${program}. At a limit, it switches to another account for that program or waits for the reset. To allow it to switch programs, choose “By the plan”.`,
+        `The agent stays on ${program}. At a limit, it switches to another account for that program or waits for the reset. To allow it to switch programs, choose “Automatic”.`,
       clientWaits: (client: string) =>
-        `The agent stays on ${client}. At a limit it waits for the reset: automatic account switching is off in the plan.`,
+        `The agent stays on ${client}. At a limit it waits for the reset: switching to another subscription is off for this project.`,
       launchOrder: "By launch order",
       launchOrderAccount: (label: string) => `By launch order: “${label}”`,
       notInstalled:
@@ -2297,6 +2337,8 @@ export const en = {
       limitsNoAccount: (client: string) => `No account for ${client}.`,
       limitsUnknownAccount: "The agent's account could not be identified.",
       limitsUnavailable: "The start account is unavailable.",
+      limitsNoAnswer:
+        "Could not find out which account adehq would pick. Try again.",
       limitsSignedOut: "This account is signed out.",
       limitsNoReading: "No limit reading yet.",
       limitsSettings: "Account settings",
@@ -2991,7 +3033,14 @@ export const en = {
     more: "Show more",
     loadFailed: "Could not load this view.",
     emptyProposals: "No proposals here.",
+    emptyProposalsHelp:
+      "When a choice is yours, the team asks here: the options and buttons to answer. No questions yet.",
     emptyDecisions: "No decisions here.",
+    emptyCurrentDecisions:
+      "Your decisions are kept here, in your own words, so that agents do not ask the same thing twice. They appear when the PM records them from your talks. If one is missing, ask the PM to record it.",
+    emptyWithdrawnDecisions: "No withdrawn decisions.",
+    importEmptyHint: (button: string) =>
+      `If your team kept proposals and decisions in files before adehq, "${button}" brings them in.`,
     current: "Current",
     withdrawn: "Withdrawn",
     decisionHistory: "Decision history",
@@ -3326,7 +3375,7 @@ export const en = {
         `${words}, stopped since ${time}`,
       goesOnAfter: (bound: string, time: string | null) =>
         `${bound}, goes on by itself after ${time ?? "the reset"}`,
-      accountRemoved: "its account was taken out of the project's plan",
+      accountRemoved: "its account was removed from the project",
       byPerson: "stopped by you",
       byPersonAtLimit: "stopped by you, the limit was used up",
       resumedIdle: "session resumed, but the agent did not go on",
@@ -4041,7 +4090,7 @@ export const en = {
           adoption_checkout_root:
             "The agent must be running at the root of this project or one of its worktrees.",
           adoption_account_outside_plan:
-            "This agent’s account is missing from the project’s account plan.",
+            "This agent’s account is not among the project’s accounts.",
           adoption_transcript_unavailable:
             "Could not read the session files for this agent.",
           adoption_session_ambiguous:
@@ -4263,8 +4312,7 @@ export const en = {
         title: (name: string) => `Account for ${name}`,
         text: "The agent will restart with this account in the same tab.",
         choice: "Account",
-        usage: (fiveHour: number, week: number) =>
-          `5h: ${percentOf(fiveHour)} · week: ${percentOf(week)}`,
+        usage: roleQuotaUsage,
         none: "There are no accounts for this agent’s program.",
         exhausted: (reset: string | null) =>
           reset ? `limit reached, resets ${atReady(reset)}` : "limit reached",
@@ -4354,9 +4402,7 @@ export const en = {
       accountHint: "Usage matches the Limits page.",
       accountHintPlanned:
         "Usage matches Limits and includes the roles already planned for this project.",
-      usage: (fiveHour: number, week: number) =>
-        `5h: ${percentOf(fiveHour)} · week: ${percentOf(week)}`,
-      left: weeklyQuotaLeft,
+      usage: roleQuotaUsage,
       spent: (reset: string | null) =>
         reset ? `limit reached, resets ${atReady(reset)}` : "limit reached",
       noAccounts: (program: string) =>
@@ -4390,8 +4436,11 @@ export const en = {
       withProject:
         "This role starts with the project when you select Yes, create.",
       cost: "Estimated cost",
-      week: (account: string, before: number, after: number) =>
-        `${account}: ${percentOf(before)} of weekly quota used, about ${percentOf(after)} with this role`,
+      week: (account: string, before: number, after: number) => {
+        const now = quotaRemaining(before);
+        const next = quota.amount(quotaRemaining(after));
+        return `${account}: ${now > 0 ? weeklyQuotaLeft(now) : "weekly limit reached"}, ${next === null ? "this role is expected to use it up" : `about ${next} left with this role`}`;
+      },
       weekUnknown: (account: string) =>
         `${account}: no weekly usage estimate for this role yet`,
       reset: (time: string) => `resets ${atReady(time)}`,
@@ -4900,7 +4949,7 @@ export const en = {
         move_blocked: "limit reached",
         account_held: "account on hold",
         model_overloaded: "model overloaded",
-        plan_stop: "stopped by the plan",
+        plan_stop: "agent stopped",
         hold_ended: "start again",
         start_unconfirmed: "start not confirmed",
         resumed_idle: "session resumed, needs a message",
@@ -5167,9 +5216,6 @@ export const en = {
       otherAccounts: "Other accounts",
       working: (names: string, _count: number) => `Working: ${names}`,
       leftLabel: "left",
-      left: (percent: string) => `${percent} left`,
-      projectUsed: (percent: string, window: string) =>
-        `This project used ${percent} of the allowance (${window}).`,
       noProjectUsage: "This project has not worked on it in the last 30 days",
       noGroupUsage:
         "This project has not worked on these accounts in the last 30 days",
@@ -5892,7 +5938,6 @@ export const en = {
       readLabel: (account: string) => `Refresh limits: ${account}`,
       agyOpenForRefresh:
         "No limits. Check that agy is installed and signed in. Open the account, then select Refresh.",
-      usedLabel: "used",
       readFailed: "Could not read this account's limits.",
       qwenOpen: "Open Qwen window",
       qwenTitle: (account: string) => `Qwen: ${account}`,
@@ -6046,8 +6091,6 @@ export const en = {
       /** Under the projects, where one of them has a limit. */
       shareNote:
         "The account's use is divided between projects by what adehq recorded. If nothing was recorded in this period, each project is counted all of it.",
-      now: (value: string) => `now ${value}`,
-      counted: (value: string) => `${value} counted`,
       windowReached: "limit used up",
       quotaReachedCeiling: "quota used up, reset time unknown",
       noCurrentWindow: "limits have reset, no new data",
@@ -6062,31 +6105,31 @@ export const en = {
         onTheseModels: "on these models",
         until: (time: string | null) =>
           time ? `until ${moment(time)}` : "until the limit resets",
-        no_room: (window: string, used: string, until: string, place: string) =>
-          `${window}: ${used} used. New agents do not start ${place} ${until}.`,
+        no_room: (window: string, left: string, until: string, place: string) =>
+          `${window}: ${left}. New agents do not start ${place} ${until}.`,
         reserve_reached: (
           window: string,
-          used: string,
+          left: string,
           until: string,
           place: string,
         ) =>
-          `${window}: ${used} used, and you keep the rest in reserve. New agents do not start ${place} ${until}.`,
+          `${window}: ${left}, and you keep it in reserve. New agents do not start ${place} ${until}.`,
         new_worker_room: (
           window: string,
-          used: string,
+          left: string,
           until: string,
           place: string,
         ) =>
-          `${window}: ${used} used, and the rest is kept for work already started. New agents do not start ${place} ${until}.`,
+          `${window}: ${left}, and it is kept for work already started. New agents do not start ${place} ${until}.`,
         high_risk_margin: (
           window: string,
-          used: string,
+          left: string,
           until: string,
           place: string,
         ) =>
-          `${window}: ${used} used. Important tasks do not start ${place} ${until}: the limit may not be enough to finish them.`,
-        claude_week_spare: (used: string, until: string) =>
-          `Week: ${used} used. If another Claude account has used less than ${percentOf(50)}, new agents take that one first ${until}.`,
+          `${window}: ${left}. Important tasks do not start ${place} ${until}: the limit may not be enough to finish them.`,
+        claude_week_spare: (left: string, until: string) =>
+          `Week: ${left}. If another Claude account has more than ${percentOf(50)} left, new agents take that one first ${until}.`,
         weekly_pace: (end: string, reset: string) =>
           `At this rate the weekly limit runs out at about ${moment(end)}, before its reset ${at(reset)}. New agents take another suitable model first if there is one.`,
       },
@@ -6455,6 +6498,8 @@ export const en = {
       moveUnsaved: "Off now. It turns on when you save.",
       nowhere:
         "There is nowhere to continue yet: no other account has been checked. When the limit runs out, the agent stops and waits for the reset.",
+      nowhereWithDatedAnswer:
+        "There is nowhere to continue yet: adehq does not pick any other account by itself at the moment.",
       now: "Now an agent starts on the account it used last time, and a new one on the default account of its program. When the limit runs out, the agent waits for the reset.",
       nowListed: (accounts: readonly string[], moves: boolean) =>
         accounts.length === 1
@@ -6496,6 +6541,14 @@ export const en = {
       unseen: unseenPayer,
       noneChecked:
         "Nobody has checked whether the accounts can charge extra after the limit. Agents can start on them, but adehq does not pick them by itself yet.",
+      recheckCharges: (count: number) =>
+        count === 1
+          ? "One more account needs a check for extra charges after the limit."
+          : `${numbers.format(count)} more accounts need a check for extra charges after the limit.`,
+      checkAgainAtStart: (iso: string) =>
+        `No extra charges ${at(iso)}, adehq checks again before a start.`,
+      needsNewCheck: (iso: string) =>
+        `No extra charges ${at(iso)}, needs a new check.`,
       oneUnchecked:
         "Nobody has checked whether this account can charge extra after the limit. Agents can start on it, but adehq does not pick it by itself yet.",
       unchecked:
@@ -6579,8 +6632,6 @@ export const en = {
         `The agent runs on “${to}”: account “${from}” is slowed down until ${until ? moment(until) : "the limit resets"}.`,
       claudeReserve:
         "Little of the limit is left on the Claude accounts, and it is kept for other tasks. The agent runs on another model.",
-      switchedShare: (to: string, from: string, share: number) =>
-        `Switched to ${to}: ${from} used ${percentOf(share)} on this project`,
       /** ADE-683: a new session that ADE opened by itself on another model. */
       modelChanged: (from: string, to: string, reason?: string) =>
         `Changed the model from ${from} to ${to}${reason ? `: ${reason}` : ""}.`,
@@ -6591,7 +6642,7 @@ export const en = {
         no_room: "too little limit was left for the old one",
         overloaded: "the old one was overloaded",
       },
-      title: "Account plan",
+      title: "adehq picks the account",
       edit: "Change the project’s accounts",
       automatic: "Switch when the project limit or account limit is reached",
       handover:
@@ -6641,11 +6692,20 @@ export const en = {
       noModel: "Required model or effort unavailable",
       clientUnavailable: "Program or action unavailable on this platform",
       clientNotChosen: (client: string) =>
-        `The plan does not choose ${client} by itself: ${appName} does not know its cost or what is left`,
+        `${appName} does not choose ${client} by itself: it does not know its cost or what is left`,
       billing: "Subscription route unverified",
       held: "Account on hold",
       overloaded: "The provider's model is overloaded right now",
       paused: "The project is paused",
+      limitsUnknown: "Limits have not been checked",
+      noRoom: "Not enough limit left",
+      reserveReached: "Only this account's reserve is left",
+      newWorkerRoom: "The rest of the limit is kept for agents already at work",
+      burstCap:
+        "Many agents were started here within 20 minutes, a new one a little later",
+      homeMissing: "Account folder is missing",
+      homeChanged: "The account's folder was replaced",
+      noEligibleOption: "None of this account's models fits right now",
       noCandidate: "No eligible account",
       resume: (program: string | undefined) =>
         program
@@ -6653,9 +6713,10 @@ export const en = {
           : "The session continues if the agent program verifies the move",
       fresh: "Starts a new session with handover",
       start: "Starts a new session",
-      total: (value: number) => `Account total ${percentOf(value)}`,
+      total: (value: number, period = "week", reached = false) =>
+        accountQuotaLeft(quotaRemaining(value, reached), period),
       use: (name: string, value: number, cap: number | null) =>
-        `This project (${name.toLowerCase()}): ${percentOf(value)}${cap === null ? "" : ` of ${percentOf(cap)}`}`,
+        projectUsed(value, cap, name || null, true),
       reset: (when: string) => `Reset: ${when}`,
       blocked: (role: string, why: string) => `${role}: ${why}`,
       worker: (number: string) => `Worker ${number}`,
@@ -6685,7 +6746,7 @@ export const en = {
       cancel: "Cancel",
       close: "Close",
       accounts: "Accounts",
-      pins: "Project pins",
+      pins: "Project account lists",
       roles: "Standing roles",
       skip: "Skip this row",
       choose: "Choose",
@@ -6716,10 +6777,10 @@ export const en = {
         "A zero ceiling is a persistent hold. Change it in Accounts to resume use.",
       change: (before: string, after: string) => `Preview ${before} → ${after}`,
       pinPolicy:
-        "Applying this order saves it as the project's account plan. Roles can start automatically only on accounts in the plan. A ceiling can stop a running generation. The import skips overflow rules, credit rules and timed holds.",
-      adoptPlan: "Applying this list sets up the project's account plan",
-      keepPlan: "The project keeps using its account plan",
-      proposedPlan: "Proposed account plan",
+        "Applying this order makes it the project's list of accounts. adehq starts roles by itself only on accounts in this list. A ceiling can stop a running generation. The import skips overflow rules, credit rules and timed holds.",
+      adoptPlan: "Applying this order sets the project's list of accounts",
+      keepPlan: "Applying this order replaces the project's list of accounts",
+      proposedPlan: "Proposed list of accounts",
       oldShare: (share: string) =>
         `The old project limit (${share}) also covered other periods. Check the separate 5-hour limit.`,
       switchChange: (before: boolean, after: boolean): string =>
@@ -6739,21 +6800,21 @@ export const en = {
         "Accounts are listed in order for the first matching model. At launch, adehq checks model access, sign-in and available quota. Reviews also depend on the author.",
       noCandidate: "No matching account",
       standingHelp: (clients: string, willSave = true) =>
-        `${willSave ? "Confirmation saves the selected plan even without a match. " : ""}To start these roles automatically, add an available account for ${clients} to the plan.`,
+        `${willSave ? "Confirmation saves the selected list even without a match. " : ""}To start these roles automatically, add an available account for ${clients} to the list.`,
       standingFallback: (willSave: boolean) =>
-        `${willSave ? "You can save the plan. " : ""}Check which program the model rules pick and add an available account for it to the plan.`,
-      pinUpdate: "The import will save this account plan for the project.",
+        `${willSave ? "You can save the list. " : ""}Check which program the model rules pick and add an available account for it to the list.`,
+      pinUpdate: "The import will save this list of accounts for the project.",
       pinKeep:
         "The import will leave this project's account settings unchanged.",
-      pinUnchanged: "This project's account plan already matches.",
+      pinUnchanged: "This project's list of accounts already matches.",
       pinPendingReview: (review: string) =>
         `Draft changed. Select “${review}”.`,
-      pinSkip: "The import will skip this project's account plan.",
-      skipPlan: "Skip this project's account plan",
+      pinSkip: "The import will skip this project's list of accounts.",
+      skipPlan: "Skip this project's list of accounts",
       sourceOrder: "Source order",
       currentOrder: "Current order",
       proposedOrder: "Available in source order",
-      noPlan: "this project has no account plan yet",
+      noPlan: "this project has no list of accounts yet",
       noAccounts: "no accounts",
       missingAccount: "Missing from the file's account list.",
       deferredAccount: "This import skips API accounts.",
@@ -6791,12 +6852,14 @@ export const en = {
         burstHelp: "If the number was changed for a while, keep yours.",
         burstNone: `The router has 0, no new sessions. The lowest value in ${appName} is 1, so the rule is not imported.`,
         accountReserve: (account: string) => `Reserve of “${account}”`,
+        reserveAmount: (percent: number) =>
+          percent === 0 ? "no reserve" : `${percentOf(percent)} reserved`,
         accountReserveHelp: (percent: number) =>
           `With ${percentOf(percent)} or less left, no new work starts and started work goes on.`,
         project: (project: string) => `Project “${project}”`,
         paused: "paused",
         active: "active",
-        pauseHelp: `While paused, ${appName} starts no agents by the plan.`,
+        pauseHelp: `While paused, ${appName} starts no agents by itself.`,
         damaged:
           "The selection rules file is damaged, so rules cannot be imported. Fix it in Settings.",
         saved: (count: number) => `Selection rules saved: ${count}.`,
@@ -6864,10 +6927,10 @@ export const en = {
         startWith: "Start with it",
         clientDefault: (client: string) => `Default model of ${client}`,
       },
-      byPlan: "By the project's plan",
-      byPlanHelp: "The plan picks the program, model and effort.",
+      byPlan: "Automatic",
+      byPlanHelp: "adehq picks the program, model and effort.",
       ownAccount: (plan: boolean) =>
-        `The role will start on this account.${plan ? " You can return it to the plan when you start it." : ""}`,
+        `The role will start on this account.${plan ? " You can return to the automatic choice when you start it." : ""}`,
       roleKey: "Role key (pm, lead or a worker slug)",
       useKey: "Confirm this role key",
       standing: "Standing role",
@@ -7236,7 +7299,7 @@ export const en = {
     },
     /** ADE-730: Qwen Code and OpenCode subscriptions, whose use is never measured. */
     unasked: {
-      share: `A share is set for this account, and ${appName} cannot find out its limits. Remove the share in the project's plan or choose another account.`,
+      share: `A project limit is set for this account, and ${appName} cannot find out its limits. Remove it in the project's Settings or choose another account.`,
       ceiling: `A ceiling is set for this account, and ${appName} cannot find out its limits. Remove the ceiling in the account's settings or choose another account.`,
     },
     unmeasured: {
@@ -7281,7 +7344,9 @@ export const en = {
       ceilingUnknown: (limit: number) =>
         `${percentOf(limit)} ceiling: use unknown, no new sessions start`,
       ceilingUsed: (limit: number, used: number) =>
-        `${percentOf(limit)} ceiling, ${percentOf(used)} used`,
+        `${percentOf(limit)} ceiling, ${quota.used(used)}`,
+      ceilingUnread: (limit: number) =>
+        `${percentOf(limit)} ceiling, use unknown`,
       shareReached: (limit: number, reset: string | null) =>
         reset
           ? `Project limit ${percentOf(limit)} used up, resets ${at(reset)}`
@@ -7296,13 +7361,15 @@ export const en = {
         reset
           ? `Subscription limit reached, resets ${at(reset)}`
           : "Subscription limit reached",
+      startAfterReset:
+        "adehq will not go on by itself: start the agent after the reset.",
+      startWhenLimitFree:
+        "adehq will not go on by itself: start the agent when the limit is free.",
       /** ADE-710: the stop waits for a command that the agent left running. */
       waitsForCommand: (until: string) =>
         `The agent is waiting for its background command; ${appName} will stop it by ${moment(until)}.`,
       used: (percent: number, limit: number | null) =>
-        limit == null
-          ? `${percentOf(percent)} of the account's limits`
-          : `${percentOf(percent)} of ${percentOf(limit)}`,
+        projectUsed(percent, limit, null),
       unknown: "use unknown",
     },
     project: {
@@ -7449,9 +7516,9 @@ export const en = {
       prepaid: "Prepaid, credit bought ahead",
     },
     overage: {
-      none: "spends nothing past the plan",
-      possible: "may spend past the plan",
-      unknown: "spending past the plan not checked",
+      none: "spends nothing beyond the subscription",
+      possible: "may spend beyond the subscription",
+      unknown: "spending beyond the subscription not checked",
     },
     projection: {
       ade: "written by adehq",
@@ -7565,8 +7632,8 @@ export const en = {
       overage: "Can this account spend money past its subscription",
       overageChoice: {
         unknown: "Not checked",
-        none: "Checked: no usage credits or balance past the plan, automatic reload and overage are off",
-        possible: "May spend past the plan",
+        none: "Checked: no usage credits or balance beyond the subscription, automatic reload and overage are off",
+        possible: "May spend beyond the subscription",
       },
       overageNote:
         "Check this in the account's settings with the vendor. adehq moves sessions only to accounts answered “Checked”.",
@@ -8288,6 +8355,7 @@ export const en = {
       keptUnsure: (account: string) =>
         `Permission for “${account}” is saved; whether the request was approved is not known yet.`,
       keptDismiss: "Got it",
+      termsMetered: "work on this account can cost money",
       termsChanged: (account: string, overage: string) =>
         `The terms changed after the request: “${account}” now reads “${overage}”. A start on this request will no longer go through. Deny it. If the start is still needed, ask for a new request: it will show the current terms.`,
       now: (value: string) => `now: ${value}`,
@@ -8474,7 +8542,7 @@ export const en = {
         superseded: "the role started again",
         authority_changed: "the authority changed",
         policy_off: "the switch was turned off",
-        billing_route: "the account would not bill its subscription",
+        billing_route: "subscription billing could not be verified",
         home: "the account's folder is not usable",
         outside_authority: "a launcher outside adehq owns the session",
         core_restart: "adehq restarted during the check",

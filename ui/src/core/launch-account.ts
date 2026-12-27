@@ -388,7 +388,7 @@ export const unnamedReason = (
 ) =>
   preview
     ? noAccountLine(preview, chosen)
-    : strings.terminal.single.limitsUnavailable;
+    : strings.terminal.single.limitsNoAnswer;
 
 /** `models`: the list of the account the plan names. It names a model better than its id does. */
 const givenModel = (

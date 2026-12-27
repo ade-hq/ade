@@ -396,19 +396,27 @@ impl Service {
     /// refused with `store_unavailable`: it would otherwise run on its own database and split
     /// the history.
     pub(crate) fn codex_sqlite(&self, row: &AccountRecord) -> Result<Option<PathBuf>> {
+        if !self.codex_store_assigned(row)? {
+            return Ok(None);
+        }
+        self.ensure_codex_store()
+            .map(|store| Some(store.join(CODEX_SQLITE_FOLDER)))
+            .map_err(|_| unusable(&row.account.id, "store_unavailable"))
+    }
+
+    /// Check which store the launch assigns without preparing its directories or locking the store.
+    pub(super) fn codex_store_assigned(&self, row: &AccountRecord) -> Result<bool> {
         if row.account.client == AccountClient::Codex {
             self.require_account_home(row)?;
         }
         let unavailable = || unusable(&row.account.id, "store_unavailable");
         if !self.codex_store_home(row).map_err(|()| unavailable())? {
-            return Ok(None);
+            return Ok(false);
         }
         if !self.codex_links_intact(row) {
             return Err(unavailable());
         }
-        self.ensure_codex_store()
-            .map(|store| Some(store.join(CODEX_SQLITE_FOLDER)))
-            .map_err(|_| unavailable())
+        Ok(true)
     }
 
     /// Puts the shared database folder in the launch environment of a Codex role's account

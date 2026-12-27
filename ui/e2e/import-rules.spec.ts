@@ -394,10 +394,7 @@ for (const locale of locales)
       };
       for (const title of ["Example lead", "Example PM", "Example duty"])
         await choose(title, "work · Codex");
-      await choose(
-        "Example design",
-        ru ? "По плану проекта" : "By the project's plan",
-      );
+      await choose("Example design", ru ? "Автоматически" : "Automatic");
       await dialog.getByRole("button", { name: say.review }).click();
 
       await expect(row("Example lead")).toContainText(
@@ -408,8 +405,8 @@ for (const locale of locales)
       await expect(row("Example lead").getByRole("radio")).toHaveCount(0);
       await expect(row("Example lead")).toContainText(
         ru
-          ? "Роль будет запускаться на этом аккаунте. Вернуть её на план можно при запуске."
-          : "The role will start on this account. You can return it to the plan when you start it.",
+          ? "Роль будет запускаться на этом аккаунте. Вернуть автоматический выбор можно при запуске."
+          : "The role will start on this account. You can return to the automatic choice when you start it.",
       );
       await expect(row("Example PM")).toContainText(
         ru
@@ -433,8 +430,8 @@ for (const locale of locales)
       );
       await expect(row("Example design")).toContainText(
         ru
-          ? "Программу, модель и усилие выберет план."
-          : "The plan picks the program, model and effort.",
+          ? "Программу, модель и усилие выберет adehq."
+          : "adehq picks the program, model and effort.",
       );
       await expect(row("Example design")).not.toContainText("fixture-model");
 
@@ -464,7 +461,7 @@ for (const locale of locales)
       );
 
       // The project has a plan, so the list offers it before the accounts.
-      const plan = ru ? "По плану проекта" : "By the project's plan";
+      const plan = ru ? "Автоматически" : "Automatic";
       await row("Example design")
         .getByRole("combobox", {
           name: ru ? "Аккаунт роли" : "Role account",
@@ -614,14 +611,14 @@ for (const locale of locales)
               "Если число меняли на время, оставьте своё.",
             ],
             [
-              "Сейчас в adehq: 0 %",
-              "В роутере: 6 %",
+              "Сейчас в adehq: без запаса",
+              "В роутере: запас 6 %",
               "Когда свободно 6 % или меньше, новая работа не начинается, начатая продолжается.",
             ],
             [
               "Сейчас в adehq: работает",
               "В роутере: на паузе",
-              "На паузе adehq не запускает агентов по плану.",
+              "На паузе adehq сам не запускает агентов.",
             ],
           ]
         : [
@@ -641,14 +638,14 @@ for (const locale of locales)
               "If the number was changed for a while, keep yours.",
             ],
             [
-              "In adehq now: 0%",
-              "In the router: 6%",
+              "In adehq now: no reserve",
+              "In the router: 6% reserved",
               "With 6% or less left, no new work starts and started work goes on.",
             ],
             [
               "In adehq now: active",
               "In the router: paused",
-              "While paused, adehq starts no agents by the plan.",
+              "While paused, adehq starts no agents by itself.",
             ],
           ]
       ).entries())

@@ -43,6 +43,7 @@ impl Store {
             last_backup_missing: false,
         };
         let mut unconfirmed_backups = Vec::new();
+        let slow = super::slow::Clock::default();
         let (connection, installation_id) = open(
             paths,
             state_dir,
@@ -50,13 +51,14 @@ impl Store {
             &mut status,
             &mut unconfirmed_backups,
         )
-        .and_then(|connection| {
+        .and_then(|mut connection| {
             let installation_id = read_installation_id(&connection)?;
             connection.execute_batch(super::tasks::MAIL_WATCH)?;
             super::owner_pages::clean_media(paths, &connection)?;
             super::control::prune_expired_sessions(&connection, crate::supervisor::now())?;
             // The store is open and ready: from here a writer of the core waits.
             connection.busy_timeout(WRITE_LOCK_WAIT)?;
+            slow.watch(&mut connection)?;
             Ok((connection, installation_id))
         })
         .map_err(|cause| StoreError::Open {
@@ -68,6 +70,7 @@ impl Store {
         let connection = super::census::install(connection);
         Ok(Self {
             connection,
+            slow,
             installation_id,
             path,
             unconfirmed_backups,

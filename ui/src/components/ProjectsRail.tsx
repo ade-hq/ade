@@ -558,13 +558,13 @@ export function ProjectsRail(props: {
           }
         >
           <ul class="project-list" aria-label={text.listLabel}>
-            <For each={shown()}>
+            <For each={shown()} keyed={(project) => project.id}>
               {(project) => (
                 <li>
                   <ProjectItem
-                    project={project}
-                    selected={props.selectedId === project.id}
-                    href={props.href(project.id)}
+                    project={project()}
+                    selected={props.selectedId === project().id}
+                    href={props.href(project().id)}
                     onOpen={props.onOpen}
                   />
                 </li>

@@ -672,7 +672,7 @@ export interface BoardActions {
 }
 
 export interface SprintActions {
-  list(): Promise<Common_Sprint[]>;
+  list(background?: boolean, signal?: AbortSignal): Promise<Common_Sprint[]>;
   get(id: string): Promise<Common_Sprint>;
   create(details: Common_SprintDetails): Promise<Common_Sprint>;
   update(
@@ -686,6 +686,8 @@ export interface SprintActions {
   ): Promise<Common_sprint_preview_result>;
   complete(preview: Common_sprint_preview_result): Promise<Common_Sprint>;
 }
+
+export type TaskLookupRead = { signal?: AbortSignal; slow?: () => void };
 
 /**
  * What the owner does to a live team (tasks.md 9.2): each resolves once
@@ -713,7 +715,7 @@ export interface TeamLink {
    * drops is made again on the next one, and a refusal on a connection
    * still open rejects, the core's or the client's own (review B21).
    */
-  find(taskId: string): Promise<boolean>;
+  find(taskId: string, read?: TaskLookupRead): Promise<boolean>;
   /** The text of a report, to read on tap. */
   report(reportId: string): Promise<string | null>;
   answer(
@@ -742,7 +744,11 @@ export interface TeamSource {
   /** The live link of a core-backed team; the demo has none. */
   link?(projectId: string): TeamLink | null;
   /** The project's merge policy; null when the project has none to set. */
-  getPolicy?(projectId: string): Promise<MergePolicy | null>;
+  getPolicy?(
+    projectId: string,
+    background?: boolean,
+    signal?: AbortSignal,
+  ): Promise<MergePolicy | null>;
   /** Tracked: rises when a step may have changed the policy in force. */
   policyRevision?(projectId: string): number;
   setPolicy?(projectId: string, policy: MergePolicy): Promise<MergePolicy>;
@@ -755,7 +761,11 @@ export interface StrictnessSource {
   offered(): boolean | undefined;
   /** Tracked: rises when a step or the project's accounts changed and when a role has read of a step. */
   revision(projectId: string): number;
-  read(projectId: string): Promise<Common_strictness_get_result>;
+  read(
+    projectId: string,
+    background?: boolean,
+    signal?: AbortSignal,
+  ): Promise<Common_strictness_get_result>;
   /** Without a branch the project's own step; null gives it back. */
   set(
     projectId: string,

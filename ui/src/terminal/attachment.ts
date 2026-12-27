@@ -56,6 +56,7 @@ export class TerminalAttachment {
   private tail = Promise.resolve();
   private unlisten: (() => void)[] = [];
   private revision = 0;
+  private opening?: AbortController;
   private recovered = false;
   private readonly writer = new InputWriter();
   private pendingInput?: ReturnType<
@@ -93,6 +94,9 @@ export class TerminalAttachment {
   }
 
   private async open(client: CoreClient, after?: Promise<void>) {
+    this.opening?.abort();
+    const opening = new AbortController();
+    this.opening = opening;
     const revision = ++this.revision;
     const resume = this.resume;
     this.attaching(client);
@@ -184,12 +188,25 @@ export class TerminalAttachment {
           ];
           if (replay && resume?.seq === server.seq_head) this.attached();
         },
+        {
+          read: true,
+          signal: opening.signal,
+          slow: (error) => {
+            if (this.revision === revision) this.status("error", error);
+          },
+          late: ({ stream }) => {
+            if (integer(stream, 0, 0xffff_ffff))
+              void this.release(client, stream);
+          },
+        },
       );
     } catch (error) {
-      if (this.revision === revision) {
+      if (this.revision === revision && !opening.signal.aborted) {
         this.settleInput();
         this.status("error", error);
       }
+    } finally {
+      if (this.opening === opening) this.opening = undefined;
     }
   }
 
@@ -389,6 +406,7 @@ export class TerminalAttachment {
 
   private clear() {
     this.revision++;
+    this.opening?.abort();
     this.active = undefined;
     this.settleInput();
     for (const cleanup of this.unlisten) cleanup();
@@ -415,6 +433,7 @@ export class TerminalAttachment {
   dispose() {
     this.resume = undefined;
     this.display = nowhere;
+    this.cancelUnattached();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const bound = new Promise<void>((done) => {
       timer = setTimeout(done, DRAIN_MS);
@@ -427,9 +446,16 @@ export class TerminalAttachment {
 
   /** Complete input already accepted for this view before reusing its display. */
   async finish() {
+    this.cancelUnattached();
     await this.writer.drained();
     await this.detach();
     await this.tail;
+  }
+
+  private cancelUnattached() {
+    if (this.active) return;
+    this.opening?.abort();
+    this.settleInput();
   }
 
   input(bytes: Uint8Array): Promise<void> {

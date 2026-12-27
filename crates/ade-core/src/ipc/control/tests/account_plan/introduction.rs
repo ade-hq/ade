@@ -314,6 +314,34 @@ async fn start_pm(owner: &mut Client, project: &str, more: Value) -> Value {
     ok(&response).clone()
 }
 
+const PM_DECISION_RULE: &str = "When the owner makes or confirms a decision that will still matter after this task (a rule, a choice, scope, money, a priority), record it in their own words with ade decision add before you reply. Do not record a plain go-ahead for the current step, and never a password or key. Say it is recorded only after the command succeeded.";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_pm_is_told_to_record_enduring_decisions() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    start_pm(&mut owner, &pair.project, json!({"client":"claude_code"})).await;
+    assert_eq!(
+        told(&last_launch(&core)).matches(PM_DECISION_RULE).count(),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_pm_is_told_to_record_enduring_decisions() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let started = start_pm(&mut owner, &pair.project, json!({"client":"claude_code"})).await;
+    let first = last_launch(&core);
+    let _peer = verified_claude(&core, &started["terminal"], &first, false).await;
+    relaunch(&mut owner, &started, "resume").await;
+    let resumed = last_launch(&core);
+    assert_resume(&resumed, &pair.first, &first);
+    assert_eq!(told(&resumed).matches(PM_DECISION_RULE).count(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_launch_of_a_pm_tells_it_how_to_pass_an_order_on() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);

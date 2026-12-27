@@ -44,6 +44,13 @@ export const askedAccounts = (accounts: readonly Common_Account[]) =>
 export const programChecksCharges = ({ client }: Common_Account) =>
   client === "claude_code" || client === "codex";
 
+export function lastNoWithoutCurrentAnswer(account: Common_Account) {
+  const last = account.extra_charges?.last_known;
+  return account.overage === "unknown" && last?.overage === "none"
+    ? last
+    : undefined;
+}
+
 export function programChargeLine(account: Common_Account) {
   const result = account.extra_charges;
   const words = strings.accounts.extraCharges;
@@ -107,9 +114,7 @@ export const canCheckUnknownCharges = (account: Common_Account) =>
   askedAccounts([account]).length > 0;
 
 export const formatMoveQuota = (remaining: number) =>
-  remaining < 1
-    ? strings.core.limitLeft.lessThanOne
-    : strings.percentOf(Math.floor(remaining));
+  strings.quota.amount(remaining) ?? strings.quota.left(remaining);
 
 /** The core names a usable account for which the charge check is the only blocker. */
 export function moveChargeCheck(
@@ -135,6 +140,9 @@ export function moveChargeCheck(
     return undefined;
   const account = accounts.find(({ id }) => id === check.account_id);
   if (!account || !canCheckUnknownCharges(account)) return undefined;
+  const last = lastNoWithoutCurrentAnswer(account);
+  if (programChecksCharges(account) && last && !last.check_failed)
+    return undefined;
   const quota = formatMoveQuota(remaining);
   return {
     accountId: account.id,

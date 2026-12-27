@@ -1022,6 +1022,7 @@ impl Press {
                     Scan {
                         excluded: excluded.clone(),
                         refresh: !preview,
+                        passive_catalogue: false,
                         own: own.clone(),
                         proven: None,
                         asker: self.asker.clone(),
@@ -1205,6 +1206,7 @@ pub(in crate::pty::lifecycle) fn again(
     let scan = Scan {
         excluded,
         refresh: true,
+        passive_catalogue: false,
         own: None,
         proven: None,
         // Only a person replaces an agent so.

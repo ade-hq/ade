@@ -14,6 +14,7 @@ import { ErrorMessage, createAnswerView, useCore } from "../core/parts";
 import type { CoreClient } from "../ipc/client";
 import type { Lan_Device, Lan_status_result } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { pollRead } from "../usage/refresh";
 import { settingText } from "../core/settings-registry";
 import { RemotePairing } from "./RemotePairing";
 import "./lan.css";
@@ -70,26 +71,35 @@ function OwnerLan(props: { client: Accessor<CoreClient> }) {
   const portId = createUniqueId();
   const portHintId = createUniqueId();
 
-  async function refresh() {
+  async function refresh(background = false, signal?: AbortSignal) {
     try {
       const client = props.client();
-      const [next, listed] = await Promise.all([
-        client.request("lan.status", {}),
-        client.request("device.list", {}),
+      const [status, devices] = await Promise.allSettled([
+        client.request("lan.status", {}, undefined, {
+          background,
+          read: true,
+          signal,
+        }),
+        client.request("device.list", {}, undefined, {
+          background,
+          read: true,
+          signal,
+        }),
       ]);
-      setStatus(next);
-      setDevices(listed.devices);
+      if (signal?.aborted) return;
+      if (status.status === "rejected") throw status.reason;
+      if (devices.status === "rejected") throw devices.reason;
+      setStatus(status.value);
+      setDevices(devices.value.devices);
       setPollError(null);
     } catch (cause) {
-      setPollError({ cause });
+      if (!signal?.aborted) setPollError({ cause });
     }
   }
 
-  onSettled(() => {
-    void refresh();
-    const timer = setInterval(() => void refresh(), POLL_MS);
-    return () => clearInterval(timer);
-  });
+  onSettled(() =>
+    pollRead(POLL_MS, (signal, first) => refresh(!first, signal), true),
+  );
 
   async function act(
     control: string,

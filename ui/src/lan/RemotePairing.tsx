@@ -10,6 +10,7 @@ import { ErrorMessage, createAnswerView } from "../core/parts";
 import type { CoreClient } from "../ipc/client";
 import type { Remote_status_result } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { pollRead } from "../usage/refresh";
 import { settingText } from "../core/settings-registry";
 import "./remote-pairing.css";
 
@@ -56,20 +57,26 @@ export function RemotePairing(props: { client: Accessor<CoreClient> }) {
   const linkId = createUniqueId();
   let linkInput: HTMLInputElement | undefined;
 
-  async function refresh() {
+  async function refresh(background = false, signal?: AbortSignal) {
     try {
-      setStatus(await props.client().request("remote.status", {}));
+      const status = await props
+        .client()
+        .request("remote.status", {}, undefined, {
+          background,
+          read: true,
+          signal,
+        });
+      if (signal?.aborted) return;
+      setStatus(status);
       setPollError(null);
     } catch (cause) {
-      setPollError({ cause });
+      if (!signal?.aborted) setPollError({ cause });
     }
   }
 
-  onSettled(() => {
-    void refresh();
-    const timer = setInterval(() => void refresh(), POLL_MS);
-    return () => clearInterval(timer);
-  });
+  onSettled(() =>
+    pollRead(POLL_MS, (signal, first) => refresh(!first, signal), true),
+  );
 
   async function offer() {
     setBusy(true);
