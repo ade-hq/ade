@@ -1,0 +1,41 @@
+name: ADE-859 silent client close
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-859-group80"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  comparison:
+    name: Linux silent client close on group 78 and group 80
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bash scripts/ci/ade-859-one-look-probe.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: ade-859-one-look-logs
+          path: |
+            ${{ runner.temp }}/ade-859-one-look/*.log
+          if-no-files-found: ignore
