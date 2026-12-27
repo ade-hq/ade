@@ -1296,7 +1296,7 @@ async fn a_person_resumes_readerless_claude_with_its_queued_letter() {
 async fn a_manual_codex_resume_asks_for_room_at_the_press() {
     let core = Core::start_fixture(
         FakeContainment::Cgroup,
-        "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\n",
+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 30000\n",
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
     core.service().pty.test_queue_turn_gates();
@@ -1309,7 +1309,21 @@ async fn a_manual_codex_resume_asks_for_room_at_the_press() {
     });
     let mut team = Team::start(&core).await;
     let (account, worker, first) = team.codex(&core, &launches).await;
+    let before_stop = now();
+    account.reading_at(&core, 20, before_stop + 60 * 60_000, before_stop);
+    wait("the cached quota question predates the stop", || {
+        (now() > before_stop).then_some(())
+    })
+    .await;
     codex_reaches_limit(&core, &account, &worker, &first).await;
+    let stopped = adapter(&core, &worker["terminal"]).unwrap();
+    let since = parse_limit_timestamp(stopped["binding"]["state_since"].as_str().unwrap()).unwrap();
+    let shared = core.service().store_handle().unwrap();
+    assert_eq!(
+        shared.lock().unwrap().limits_asked_at(&account.id).unwrap(),
+        Some(before_stop)
+    );
+    assert!(before_stop < since && now() - before_stop < 30_000);
     let args = team
         .assignment(&worker, "Start after the question at the press")
         .await;
