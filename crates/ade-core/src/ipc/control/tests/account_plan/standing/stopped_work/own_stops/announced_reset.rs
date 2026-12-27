@@ -1595,27 +1595,32 @@ async fn ready_for_the_way_back(way: Unasked) -> (Core, Pair, Worker, i64) {
 }
 
 /// Event: the same on the way back to an account that was left: the key that only the client knows
-/// of is not started, and the try that is kept goes where the move put the agent.
+/// of is not started, nor is the token of a subscription, and the try that is kept goes where the
+/// move put the agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_signed_in_outside_adehq_is_no_way_back() {
-    for &way in unasked_ways() {
-        eprintln!("ran: body of the way back, signed in outside, {way:?}");
+    for (&way, method) in (unasked_ways().iter())
+        .flat_map(|way| ["api_key", "oauth_token"].map(|method| (way, method)))
+    {
+        eprintln!("ran: body of the way back, signed in outside with {method}, {way:?}");
         let (core, pair, worker, reset) = ready_for_the_way_back(way).await;
-        client_says(&pair.first, "api_key");
+        client_says(&pair.first, method);
         client_says(&pair.second, "claude.ai");
         let before = admitted(&core).len();
-        let came = past_reset(&core, reset, || {}).await;
+        // Woken in the middle of its look, the recovery would look once more and ask again.
+        let came = reset_comes(&core, reset);
+        a_whole_pass(&core).await;
         eprintln!("ran: the reset came at {came}");
         let launch = last_launch(&core);
         let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
         let (first, second) = (questions(&pair.first), questions(&pair.second));
         eprintln!(
-            "ran: signed in outside, {way:?}: a start on {home:?}, asked {first} and {second}"
+            "ran: signed in outside with {method}, {way:?}: a start on {home:?}, asked {first} and {second}"
         );
         tells(&core, "after");
         left_alone(&core, before, &pair.first);
         assert_resume(&launch, &pair.second, &worker.launch);
-        assert_eq!(first, 1, "{way:?}");
+        assert_eq!(first, 1, "{method}, {way:?}");
     }
 }
 

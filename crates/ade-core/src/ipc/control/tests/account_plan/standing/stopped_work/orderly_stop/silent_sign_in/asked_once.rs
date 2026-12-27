@@ -160,7 +160,12 @@ async fn a_core_that_stops_within_the_one_look_asks_no_third_time() {
     // a client that stayed would hold the stop until the hour is over.
     let (trace, home) = (team.core.trace.clone(), team.pair.second.home.clone());
     let leaves = thread::spawn(move || {
-        let closed = |event: &TraceEvent| event.stage == Stage::Core("store.closed");
+        let closed = |event: &TraceEvent| {
+            matches!(
+                event.stage,
+                Stage::Core("store.closed" | "store.close_unconfirmed")
+            )
+        };
         let until = Instant::now() + BOUND;
         while !trace.0.lock().unwrap().iter().any(closed) && Instant::now() < until {
             thread::sleep(Duration::from_millis(5));

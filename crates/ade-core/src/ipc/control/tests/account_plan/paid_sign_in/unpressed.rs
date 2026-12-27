@@ -1055,6 +1055,11 @@ fn asked_who(account: &Account) -> usize {
     fs::read(account.home.join(ASKED_WHO)).map_or(0, |asked| asked.len())
 }
 
+/// How often the Claude of the account was asked for the limits.
+fn asked_limits(account: &Account) -> usize {
+    fs::read(account.home.join(ASKED_LIMITS)).map_or(0, |asked| asked.len())
+}
+
 /// Each start that an agent asks for on such an account, by what the client names there now. All rows
 /// are compared at the end, so that none hides another.
 async fn an_agent_asks(client: AccountClient, roads: &[Road]) {
@@ -1175,6 +1180,65 @@ async fn a_codex_start_of_an_agent_on_an_account_that_nobody_named_asks_who_pays
         Road::InNoPlanResumed,
     ];
     an_agent_asks(AccountClient::Codex, &roads).await;
+}
+
+/// Event: since adehq last heard of the account its sign-in is gone, and only the client knows. A lead
+/// starts an agent there: a new one on the account that it names or in a project without a plan, or a
+/// new session of one whose account the person chose. The start is refused with the word for an account
+/// in which nobody is signed in, and the person is asked nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lead_starts_nobody_where_only_the_client_knows_that_nobody_is_signed_in() {
+    let (mut came, mut expected) = (Vec::new(), Vec::new());
+    // Claude Code says so where it is asked for the limits, or only where it is asked for its status.
+    for (client, says) in [
+        (AccountClient::ClaudeCode, NOBODY),
+        (AccountClient::ClaudeCode, "none"),
+        (AccountClient::Codex, NOBODY),
+    ] {
+        for road in [Road::NamedForANewAgent, Road::InNoPlan, Road::NewThere] {
+            let (mut case, mut lead, role) = chosen(client, road, Now::Plan).await;
+            let account = road.account(&case);
+            if client == AccountClient::Codex {
+                fs::write(account.home.join(SIGNED_IN_WITH), says).unwrap();
+            } else {
+                *case.answer.lock().unwrap() = Some(says);
+            }
+            let by_limits = (client, says) == (AccountClient::ClaudeCode, NOBODY);
+            if by_limits {
+                // Newer numbers, stored or remembered, would prove the sign-in, and nobody would
+                // ask for the limits.
+                case.core.service().accounts.proofs.age(2 * MINUTE);
+                account.reading_at(&case.core, 20, now() + HOUR, now() - 2 * MINUTE);
+            }
+            let before = (asked_who(account), asked_limits(account));
+            let answer = asks_for(&case, &mut lead, &role, road).await;
+            let who = asked_who(account) - before.0;
+            let limits = asked_limits(account) - before.1;
+            println!("{client:?} says {says}, {road:?}: who {who}, limits {limits}, {answer}");
+            let error = &answer["error"];
+            // What the client says with its limits is not asked again. On Windows nobody asks a
+            // Claude for them (accounts.md 4.1), so there its status says it.
+            let windows = ade_platform::host_os() == ade_platform::HostOs::Windows;
+            let questions = match (by_limits, windows) {
+                (true, false) => (0, Some(1)),
+                (true, true) => (1, Some(0)),
+                (false, _) => (1, None),
+            };
+            let reason = error["details"]["reason"].clone();
+            let asked = (who, by_limits.then_some(limits));
+            came.push((client, says, road, reason, asked));
+            expected.push((client, says, road, json!("signed_out"), questions));
+            if road != Road::NewThere {
+                assert_eq!(error["code"], "account_unusable", "{road:?}: {answer}");
+            }
+            case.nobody_launched();
+            let works = terminal_generation(&case.core, role.terminal(), 1).is_some();
+            assert!(works, "{road:?}: the agent at work was stopped");
+            let list = case.owner.req("control.approval.list", json!({})).await;
+            assert_eq!(ok(&list)["approvals"], json!([]), "{road:?}");
+        }
+    }
+    assert_eq!(came, expected, "{came:#?}");
 }
 
 /// Event: the client does not say for long who is signed in, so the command of the agent that asks is
