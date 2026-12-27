@@ -4,7 +4,9 @@ import {
   accounts,
   addControlCore,
   ago,
+  changeTeam,
   controlRequests,
+  publishTerminal,
   singleId,
   terminals,
 } from "./support/control-core";
@@ -31,6 +33,16 @@ const stoppedTab: Common_Terminal = {
   ],
   state: "exited",
 };
+const otherTab: Common_Terminal = {
+  ...stoppedTab,
+  id: terminals[0]!.id,
+  agent_tab: undefined,
+  title: "Other tab",
+  title_user: "Other tab",
+  shell: { program: "/bin/sh", args: [] },
+  accounts: [],
+  state: "running",
+};
 
 async function openMenu(
   page: Page,
@@ -38,8 +50,12 @@ async function openMenu(
     width?: number;
     language?: "en" | "ru";
     missingAccount?: boolean;
-    missingProgram?: boolean;
+    missingProgram?: true | "codex";
+    openCodePending?: boolean;
+    openCodeVersion?: "unsupported" | "unknown";
     key?: boolean;
+    claudeKey?: boolean;
+    claudeUnknown?: boolean;
     codexOverage?: "possible" | "unknown";
     codexPayerUnknown?: boolean;
     qwenKey?: boolean;
@@ -47,9 +63,13 @@ async function openMenu(
     longAccount?: boolean;
     overview?: boolean;
     restart?: boolean;
+    extraTab?: boolean;
+    holdRestartTerms?: boolean;
   } = {},
 ) {
   const language = options.language ?? "en";
+  const missingClient =
+    options.missingProgram === true ? "qwen_code" : options.missingProgram;
   await page.setViewportSize({ width: options.width ?? 390, height: 844 });
   await page.addInitScript(
     (chosen) => localStorage.setItem("ade.ui.language.v1", chosen),
@@ -57,12 +77,15 @@ async function openMenu(
   );
   await addControlCore(page, {
     terminalAgentLaunch: true,
+    holdTerminalRestartTerms: options.holdRestartTerms,
     available: false,
     approvals: [],
     consents: [],
     sessions: [],
     roles: [],
-    terminals: options.restart ? [stoppedTab] : [],
+    terminals: options.restart
+      ? [stoppedTab, ...(options.extraTab ? [otherTab] : [])]
+      : [],
     accounts: programs
       .filter(
         ({ client }) =>
@@ -78,6 +101,11 @@ async function openMenu(
             ? `${name}${"LongAccount".repeat(20)}`
             : `${name} test account`,
         is_default: true,
+        kind:
+          (client === "claude_code" && options.claudeKey) ||
+          (client === "qwen_code" && options.qwenKey)
+            ? "api_key"
+            : "subscription",
         overage:
           client === "antigravity"
             ? "possible"
@@ -87,25 +115,53 @@ async function openMenu(
         sign_in: {
           ...accounts[0]!.sign_in,
           method:
-            client === "codex"
-              ? options.key
+            client === "claude_code"
+              ? options.claudeKey
                 ? "apiKey"
-                : options.codexPayerUnknown
+                : options.claudeUnknown
                   ? null
-                  : "chatgpt"
-              : client === "qwen_code" && options.qwenKey
-                ? "apiKey"
-                : null,
+                  : "claude.ai"
+              : client === "codex"
+                ? options.key
+                  ? "apiKey"
+                  : options.codexPayerUnknown
+                    ? null
+                    : "chatgpt"
+                : client === "qwen_code" && options.qwenKey
+                  ? "apiKey"
+                  : null,
         },
       })),
     clients: programs.map(({ client, program }) => ({
       client,
-      installed: !options.missingProgram || client !== "qwen_code",
+      installed:
+        client !== missingClient &&
+        !(
+          client === "open_code2" &&
+          (options.openCodePending || options.openCodeVersion)
+        ),
       program:
-        options.missingProgram && client === "qwen_code"
+        client === missingClient ||
+        (client === "open_code2" && options.openCodePending)
           ? null
           : `/fixture/bin/${program}`,
-      version: null,
+      version:
+        client === "open_code2" && options.openCodeVersion === "unsupported"
+          ? "1.4.0"
+          : null,
+      ...(client === "open_code2" && options.openCodePending
+        ? { launch_available: false }
+        : {}),
+      ...(client === "open_code2" && options.openCodeVersion
+        ? ({
+            launch_version_status: options.openCodeVersion,
+            local_server: {
+              platform: "linux",
+              qualified: true,
+              versions: "2.5.1",
+            },
+          } as const)
+        : {}),
       home_variable: null,
       default_home: `/fixture/${program}`,
       multi_account: client !== "antigravity",
@@ -308,11 +364,127 @@ test(
   },
 );
 
+test("each press on the same paid row needs its own confirmation", async ({
+  page,
+}) => {
+  const menu = await openMenu(page, { width: 1200, key: true });
+  const row = menu.getByRole("button", {
+    name: launchButton("Codex"),
+    exact: true,
+  });
+  const dialog = page.getByRole("dialog", {
+    name: `${launchButton("Codex")}?`,
+  });
+  for (const existing of [0, 1]) {
+    if (existing)
+      await page
+        .getByRole("button", { name: "Terminal with an agent" })
+        .click();
+    await row.click();
+    await expect(
+      dialog.getByRole("button", { name: "Cancel", exact: true }),
+    ).toBeFocused();
+    expect(await creates(page)).toHaveLength(existing);
+    await dialog
+      .getByRole("button", { name: "Start Codex", exact: true })
+      .click();
+    await expect(
+      page.getByRole("tablist", { name: "Active terminal" }).getByRole("tab"),
+    ).toHaveCount(existing + 1);
+    await expect(dialog).toBeHidden();
+  }
+  expect(await creates(page)).toMatchObject(
+    [1, 2].map(() => ({
+      args: {
+        agent: {
+          client: "codex",
+          account_id: codexAccount,
+          terms: { payer: "key", overage: "none" },
+        },
+      },
+    })),
+  );
+});
+
+for (const [language, pending] of [
+  ["en", "Account setup is pending qualification."],
+  ["ru", "Настройка аккаунтов станет доступна после проверки."],
+] as const) {
+  test(`OpenCode stays disabled without platform qualification in ${language}`, async ({
+    page,
+  }) => {
+    const menu = await openMenu(page, {
+      language,
+      openCodePending: true,
+      missingAccount: true,
+    });
+    const row = menu.getByRole("button", {
+      name:
+        language === "en"
+          ? launchButton("OpenCode 2")
+          : "Запустить OpenCode 2 отдельно от агента проекта",
+      exact: true,
+    });
+    await expect(row).toBeVisible();
+    await expect(row).toBeDisabled();
+    await expect(row).toHaveAccessibleDescription(pending);
+  });
+}
+
+for (const [version, hint] of [
+  ["unsupported", "OpenCode 1.4.0 is installed. Requires 2.5.1."],
+  ["unknown", "OpenCode did not report its version. Requires 2.5.1."],
+] as const) {
+  test(`the OpenCode alias shows its ${version} version status even when it is not installed`, async ({
+    page,
+  }) => {
+    const menu = await openMenu(page, { openCodeVersion: version });
+    const row = menu.getByRole("button", {
+      name: launchButton("OpenCode 2"),
+      exact: true,
+    });
+    await expect(row).toBeDisabled();
+    await expect(row).toHaveAccessibleDescription(hint);
+  });
+}
+
+test("Build a team is the last menu row and leaves the team menu after switching", async ({
+  page,
+}) => {
+  const menu = await openMenu(page, { width: 1200 });
+  await expect(menu.locator(":scope > button").last()).toHaveAccessibleName(
+    "Build a team",
+  );
+  await menu.getByRole("button", { name: "Build a team", exact: true }).click();
+  const change = page.getByRole("group", { name: "Switch to team mode?" });
+  await change
+    .getByRole("button", { name: "Switch to team mode", exact: true })
+    .click();
+  await expect
+    .poll(() => controlRequests(page))
+    .toContainEqual({
+      op: "settings.set",
+      args: { id: "agent_mode", value: "team", project_id: singleId },
+    });
+  await page.getByRole("tab", { name: "Terminals", exact: true }).click();
+  await page.getByRole("button", { name: "Terminal with an agent" }).click();
+  await expect(menu.getByRole("heading")).toHaveText("Start a separate agent");
+  await expect(menu.getByRole("button", { name: "Build a team" })).toHaveCount(
+    0,
+  );
+});
+
 const launchRows = [
   ...programs.map((program) => ({ program, kind: "default account" as const })),
   ...programs
-    .filter(({ client }) => client === "codex" || client === "qwen_code")
+    .filter(
+      ({ client }) =>
+        client === "claude_code" ||
+        client === "codex" ||
+        client === "qwen_code",
+    )
     .map((program) => ({ program, kind: "paid key" as const })),
+  { program: programs[0], kind: "unknown payer" as const },
   ...programs
     .filter(({ client }) => client !== "open_code2")
     .map((program) => ({ program, kind: "no account" as const })),
@@ -327,6 +499,8 @@ for (const { program, kind } of launchRows) {
       const menu = await openMenu(page, {
         width,
         accountless: kind === "no account",
+        claudeKey: kind === "paid key" && client === "claude_code",
+        claudeUnknown: kind === "unknown payer",
         key: kind === "paid key" && client === "codex",
         qwenKey: kind === "paid key" && client === "qwen_code",
       });
@@ -340,6 +514,8 @@ for (const { program, kind } of launchRows) {
         );
       else if (client === "antigravity")
         await expect(row).toHaveAccessibleDescription(/may cost extra/);
+      else if (kind === "unknown payer")
+        await expect(row).toHaveAccessibleDescription(/may cost money/);
 
       const tabs = page.getByRole("tablist", { name: "Active terminal" });
       await expect(tabs.getByRole("tab")).toHaveCount(0);
@@ -363,7 +539,10 @@ for (const { program, kind } of launchRows) {
       const payer =
         kind === "paid key"
           ? "key"
-          : client === "codex" || client === "qwen_code"
+          : kind !== "unknown payer" &&
+              (client === "claude_code" ||
+                client === "codex" ||
+                client === "qwen_code")
             ? "subscription"
             : "unknown";
       const expected =
@@ -469,6 +648,26 @@ test("the Overview palette asks before starting Codex on a paid key", async ({
   await expect(
     dialog.getByRole("button", { name: "Cancel", exact: true }),
   ).toBeFocused();
+  expect(await creates(page)).toEqual([]);
+});
+
+test("the Overview palette says why a missing client cannot start", async ({
+  page,
+}) => {
+  await openMenu(page, {
+    width: 1200,
+    overview: true,
+    missingProgram: "codex",
+  });
+  await page.keyboard.press("Control+K");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await palette.getByRole("combobox").fill("Start Codex");
+  const row = palette.getByRole("option", { name: "Start Codex", exact: true });
+  await expect(row).toBeDisabled();
+  await expect(row).toHaveAccessibleDescription(/not installed/i);
+  await expect(
+    page.getByRole("tab", { name: "Overview", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
   expect(await creates(page)).toEqual([]);
 });
 
@@ -774,6 +973,130 @@ test("Enter cancels a paid terminal restart and returns focus to the tab actions
   );
 });
 
+for (const width of [390, 1200]) {
+  test(`a late restart answer cannot open a question over another terminal at ${width} px`, async ({
+    page,
+  }) => {
+    await openMenu(page, {
+      width,
+      restart: true,
+      key: true,
+      extraTab: true,
+      holdRestartTerms: true,
+    });
+    await startAgainFromTab(page);
+    await expect
+      .poll(() => controlRequests(page))
+      .toContainEqual(
+        expect.objectContaining({
+          op: "account.resolve",
+          args: expect.objectContaining({
+            account_id: codexAccount,
+            terminal_cwd: { kind: "path", path: stoppedTab.cwd },
+          }),
+        }),
+      );
+    const other = page.locator(`[role="tab"][data-terminal="${otherTab.id}"]`);
+    await other.click();
+    await expect(other).toHaveAttribute("aria-selected", "true");
+    await page.evaluate(() =>
+      window.dispatchEvent(new Event("ade-fixture-restart-terms")),
+    );
+    await expect(
+      page.getByRole("button", { name: "New terminal", exact: true }),
+    ).toBeEnabled();
+    await expect(
+      page.getByRole("dialog", { name: `${launchButton("Codex")}?` }),
+    ).toBeHidden();
+    expect(await restarts(page)).toEqual([]);
+  });
+}
+
+for (const change of ["closed", "restarted"] as const) {
+  test(`a paid restart question closes if its terminal is ${change} elsewhere`, async ({
+    page,
+  }) => {
+    await openMenu(page, { width: 1200, restart: true, key: true });
+    await startAgainFromTab(page);
+    const dialog = page.getByRole("dialog", {
+      name: `${launchButton("Codex")}?`,
+    });
+    await expect(
+      dialog.getByRole("button", { name: "Cancel", exact: true }),
+    ).toBeFocused();
+    if (change === "closed") {
+      await changeTeam(page, { terminalGone: stoppedTab.id });
+    } else {
+      await publishTerminal(page, {
+        ...stoppedTab,
+        generation: stoppedTab.generation + 1,
+        state: "running",
+      });
+    }
+    await expect(dialog).toBeHidden();
+    if (change === "closed")
+      await expect(
+        page.getByRole("heading", { name: "Project terminals", exact: true }),
+      ).toBeFocused();
+    expect(await restarts(page)).toEqual([]);
+  });
+}
+
+test("a changed restart payer requires fresh confirmation before the tab starts", async ({
+  page,
+}) => {
+  await openMenu(page, {
+    width: 1200,
+    restart: true,
+    codexOverage: "possible",
+  });
+  await startAgainFromTab(page);
+  const dialog = page.getByRole("dialog", {
+    name: `${launchButton("Codex")}?`,
+  });
+  await expect(
+    dialog.getByText("Use beyond the plan may cost extra."),
+  ).toBeVisible();
+  await page.evaluate(() =>
+    Object.assign(window, { ADE_TERMINAL_AGENT_TERMS_KEY: true }),
+  );
+  await dialog
+    .getByRole("button", { name: "Start again", exact: true })
+    .click();
+  await expect(
+    dialog.getByText("Payment terms changed. Check who pays before starting."),
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Cancel", exact: true }),
+  ).toBeFocused();
+  const tab = page.locator(`[role="tab"][data-terminal="${stoppedTab.id}"]`);
+  await expect(tab).toHaveAttribute("data-state", "exited");
+  expect(await restarts(page)).toMatchObject([
+    {
+      args: {
+        terminal_id: stoppedTab.id,
+        expect_generation: stoppedTab.generation,
+        agent_terms: { payer: "subscription", overage: "possible" },
+      },
+    },
+  ]);
+  await dialog
+    .getByRole("button", { name: "Start again", exact: true })
+    .click();
+  await expect(tab).toHaveAttribute("data-state", "running");
+  expect(await restarts(page)).toMatchObject([
+    { args: { agent_terms: { payer: "subscription", overage: "possible" } } },
+    {
+      args: {
+        terminal_id: stoppedTab.id,
+        expect_generation: stoppedTab.generation,
+        agent_terms: { payer: "key", overage: "none" },
+      },
+    },
+  ]);
+  await expect(dialog).toBeHidden();
+});
+
 test(
   "the stopped tab and command palette ask again when its saved account reports a key",
   { tag: ["@chromium", "@nightly-webkit"] },
@@ -809,7 +1132,13 @@ test(
     await expect
       .poll(() => restarts(page))
       .toMatchObject([
-        { args: { terminal_id: stoppedTab.id, expect_generation: 1 } },
+        {
+          args: {
+            terminal_id: stoppedTab.id,
+            expect_generation: 1,
+            agent_terms: { payer: "key", overage: "none" },
+          },
+        },
       ]);
     await expect(dialog).toBeHidden();
   },

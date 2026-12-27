@@ -233,17 +233,18 @@ export function createTerminalAgentMenu(
     if (info?.launch_available === false)
       return { state: "unavailable", hint: strings.accounts.openCode2Pending };
     if (
-      info?.installed &&
-      info.launch_version_status &&
+      info?.launch_version_status &&
       info.launch_version_status !== "supported"
     ) {
-      const versions = info.local_server?.versions ?? "";
+      const versions = info.local_server?.versions;
       const hint =
         info.launch_version_status === "checking"
           ? text.checkingOpenCodeVersion
-          : info.version
+          : info.version && versions
             ? text.unsupportedOpenCodeVersion(info.version, versions)
-            : text.unknownOpenCodeVersion(versions);
+            : versions
+              ? text.unknownOpenCodeVersion(versions)
+              : strings.accounts.openCode2Pending;
       return { state: "unavailable", hint };
     }
     const picked = current.picked.get(name);
