@@ -1,0 +1,31 @@
+
+for (const language of ["en", "ru"] as const) {
+  for (const width of [390, 1200]) {
+    for (const version of ["candidate", "baseline"] as const) {
+      test(`ADE-887 frames ${version} ${language} ${width} @webkit`, async ({ page }, info) => {
+        const { card, retry } = await openSavedAccountCheck(page, {
+          language,
+          width,
+          refuse: true,
+        });
+        await card.evaluate((element) => element.scrollIntoView({ block: "nearest", behavior: "instant" }));
+        const capture = async (state: string) => {
+          const height = await card.evaluate((element) => element.getBoundingClientRect().height);
+          console.log(`ADE-887 ${version} ${language} ${width} ${state}: ${height}px`);
+          await shot(page, { path: info.outputPath(`${version}-${language}-${width}-${state}.png`), animations: "disabled" });
+        };
+        if (version === "candidate") await expect(retry).toHaveCount(0);
+        else await expect(retry).toBeEnabled();
+        await capture("first");
+        if (version === "baseline") return;
+        await page.clock.runFor(savedSlowCheckMs);
+        await expect(retry).toBeEnabled();
+        await capture("slow");
+        await releaseAnswers(page);
+        await expect(card.getByRole("alert")).toBeVisible();
+        await expect(retry).toBeEnabled();
+        await capture("refused");
+      });
+    }
+  }
+}
