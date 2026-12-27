@@ -1,4 +1,4 @@
-name: ADE-1071 real older-client stopped-tab case
+name: ADE-1071 stopped-tab fresh read and events
 on:
   push:
     branches: ["DXVSI/probe-ade-1071-real-old-client"]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   trace:
-    name: Older-client case, no-account group and duplicate control
+    name: Read the stopped tab and successor in both orders
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -36,17 +36,8 @@ jobs:
           binary=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "ade_core" and .profile.test and .executable != null) | .executable' cargo-artifacts.jsonl)
           test -x "$binary"
           echo "ADE_1071_BINARY=$binary" >> "$GITHUB_ENV"
-      - name: The older-client case alone
-        run: bash scripts/ci/probe-ade-1071-bounds.sh exact
-      - name: Twenty rounds in both read orders
-        if: ${{ !cancelled() && env.ADE_1071_BINARY != '' }}
-        run: bash scripts/ci/probe-ade-1071-bounds.sh orders
-      - name: The whole no-account group
-        if: ${{ !cancelled() && env.ADE_1071_BINARY != '' }}
-        run: bash scripts/ci/probe-ade-1071-bounds.sh group
-      - name: A doubled no-date update fails the original assertion
-        if: ${{ !cancelled() && env.ADE_1071_BINARY != '' }}
-        run: bash scripts/ci/probe-ade-1071-bounds.sh duplicate
+      - name: Compare the events to a fresh tab read in both orders
+        run: bash scripts/ci/probe-ade-1071-bounds.sh diagnostic
       - name: Preserve raw case logs
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

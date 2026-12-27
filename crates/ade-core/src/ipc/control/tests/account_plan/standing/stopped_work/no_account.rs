@@ -939,8 +939,30 @@ async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
         eprintln!("ADE1071 followed the plan before the final drain ({order})");
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
+    let answers = limit_tab_answers(&mut events, &worker).await;
+    let tab = tab_after_limit(&mut window, &pair, &worker).await;
+    {
+        let store = store(&core);
+        let store = store.lock().unwrap();
+        let terminal = worker.started["terminal"]["id"].as_str().unwrap();
+        let block = store.active_move_block(terminal).unwrap();
+        let successor = store.account(&pair.second.id).unwrap().unwrap();
+        eprintln!(
+            "ADE1071 diagnostic order={order:?} moves={} events={answers:?} fresh={:?} \
+             generation={} gate_stop={} view_skips={} stored_skips={:?} \
+             successor_failure={:?} successor_reading={:?}",
+            store.moves_by_itself(&pair.project).unwrap(),
+            tab.get("limit_goes_on"),
+            tab["generation"],
+            tab["agent"]["gate_stop"],
+            tab["account_move_blocked"]["skipped"],
+            block.as_ref().map(|block| &block.skipped),
+            successor.limit_failure,
+            successor.account.limits,
+        );
+    }
     assert_eq!(
-        limit_tab_answers(&mut events, &worker).await,
+        answers,
         vec![json!(true)],
         "switching on moves sends the stopped tab with its known successor"
     );
