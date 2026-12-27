@@ -147,6 +147,7 @@ export function AccountPlanEditor(props: {
   const [limitOpen, setLimitOpen] = createSignal<string>();
   const [all, setAll] = createSignal(false);
   const [asking, setAsking] = createSignal<{ accountId?: string }>();
+  let chargesOpener: HTMLButtonElement | undefined;
   const [drag, setDrag] = createSignal<string>();
 
   const projectId = () => props.projectId;
@@ -775,6 +776,7 @@ export function AccountPlanEditor(props: {
       class="account-plan settings-section"
       id={projectId() ? "project-account-plan" : undefined}
       aria-labelledby={title}
+      tabindex={-1}
       ref={(element) => (section = element)}
     >
       <h4 id={title}>{projectId() ? words.title : words.template}</h4>
@@ -951,7 +953,9 @@ export function AccountPlanEditor(props: {
                     <button
                       type="button"
                       class="ov-button"
-                      onClick={() => {
+                      aria-haspopup="dialog"
+                      onClick={({ currentTarget }) => {
+                        chargesOpener = currentTarget;
                         const check = moveCheck();
                         setAsking(check ? { accountId: check.accountId } : {});
                       }}
@@ -1148,7 +1152,14 @@ export function AccountPlanEditor(props: {
           <ExtraChargesDialog
             actions={props.actions}
             accountId={question().accountId}
-            onClose={() => setAsking(undefined)}
+            onClose={() => {
+              setAsking(undefined);
+              onSettled(() =>
+                (chargesOpener?.isConnected ? chargesOpener : section)?.focus({
+                  preventScroll: true,
+                }),
+              );
+            }}
           />
         )}
       </Show>

@@ -12,7 +12,6 @@ import {
   labelsOf,
   leftReason,
   leftToPerson,
-  manualChargeQuestion,
   type LeftToPerson,
 } from "../accounts/extra-charges";
 import { paidBilling } from "../accounts/paid-billing";
@@ -184,7 +183,6 @@ export function accountCostHint(
   const billing = paidBilling(account);
   if (billing === "paid") return text.paidStart;
   if (billing === "unknown") return text.maybePaidStart;
-  if (!manualChargeQuestion(account)) return undefined;
   if (account.overage === "possible")
     return text.overagePossible(account.label);
   if (account.overage === "unknown") return text.overageUnknown(account.label);

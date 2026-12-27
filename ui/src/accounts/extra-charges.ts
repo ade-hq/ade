@@ -104,14 +104,16 @@ export const signedInByToken = ({ client, kind, sign_in }: Common_Account) =>
 export const payerUnseen = ({ client }: Pick<Common_Account, "client">) =>
   !clientFacts[client].payerShown;
 
-/** A subscription whose extra charges the person can check on the account. */
-export const canCheckUnknownCharges = (account: Common_Account) =>
-  account.overage === "unknown" &&
+const canCheckCharges = (account: Common_Account) =>
   account.sign_in.state === "signed_in" &&
   !paidBilling(account) &&
   !payerUnseen(account) &&
   !signedInByToken(account) &&
   askedAccounts([account]).length > 0;
+
+/** A subscription whose extra charges the person can check on the account. */
+export const canCheckUnknownCharges = (account: Common_Account) =>
+  account.overage === "unknown" && canCheckCharges(account);
 
 export const formatMoveQuota = (remaining: number) =>
   strings.quota.amount(remaining) ?? strings.quota.left(remaining);
@@ -139,16 +141,25 @@ export function moveChargeCheck(
   if (typeof remaining !== "number" || !(remaining > 0 && remaining <= 100))
     return undefined;
   const account = accounts.find(({ id }) => id === check.account_id);
-  if (!account || !canCheckUnknownCharges(account)) return undefined;
+  if (!account || !canCheckCharges(account)) return undefined;
+  const program = programChecksCharges(account);
+  const answer = account.extra_charges;
+  const expiredPossible =
+    program &&
+    account.overage === "possible" &&
+    !answer?.checked_at &&
+    answer?.last_known?.overage === "possible" &&
+    (answer.source === "codex_credits" || answer.source === "claude_usage");
+  if (account.overage !== "unknown" && !expiredPossible) return undefined;
   const last = lastNoWithoutCurrentAnswer(account);
-  if (programChecksCharges(account) && last && !last.check_failed)
-    return undefined;
+  if (program && last && !last.check_failed) return undefined;
   const quota = formatMoveQuota(remaining);
   return {
     accountId: account.id,
-    line: programChecksCharges(account)
-      ? strings.core.launchAccount.moveChecksProgram(account.label, quota)
-      : strings.core.launchAccount.moveNeedsChargeCheck(account.label, quota),
+    line:
+      program && !answer?.ask_codex_top_up
+        ? strings.core.launchAccount.moveChecksProgram(account.label, quota)
+        : strings.core.launchAccount.moveNeedsChargeCheck(account.label, quota),
   };
 }
 
