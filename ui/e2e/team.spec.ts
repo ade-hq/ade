@@ -1581,3 +1581,42 @@ test.describe("Overview with a full project limits preview", () => {
     },
   );
 });
+
+test(
+  "the Models link stays on one line and inside its narrow card at 1200px",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await openPage(page, "/?project=demo-lotos");
+    const limits = summaryCard(page, "Лимиты проекта");
+    const models = summaryCard(page, "Модели");
+    const deploy = overview(page).locator('[data-block="deploy"]');
+    const link = models.getByRole("link", { name: "Все модели", exact: true });
+    await expect(limits.locator(".ov-limit-windows:visible")).toHaveCount(3);
+    await expect(link).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await expect
+      .poll(async () => (await models.boundingBox())?.width)
+      .toBe((await deploy.boundingBox())?.width);
+    expect(
+      await link.evaluate((anchor) => {
+        const label = Array.from(anchor.childNodes).find(
+          (node) =>
+            node.nodeType === Node.TEXT_NODE && node.textContent?.trim(),
+        );
+        if (!label) return false;
+        const text = document.createRange();
+        text.selectNodeContents(label);
+        const bounds = anchor.closest(".ov-card")!.getBoundingClientRect();
+        const lines = text.getClientRects();
+        const [line] = Array.from(lines);
+        return (
+          lines.length === 1 &&
+          line != null &&
+          line.left >= bounds.left &&
+          line.right <= bounds.right
+        );
+      }),
+    ).toBe(true);
+  },
+);

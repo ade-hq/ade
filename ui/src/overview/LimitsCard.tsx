@@ -31,6 +31,7 @@ import {
 import { goesOnLine } from "./limit-move";
 import { runningAccounts, worstFirst } from "./limit-rings";
 import type { ModelsPlacement } from "./layout";
+import { watchModelsPlacement } from "./models-placement";
 import { ProjectLimitRow, projectLimitWindows } from "./ProjectLimitRow";
 import { Card, ListPreview, NoData, ShowAll } from "./parts";
 
@@ -58,18 +59,19 @@ export function LimitsCard(props: {
     props.open ? { projectId: props.projectId, reads: "project" } : null,
   );
   const [all, setAll] = createSignal(false);
-  const [visit, setVisit] = createSignal<{
-    cached: ReturnType<LimitsWatch["result"]>;
-  }>({ cached: undefined });
-  createEffect(
-    () => [props.projectId, props.open] as const,
-    ([, open]) => {
-      if (open) {
-        setVisit({ cached: untrack(watch.result) });
-        setAll(false);
-      }
-    },
-  );
+  const visit = createMemo(() => {
+    const projectId = props.projectId;
+    const open = props.open;
+    // Stamp the cached answer before combining it with this visit's terminals.
+    return {
+      projectId,
+      open,
+      cached: open ? untrack(watch.result) : undefined,
+    };
+  });
+  createEffect(visit, ({ open }) => {
+    if (open) setAll(false);
+  });
   const listId = createUniqueId();
   const core = useContext(ProjectsSourceContext).core;
   const control = useControlActions();
@@ -313,57 +315,54 @@ export function LimitsCard(props: {
   });
   const visibleCount = () =>
     activeCount() || Math.min(idlePreview, accounts().length);
-  // A folded preview can fill the neighboring track when it has room for
-  // another row or when all rows in a full preview show statuses. Keep the
-  // last decision for this project through an unanswered read.
-  const shortPreview = createMemo<{ projectId: string; short: boolean }>(
-    (previous) => {
-      const projectId = props.projectId;
-      if (!watch.result() || watch.problem() || pendingPlan() || failedPlan())
-        return previous?.projectId === projectId
-          ? previous
-          : { projectId, short: false };
-      const count = visibleCount();
-      return {
-        projectId,
-        short:
-          count < idlePreview ||
-          (count === idlePreview &&
-            !accounts()
-              .slice(0, count)
-              .some((account) => projectLimitWindows(account).length > 0)),
-      };
-    },
+  const expanded = () => all() && accounts().length > visibleCount();
+  const hasWindows = createMemo(() =>
+    accounts()
+      .slice(0, visibleCount())
+      .some((account) => projectLimitWindows(account).length > 0),
   );
+  // A full status-only preview stays short. A preview with two working quota
+  // rows and an idle group has extra headings and controls, even when folded.
+  const shortPreview = createMemo<
+    { projectId: string; short: boolean } | undefined
+  >((previous) => {
+    const projectId = props.projectId;
+    const last = previous?.projectId === projectId ? previous : undefined;
+    const result = watch.result();
+    if (
+      !result ||
+      watch.problem() ||
+      pendingPlan() ||
+      failedPlan() ||
+      (last && result === visit().cached)
+    )
+      return last;
+    const count = visibleCount();
+    const twoWorking = activeCount() === 2 && accounts().length > count;
+    return {
+      projectId,
+      short:
+        (count < idlePreview && !(twoWorking && hasWindows())) ||
+        (count === idlePreview && !hasWindows()),
+    };
+  });
   if (props.onModelsPlacement) {
-    // Decide once for a settled folded row count. Opening the list or replacing
-    // a reading within that list keeps Models in the same place.
-    const models = createMemo<
-      | {
-          projectId: string;
-          count: number | null;
-          place: ModelsPlacement;
-        }
-      | undefined
-    >((previous) => {
-      const projectId = props.projectId;
-      const last = previous?.projectId === projectId ? previous : undefined;
-      if (!props.open || pendingPlan()) return last;
-      if (watch.problem() || failedPlan())
-        return last ?? { projectId, count: null, place: "below" };
-      if (!watch.result()) return last;
-      const count = visibleCount();
-      if (last?.count === count) return last;
-      return {
-        projectId,
-        count,
-        place:
-          last?.count === null || shortPreview().short ? "below" : "beside",
-      };
-    });
-    createEffect(
-      () => [props.projectId, models()?.place ?? "below"] as const,
-      ([projectId, place]) => props.onModelsPlacement?.(projectId, place),
+    watchModelsPlacement(
+      () => props.projectId,
+      () => {
+        if (!props.open || pendingPlan()) return undefined;
+        if (watch.problem() || failedPlan()) return "failed";
+        const result = watch.result();
+        if (!result) return undefined;
+        const count = visibleCount();
+        return {
+          count,
+          fitsModels:
+            count > idlePreview || (count === idlePreview && hasWindows()),
+          cached: result === visit().cached,
+        };
+      },
+      (projectId, place) => props.onModelsPlacement?.(projectId, place),
     );
   }
   const settingsHref = () =>
@@ -384,7 +383,7 @@ export function LimitsCard(props: {
     <Card
       area="limits"
       title={props.title ?? text.title}
-      shortPreview={!all() && shortPreview().short}
+      shortPreview={!expanded() && shortPreview()?.short}
       head={
         <a
           class="icon-button"
@@ -452,7 +451,8 @@ export function LimitsCard(props: {
                   <>
                     <Show
                       when={
-                        index() === activeCount() && (all() || !activeCount())
+                        index() === activeCount() &&
+                        (expanded() || !activeCount())
                       }
                     >
                       <Show when={activeCount() > 0}>
@@ -475,7 +475,7 @@ export function LimitsCard(props: {
                         planAccounts() &&
                         !planAccounts()?.has(account().account_id),
                       )}
-                      hidden={!all() && index() >= visibleCount()}
+                      hidden={!expanded() && index() >= visibleCount()}
                       defaultAccount={defaultAccount() && account().is_default}
                       groupHistory={index() >= activeCount() && groupHistory()}
                       reading={watch.reading(account().account_id)}
@@ -504,7 +504,7 @@ export function LimitsCard(props: {
                 <ShowAll
                   count={accounts().length}
                   controls={listId}
-                  expanded={all()}
+                  expanded={expanded()}
                   onToggle={() => setAll((value) => !value)}
                 />
               </div>
