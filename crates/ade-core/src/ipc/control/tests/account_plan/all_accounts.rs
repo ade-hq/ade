@@ -42,9 +42,19 @@ pub(super) fn works_on_all(core: &Core, project: &str) {
     save(core, project, plan);
 }
 
+/// `key` names the rights too.
 async fn start_as(caller: &mut Client, project: &str, key: &str) -> Value {
+    start_with(caller, project, key, key).await
+}
+
+/// One more worker, of any name.
+async fn start_worker(caller: &mut Client, project: &str, key: &str) -> Value {
+    start_with(caller, project, key, "worker").await
+}
+
+async fn start_with(caller: &mut Client, project: &str, key: &str, set: &str) -> Value {
     let args = json!({"project_id":project, "role":{"key":key,"title":key}, "client":"claude_code",
-        "cwd":{"kind":"project"}, "control":{"set":key}});
+        "cwd":{"kind":"project"}, "control":{"set":set}});
     caller.mutation("agent.start", args, Uuid::now_v7()).await
 }
 
@@ -534,7 +544,7 @@ async fn a_token_that_nobody_answered_for_starts_only_by_its_name() {
 
         // The agent there asks nobody for a consent that would open the account to all.
         let (mut pm, _) = core.capability(&process).await;
-        let asked = start_as(&mut pm, &project, "other").await;
+        let asked = start_worker(&mut pm, &project, "other").await;
         println!("a reading {read}, an agent: {asked}");
         came.push((
             read,
@@ -548,7 +558,7 @@ async fn a_token_that_nobody_answered_for_starts_only_by_its_name() {
         let open = unchecked(&core, &mut owner, "open").await;
         for (key, method) in [("by-a-plan", Some("claude.ai")), ("not-checked", None)] {
             signed_in_with(&core, &mut owner, &open, method).await;
-            let response = start_as(&mut owner, &project, key).await;
+            let response = start_worker(&mut owner, &project, key).await;
             assert_account(ok(&response), &open);
             assert_home(&last_launch(&core), &open);
         }
@@ -573,44 +583,56 @@ async fn a_token_that_nobody_answered_for_starts_only_by_its_name() {
 /// name, so it keeps nobody from the other one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_open_account_starts_beside_a_token_without_extra_charges() {
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
-    let mut owner = core.owner().await;
-    let project = core.project("team");
-    let token = unchecked(&core, &mut owner, "token").await;
-    signed_in_with(&core, &mut owner, &token, Some("oauth_token")).await;
-    let free = json!({"account_id":token.id, "overage":"none"});
-    ok(&owner.req("account.update", free).await);
-    let open = unchecked(&core, &mut owner, "open").await;
-    // The agent that asks works on a third one, which starts nobody without its name.
-    let third = unchecked(&core, &mut owner, "third").await;
-    can_charge(&mut owner, &third).await;
-    works_on_all(&core, &project);
-    let (_, process) = core
-        .launch(&mut owner, &project, &third.id, "pm", "pm")
-        .await;
-    let (mut pm, _) = core.capability(&process).await;
+    let mut came = Vec::new();
+    let mut expected = Vec::new();
+    // The accounts stand in the plan as they were connected, so each of the two is once the first.
+    for token_first in [true, false] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let first = unchecked(&core, &mut owner, "first").await;
+        let second = unchecked(&core, &mut owner, "second").await;
+        let (token, open) = if token_first {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        signed_in_with(&core, &mut owner, &token, Some("oauth_token")).await;
+        let free = json!({"account_id":token.id, "overage":"none"});
+        ok(&owner.req("account.update", free).await);
+        // The agent that asks works on a third one, which starts nobody without its name.
+        let third = unchecked(&core, &mut owner, "third").await;
+        can_charge(&mut owner, &third).await;
+        works_on_all(&core, &project);
+        let (_, process) = core
+            .launch(&mut owner, &project, &third.id, "pm", "pm")
+            .await;
+        let (mut pm, _) = core.capability(&process).await;
 
-    let next = shown(&core, &project).await;
-    println!("the form: {next}");
-    let mut came = vec![("the form", next["next"]["account_id"].clone())];
-    let pressed = start_as(&mut owner, &project, "worker").await;
-    println!("a person: {pressed}");
-    if pressed["ok"] == true {
-        assert_account(ok(&pressed), &open);
-        assert_home(&last_launch(&core), &open);
-        came.push(("a person", json!(open.id)));
-    } else {
-        came.push(("a person", pressed["error"]["code"].clone()));
+        let next = shown(&core, &project).await;
+        println!("the token first {token_first}, the form: {next}");
+        let named = next["next"]["account_id"].clone();
+        came.push((token_first, "the form", named));
+        let pressed = start_worker(&mut owner, &project, "worker").await;
+        println!("the token first {token_first}, a person: {pressed}");
+        if pressed["ok"] == true {
+            assert_account(ok(&pressed), &open);
+            assert_home(&last_launch(&core), &open);
+            came.push((token_first, "a person", json!(open.id)));
+        } else {
+            came.push((token_first, "a person", pressed["error"]["code"].clone()));
+        }
+        let asked = start_worker(&mut pm, &project, "other").await;
+        println!("the token first {token_first}, an agent: {asked}");
+        let code = asked["error"]["code"].clone();
+        came.push((token_first, "an agent", code));
+        assert_no_launch(&core);
+        expected.extend([
+            (token_first, "the form", json!(open.id)),
+            (token_first, "a person", json!(open.id)),
+            (token_first, "an agent", json!("approval_required")),
+        ]);
     }
-    let asked = start_as(&mut pm, &project, "other").await;
-    println!("an agent: {asked}");
-    came.push(("an agent", asked["error"]["code"].clone()));
-    assert_no_launch(&core);
-    let expected = vec![
-        ("the form", json!(open.id)),
-        ("a person", json!(open.id)),
-        ("an agent", json!("approval_required")),
-    ];
     assert_eq!(came, expected, "who asks, the open account or the refusal");
 }
 

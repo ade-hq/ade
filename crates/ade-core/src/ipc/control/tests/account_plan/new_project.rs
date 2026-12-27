@@ -211,7 +211,8 @@ async fn the_first_agent_goes_to_a_token_only_when_the_person_names_it() {
     let named = asked(&mut owner, Some(&only)).await;
     assert_eq!(named, (Some(only.id.clone()), vec![]));
 
-    // One that nobody has answered for is taken beside it, also once the token charges nothing.
+    // One that nobody has answered for is taken beside it, also once the token charges nothing and
+    // stands first.
     let open = unchecked(&core, &mut owner, "open").await;
     for overage in ["unknown", "none"] {
         let answer = json!({"account_id":only.id, "overage":overage});
