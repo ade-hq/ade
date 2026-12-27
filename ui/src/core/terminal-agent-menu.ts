@@ -181,7 +181,7 @@ export function createTerminalAgentMenu(
     const hint = startHint(name, start);
     if (start.kind === "none")
       return name === "open_code2"
-        ? { state: "setup", hint: text.noAgentAccount }
+        ? { state: "setup", hint: text.addAgentAccount }
         : { state: "ready", hint };
     if (start.kind === "unusable") return { state: "ready", hint };
     if (

@@ -79,5 +79,7 @@ jobs:
         run: |
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::control::tests::account_plan::terminal_agent:: -- --nocapture | tee "$RUNNER_TEMP/terminal-agent-core.log"
           grep -F 'a_person_opens_separate_claude_codex_qwen_and_antigravity_tabs ... ok' "$RUNNER_TEMP/terminal-agent-core.log"
+          grep -F 'a_claude_tab_refuses_a_full_account_listed_in_the_project_plan ... ok' "$RUNNER_TEMP/terminal-agent-core.log"
+          grep -F 'without_a_project_plan_a_full_claude_account_starts_a_tab_and_a_role ... ok' "$RUNNER_TEMP/terminal-agent-core.log"
           grep -F 'a_separate_opencode_tab_requires_its_model_and_reuses_its_account ... ok' "$RUNNER_TEMP/terminal-agent-core.log"
           grep -F 'opencode_one_on_path_is_unavailable_and_the_vendor_install_takes_precedence ... ok' "$RUNNER_TEMP/terminal-agent-core.log"
