@@ -287,6 +287,13 @@ impl Proofs {
         let mut proofs = self.given.lock().expect("proofs poisoned");
         proofs.values_mut().for_each(|(_, given)| *given -= by);
     }
+
+    /// As if adehq had been started again since: what the clients named before is forgotten.
+    #[cfg(test)]
+    pub(crate) fn forget_names(&self) {
+        self.denied.lock().expect("proofs poisoned").clear();
+        self.plans.lock().expect("proofs poisoned").clear();
+    }
 }
 
 /// An answer that named a plan.
