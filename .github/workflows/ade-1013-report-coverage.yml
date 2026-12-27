@@ -1,0 +1,32 @@
+name: ADE-1013 disk report coverage proof
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1013-report-coverage]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Disk report coverage before and after the fix
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Confirm the reviewed reporter fails each coverage assertion
+        run: |
+          git fetch --depth=1 origin 2dc6c24a78bf4f062af09df5c34a10a4fbab610a
+          git show FETCH_HEAD:scripts/ci/windows-disk-clock.mjs > scripts/ci/ade-1013-report-before.mjs
+          node scripts/ci/ade-1013-report-coverage.mjs before ./ade-1013-report-before.mjs
+      - name: Confirm the revised reporter names the coverage and gaps
+        run: node scripts/ci/ade-1013-report-coverage.mjs after ./windows-disk-clock.mjs
