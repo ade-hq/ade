@@ -124,7 +124,8 @@ async fn a_key_that_the_client_named_is_told_by_the_name_of_the_account() {
 /// Event: the only other account is stored as a key.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_that_was_known_before_is_no_news() {
-    an_account_that_costs_money(Other::StoredKey, "metered", 0).await;
+    // Nobody has fetched the models of this key, and the list says that first.
+    an_account_that_costs_money(Other::StoredKey, "account_model_unavailable", 0).await;
 }
 
 /// Event: nobody knows of extra charges past the plan of the only other account.
@@ -408,6 +409,10 @@ async fn an_agent_whose_recovery_is_on_tells_of_an_old_claude_code_once_in_all_i
         under_lock(&team.core, || {
             let read = now() - 10 * MINUTE;
             (team.pair.second).reading_at(&team.core, percent, now() + HOUR, read);
+            // Old numbers wake nobody. An edit of the account does.
+            let edit = "UPDATE accounts SET updated_at = ?2 WHERE id = ?1";
+            let edited = params![team.pair.second.id, now()];
+            assert_eq!(team.core.db().execute(edit, edited).unwrap(), 1);
         });
     };
     old_numbers(20);
