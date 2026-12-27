@@ -242,7 +242,12 @@ fn probe_version(
     timeout: Duration,
 ) {
     let program = &key.1;
-    let result = detection::version(&service.platform, env, program, timeout).filter(|_| {
+    let probe = if client == AccountClient::OpenCode2 {
+        detection::opencode_version
+    } else {
+        detection::version
+    };
+    let result = probe(&service.platform, env, program, timeout).filter(|_| {
         Identity::read(service.platform.paths.as_ref(), program).as_ref() == Some(&identity)
     });
     let publish = |version| {

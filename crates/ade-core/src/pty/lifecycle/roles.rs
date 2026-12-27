@@ -3133,7 +3133,6 @@ impl Manager {
                         &record,
                         row.project_id.as_deref(),
                         role.client,
-                        account,
                     )?;
                 } else {
                     service.require_account_home(&record)?;

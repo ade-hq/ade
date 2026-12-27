@@ -5,7 +5,6 @@ use crate::{
         self,
         gate::{self, Gates},
     },
-    claude::{LaunchAccount, launch_home},
     store::AccountRecord,
     wire::accounts::AccountClient,
 };
@@ -19,11 +18,10 @@ pub(super) fn check_person_start(
     record: &AccountRecord,
     project: Option<&str>,
     client: AccountClient,
-    launch: &LaunchAccount,
 ) -> Result<()> {
     service.require_account_home(record)?;
-    let reason = if record.account.client != client || launch_home(&record.account)? != launch.home
-    {
+    let account_id = &record.account.id;
+    let reason = if record.account.client != client {
         Some("account_changed")
     } else {
         accounts::unusable_reason(&record.account)
@@ -33,10 +31,10 @@ pub(super) fn check_person_start(
             ErrorCode::AccountUnusable,
             "The account cannot start this client",
             false,
-            json!({"account_id": launch.account_id, "reason": reason}),
+            json!({"account_id": account_id, "reason": reason}),
         ));
     }
-    gate::refuse_held(store, &launch.account_id)?;
+    gate::refuse_held(store, account_id)?;
     match gate::asked_refusal(service, store, record, project, now(), Gates::Pressed)
         .map_err(store_failure)?
     {

@@ -37,13 +37,9 @@ pub(super) fn program(
     if client == AccountClient::OpenCode2 && client.definition().launch_available {
         let mut scoped = env.clone();
         scoped.set("OPENCODE_DISABLE_AUTOUPDATE", "1");
-        return crate::claude::LaunchAccount::qualified_opencode(
-            platform,
-            platform.paths.home(),
-            &scoped,
-        )
-        .ok()
-        .map(|(path, _)| path);
+        return LaunchAccount::qualified_opencode(platform, platform.paths.home(), &scoped)
+            .ok()
+            .map(|(path, _)| path);
     }
     find(platform, client, env).ok()
 }
@@ -472,6 +468,32 @@ pub(super) fn version(
     program: &Path,
     timeout: Duration,
 ) -> Option<String> {
+    let answer = version_answer(platform, env, program, timeout)?;
+    answer
+        .lines()
+        .next()?
+        .split_whitespace()
+        .find(|word| is_version(word))
+        .map(str::to_owned)
+}
+
+pub(super) fn opencode_version(
+    platform: &Platform,
+    env: &Environment,
+    program: &Path,
+    timeout: Duration,
+) -> Option<String> {
+    let answer = version_answer(platform, env, program, timeout)?;
+    let version = crate::agents::opencode::version_in(&answer);
+    is_version(version).then(|| version.to_owned())
+}
+
+fn version_answer(
+    platform: &Platform,
+    env: &Environment,
+    program: &Path,
+    timeout: Duration,
+) -> Option<String> {
     let (code, bytes) = super::vendor_output(
         platform,
         &LaunchSpec {
@@ -485,24 +507,21 @@ pub(super) fn version(
         timeout,
         VERSION_BYTES,
     )?;
-    if code != 0 {
-        return None;
-    }
-    let line = std::str::from_utf8(&bytes).ok()?.trim().lines().next()?;
-    line.split_whitespace()
-        .find(|word| {
-            let word = word.strip_prefix('v').unwrap_or(word);
-            let numbers = word
-                .split_once(['-', '+'])
-                .map_or(word, |(numbers, _)| numbers);
-            word.len() <= 64
-                && word
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b".-+".contains(&byte))
-                && numbers.split('.').count() >= 2
-                && numbers
-                    .split('.')
-                    .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-        })
-        .map(str::to_owned)
+    (code == 0).then_some(())?;
+    Some(String::from_utf8(bytes).ok()?.trim().to_owned())
+}
+
+fn is_version(word: &str) -> bool {
+    let word = word.strip_prefix('v').unwrap_or(word);
+    let numbers = word
+        .split_once(['-', '+'])
+        .map_or(word, |(numbers, _)| numbers);
+    word.len() <= 64
+        && word
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".-+".contains(&byte))
+        && numbers.split('.').count() >= 2
+        && numbers
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }

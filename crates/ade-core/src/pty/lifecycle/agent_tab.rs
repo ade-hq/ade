@@ -224,8 +224,15 @@ impl Prepared {
             &row,
             terminal.project_id.as_deref(),
             self.requested.client,
-            &self.account,
         )?;
+        if launch_home(&row.account)? != self.account.home {
+            return Err(error(
+                ErrorCode::AccountUnusable,
+                "The account cannot start this client",
+                false,
+                json!({"account_id": id, "reason": "account_changed"}),
+            ));
+        }
         service.set_qwen_runtime(&mut spec.env, &row.account)?;
         service.set_codex_store(&mut spec.env, &row)?;
         let account = LaunchAccount {
