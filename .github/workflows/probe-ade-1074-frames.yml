@@ -1,0 +1,35 @@
+name: ADE-1074 stopped-tab frames
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1074-frames"]
+permissions:
+  contents: read
+jobs:
+  frames:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: node node_modules/@playwright/test/cli.js install --with-deps chromium webkit
+      - name: Keep the wording after the agent waits
+        run: node node_modules/@playwright/test/cli.js test --config ui/playwright.config.ts --project chromium adopted-codex-recovery.spec.ts
+      - name: Take the three stopped-tab frames
+        if: always()
+        run: node node_modules/@playwright/test/cli.js test --config ui/playwright.config.ts --project webkit ade-1074-frames.spec.ts
+      - name: Upload frames
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ADE-1074-frames
+          path: artifacts/browser/**/*.png
+          if-no-files-found: error
