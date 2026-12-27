@@ -2106,7 +2106,6 @@ export const ru: typeof en = {
         reason: string,
       ) =>
         `${role} ждёт сброса лимита ${program} ${at(until)}. Не перешёл на другую программу: ${reason}`,
-      moveCutTurnResetUnknown: "Время сброса неизвестно.",
       moveCutTurnProgramFailed: (program: string, feminine: boolean) =>
         `${program} не ${feminine ? "начала" : "начал"} работу.`,
       cutTurnWillContinue: (until: string) =>

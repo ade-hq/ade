@@ -1938,7 +1938,10 @@ impl Manager {
                 .map_err(store_failure)?
                 .and_then(|account| account.account.limits);
             let cut_handover = !cut_targets.is_empty();
-            if cut_handover {
+            let cut_target_refused = skipped_targets
+                .iter()
+                .any(|skip| cut_targets.contains(&skip.account_id));
+            if cut_target_refused {
                 skipped_targets.sort_by_key(|skip| !cut_targets.contains(&skip.account_id));
                 let mut named = BTreeSet::new();
                 skipped_targets.retain(|skip| named.insert(skip.account_id.clone()));
@@ -1968,7 +1971,7 @@ impl Manager {
                 }
             } else {
                 let (mut evidence, until) = limit_prompt_evidence(resets, reading);
-                if cut_handover && target.is_none() {
+                if cut_target_refused && target.is_none() {
                     evidence.signal = MoveSignal::ClaudeCutTurnHandover;
                 }
                 limit_until = until;
@@ -1994,6 +1997,29 @@ impl Manager {
                     )?;
                 }
                 let gate_stop = prompt_gate_stop(&adapter, evidence.reading.as_ref(), limit_until);
+                // A cut turn waiting on a silent Claude account keeps the prompt's retry times.
+                if cut_handover
+                    && !cut_target_refused
+                    && let Some(prompt) = automatic
+                {
+                    let next = AGAIN_MS.get(attempt).map(|after| {
+                        prompt
+                            .at
+                            .saturating_add(*after)
+                            .max(at.saturating_add(service.accounts.limits.min_interval_ms))
+                    });
+                    for skip in &mut skipped_targets {
+                        if skip.client_version.is_none()
+                            && crate::accounts::moves::unanswered(&store, skip, None)?
+                        {
+                            skip.unanswered = Some(crate::wire::accounts::UnansweredSignIn {
+                                client,
+                                since: crate::supervisor::timestamp(prompt.at),
+                            });
+                            skip.until = next.map(crate::supervisor::timestamp);
+                        }
+                    }
+                }
                 // The agent runs, so at the end of the hour its tab only stops naming a time.
                 managed_plan::unread::count(&store, &row.id, end_told, &mut skipped_targets)?;
                 let block = AccountMoveBlocked {
@@ -2037,11 +2063,19 @@ impl Manager {
                 }
                 unanswered.store(silent || answered, std::sync::atomic::Ordering::Release);
                 // Its limit is told once, also when letters begin more turns that stop at it.
-                let told = if stays {
+                let mut told = if stays {
                     store.active_move_block(&row.id).map_err(store_failure)?
                 } else {
                     None
                 };
+                if cut_target_refused
+                    && told
+                        .as_ref()
+                        .is_some_and(|prior| prior.evidence.signal != block.evidence.signal)
+                {
+                    store.clear_move_block(&row.id, at).map_err(store_failure)?;
+                    told = None;
+                }
                 if let Some(told) = told {
                     let told = AccountMoveBlocked {
                         skipped: block.skipped.clone(),

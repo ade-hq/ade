@@ -94,9 +94,7 @@ pub(super) fn record_cut(
                 .account(account)
                 .map_err(store_failure)?
                 .ok_or_else(internal)?;
-            if let Some(refusal) = metered_refusal(&account) {
-                return Err(refusal);
-            }
+            check_charges(service, &account)?;
             Ok(reset)
         })();
         match checked {
@@ -110,6 +108,53 @@ pub(super) fn record_cut(
         }
     }
     Ok(row)
+}
+
+pub(super) fn check_charges(
+    service: &Service,
+    account: &crate::store::AccountRecord,
+) -> Result<()> {
+    if let Some(refusal) = metered_refusal(account) {
+        return Err(refusal);
+    }
+    if matches!(
+        account.account.client,
+        AccountClient::ClaudeCode | AccountClient::Codex
+    ) && (service.extra_charges_need_reading(account)
+        || account
+            .account
+            .extra_charges
+            .as_ref()
+            .and_then(|answer| answer.checked_at.as_ref())
+            .is_none())
+    {
+        return Err(crate::accounts::moves::skipped(
+            &account.account.id,
+            MoveSkipReason::Metered,
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_successor_account(
+    service: &Service,
+    store: &SharedStore,
+    pick: &super::managed_plan::Pick,
+    cwd: &std::path::Path,
+) -> Result<()> {
+    let account = || pick.recheck(service, &store.lock().expect("store poisoned"), None);
+    let row = account()?;
+    if service.extra_charges_need_reading(&row) {
+        let _ = service.read_limits_for_start(&row.account.id);
+    }
+    let env = super::moves::billing_environment(service, row.account.client)?;
+    let billing = crate::accounts::moves::BillingCheck {
+        env: &env,
+        codex_openai_thread: false,
+    };
+    service.check_new_session(&account()?, cwd, billing)?;
+    // A new sign-in can invalidate the charge answer on which we chose the account.
+    check_charges(service, &account()?)
 }
 
 /// The two admitted adapters report work separately from a successful native spawn.
@@ -311,8 +356,24 @@ fn resume_source(
 ) -> Result<Option<TerminalRecord>> {
     let project_id = {
         let db = store.lock().expect("store poisoned");
+        let tab = terminal(&db, &record.terminal_id)?;
+        if tab.closed_at.is_some()
+            || db
+                .recovery_mark(&tab.id, tab.generation)
+                .map_err(store_failure)?
+                .stop
+                .is_some()
+        {
+            return Ok(None);
+        }
         live_role(&db, &record.role_id)?.project_id
     };
+    crate::pty::managed::prepare_inherited(
+        service,
+        store,
+        &record.terminal_id,
+        record.from_generation,
+    )?;
     let operations = service.pty.project_role_operations(&project_id);
     let _order = operations.lock().expect("role operations poisoned");
     let turn = repository_turn(service, store, &project_id)?;
@@ -415,7 +476,7 @@ fn resume_source(
         location,
         &project,
         LaunchOptions {
-            managed: None,
+            managed: Some(crate::pty::managed::writes_in_dialogue(&source)),
             account_id: Some(&account.account.id),
             registered_role: false,
             prompt: None,
@@ -465,7 +526,7 @@ pub(super) fn pin_reset(
 ) -> Result<()> {
     let db = store.lock().expect("store poisoned");
     let Some(cut) =
-        restored_cut(&db, &launch.role.id, &launch.row.id, generation).map_err(store_failure)?
+        waiting_cut(&db, &launch.role.id, &launch.row.id, generation).map_err(store_failure)?
     else {
         return Ok(());
     };
@@ -487,11 +548,13 @@ pub(super) fn pin_reset(
         .account(id)
         .map_err(store_failure)?
         .ok_or_else(|| not_found("account", id))?;
+    check_charges(service, &account)?;
     drop(db);
     pin_claude(service, &account, launch)
 }
 
 pub(super) fn check_reset_spawn(
+    service: &Service,
     db: &Store,
     role: &str,
     terminal: &str,
@@ -500,15 +563,27 @@ pub(super) fn check_reset_spawn(
     if let Some(from) = sent
         .filter(|sent| sent.source == crate::wire::agents::RecoverySource::Core)
         .and_then(|sent| sent.from_generation)
-        && let Some(cut) = restored_cut(db, role, terminal, from).map_err(store_failure)?
-        && !reset_consent(db, &cut, from).map_err(store_failure)?
+        && let Some(cut) = waiting_cut(db, role, terminal, from).map_err(store_failure)?
     {
-        return Err(error(
-            ErrorCode::Conflict,
-            "The plan no longer allows continuation after the reset",
-            false,
-            json!({"reason": "cut_turn_reset_cancelled"}),
-        ));
+        if !reset_consent(db, &cut, from).map_err(store_failure)? {
+            return Err(error(
+                ErrorCode::Conflict,
+                "The plan no longer allows continuation after the reset",
+                false,
+                json!({"reason": "cut_turn_reset_cancelled"}),
+            ));
+        }
+        let id = cut
+            .request
+            .from
+            .account_id
+            .as_deref()
+            .ok_or_else(internal)?;
+        let account = db
+            .account(id)
+            .map_err(store_failure)?
+            .ok_or_else(|| not_found("account", id))?;
+        check_charges(service, &account)?;
     }
     Ok(())
 }
@@ -626,12 +701,35 @@ pub(crate) fn restored_cut(
     }))
 }
 
+/// A generation that began another turn belongs to the role's ordinary recovery policy.
+pub(crate) fn waiting_cut(
+    db: &Store,
+    role: &str,
+    terminal: &str,
+    generation: u64,
+) -> std::result::Result<Option<HandoverRecord>, crate::store::StoreError> {
+    let Some(cut) = restored_cut(db, role, terminal, generation)? else {
+        return Ok(None);
+    };
+    let waiting = db
+        .claude_generation(terminal, generation)?
+        .is_some_and(|past| {
+            !past.began_turn()
+                && past.carried_limit.as_ref().is_some_and(|limit| {
+                    limit.generation == cut.from_generation && !limit.by_person
+                })
+        });
+    Ok(waiting.then_some(cut))
+}
+
 pub(crate) fn reset_enabled(
     db: &Store,
     row: &HandoverRecord,
     generation: u64,
 ) -> std::result::Result<bool, crate::store::StoreError> {
-    Ok(!row.request.cut_reset_attempted && reset_consent(db, row, generation)?)
+    Ok(!row.request.cut_reset_attempted
+        && waiting_cut(db, &row.role_id, &row.terminal_id, generation)?.is_some()
+        && reset_consent(db, row, generation)?)
 }
 
 fn reset_consent(
@@ -749,6 +847,9 @@ fn recover_reset(
         let tab = terminal(&db, &row.terminal_id)?;
         tab.generation == generation
             && tab.closed_at.is_none()
+            && waiting_cut(&db, &row.role_id, &row.terminal_id, generation)
+                .map_err(store_failure)?
+                .is_some()
             && db
                 .recovery_mark(&tab.id, generation)
                 .map_err(store_failure)?

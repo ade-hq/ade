@@ -427,8 +427,8 @@ export function moveBlockedText(terminal: Common_Terminal): string {
       : signal === "claude_cut_turn_antigravity_failed"
         ? strings.accounts.clients.antigravity
         : undefined;
-  if (block && (program || signal === "claude_cut_turn_handover")) {
-    const reset = agent?.limit?.resets_at ?? agent?.gate_stop?.resets_at;
+  const reset = agent?.limit?.resets_at ?? agent?.gate_stop?.resets_at;
+  if (block && reset && (program || signal === "claude_cut_turn_handover")) {
     const reason = block.skipped[0]?.reason;
     const skip = (reason && moveSkipText(reason)) || text.moveNowhere;
     const namesProgram = Object.values(strings.accounts.clients).some((name) =>
@@ -442,14 +442,12 @@ export function moveBlockedText(terminal: Common_Terminal): string {
       : namesProgram
         ? skip
         : skip.replace(/^\p{Lu}/u, (letter) => letter.toLocaleLowerCase());
-    if (reset)
-      return text.moveCutTurn(
-        title,
-        strings.accounts.clients.claude_code,
-        reset,
-        why,
-      );
-    return `${title}: ${text.moveCutTurnResetUnknown} ${why}`;
+    return text.moveCutTurn(
+      title,
+      strings.accounts.clients.claude_code,
+      reset,
+      why,
+    );
   }
   const stop = stoppedByPlan(terminal);
   const silent = silence(terminal);

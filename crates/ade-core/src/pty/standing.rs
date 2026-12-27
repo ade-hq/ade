@@ -242,14 +242,10 @@ impl Manager {
             };
             let hold = Hold::on(&store, &role.account, now()).map_err(store_failure)?;
             let spent = new && spent(&store, role).map_err(store_failure)?;
-            let restored_cut = limit_handover::restored_cut(
-                &store,
-                &role.role_id,
-                &role.terminal,
-                role.generation,
-            )
-            .map_err(store_failure)?
-            .is_some();
+            let restored_cut =
+                limit_handover::waiting_cut(&store, &role.role_id, &role.terminal, role.generation)
+                    .map_err(store_failure)?
+                    .is_some();
             (reading, answer_at, hold.is_some(), spent, restored_cut)
         };
         let (mut read, proved, stands, undecided) = self.with_standing(role, |one| {
@@ -553,7 +549,7 @@ impl Manager {
         if other {
             return Ok(Some(Obstacle::OtherAuthority));
         }
-        let cut = limit_handover::restored_cut(store, &binding.role_id, terminal, generation)
+        let cut = limit_handover::waiting_cut(store, &binding.role_id, terminal, generation)
             .map_err(store_failure)?;
         let allowed = if let Some(cut) = &cut {
             limit_handover::reset_enabled(store, cut, generation).map_err(store_failure)?
@@ -671,7 +667,7 @@ impl Manager {
             let cut = db
                 .role_id(target.0)
                 .map_err(store_failure)?
-                .map(|role| limit_handover::restored_cut(&db, &role, target.0, target.1))
+                .map(|role| limit_handover::waiting_cut(&db, &role, target.0, target.1))
                 .transpose()
                 .map_err(store_failure)?
                 .flatten();
@@ -1100,7 +1096,7 @@ impl Manager {
         let binding = &adapter.binding;
         let core = gates == Gates::Strict;
         let cut = core
-            && limit_handover::restored_cut(store, &binding.role_id, terminal, generation)
+            && limit_handover::waiting_cut(store, &binding.role_id, terminal, generation)
                 .map_err(store_failure)?
                 .is_some();
         if (super::managed::writes_in_dialogue(&adapter) && !cut)

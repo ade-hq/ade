@@ -1,9 +1,10 @@
 // A stopped agent whose only way on is an account whose client does not say who is signed in
 // (docs/contracts/accounts.md 5.3). adehq asks again for an hour, and then the person has to start
 // the agent: without these words it stands there for no reason that anyone can read.
+import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Common_Terminal } from "../ipc/wire.generated";
-import { catalogs, strings } from "../strings";
+import { catalogs, language, setLanguage, strings } from "../strings";
 import { stopWords } from "../team/stop";
 import {
   moveBlockedText,
@@ -53,6 +54,54 @@ test("it says when the client is asked again", () => {
   expect(moveBlockedText(tab)).toBe(`Worker: ${words}`);
   expect(waitsForTry(tab)).toBe(true);
   expect(noticeSkips(tab).map((skip) => skip.account_id)).toEqual(["full"]);
+});
+
+test("a stale cut-turn refusal without a reset uses the ordinary line", () => {
+  const tab = {
+    ...waiting(),
+    agent: { gate_stop: { gate: "vendor_limit" } },
+    account_move_blocked: {
+      evidence: {
+        signal: "claude_cut_turn_handover",
+        detail: "",
+        reading: null,
+      },
+      skipped: [{ account_id: "codex", reason: "reset_soon" }],
+    },
+  } as Common_Terminal;
+  expect(moveBlockedText(tab)).toBe(role.moveBlocked("Worker"));
+});
+
+test("the Overview line gives the time of a pending Claude retry in both languages", () => {
+  const base = waiting(silent(next));
+  const tab = {
+    ...base,
+    state: "running",
+    agent: { gate_stop: { gate: "vendor_limit", resets_at: local(15, 0) } },
+    account_move_blocked: {
+      ...base.account_move_blocked,
+      evidence: {
+        signal: "claude_stop_failure_rate_limit",
+        detail: "",
+        reading: null,
+      },
+    },
+  } as unknown as Common_Terminal;
+  const previous = language();
+  try {
+    for (const lang of ["en", "ru"] as const) {
+      setLanguage(lang);
+      flush();
+      const words = catalogs[lang].terminal.role.moveAsksAgain(
+        "Claude Code",
+        next,
+      );
+      expect(moveBlockedText(tab)).toBe(`Worker: ${words}`);
+    }
+  } finally {
+    setLanguage(previous);
+    flush();
+  }
 });
 
 test("after the last question it sends the person to the start", () => {

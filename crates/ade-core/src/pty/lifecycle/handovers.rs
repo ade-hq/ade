@@ -675,7 +675,19 @@ impl Manager {
             &row,
             (judged, None),
         )?;
-        pick.pin(service, &account()?, &mut launch.plan)
+        pick.pin(service, &account()?, &mut launch.plan)?;
+        if matches!(args.source, ManagedSource::Prompt(key) if key.may_wait)
+            && row.request.from.client == crate::wire::agents::AccountClient::ClaudeCode
+            && super::limit_handover::target(client)
+        {
+            super::limit_handover::check_successor_account(
+                service,
+                store,
+                pick,
+                &launch.plan.spec.cwd,
+            )?;
+        }
+        Ok(())
     }
 
     pub(super) fn relaunch_handover(

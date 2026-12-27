@@ -3277,7 +3277,13 @@ impl Manager {
             if service.window_close_pending() {
                 return Err(crate::ipc::Fault::ShuttingDown.into_error());
             }
-            super::limit_handover::check_reset_spawn(&store, &role.id, &row.id, sent.as_ref())?;
+            super::limit_handover::check_reset_spawn(
+                service,
+                &store,
+                &role.id,
+                &row.id,
+                sent.as_ref(),
+            )?;
             if !admitted
                 && let Some(receipt) = &receipt
                 && let Some(result) = receipt.check(&*store)?
@@ -3321,6 +3327,12 @@ impl Manager {
                 else {
                     return Err(not_found("account", &account.account_id));
                 };
+                if handover
+                    .as_ref()
+                    .is_some_and(super::limit_handover::pending)
+                {
+                    super::limit_handover::check_charges(service, &record)?;
+                }
                 service.require_account_home(&record)?;
                 let project = row.project_id.as_deref();
                 // The caller queued the dispatch before these billing terms were known.
