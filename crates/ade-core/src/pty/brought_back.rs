@@ -4,7 +4,7 @@
 //! while the agent worked.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -41,6 +41,11 @@ use crate::{
 pub(super) const LOOK_AGAIN_MS: i64 = 5_000;
 /// How long a client may take to say who pays before a letter says that it is being asked.
 pub(crate) const ASKING_MS: i64 = 3_000;
+/// How long it may stay silent before that waits for the person.
+const LONG_SILENCE_MS: i64 = 30 * 60_000;
+/// While something waits for its answer it is asked every 65 s. After a longer pause than this nothing
+/// waited, or the computer slept, and the next silence is another one.
+const SAME_SILENCE_MS: i64 = 5 * 60_000;
 
 /// Who pays for the turns of a session.
 #[derive(Default)]
@@ -69,6 +74,8 @@ struct Read {
     /// When an open wait of the agent last found its end held. No letter need be there for that: it
     /// can be the result of a check, the word of a delivery or the wait's own end.
     event_held_at: Option<i64>,
+    /// Something waits here for a client that has been silent for long.
+    silence: Option<LettersHeld>,
 }
 
 impl Read {
@@ -418,10 +425,18 @@ impl Running {
         }
     }
 
-    /// The change of the payer that kept them at the last look.
+    /// The change of the payer that kept them at the last look, or the long silence about who pays.
     pub(super) fn payer_changed(&self) -> Option<LettersHeld> {
         let read = self.payer.read.lock().expect("payer poisoned");
-        read.changed(self.generation)
+        (read.changed(self.generation)).or_else(|| read.silence.clone())
+    }
+
+    fn waits_in_silence(&self, silence: Option<LettersHeld>) {
+        let mut read = self.payer.read.lock().expect("payer poisoned");
+        if read.silence != silence {
+            read.silence = silence;
+            self.adapter_dirty.store(true, Ordering::Release);
+        }
     }
 
     /// What kept the letters from this session at the last look.
@@ -456,6 +471,29 @@ pub(super) fn waits_for_an_answer(
     let row = seat(store, terminal, adapter).ok().flatten();
     held(service, row.as_ref().map(|(row, _)| row), process, true)
         .is_some_and(|held| held.paid_elsewhere.is_none())
+}
+
+/// The account and the silence that something waits for there, where its client is one of the `long`
+/// silent ones.
+fn long_silence(
+    service: &Service,
+    store: &Store,
+    terminal: &str,
+    process: &Running,
+    long: &HashSet<String>,
+) -> Option<(String, LettersHeld)> {
+    let adapter = store
+        .claude_generation(terminal, process.generation)
+        .ok()??;
+    let (row, _) = seat(store, terminal, &adapter).ok()??;
+    let account = row.account.id.clone();
+    if !long.contains(&account) {
+        return None;
+    }
+    let letters = store.role_queued_mail(&adapter.binding.role_id).ok()?;
+    held(service, Some(&row), process, !letters.is_empty())
+        .filter(|held| held.paid_elsewhere.is_none())
+        .map(|held| (account, held))
 }
 
 /// What becomes of a letter that is there now.
@@ -523,13 +561,35 @@ struct Question {
     about: Option<SignedIn>,
     /// When the client said that the plan pays, and for which sign-in.
     paid: Option<(i64, SignedIn)>,
-    /// Since when it has not said who pays.
+    /// Since when it has not said who pays, and when it last did not.
     silent_since: Option<i64>,
+    silent_at: Option<i64>,
+    /// The person has been told of this silence.
+    silence_told: bool,
 }
 
 impl Question {
     fn takes_long(&self) -> bool {
         (self.wanted_since).is_some_and(|since| now() - since >= ASKING_MS)
+    }
+
+    /// The client has said nothing again, or has answered. Whether the tabs have something new to say.
+    fn hears(&mut self, silent: bool) -> bool {
+        let began = self.silent_since;
+        let goes_on = began.filter(|_| self.is_silent_still());
+        self.silence_told &= silent && goes_on.is_some();
+        self.silent_since = silent.then(|| goes_on.unwrap_or_else(now));
+        self.silent_at = silent.then(now);
+        self.silent_since != began
+    }
+
+    fn is_silent_still(&self) -> bool {
+        (self.silent_at).is_some_and(|at| (0..SAME_SILENCE_MS).contains(&(now() - at)))
+    }
+
+    fn is_silent_for_long(&self) -> bool {
+        self.is_silent_still()
+            && (self.silent_since).is_some_and(|since| now() - since >= LONG_SILENCE_MS)
     }
 
     /// Nobody waits for the client any more. Whether some letter still says that somebody does.
@@ -763,9 +823,7 @@ impl Manager {
             let question = questions.entry(account.clone()).or_default();
             let said = question.settles();
             let silent = about.is_none() && paid.is_none();
-            let began = question.silent_since;
-            question.silent_since = silent.then(|| began.unwrap_or_else(now));
-            let turned = question.silent_since != began;
+            let turned = question.hears(silent);
             question.about = about;
             question.paid = paid.map(|signed_in| (now(), signed_in));
             drop(questions);
@@ -824,6 +882,50 @@ impl Manager {
                     question.said = Some(true);
                 }
                 publish_letters(service, &store, role);
+            }
+        }
+    }
+
+    /// Where a letter or an event has waited half an hour for a client that does not say who pays, that
+    /// waits for the person, until the client answers, the person lets the agent go on or nothing
+    /// waits there. The person is told once for the account. Called every second, beside the pass that
+    /// waits for the client.
+    pub(crate) fn tells_of_silence(&self, service: &Service) {
+        if service.status_data().core.state != CoreState::Ready || self.check_stopping().is_err() {
+            return;
+        }
+        let Some(store) = service.store_handle() else {
+            return;
+        };
+        let long: HashSet<String> = {
+            let questions = self.questions.0.lock().expect("questions poisoned");
+            let silent = questions.iter().filter(|(_, one)| one.is_silent_for_long());
+            silent.map(|(account, _)| account.clone()).collect()
+        };
+        let mut waiting = HashSet::new();
+        for session in self.all() {
+            let Some(process) = session.running() else {
+                continue;
+            };
+            let silence = if long.is_empty() {
+                None
+            } else {
+                let store = store.lock().expect("store poisoned");
+                long_silence(service, &store, &session.id, &process, &long)
+            };
+            let silence = silence.map(|(account, silence)| {
+                waiting.insert(account);
+                silence
+            });
+            process.waits_in_silence(silence);
+        }
+        let mut questions = self.questions.0.lock().expect("questions poisoned");
+        for account in waiting {
+            if let Some(question) = questions.get_mut(&account)
+                && question.is_silent_for_long()
+                && !std::mem::replace(&mut question.silence_told, true)
+            {
+                service.trace("changed_payer.silence_told");
             }
         }
     }
@@ -915,6 +1017,16 @@ impl Manager {
         running.for_each(|process| {
             process.payer.read.lock().expect("payer poisoned").again_at = 0;
         });
+    }
+
+    /// As if the clients had been silent for so much longer, and had last been asked so long ago.
+    #[cfg(test)]
+    pub(crate) fn age_silence(&self, longer: i64, since_the_last: i64) {
+        let mut questions = self.questions.0.lock().expect("questions poisoned");
+        for question in questions.values_mut() {
+            question.silent_since = question.silent_since.map(|at| at - longer);
+            question.silent_at = question.silent_at.map(|at| at - since_the_last);
+        }
     }
 
     /// Lets the next questions come as if this time had passed since the last ones.
