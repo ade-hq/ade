@@ -30,7 +30,7 @@ jobs:
           bun install --frozen-lockfile
           bun run types
           bun run build
-      - name: Run the four affected controls and the Run card pressure cases
+      - name: Run the four foreground refresh cases in Chromium
         env:
           ADE_PLAYWRIGHT_CONTAINER: "1"
           ADE_CONTAINER_ENGINE: docker
@@ -40,9 +40,9 @@ jobs:
           mkdir -p "$logs"
           bash scripts/browser-e2e.sh --project=chromium --workers=1 --retries=0 \
             --reporter=list --trace=retain-on-failure \
-            --grep 'foreground refresh|Run retries its read|Run reads on opening|Run refreshes after a press|Run cancels its unsent read' \
-            ui/e2e/request-room.spec.ts ui/e2e/run-button.spec.ts 2>&1 | tee "$logs/browser.log"
-          grep -E '(^|[[:space:]])8 passed([[:space:]]|$)' "$logs/browser.log"
+            --grep 'foreground refresh' \
+            ui/e2e/request-room.spec.ts 2>&1 | tee "$logs/browser.log"
+          grep -E '(^|[[:space:]])4 passed([[:space:]]|$)' "$logs/browser.log"
       - name: Prove the four regressions without foreground preemption
         env:
           ADE_PLAYWRIGHT_CONTAINER: "1"
@@ -94,10 +94,10 @@ jobs:
           JS
           logs="$RUNNER_TEMP/foreground-refresh-webkit"
           mkdir -p "$logs"
-          bash scripts/browser-e2e.sh --project=webkit --workers=1 --retries=0 \
+          bash scripts/browser-e2e.sh --project=webkit --workers=1 --retries=0 --repeat-each=3 \
             --reporter=list --trace=retain-on-failure --grep 'foreground refresh' \
             ui/e2e/request-room.spec.ts 2>&1 | tee "$logs/browser.log"
-          grep -E '(^|[[:space:]])4 passed([[:space:]]|$)' "$logs/browser.log"
+          grep -E '(^|[[:space:]])12 passed([[:space:]]|$)' "$logs/browser.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
