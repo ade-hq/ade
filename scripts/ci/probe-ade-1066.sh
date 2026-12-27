@@ -153,7 +153,7 @@ halves)
   change $B '.filter(|(_, question)| !question.asked_at.is_some_and(lately))' ''
   half "the client is asked at every look" "$silent=not before the minute is over"
   change $B 'if !service.pty.plan_pays(service, &row) {' 'if false {'
-  half "nobody is asked before a letter" "$changed=a letter began a turn on SignIn" "$silent=a letter began a turn on silence" "$minute=questions, letter 1" "$same=a letter on an answer for another sign-in"
+  half "nobody is asked before a letter" "$changed=a letter began a turn on SignIn" "$silent=waiting for the question" "$minute=questions, letter 1" "$same=a letter on an answer for another sign-in"
   change $B 'lately(*at) && signed_in.still_stands(service, Some(row))' '{ let _ = signed_in; lately(*at) }'
   half "an answer counts for any sign-in" "$same=a letter on an answer for another sign-in"
   change $B 'if stands && !service.pty.asked_about(service, &row) {' 'if false {'
