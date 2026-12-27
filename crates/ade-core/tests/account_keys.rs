@@ -529,7 +529,7 @@ fn deletion_refusal_names_the_first_key_holder_and_counts_the_rest() {
     let (mut core, _, mut stream) = start(root.path(), &vendor);
     let (_, id) = add(&core, &mut *stream, &stand_in);
     let database = core.client.paths.dirs().state.join("ade.sqlite3");
-    let connection = Connection::open(database).unwrap();
+    let connection = rusqlite::Connection::open(database).unwrap();
     connection
         .execute_batch(
             "INSERT INTO projects
