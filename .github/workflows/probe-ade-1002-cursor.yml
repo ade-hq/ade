@@ -12,8 +12,8 @@ defaults:
     shell: bash
 
 env:
-  BASE: f5e6d9f17b7641c82b3fe4ec1480f49725b6384e
-  FIX: 80de6b0985dd3ff45829489319b903017d4c1754
+  BASE: 3bd91ed75a2824b7a77546f67aa5887feab68560
+  FIX: 91c320ea6573091a15810e51f5537e8e2ef04d79
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
@@ -101,7 +101,7 @@ jobs:
         run: |
           "$RUNNER_TEMP/cursor-fixed-screen" pty::screen::tests:: --nocapture |
             tee "$RUNNER_TEMP/cursor-screen.log"
-          grep -F 'test result: ok. 36 passed; 0 failed;' "$RUNNER_TEMP/cursor-screen.log"
+          grep -F 'test result: ok. 35 passed; 0 failed;' "$RUNNER_TEMP/cursor-screen.log"
       - name: Compare each frame with xterm.js and locate the first divergence
         if: "!cancelled() && steps.build.outcome == 'success'"
         run: |

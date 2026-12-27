@@ -155,6 +155,7 @@ async function locate(exe, bytesFile, bytes, ends, first, cols, rows, dir) {
   await put(view, bytes.subarray(0, start));
   let previous = start;
   let previousCommand = null;
+  let cursorTrace = null;
   let index = 0;
   for await (const line of frames) {
     const end = steps[index++];
@@ -166,15 +167,24 @@ async function locate(exe, bytesFile, bytes, ends, first, cols, rows, dir) {
       cols,
     );
     const command = tokens.get(end);
+    if (mismatch.cursor) {
+      cursorTrace ??= { offset: previous, command, cursor: mismatch.cursor };
+    }
     if (mismatch.count || mismatch.alternate) {
       view.dispose();
-      return { offset: previous, command, previousCommand, mismatch };
+      return {
+        offset: previous,
+        command,
+        previousCommand,
+        cursorTrace,
+        mismatch,
+      };
     }
     if (command !== "printable text") previousCommand = command;
     previous = end;
   }
   view.dispose();
-  return null;
+  return cursorTrace;
 }
 
 async function compareCase(id, bytes, ends, cols, rows) {
@@ -275,13 +285,13 @@ async function compareCase(id, bytes, ends, cols, rows) {
     const expected = grid(view, cols, rows, true);
     for (const [name, exe] of Object.entries(revisions)) {
       const variant = report[name];
-      if (variant.first) {
+      if (variant.first || variant.firstCursor) {
         variant.trace = await locate(
           exe,
           bytesFile,
           bytes,
           ends,
-          variant.first,
+          variant.first ?? variant.firstCursor,
           cols,
           rows,
           path.join(dir, `${name}-trace`),
@@ -339,5 +349,16 @@ for (const { id, base, fixed } of answers.slice(
 )) {
   if ((!base.first && !base.firstCursor) || fixed.first || fixed.firstCursor) {
     throw new Error(`Expected baseline mismatch and fixed parity in ${id}`);
+  }
+}
+for (const { id, fixed } of answers.slice(Object.keys(probes).length)) {
+  if (
+    fixed.first ||
+    fixed.firstCursor ||
+    fixed.finalReplay.count ||
+    fixed.finalReplay.cursor ||
+    fixed.finalReplay.alternate
+  ) {
+    throw new Error(`Fixed core and xterm differ in ${id}`);
   }
 }
