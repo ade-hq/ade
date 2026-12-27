@@ -14,6 +14,10 @@ pub(crate) mod window_close;
 use ade_platform::{HostOs, Platform};
 use std::sync::MutexGuard;
 
+use crate::accounts::{
+    agy_usage::LaunchVersion,
+    billing_route::{self, AntigravityReading, AntigravityRefusal},
+};
 use crate::agents::opencode::local;
 use crate::control::approvals::{Checked, Request as ApprovalRequest};
 #[path = "roles_approval.rs"]
@@ -31,7 +35,7 @@ use crate::{
         role_profile::{Audience, check_permission},
         standing::Line,
     },
-    claude::{LaunchAccount, LaunchRequest, Transcript, managed_package},
+    claude::{LaunchAccount, LaunchRead, LaunchRequest, Transcript, managed_package},
     notifications::{Language, client_name},
     projects::sandbox,
     store::{EpisodeState, HistoryRow, ProjectRecord, tasks::NewMail},
@@ -142,6 +146,36 @@ impl StartAttempt {
                 self.first_refusal.get_or_insert_with(|| cause.clone());
             }
         })
+    }
+}
+
+struct NamedAntigravity {
+    account: crate::store::AccountRecord,
+    version: Option<LaunchVersion>,
+    reading: std::result::Result<AntigravityReading, AntigravityRefusal>,
+}
+
+impl NamedAntigravity {
+    fn payer(self, service: &Service, launch: &mut RoleLaunch) -> Result<PayerAsked> {
+        let id = &self.account.account.id;
+        if launch.account.as_ref().map(|binding| &binding.account_id) != Some(id) {
+            return Err(super::managed_plan::changed());
+        }
+        let proof = self.reading.and_then(|reading| {
+            billing_route::pin_antigravity_subscription(
+                service,
+                &self.account,
+                &mut launch.plan,
+                Some(&reading),
+            )
+        });
+        match proof {
+            Ok(()) | Err(AntigravityRefusal::Key) => Ok(PayerAsked::ELSEWHERE),
+            Err(cause @ (AntigravityRefusal::Limit | AntigravityRefusal::Ceiling)) => {
+                Err(cause.error(id))
+            }
+            Err(_) => Ok(PayerAsked::AntigravityUnanswered),
+        }
     }
 }
 
@@ -393,8 +427,8 @@ pub(super) struct LaunchOptions<'a> {
     /// The admission of a recovery has judged those gates on the account's record as it stands
     /// after an announced reset, which the stored reading cannot show: planning does not ask them.
     pub(super) gates_judged: bool,
-    /// The account already asked within this press. Its gates still use the current stored answer.
-    pub(super) asked_account: Option<&'a str>,
+    /// The account already asked for this launch. Its gates still use the current stored answer.
+    pub(super) asked_account: Option<LaunchRead<'a>>,
     /// How this start passes the gates when it does (`gated`, `gates_judged`): `Strict` for what
     /// adehq starts by itself.
     pub(super) gates: Gates,
@@ -1491,6 +1525,53 @@ impl Manager {
                 managed_package::prepare(service)?;
             }
         }
+        // The vendor read must finish before the project, repository or tab is locked.
+        let named_antigravity = if client == AccountClient::Antigravity
+            && chosen.is_none()
+            && unchecked.is_none()
+            && args.local.is_none()
+            && !resumes_plain
+            && args.resume_past.is_none()
+            && route::asked_by_an_agent(&receipt.request.principal)
+            && let Some(id) = args.account_id.as_deref()
+        {
+            let account = {
+                let store = store.lock().expect("store poisoned");
+                if let Some(result) = receipt.check(&*store)? {
+                    return Ok(result);
+                }
+                let principal = &receipt.request.principal;
+                if !ApprovalRequest::for_receipt(&receipt.request, approval_id).outside() {
+                    let principal = crate::ipc::control::grants::current_set(&store, principal)?;
+                    let existing = store
+                        .roles(Some(&args.project_id), false)
+                        .map_err(store_failure)?
+                        .into_iter()
+                        .find(|role| role.removed_at.is_none() && role.key == args.role.key);
+                    crate::ipc::control::grants::start_scope(
+                        &store,
+                        &principal,
+                        args,
+                        existing.as_ref(),
+                    )?;
+                }
+                check_pause(service, &store, principal, &args.project_id)?;
+                store
+                    .account(id)
+                    .map_err(store_failure)?
+                    .filter(|row| row.account.client == client && !row.account.has_no_plan())
+            };
+            account.map(|account| {
+                let (version, reading) = billing_route::read_named_antigravity(service, &account);
+                NamedAntigravity {
+                    account,
+                    version,
+                    reading,
+                }
+            })
+        } else {
+            None
+        };
         let operations = self.project_role_operations(&args.project_id);
         let _order = operations.lock().expect("role operations poisoned");
         let turn = repository_turn(service, store, &args.project_id)?;
@@ -2099,7 +2180,18 @@ impl Manager {
                     .or_else(|| past.as_ref().map(|s| &s.binding)),
                 gated: true,
                 gates_judged: false,
-                asked_account: account_id.as_deref().filter(|id| pressed_charges.read(id)),
+                asked_account: named_antigravity
+                    .as_ref()
+                    .map(|preflight| LaunchRead::NamedAntigravity {
+                        account: &preflight.account.account.id,
+                        version: preflight.version.as_ref(),
+                    })
+                    .or_else(|| {
+                        account_id
+                            .as_deref()
+                            .filter(|id| pressed_charges.read(id))
+                            .map(LaunchRead::Limits)
+                    }),
                 gates: (account_pick.as_ref()).map_or(gates, |pick| pick.gates(gates)),
                 codex_rights: None,
             },
@@ -2143,7 +2235,10 @@ impl Manager {
         launch.sandbox_override = args.sandbox;
         // The choice by the plan has asked it for each account that it tried.
         let asked = launch.account_pick.is_some();
-        let payer = launch.ask_payer(service, store, &receipt.request.principal, asked)?;
+        let payer = match named_antigravity {
+            Some(preflight) => preflight.payer(service, &mut launch)?,
+            None => launch.ask_payer(service, store, &receipt.request.principal, asked)?,
+        };
         launch.approval = Some(
             launch.approval_check(
                 receipt,
@@ -2587,7 +2682,7 @@ impl Manager {
                 asked_account: route
                     .as_ref()
                     .filter(|route| route.charge_read)
-                    .map(|route| route.account_id.as_str()),
+                    .map(|route| LaunchRead::Limits(&route.account_id)),
                 gates,
                 codex_rights: None,
             },

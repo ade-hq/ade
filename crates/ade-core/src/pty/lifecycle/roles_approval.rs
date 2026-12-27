@@ -6,7 +6,7 @@ use crate::{
     strictness,
     tasks::vendors::vendor,
     wire::{
-        accounts::{PaidElsewhere, ResolveArgs},
+        accounts::ResolveArgs,
         control::{ControlApprovalReason, ControlSet},
         tasks::TaskRef,
     },
@@ -210,12 +210,10 @@ impl LaunchApproval {
             // What is stored does not say it yet: the client has named a key, or the settings do.
             if !reasons.contains(&ControlApprovalReason::ApiAccount) {
                 let cwd = row.cwd_canonical.as_path();
-                match super::moves::paid_elsewhere(service, &account, self.session.as_deref(), cwd)
-                {
-                    None if self.payer.unanswered() => {
-                        subject.terms.paid_elsewhere = Some(PaidElsewhere::unnamed());
-                        reasons.push(ControlApprovalReason::PayerUnknown);
-                    }
+                let elsewhere =
+                    super::moves::paid_elsewhere(service, &account, self.session.as_deref(), cwd)
+                        .or_else(|| self.payer.paid_elsewhere(service));
+                match elsewhere {
                     None => {}
                     Some(named) if named.is_key() => {
                         reasons = vec![ControlApprovalReason::ApiAccount];

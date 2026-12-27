@@ -92,6 +92,26 @@ pub(crate) struct Proof {
     windows: Vec<AccountLimitWindow>,
 }
 
+/// The adapter can read its capabilities from the same version check as billing.
+pub(crate) struct LaunchVersion {
+    program: CanonicalPath,
+    file: FileId,
+    revision: Metadata,
+    version: String,
+}
+
+impl LaunchVersion {
+    pub(crate) fn for_program(&self, platform: &Platform, program: &Path) -> Option<String> {
+        let program = platform.paths.canonicalize(program).ok()?;
+        let path = program.as_path();
+        (program == self.program
+            && platform.paths.file_id(path).ok().as_ref() == Some(&self.file)
+            && fs::metadata(path)
+                .is_ok_and(|revision| same_file_revision(&revision, &self.revision)))
+        .then(|| self.version.clone())
+    }
+}
+
 impl Proof {
     pub(super) fn windows_for<'a>(
         &'a self,
@@ -128,21 +148,48 @@ pub(super) fn read_for_check(
     timeout: Duration,
     keep: Option<&mut Option<Proof>>,
 ) -> Option<Answer> {
+    inspect(platform, row, timeout, keep, None, true)
+}
+
+pub(super) fn inspect(
+    platform: &Platform,
+    row: &AccountRecord,
+    timeout: Duration,
+    keep: Option<&mut Option<Proof>>,
+    adapter_version: Option<&mut Option<LaunchVersion>>,
+    read_quota: bool,
+) -> Option<Answer> {
     let (env, program) = command_environment(platform, row)?;
     let until = Instant::now() + timeout;
-    let pin = keep.and_then(|keep| {
+    let inspected = || {
         let path = platform.paths.canonicalize(&program).ok()?;
         let file = platform.paths.file_id(path.as_path()).ok()?;
         let revision = fs::metadata(path.as_path()).ok()?;
-        Some((keep, path, file, revision, env.clone()))
-    });
+        Some((path, file, revision))
+    };
+    let identity = (keep.is_some() || adapter_version.is_some())
+        .then(inspected)
+        .flatten();
+    let proof_env = keep.as_ref().map(|_| env.clone());
     let version = detection::version(platform, &env, &program, timeout)?;
-    if !version_at_least(version.trim_start_matches('v'), MIN_VERSION) {
+    if let (Some(version_slot), Some((program, file, revision))) = (adapter_version, &identity) {
+        *version_slot = Some(LaunchVersion {
+            program: program.clone(),
+            file: file.clone(),
+            revision: revision.clone(),
+            version: version.clone(),
+        });
+    }
+    if !read_quota || !version_at_least(version.trim_start_matches('v'), MIN_VERSION) {
         return None;
     }
     let answer = read_usage(platform, env, program, until)?;
-    if let (Some((keep, program, program_file, revision, env)), Answer::Windows(windows)) =
-        (pin, &answer)
+    if let (
+        Some(keep),
+        Some((program, program_file, revision)),
+        Some(env),
+        Answer::Windows(windows),
+    ) = (keep, identity, proof_env, &answer)
     {
         *keep = Some(Proof {
             account: row.account.id.clone(),

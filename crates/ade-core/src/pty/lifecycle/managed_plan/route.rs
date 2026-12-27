@@ -327,18 +327,35 @@ pub(in crate::pty::lifecycle) fn asked_by_an_agent(principal: &Principal) -> boo
 /// That who pays was asked before a start (accounts.md 4.4). An approval cannot be made without it, so
 /// no road to a start goes past the question.
 #[derive(Clone, Copy)]
-pub(in crate::pty::lifecycle) struct PayerAsked {
+pub(in crate::pty::lifecycle) enum PayerAsked {
+    Elsewhere,
     /// The client did not say, and the person decides.
-    unanswered: bool,
+    Unanswered,
+    /// A named Antigravity start needs the person's word where its subscription is unproven.
+    AntigravityUnanswered,
 }
 
 impl PayerAsked {
     /// The plan or the move has just asked, the person or adehq itself starts, or the start has no
     /// account of ours.
-    pub const ELSEWHERE: Self = Self { unanswered: false };
+    pub const ELSEWHERE: Self = Self::Elsewhere;
 
-    pub fn unanswered(self) -> bool {
-        self.unanswered
+    pub fn paid_elsewhere(self, service: &Service) -> Option<crate::wire::accounts::PaidElsewhere> {
+        use crate::wire::accounts::PaidElsewhere;
+
+        match self {
+            Self::Elsewhere => None,
+            Self::Unanswered => Some(PaidElsewhere::unnamed()),
+            Self::AntigravityUnanswered => {
+                let mut payer = PaidElsewhere::unnamed();
+                if crate::agents::antigravity::adc_enabled(service.platform.paths.home())
+                    .unwrap_or(false)
+                {
+                    payer.path = Some("~/.gemini/config/config.json".into());
+                }
+                Some(payer)
+            }
+        }
     }
 }
 
@@ -381,7 +398,7 @@ pub(in crate::pty::lifecycle) fn ask_payer(
         }
     }
     if !planned && silent(&told) {
-        return Ok(PayerAsked { unanswered: true });
+        return Ok(PayerAsked::Unanswered);
     }
     told.map(|()| PayerAsked::ELSEWHERE).map_err(|cause| {
         let cause = unanswered(cause, account);

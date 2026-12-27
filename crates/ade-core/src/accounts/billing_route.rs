@@ -245,6 +245,34 @@ pub(crate) fn read_antigravity_for_recovery(
     })
 }
 
+/// A named request reads the adapter version and, when eligible, the quota in one budget.
+pub(crate) fn read_named_antigravity(
+    service: &Service,
+    row: &AccountRecord,
+) -> (
+    Option<agy_usage::LaunchVersion>,
+    Result<AntigravityReading, AntigravityRefusal>,
+) {
+    let settings = antigravity_settings(service, row);
+    let (mut version, mut proof) = (None, None);
+    let _ = agy_usage::inspect(
+        &service.platform,
+        row,
+        service.accounts.vendor_timeout,
+        Some(&mut proof),
+        Some(&mut version),
+        settings.is_ok(),
+    );
+    let reading = settings.and_then(|()| {
+        let proof = proof.ok_or(AntigravityRefusal::SubscriptionUnverified)?;
+        Ok(AntigravityReading::Proof {
+            proof: Box::new(proof),
+            until: Instant::now() + Duration::from_millis(super::claude_usage::PROOF_MS as u64),
+        })
+    });
+    (version, reading)
+}
+
 /// Kept only until this launch commits. Checking it cannot ask the vendor or read the store.
 pub(crate) struct AntigravityPin {
     account: String,
