@@ -25,11 +25,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/p_1029b.patch "$RUNNER_TEMP/"
+          cp .github/p_1029d.patch "$RUNNER_TEMP/"
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
-          git apply "$RUNNER_TEMP/p_1029b.patch"
+          git apply "$RUNNER_TEMP/p_1029d.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
+          [ "$(git write-tree)" = 8ff4c26605a891b0eb1fd3c9280930797c44c0fd ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -57,11 +57,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/p_1029b.patch "$RUNNER_TEMP/"
+          cp .github/p_1029d.patch "$RUNNER_TEMP/"
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
-          git apply "$RUNNER_TEMP/p_1029b.patch"
+          git apply "$RUNNER_TEMP/p_1029d.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
+          [ "$(git write-tree)" = 8ff4c26605a891b0eb1fd3c9280930797c44c0fd ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -97,11 +97,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/p_1029b.patch "$RUNNER_TEMP/"
+          cp .github/p_1029d.patch "$RUNNER_TEMP/"
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
-          git apply "$RUNNER_TEMP/p_1029b.patch"
+          git apply "$RUNNER_TEMP/p_1029d.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
+          [ "$(git write-tree)" = 8ff4c26605a891b0eb1fd3c9280930797c44c0fd ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -138,11 +138,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/p_1029b.patch "$RUNNER_TEMP/"
+          cp .github/p_1029d.patch "$RUNNER_TEMP/"
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
-          git apply "$RUNNER_TEMP/p_1029b.patch"
+          git apply "$RUNNER_TEMP/p_1029d.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
+          [ "$(git write-tree)" = 8ff4c26605a891b0eb1fd3c9280930797c44c0fd ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -160,7 +160,7 @@ jobs:
         run: |
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
           red=0
-          for i in $(seq 3); do for group in "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::a_core_that_stops_within_the_one_look_asks_once_more_at_the_named_time" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_client_that_is_silent_at_the_repeat_ends_the_wait" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_repeat_that_is_cut_off_too_ends_the_wait_at_once" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_question_without_a_result_is_not_repeated_while_the_core_runs" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_last_question_that_was_cut_off_ends_the_wait_at_the_first_look" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_try_for_another_account_leaves_the_repeat_its_time" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_recovery_that_waits_has_no_end_of_these_questions_beside_it" "ipc::control::tests::account_plan::standing::charge_recovery::cut_off::a_look_that_the_stop_of_adehq_cut_off_is_no_silence"; do
+          for i in $(seq 3); do for group in "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::a_core_that_stops_within_the_one_look_asks_once_more_at_the_named_time" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_client_that_is_silent_at_the_repeat_ends_the_wait" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_repeat_that_is_cut_off_too_ends_the_wait_at_once" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_question_without_a_result_is_not_repeated_while_the_core_runs" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_last_question_that_was_cut_off_ends_the_wait_at_the_first_look" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_try_for_another_account_leaves_the_repeat_its_time" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::only_a_recovery_that_was_on_at_the_stop_stands_in_for_these_questions" "ipc::control::tests::account_plan::standing::charge_recovery::cut_off::a_look_that_the_stop_of_adehq_cut_off_is_no_silence"; do
             echo "##### round $i $group"
             cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$group" > r.log 2>&1 || red=1
             { grep -aE '^test .*FAILED$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the ' r.log || true; } | cut -c1-900 | sed -n 1,200p
@@ -202,11 +202,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/p_1029b.patch "$RUNNER_TEMP/"
+          cp .github/p_1029d.patch "$RUNNER_TEMP/"
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
-          git apply "$RUNNER_TEMP/p_1029b.patch"
+          git apply "$RUNNER_TEMP/p_1029d.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
+          [ "$(git write-tree)" = 8ff4c26605a891b0eb1fd3c9280930797c44c0fd ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -248,11 +248,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/p_1029b.patch "$RUNNER_TEMP/"
+          cp .github/p_1029d.patch "$RUNNER_TEMP/"
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
-          git apply "$RUNNER_TEMP/p_1029b.patch"
+          git apply "$RUNNER_TEMP/p_1029d.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
+          [ "$(git write-tree)" = 8ff4c26605a891b0eb1fd3c9280930797c44c0fd ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -294,11 +294,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/p_1029b.patch "$RUNNER_TEMP/"
+          cp .github/p_1029d.patch "$RUNNER_TEMP/"
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
-          git apply "$RUNNER_TEMP/p_1029b.patch"
+          git apply "$RUNNER_TEMP/p_1029d.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
+          [ "$(git write-tree)" = 8ff4c26605a891b0eb1fd3c9280930797c44c0fd ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -316,7 +316,7 @@ jobs:
         run: |
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
           red=0
-          for i in $(seq 2); do for group in "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::a_core_that_stops_within_the_one_look_asks_once_more_at_the_named_time" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_client_that_is_silent_at_the_repeat_ends_the_wait" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_repeat_that_is_cut_off_too_ends_the_wait_at_once" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_question_without_a_result_is_not_repeated_while_the_core_runs" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_last_question_that_was_cut_off_ends_the_wait_at_the_first_look" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_try_for_another_account_leaves_the_repeat_its_time" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_recovery_that_waits_has_no_end_of_these_questions_beside_it" "ipc::control::tests::account_plan::standing::charge_recovery::cut_off::a_look_that_the_stop_of_adehq_cut_off_is_no_silence"; do
+          for i in $(seq 2); do for group in "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::a_core_that_stops_within_the_one_look_asks_once_more_at_the_named_time" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_client_that_is_silent_at_the_repeat_ends_the_wait" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_repeat_that_is_cut_off_too_ends_the_wait_at_once" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_question_without_a_result_is_not_repeated_while_the_core_runs" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_last_question_that_was_cut_off_ends_the_wait_at_the_first_look" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_try_for_another_account_leaves_the_repeat_its_time" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::only_a_recovery_that_was_on_at_the_stop_stands_in_for_these_questions" "ipc::control::tests::account_plan::standing::charge_recovery::cut_off::a_look_that_the_stop_of_adehq_cut_off_is_no_silence"; do
             echo "##### round $i $group"
             cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$group" > r.log 2>&1 || red=1
             { grep -aE '^test .*FAILED$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the ' r.log || true; } | cut -c1-900 | sed -n 1,200p
@@ -361,11 +361,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/p_1029b.patch "$RUNNER_TEMP/"
+          cp .github/p_1029d.patch "$RUNNER_TEMP/"
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
-          git apply "$RUNNER_TEMP/p_1029b.patch"
+          git apply "$RUNNER_TEMP/p_1029d.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
+          [ "$(git write-tree)" = 8ff4c26605a891b0eb1fd3c9280930797c44c0fd ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -407,11 +407,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/p_1029b.patch "$RUNNER_TEMP/"
+          cp .github/p_1029d.patch "$RUNNER_TEMP/"
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
-          git apply "$RUNNER_TEMP/p_1029b.patch"
+          git apply "$RUNNER_TEMP/p_1029d.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
+          [ "$(git write-tree)" = 8ff4c26605a891b0eb1fd3c9280930797c44c0fd ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -453,11 +453,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/p_1029b.patch "$RUNNER_TEMP/"
+          cp .github/p_1029d.patch "$RUNNER_TEMP/"
           git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
-          git apply "$RUNNER_TEMP/p_1029b.patch"
+          git apply "$RUNNER_TEMP/p_1029d.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 2ed96ceb80cc9363e39dfb2e4e8057b411144503 ]
+          [ "$(git write-tree)" = 8ff4c26605a891b0eb1fd3c9280930797c44c0fd ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -486,9 +486,10 @@ jobs:
           r(s,'cut == Some(true) && once {','cut == Some(true) && once && '+off('second')+' {')
           r(s,'cut.is_some() && until.is_some_and(','cut.is_some() && '+off('hour')+' && until.is_some_and(')
           r(s,'if cut_off(known, core) == Some(false)','if '+off('another')+' && cut_off(known, core) == Some(false)')
-          r(d+'.rs','if silence::recovers(store, &block)? {','if '+off('recovery')+' && silence::recovers(store, &block)? {')
+          r(s,'    if by_itself {','    if by_itself && '+off('beside')+' {')
           r('crates/ade-core/src/pty/lifecycle/moves.rs','if at_limit && self.check_stopping()','if at_limit && '+off('close')+' && self.check_stopping()')
-          r('crates/ade-core/src/pty/lifecycle/roles/recovery.rs','            if self.check_stopping().is_err() {\n                if let Some(account) = limits','            if '+off('look')+' && self.check_stopping().is_err() {\n                if let Some(account) = limits')
+          r('crates/ade-core/src/pty/lifecycle/roles/recovery.rs','            if self.check_stopping().is_err() {\n                return Ok(Attempt::Later);','            if '+off('look')+' && self.check_stopping().is_err() {\n                return Ok(Attempt::Later);')
+          r('crates/ade-core/src/supervisor/duty.rs','    if matches!(\n        result,\n        Attempt::GiveUp(_) | Attempt::Cancel(_) | Attempt::Failed(_) | Attempt::Wait { .. }\n    )','    if (matches!(\n        result,\n        Attempt::GiveUp(_) | Attempt::Cancel(_) | Attempt::Failed(_)\n    ) || '+off('look')+' && matches!(result, Attempt::Wait { .. }))')
           PY
           python3 edit.py
           [ "$(git diff | grep -E '^[+][^+]' | tee half.txt | grep -o HALF | wc -l)" = 9 ]
@@ -498,7 +499,7 @@ jobs:
           half() {
             echo "##### half $1: $2"
             HALF="$1" cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$2" > r.log 2>&1 || true
-            { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the |^a |^that |^not ' r.log || true; } | cut -c1-900 | sed -n 1,200p
+            { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the |^a |^that |^not ' r.log || true; } | cut -c1-1800 | sed -n 1,200p
             grep -aqE '^test result: FAILED. 0 passed; 1 failed' r.log || { echo "NOT RED: $1"; red=1; }
             grep -aqF "$3" r.log || { echo "NOT AT ITS WORDS: $1"; red=1; }
           }
@@ -508,7 +509,7 @@ jobs:
           half every ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_question_without_a_result_is_not_repeated_while_the_core_runs 'a question more without a restart'
           half hour ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_last_question_that_was_cut_off_ends_the_wait_at_the_first_look 'the end waits for a time that asks nobody'
           half another ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_try_for_another_account_leaves_the_repeat_its_time 'that try ends the wait'
-          half recovery ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_recovery_that_waits_has_no_end_of_these_questions_beside_it 'the end to leave the tab'
+          half beside ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::only_a_recovery_that_was_on_at_the_stop_stands_in_for_these_questions 'a question beside the recovery: '
           half close ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::cut_off::a_client_that_is_silent_at_the_repeat_ends_the_wait 'the closing core wrote over its question'
           half look ipc::control::tests::account_plan::standing::charge_recovery::cut_off::a_look_that_the_stop_of_adehq_cut_off_is_no_silence 'the look that was cut off counted as silence'
           [ "$red" = 0 ]

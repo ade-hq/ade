@@ -12,7 +12,7 @@ index 2d926ea18..bf6953739 100644
      "AccountMoveBlocked": {
        "description": "An automatic move that found no target (accounts.md 5.3). No move starts and no target account exists; the session stays as the client left it.",
 diff --git a/crates/ade-core/src/accounts/claude_question.rs b/crates/ade-core/src/accounts/claude_question.rs
-index 9dffb3a17..d11c4c512 100644
+index 9dffb3a17..039c48bbd 100644
 --- a/crates/ade-core/src/accounts/claude_question.rs
 +++ b/crates/ade-core/src/accounts/claude_question.rs
 @@ -149,6 +149,8 @@ pub(crate) struct Proofs {
@@ -73,7 +73,59 @@ index 9dffb3a17..d11c4c512 100644
  }
  
  /// An answer that named a plan.
-@@ -645,7 +665,8 @@ impl Service {
+@@ -380,8 +400,15 @@ impl Service {
+     }
+ 
+     /// The reading of a Claude Code account from its client (accounts.md 4.1).
+-    pub(super) fn read_claude_limits(&self, id: &str, beside: bool) -> Result<ReadLimitsResult> {
+-        Ok(self.claude_reading(id, beside, false)?.0)
++    pub(super) fn read_claude_limits(
++        &self,
++        id: &str,
++        beside: bool,
++        floor_until: &mut Option<i64>,
++    ) -> Result<ReadLimitsResult> {
++        Ok(self
++            .claude_reading_with_floor(id, beside, false, floor_until)?
++            .0)
+     }
+ 
+     /// The reading, and whether the client was asked. `for_models`: a person or a form waits for
+@@ -391,6 +418,16 @@ impl Service {
+         id: &str,
+         beside: bool,
+         for_models: bool,
++    ) -> Result<(ReadLimitsResult, bool)> {
++        self.claude_reading_with_floor(id, beside, for_models, &mut None)
++    }
++
++    fn claude_reading_with_floor(
++        &self,
++        id: &str,
++        beside: bool,
++        for_models: bool,
++        floor_until: &mut Option<i64>,
+     ) -> Result<(ReadLimitsResult, bool)> {
+         let handle = self.store_handle().ok_or_else(internal)?;
+         let before = get(&handle.lock().expect("store poisoned"), id)?;
+@@ -437,11 +474,11 @@ impl Service {
+                 && read
+                     .zip(self.accounts.proofs.given(&row))
+                     .is_some_and(|(read, given)| read > given);
+-            if repeats
+-                || asked.is_some_and(|asked| {
+-                    at.saturating_sub(asked) < self.accounts.limits.min_interval_ms
+-                })
+-            {
++            let interval = self.accounts.limits.min_interval_ms;
++            *floor_until = asked
++                .filter(|asked| at.saturating_sub(*asked) < interval)
++                .map(|asked| asked.saturating_add(interval));
++            if repeats || floor_until.is_some() {
+                 return Ok((self.limit_result(id, row.account.limits, at), false));
+             }
+             if let Some(why) = unavailable {
+@@ -645,7 +682,8 @@ impl Service {
  
      /// The client did not answer in time. The last reading stays, with its own time.
      fn no_claude_answer(&self, row: &AccountRecord, ask: Ask) -> Result<()> {
@@ -84,10 +136,10 @@ index 9dffb3a17..d11c4c512 100644
          }
          let handle = self.store_handle().ok_or_else(internal)?;
 diff --git a/crates/ade-core/src/accounts/extra_usage.rs b/crates/ade-core/src/accounts/extra_usage.rs
-index 857bd178a..bfc9417c0 100644
+index 857bd178a..50c597efe 100644
 --- a/crates/ade-core/src/accounts/extra_usage.rs
 +++ b/crates/ade-core/src/accounts/extra_usage.rs
-@@ -100,6 +100,21 @@ impl SignInScope {
+@@ -100,6 +100,22 @@ impl SignInScope {
  pub(crate) struct Evidence {
      pub(crate) program: Option<Observation>,
      sign_in: Option<SignInScope>,
@@ -100,16 +152,17 @@ index 857bd178a..bfc9417c0 100644
 +pub(crate) struct RecoveryWait {
 +    pub(crate) home: ade_platform::CanonicalPath,
 +    pub(crate) file_id: ade_platform::FileId,
-+    pub(crate) asked_by: String,
 +    pub(crate) started_at: i64,
 +    pub(crate) asked_at: i64,
 +    pub(crate) next_at: i64,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub(crate) floor_until: Option<i64>,
 +    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
 +    pub(crate) notified: bool,
  }
  
  #[derive(Debug, Default, Clone, PartialEq, Eq)]
-@@ -199,6 +214,7 @@ impl Answers {
+@@ -199,6 +215,7 @@ impl Answers {
          self.codex_top_up = None;
          self.contradicted = false;
          self.evidence.program = None;
@@ -117,6 +170,120 @@ index 857bd178a..bfc9417c0 100644
      }
  
      fn program_overage(&self, answer: ProgramAnswer) -> Option<AccountOverage> {
+diff --git a/crates/ade-core/src/accounts/limits.rs b/crates/ade-core/src/accounts/limits.rs
+index 07fcd4171..f76e951eb 100644
+--- a/crates/ade-core/src/accounts/limits.rs
++++ b/crates/ade-core/src/accounts/limits.rs
+@@ -89,10 +89,12 @@ impl Policy {
+             .is_some_and(|last| at.saturating_sub(*last) < self.min_interval_ms)
+     }
+ 
+-    fn asked_beside(&self, id: &str, at: i64, within: i64) -> bool {
++    fn beside_floor(&self, id: &str, at: i64, within: i64) -> Option<i64> {
+         let beside = self.beside.lock().expect("account probes poisoned");
+-        let age = beside.get(id).map(|asked| at.saturating_sub(*asked));
+-        age.is_some_and(|age| (0..within).contains(&age))
++        beside
++            .get(id)
++            .filter(|asked| (0..within).contains(&at.saturating_sub(**asked)))
++            .map(|asked| asked.saturating_add(within))
+     }
+ 
+     #[cfg(test)]
+@@ -290,7 +292,24 @@ impl Service {
+         self.read_limits(id, Beside::Start)
+     }
+ 
++    /// Recoveries share the reader's interval. A suppressed look returns the time at which it
++    /// can run, so it does not consume a retry on the recovery schedule.
++    pub(crate) fn read_recovery_charge_limits(&self, id: &str) -> Option<i64> {
++        let mut floor_until = None;
++        let _ = self.read_limits_with_floor(id, Beside::Start, &mut floor_until);
++        floor_until
++    }
++
+     fn read_limits(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
++        self.read_limits_with_floor(id, beside, &mut None)
++    }
++
++    fn read_limits_with_floor(
++        &self,
++        id: &str,
++        beside: Beside,
++        floor_until: &mut Option<i64>,
++    ) -> Result<ReadLimitsResult> {
+         let handle = self.store_handle().ok_or_else(internal)?;
+         {
+             let store = handle.lock().expect("store poisoned");
+@@ -304,9 +323,11 @@ impl Service {
+                 }
+                 drop(store);
+                 return match beside {
+-                    Beside::Standing => self.ask_beside_session(id, beside),
+-                    Beside::Start if live => self.ask_beside_session(id, beside),
+-                    Beside::Start | Beside::Never => self.read_claude_limits(id, false),
++                    Beside::Standing => self.ask_beside_session(id, beside, floor_until),
++                    Beside::Start if live => self.ask_beside_session(id, beside, floor_until),
++                    Beside::Start | Beside::Never => {
++                        self.read_claude_limits(id, false, floor_until)
++                    }
+                 };
+             }
+         }
+@@ -340,10 +361,9 @@ impl Service {
+                     source != LimitSource::OpenCode2Console || !reading.windows.is_empty()
+                 })
+                 .and_then(|reading| reading.age_ms(at));
+-            if failure_age
+-                .or(reading_age)
+-                .is_some_and(|age| age < self.accounts.limits.min_interval_ms)
+-            {
++            let interval = self.accounts.limits.min_interval_ms;
++            if let Some(age) = failure_age.or(reading_age).filter(|age| *age < interval) {
++                *floor_until = Some(at.saturating_add(interval.saturating_sub(age)));
+                 return Ok(self.limit_result(id, row.account.limits, at));
+             }
+             (row, source)
+@@ -416,7 +436,12 @@ impl Service {
+     /// Starts that come together wait here for one question, and one that failed is not repeated
+     /// within the interval. A role that stands at its limit has its own times
+     /// (`agents/standing.rs`) and is never held back.
+-    fn ask_beside_session(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
++    fn ask_beside_session(
++        &self,
++        id: &str,
++        beside: Beside,
++        floor_until: &mut Option<i64>,
++    ) -> Result<ReadLimitsResult> {
+         let limits = &self.accounts.limits;
+         let interval = limits.min_interval_ms;
+         let lock = limits.probe_lock(id);
+@@ -427,19 +452,22 @@ impl Service {
+             let row = get(&handle.lock().expect("store poisoned"), id)?;
+             // Whether the stored reading is enough is for the caller to say: one that shows room can
+             // lack the window that a share needs.
+-            if limits.asked_beside(id, at, interval) {
++            if let Some(until) = limits.beside_floor(id, at, interval) {
++                *floor_until = Some(until);
+                 return Ok(self.limit_result(id, row.account.limits, at));
+             }
+             true
+         } else {
+             // Such roles can ask one after another. That must not hold a start back for longer
+             // than one interval.
+-            !limits.asked_beside(id, at, interval.saturating_mul(2))
++            limits
++                .beside_floor(id, at, interval.saturating_mul(2))
++                .is_none()
+         };
+         if counts {
+             limits.note_beside(id, at);
+         }
+-        self.read_claude_limits(id, true)
++        self.read_claude_limits(id, true, floor_until)
+     }
+ 
+     pub(super) fn limit_result(
 diff --git a/crates/ade-core/src/accounts/moves.rs b/crates/ade-core/src/accounts/moves.rs
 index 1bcc6d585..4f2ef7745 100644
 --- a/crates/ade-core/src/accounts/moves.rs
@@ -1467,10 +1634,10 @@ index fbea5fc59..f80e7ac8f 100644
  /// Event: by the time of the look the reading is too old for a move, as one that was 4.5 minutes old
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/asked_once/cut_off.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/asked_once/cut_off.rs
 new file mode 100644
-index 000000000..ef15a4c7a
+index 000000000..627f54c2e
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/asked_once/cut_off.rs
-@@ -0,0 +1,310 @@
+@@ -0,0 +1,370 @@
 +//! A question that adehq itself cut off: it was closed before the client answered. The next core puts
 +//! it once more, at the time that the tab names, and never a second time
 +//! (docs/contracts/accounts.md 5.3).
@@ -1683,13 +1850,20 @@ index 000000000..ef15a4c7a
 +    client_says(&team.pair.second, "open");
 +    within_the_hour("the one look", || asked(&team) > 1).await;
 +    let tries = traced(&team.core, TRIED);
-+    let until = timestamp(now() + 10_000);
++    let until = timestamp(now() + 9_000);
 +    let named = until.clone();
 +    closed_within_the_question(&mut team, &role, "claude.ai", move |skip| {
-+        skip["unanswered"]["since"] = json!(timestamp(now()));
++        // The time of the one more look has passed, so any other try would end the wait.
++        skip["unanswered"]["since"] = json!(timestamp(now() - 6_000));
 +        skip["until"] = json!(named);
 +    })
 +    .await;
++    // The try that the stop cut off says too that it found nobody.
++    within_the_hour("the end of the try that was cut off", || {
++        traced(&team.core, TRIED) > tries
++    })
++    .await;
++    let tries = traced(&team.core, TRIED);
 +    let terminal = role.terminal["id"].as_str().unwrap();
 +    under_lock(&team.core, || {
 +        let db = team.core.db();
@@ -1724,61 +1898,114 @@ index 000000000..ef15a4c7a
 +    assert_eq!(work.told(&team.core).len(), 1);
 +}
 +
-+/// Event: the client says neither who is signed in nor whether there are extra charges, and the
-+/// recovery is on: from the start, or since the end of the questions was told. Without an answer
-+/// about the charges nobody is asked who is signed in, so there they become unknown after that end.
-+/// The recovery says itself what it waits for.
++/// What the tab, the work and the recovery of the role hold.
++fn scene(team: &Team, role: &Role, work: &Work) -> String {
++    let tab = json!(skipped(&team.core, &role.terminal));
++    let (ended, recovery) = (work.ended(&team.core), recovery(team));
++    format!("the tab {tab}, the work {ended}, the recovery {recovery:?}")
++}
++
++/// The state and the reason of the wait of each recovery, with its account.
++fn recovery(team: &Team) -> Vec<(String, Option<String>, Option<String>)> {
++    let db = team.core.db();
++    let all = "SELECT state, wait_reason, account_id FROM recovery_episodes ORDER BY opened_at";
++    let mut all = db.prepare(all).unwrap();
++    let rows = all.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
++    rows.unwrap().map(Result::unwrap).collect()
++}
++
++/// Waits, and says at a red what stood there.
++async fn comes(what: &str, at: (&Team, &Role, &Work), state: impl Fn() -> bool) {
++    let until = Instant::now() + LONG;
++    while !state() {
++        let (team, role, work) = at;
++        assert!(
++            Instant::now() < until,
++            "waiting for {what}: {}",
++            scene(team, role, work)
++        );
++        tokio::time::sleep(Duration::from_millis(50)).await;
++    }
++}
++
++/// Event: the client says neither who is signed in nor whether there are extra charges. A recovery
++/// that was on at the stop asks by itself, and no question of this wait stands beside it. One that is
++/// switched on after the end was told does not take this agent, so the end stays. Without an answer
++/// about the charges nobody is asked who is signed in, so they become unknown before the stop or
++/// after it.
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-+async fn a_recovery_that_waits_has_no_end_of_these_questions_beside_it() {
-+    for told_first in [true, false] {
++async fn only_a_recovery_that_was_on_at_the_stop_stands_in_for_these_questions() {
++    const TRIED_AT_THE_STOP: &str = "account.managed_successor_failed";
++    for (on, charges_known) in [(false, true), (true, false), (true, true)] {
 +        let mut team = Team::of("recovery_tick_ms = 50\nmove_confirm_ms = 5000\n").await;
 +        let (role, work) = team.works("worker").await;
 +        let unknown = json!({"account_id": team.pair.second.id, "overage": "unknown"});
 +        client_says(&team.pair.second, "silent");
 +        team.core.service().accounts.proofs.age(MINUTE);
-+        let recovery = json!({"role_id": role.id, "on_reboot": false, "on_reset": true,
++        let switch = json!({"role_id": role.id, "on_reboot": false, "on_reset": true,
 +            "on_crash": false, "authority": "ade", "expect_revision": 0});
-+        if !told_first {
++        if on {
++            ok(&team.owner.req("role.recovery.set", switch.clone()).await);
++        }
++        if !charges_known {
 +            ok(&team.owner.req("account.update", unknown.clone()).await);
-+            ok(&team.owner.req("role.recovery.set", recovery.clone()).await);
 +        }
 +        under_lock(&team.core, || {
 +            team.pair.first.reading(&team.core, 100, now() + 3 * HOUR);
 +        });
 +        check_gates(&team.core, &team.pair.project);
-+        if told_first {
-+            within_the_hour("the end of the questions", || {
-+                traced(&team.core, ASKED_LAST) > 0
-+            })
-+            .await;
-+            ok(&team.owner.req("account.update", unknown).await);
-+            ok(&team.owner.req("role.recovery.set", recovery).await);
-+        }
-+        within_the_hour("the word that adehq goes on", || {
-+            work.ended(&team.core)["goes_on"] == true
++        comes("the try at the stop", (&team, &role, &work), || {
++            traced(&team.core, TRIED_AT_THE_STOP) > 0
 +        })
 +        .await;
-+        let silent = || {
++        let questions = || {
 +            let known = skipped(&team.core, &role.terminal);
 +            known.iter().any(|skip| skip["unanswered"].is_object())
 +        };
-+        wait("the end to leave the tab", || (!silent()).then_some(())).await;
++        if on {
++            let scene = scene(&team, &role, &work);
++            assert!(!questions(), "a question beside the recovery: {scene}");
++        } else {
++            comes("the end of the questions", (&team, &role, &work), || {
++                traced(&team.core, ASKED_LAST) > 0
++            })
++            .await;
++        }
++        if charges_known {
++            assert!(asked(&team) > 0, "nobody asked who is signed in");
++            ok(&team.owner.req("account.update", unknown).await);
++        }
++        if !on {
++            ok(&team.owner.req("role.recovery.set", switch).await);
++        }
++
++        // The agent's own account is at its limit, which comes before any question about charges.
++        let own = Some(team.pair.first.id.clone());
++        let waits = ("waiting".to_owned(), Some("limit".to_owned()), own);
++        let expected = if on { vec![waits] } else { Vec::new() };
++        comes("the recovery", (&team, &role, &work), || {
++            recovery(&team) == expected
++        })
++        .await;
 +        two_looks(&team.core).await;
++        let (goes_on, unanswered) = if on {
++            (json!(true), Value::Null)
++        } else {
++            (Value::Null, json!("claude_code"))
++        };
 +        for _ in 0..40 {
-+            assert!(!silent(), "the end beside the recovery, told {told_first}");
++            let scene = scene(&team, &role, &work);
++            assert_eq!(questions(), !on, "on {on}: {scene}");
 +            let ended = work.ended(&team.core);
-+            assert_eq!(ended["goes_on"], true, "told {told_first}: {ended}");
-+            assert_eq!(ended["unanswered"], Value::Null, "{ended}");
++            assert_eq!(ended["goes_on"], goes_on, "on {on}: {scene}");
++            assert_eq!(ended["unanswered"], unanswered, "on {on}: {scene}");
 +            tokio::time::sleep(Duration::from_millis(100)).await;
 +        }
-+        let waits = "SELECT group_concat(state || ' ' || coalesce(wait_reason, '-'))
-+                     FROM recovery_episodes";
-+        let waits: Option<String> = (team.core.db())
-+            .query_row(waits, [], |row| row.get(0))
-+            .unwrap();
-+        println!("told {told_first}: the recovery {waits:?}");
++        let scene = scene(&team, &role, &work);
++        println!("on {on}, charges known {charges_known}: {scene}");
++        assert_eq!(recovery(&team), expected, "on {on}: {scene}");
 +        assert_no_launch(&team.core);
-+        assert_eq!(traced(&team.core, ASKED_LAST), usize::from(told_first));
++        assert_eq!(traced(&team.core, ASKED_LAST), usize::from(!on), "{scene}");
 +    }
 +}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/announced_reset.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/own_stops/announced_reset.rs
@@ -2218,7 +2445,7 @@ index 79f532d25..4ca7b7ca7 100644
                  return Ok(());
              }
 diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan.rs b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
-index 2c3845f6f..26e250ff1 100644
+index 2c3845f6f..e0748d8a5 100644
 --- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
 +++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
 @@ -1538,6 +1538,7 @@ fn ended_waits(
@@ -2229,30 +2456,7 @@ index 2c3845f6f..26e250ff1 100644
      let mut ended = Vec::new();
      let mut blocks = Vec::<AccountMoveBlocked>::new();
      for reason in [
-@@ -1553,6 +1554,22 @@ fn ended_waits(
-         }
-     }
-     for mut block in blocks {
-+        if silence::recovers(store, &block)? {
-+            block.skipped.retain(|skip| skip.unanswered.is_none());
-+            if block.skipped.is_empty() {
-+                store
-+                    .clear_move_block(&block.terminal_id, at)
-+                    .map_err(store_failure)?;
-+            } else {
-+                store
-+                    .update_move_block_skips(&block)
-+                    .map_err(store_failure)?;
-+            }
-+            crate::tasks::ended::account_follows(service, store, &block.terminal_id);
-+            let row = super::terminal(store, &block.terminal_id)?;
-+            service.pty.publish_updated(service, store, row)?;
-+            continue;
-+        }
-         let mut changed = false;
-         let mut waited = BTreeSet::new();
-         // While a time is still to come, nobody is told that the questions are over.
-@@ -1581,7 +1598,7 @@ fn ended_waits(
+@@ -1581,7 +1582,7 @@ fn ended_waits(
          let updated = kept_off::updated(service, store, &block, at)?;
          changed |= !updated.is_empty();
          waited.extend(updated);
@@ -2261,7 +2465,7 @@ index 2c3845f6f..26e250ff1 100644
              silence::Due::Nothing => {}
              silence::Due::Asks(accounts) => {
                  waited.extend(accounts);
-@@ -2432,26 +2449,6 @@ impl Walk {
+@@ -2432,26 +2433,6 @@ impl Walk {
      }
  }
  
@@ -2288,7 +2492,7 @@ index 2c3845f6f..26e250ff1 100644
  /// The refusal of a start that nobody pressed while the client says nothing of who is signed in.
  pub(super) fn payer_unanswered(account: &str) -> super::Failure {
      error(
-@@ -3151,7 +3148,7 @@ fn automatic_rows(
+@@ -3151,7 +3132,7 @@ fn automatic_rows(
                  && charge_read_gates(service, store, &row, &criteria.request.project_id)?.is_some();
              if !may_count_after_recheck {
                  Some(reason)
@@ -2298,7 +2502,7 @@ index 2c3845f6f..26e250ff1 100644
              {
                  Some("billing_unverified")
 diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs b/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
-index 188356c58..f10551cea 100644
+index 188356c58..b9cd4944e 100644
 --- a/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
 +++ b/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
 @@ -9,7 +9,11 @@ use super::*;
@@ -2382,38 +2586,7 @@ index 188356c58..f10551cea 100644
              }),
              client_version: None,
              unread_since: None,
-@@ -195,6 +228,30 @@ pub(super) fn left(store: &Store, block: &AccountMoveBlocked) -> Result<bool> {
-     }
- }
- 
-+/// Whether the recovery has taken the agent over since. It asks by itself who is signed in, and
-+/// says itself what it waits for: nothing of these questions, nor of their end, stands beside it.
-+pub(super) fn recovers(store: &Store, block: &AccountMoveBlocked) -> Result<bool> {
-+    if !block.skipped.iter().any(|skip| skip.unanswered.is_some()) {
-+        return Ok(false);
-+    }
-+    let Some(role) = &block.role_id else {
-+        return Ok(false);
-+    };
-+    let row = super::super::terminal(store, &block.terminal_id)?;
-+    let mark = store
-+        .recovery_mark(&row.id, row.generation)
-+        .map_err(store_failure)?;
-+    let ended = store
-+        .generation(&row.id, row.generation)
-+        .map_err(store_failure)?;
-+    match ended {
-+        Some(ended) if mark.stop.is_none() => {
-+            duty::brings_back(store, role, &ended).map_err(store_failure)
-+        }
-+        _ => Ok(false),
-+    }
-+}
-+
- /// Whether an account is asked only once more after its first silence.
- fn asked_once(store: &Store, account: &str) -> Result<bool> {
-     let row = store.account(account).map_err(store_failure)?;
-@@ -221,6 +278,7 @@ pub(super) fn asked_later(
+@@ -221,6 +254,7 @@ pub(super) fn asked_later(
  /// Looks at the times of a block and writes the next ones into it. `another`: a try is due already.
  pub(super) fn due(
      store: &Store,
@@ -2421,7 +2594,7 @@ index 188356c58..f10551cea 100644
      block: &mut AccountMoveBlocked,
      another: bool,
      at: i64,
-@@ -241,17 +299,28 @@ pub(super) fn due(
+@@ -241,17 +275,28 @@ pub(super) fn due(
          }
          let first = since(skip).unwrap_or(at);
          let until = skip.until.as_deref().and_then(parse_limit_timestamp);
@@ -2454,7 +2627,7 @@ index 188356c58..f10551cea 100644
                  if !another {
                      skip.until = None;
                      over = true;
-@@ -259,6 +328,12 @@ pub(super) fn due(
+@@ -259,6 +304,12 @@ pub(super) fn due(
                  continue;
              }
              skip.until = Some(timestamp(at.saturating_add(TRY_MS)));
@@ -2527,21 +2700,22 @@ index 8b1fc0c69..e3b753cc1 100644
                  }
              };
 diff --git a/crates/ade-core/src/pty/lifecycle/roles/recovery.rs b/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
-index c3b137218..1b5c015a3 100644
+index c3b137218..ba62de1cb 100644
 --- a/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
 +++ b/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
-@@ -24,7 +24,9 @@ use crate::{
+@@ -24,7 +24,10 @@ use crate::{
      },
      wire::{
          JsonObject,
 -        accounts::{LimitVerdict, MoveSkipReason, SignInState, parse_limit_timestamp},
 +        accounts::{
-+            AccountOverage, LimitVerdict, MoveSkipReason, Payer, SignInState, parse_limit_timestamp,
++            AccountOverage, LimitGateState, LimitVerdict, MoveSkipReason, SignInState,
++            parse_limit_timestamp,
 +        },
          agents::{
              AdapterState, RecoveryAuthority, RecoveryHistoryKind, RecoverySetArgs, RecoverySource,
          },
-@@ -75,6 +77,15 @@ pub(crate) enum Attempt {
+@@ -75,6 +78,27 @@ pub(crate) enum Attempt {
  
  /// The client of an account did not say who is signed in: it is asked again.
  pub(crate) const SIGN_IN_CHECK: &str = "sign_in_check";
@@ -2550,14 +2724,75 @@ index c3b137218..1b5c015a3 100644
 +fn unanswered_charges(row: &AccountRecord) -> bool {
 +    matches!(
 +        row.account.client,
-+        AccountClient::ClaudeCode | AccountClient::Codex
++        AccountClient::ClaudeCode
++            | AccountClient::Codex
++            | AccountClient::QwenCode
++            | AccountClient::Antigravity
 +    ) && row.account.overage == AccountOverage::Unknown
 +        && crate::accounts::moves::unchecked(row)
++}
++
++fn reached_blocker(
++    blockers: &[(&'static str, Option<i64>)],
++) -> Option<(&'static str, Option<i64>, bool)> {
++    let &(reason, _) = blockers.first()?;
++    let known = blockers.iter().all(|(_, reset)| reset.is_some());
++    let until = blockers.iter().filter_map(|(_, reset)| *reset).max();
++    Some((reason, until.filter(|_| known), known))
 +}
  
  impl Attempt {
      /// Something was slow or busy and passes.
-@@ -653,7 +664,9 @@ impl Admission {
+@@ -145,7 +169,7 @@ impl Attempt {
+ 
+     /// An account passed over because the role left it at a limit takes the role again at `reset`.
+     /// A wait with no time, a past one or a later one gets that hour, so that it neither ends nor
+-    /// asks on before it. A wait for a hold or a sign-in keeps its reason: the person can end it.
++    /// asks on before it. A hold, sign-in, or charges wait keeps its account and reason.
+     /// `nobody`: the session's own account cannot take it and there was no other to choose. That
+     /// end waits for this account too, but for a missing client, which no account of it mends.
+     fn or_left(self, account: &str, reset: i64, now: i64, nobody: bool) -> Self {
+@@ -169,7 +193,10 @@ impl Attempt {
+                 account: own,
+                 ..
+             } => {
+-                let theirs = !matches!(reason, "account_held" | "sign_in" | "sign_in_check");
++                let theirs = !matches!(
++                    reason,
++                    "account_held" | "sign_in" | SIGN_IN_CHECK | EXTRA_CHARGES_UNANSWERED
++                );
+                 Self::Wait {
+                     reason: if theirs { "limit" } else { reason },
+                     until: Some(reset),
+@@ -373,6 +400,7 @@ fn route_key(row: &AccountRecord) -> String {
+ /// is asked while no lock is held, and the attempt then begins anew.
+ enum Question {
+     Limits(String),
++    Charges(Box<duty::ChargeLook>),
+     Route(Box<RouteQuestion>),
+ }
+ 
+@@ -421,6 +449,7 @@ struct Timed {
+ struct Heard {
+     open: Option<Question>,
+     limits: bool,
++    charge_look: Option<Box<duty::ChargeLook>>,
+     routes: u8,
+     route: Option<RouteAnswer>,
+ }
+@@ -432,6 +461,11 @@ impl Heard {
+                 self.limits = true;
+                 let _ = service.read_limits_for_start(&account);
+             }
++            Question::Charges(mut look) => {
++                self.limits = true;
++                look.ask();
++                self.charge_look = Some(look);
++            }
+             Question::Route(question) => {
+                 self.routes += 1;
+                 let (account, cwd) = (&question.account, &question.cwd);
+@@ -653,7 +687,9 @@ impl Admission {
          {
              return Err(refused("stopped"));
          }
@@ -2568,36 +2803,82 @@ index c3b137218..1b5c015a3 100644
              return Err(refused("deadline"));
          }
          #[cfg(test)]
-@@ -959,6 +972,7 @@ impl Manager {
+@@ -836,16 +872,31 @@ impl Manager {
+         episode: &Episode,
+         op_id: &str,
          duty: Option<(&str, &Receipt)>,
-         seen: &mut Option<i64>,
+-    ) -> (Attempt, Option<i64>) {
++    ) -> (Attempt, Option<i64>, Option<Box<duty::ChargeLook>>) {
+         let mut seen = None;
+-        let mut done = self.recover_role_inner(service, store, episode, op_id, duty, &mut seen);
++        let mut heard = Heard::default();
++        let mut done = self.recover_role_inner(
++            service,
++            store,
++            episode,
++            op_id,
++            duty,
++            (&mut seen, &mut heard),
++        );
+         // No lock is held while the package is downloaded, so every check is made again.
+         if done.as_ref().is_err_and(managed_package::is_missing)
+             && managed_package::prepare(service).is_ok()
+         {
+             #[cfg(test)]
+             self.pass_gate(&episode.role_id);
+-            done = self.recover_role_inner(service, store, episode, op_id, duty, &mut seen);
++            done = self.recover_role_inner(
++                service,
++                store,
++                episode,
++                op_id,
++                duty,
++                (&mut seen, &mut heard),
++            );
+         }
+         let attempt = match done {
+             Ok(attempt) => {
+@@ -904,7 +955,7 @@ impl Manager {
+         let attempt = or_sign_in(store, episode, attempt, &mut seen);
+         #[cfg(test)]
+         self.pass_gate(&episode.role_id);
+-        (attempt, seen)
++        (attempt, seen, heard.charge_look)
+     }
+ 
+     /// The role is stopped, and a hold keeps it from its own account or from every other one:
+@@ -957,9 +1008,8 @@ impl Manager {
+         episode: &Episode,
+         op_id: &str,
+         duty: Option<(&str, &Receipt)>,
+-        seen: &mut Option<i64>,
++        (seen, heard): (&mut Option<i64>, &mut Heard),
      ) -> Result<Attempt> {
-+        let began = now();
-         let mut heard = Heard::default();
+-        let mut heard = Heard::default();
          let mut timed = Timed::default();
          loop {
-@@ -984,7 +998,20 @@ impl Manager {
-                     attempt => attempt,
+             let attempt = self.recover_role_once(
+@@ -969,7 +1019,7 @@ impl Manager {
+                 op_id,
+                 duty,
+                 seen,
+-                (&mut heard, &mut timed),
++                (heard, &mut timed),
+             )?;
+             let Some(question) = heard.open.take() else {
+                 // The account that was left can still answer, so the recovery does not end on what
+@@ -985,6 +1035,10 @@ impl Manager {
                  });
              };
-+            let limits = match &question {
-+                Question::Limits(account) => Some(account.clone()),
-+                Question::Route(_) => None,
-+            };
              heard.answer(service, question);
 +            // The stop of the core cut the question off: the next core puts it again.
 +            if self.check_stopping().is_err() {
-+                if let Some(account) = limits {
-+                    let db = store.lock().expect("store poisoned");
-+                    duty::give_back_charge_look(&db, &account, &episode.id, began)
-+                        .map_err(store_failure)?;
-+                }
 +                return Ok(Attempt::Later);
 +            }
          }
      }
  
-@@ -1174,6 +1201,57 @@ impl Manager {
+@@ -1174,6 +1228,104 @@ impl Manager {
          if !exact.resume_supported {
              return replace(Attempt::GiveUp(RecoveryEndReason::NotResumable));
          }
@@ -2623,29 +2904,76 @@ index c3b137218..1b5c015a3 100644
 +                {
 +                    return replace(Attempt::GiveUp(RecoveryEndReason::Metered));
 +                }
-+                if account.account.payer() != Payer::Plan
-+                    || account
-+                        .account
-+                        .client
-+                        .definition()
-+                        .capabilities
-+                        .limit_probe
-+                        .is_none()
-+                    || account.account.client == AccountClient::ClaudeCode
-+                        && crate::accounts::claude_usage::not_asked(&account)
-+                {
++                if !matches!(
++                    account.account.client,
++                    AccountClient::ClaudeCode | AccountClient::Codex
++                ) {
 +                    return replace(Attempt::GiveUp(RecoveryEndReason::ExtraChargesUnchecked));
 +                }
++                if account.account.sign_in.state != SignInState::SignedIn {
++                    return replace(wait(SIGN_IN_CHECK, None, false));
++                }
++
 +                let db = store.lock().expect("store poisoned");
++                if let Some(hold) = Hold::on(&db, source, now()).map_err(store_failure)? {
++                    drop(db);
++                    return replace(wait("account_held", Some(hold.until), true));
++                }
 +                let reset =
 +                    duty::awaited_reset(service, &db, episode, &account).map_err(store_failure)?;
-+                if !heard.limits
-+                    && managed_plan::charge_read_gates(service, &db, &account, &project.id)?
-+                        .is_some()
-+                    && duty::claim_charge_look(&db, source, &episode.id, reset, now())
-+                        .map_err(store_failure)?
++                let mut blockers = Vec::new();
++                if service.start_verdict(&account) == LimitVerdict::Full {
++                    let limit = account
++                        .account
++                        .limits
++                        .as_ref()
++                        .and_then(|reading| service.accounts.limits.closed_until(reading));
++                    blockers.push(("limit", limit.or(reset)));
++                }
++                blockers.extend(
++                    gate::checks(
++                        &db,
++                        &account,
++                        Some(&project.id),
++                        now(),
++                        service.accounts.limits.fresh_ms,
++                    )
++                    .map_err(store_failure)?
++                    .into_iter()
++                    .filter(|check| check.gate.state == LimitGateState::At)
++                    .map(|check| {
++                        let reason =
++                            if check.kind == crate::wire::accounts::LimitGateKind::VendorLimit {
++                                "limit"
++                            } else {
++                                "gate"
++                            };
++                        (
++                            reason,
++                            parse_limit_timestamp(
++                                check.gate.resets_at.as_deref().unwrap_or_default(),
++                            ),
++                        )
++                    }),
++                );
++                if let Some((reason, until, known)) = reached_blocker(&blockers) {
++                    drop(db);
++                    return replace(wait(reason, until, known));
++                }
++                if account.account.client == AccountClient::ClaudeCode
++                    && crate::accounts::claude_usage::not_asked(&account)
++                    || managed_plan::charge_read_gates(service, &db, &account, &project.id)?
++                        .is_none()
 +                {
-+                    heard.open = Some(Question::Limits(source.clone()));
++                    drop(db);
++                    return replace(Attempt::GiveUp(RecoveryEndReason::ExtraChargesUnchecked));
++                }
++                if !heard.limits
++                    && let Some(look) =
++                        duty::claim_charge_look(service, &db, &account, reset, now())
++                            .map_err(store_failure)?
++                {
++                    heard.open = Some(Question::Charges(Box::new(look)));
 +                    return Ok(Attempt::busy(source));
 +                }
 +                drop(db);
@@ -2655,6 +2983,19 @@ index c3b137218..1b5c015a3 100644
          if !heard.limits
              && matches!(
                  exact.refusal.as_ref(),
+@@ -1306,10 +1458,8 @@ impl Manager {
+             .filter(|(reason, _)| !undated || *reason != gate::VENDOR_UNKNOWN)
+             .map(|(_, reset)| ("gate", reset)),
+         );
+-        if let Some((reason, _)) = blockers.first() {
+-            let known = blockers.iter().all(|(_, reset)| reset.is_some());
+-            let until = blockers.iter().filter_map(|(_, reset)| *reset).max();
+-            return replace(wait(reason, until.filter(|_| known), known));
++        if let Some((reason, until, known)) = reached_blocker(&blockers) {
++            return replace(wait(reason, until, known));
+         }
+         // Prove the billing route and live sign-in for this continuation.
+         let env = super::super::moves::billing_environment(service, binding.client)?;
 diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
 index 7688a92fa..8b64b25cc 100644
 --- a/crates/ade-core/src/pty/mod.rs
@@ -2834,7 +3175,7 @@ index 0f920c216..3f35addf2 100644
          Ok(())
      }
 diff --git a/crates/ade-core/src/store/recovery.rs b/crates/ade-core/src/store/recovery.rs
-index 555e18d88..330ee1bb5 100644
+index 555e18d88..4816dba21 100644
 --- a/crates/ade-core/src/store/recovery.rs
 +++ b/crates/ade-core/src/store/recovery.rs
 @@ -159,6 +159,17 @@ impl Episode {
@@ -2867,28 +3208,40 @@ index 555e18d88..330ee1bb5 100644
      }
  }
  
-@@ -304,6 +318,20 @@ impl Store {
+@@ -304,6 +318,32 @@ impl Store {
          )
      }
  
-+    pub(crate) fn extra_charge_wait_is_active(
++    /// Live roles whose current recovery policy still waits for an answer on this account.
++    /// With no account filter, the first row of each account is its oldest live waiter.
++    pub(crate) fn extra_charge_waiters(
 +        &self,
-+        account: &str,
-+        asked_by: &str,
-+    ) -> Result<bool, StoreError> {
-+        Ok(self.connection.query_row(
-+            "SELECT EXISTS (SELECT 1 FROM recovery_episodes
-+             WHERE closed_at IS NULL AND state = 'waiting'
-+               AND (id = ?2 OR (account_id = ?1 AND wait_reason = ?3)))",
-+            params![account, asked_by, crate::pty::EXTRA_CHARGES_UNANSWERED],
-+            |row| row.get(0),
-+        )?)
++        account: Option<&str>,
++    ) -> Result<Vec<Episode>, StoreError> {
++        read_many(
++            &self.connection,
++            "SELECT e.* FROM recovery_episodes e
++             JOIN roles r ON r.id = e.role_id AND r.removed_at IS NULL
++             JOIN projects p ON p.id = e.project_id AND p.removed_at IS NULL
++             JOIN role_recovery policy ON policy.role_id = e.role_id
++             WHERE e.closed_at IS NULL AND e.state = 'waiting' AND e.wait_reason = ?2
++               AND e.account_id IS NOT NULL AND (?1 IS NULL OR e.account_id = ?1)
++               AND policy.revision = e.revision AND policy.authority IN ('ade', 'duty')
++               AND CASE e.cause
++                     WHEN 'reboot' THEN policy.on_reboot
++                     WHEN 'reset' THEN policy.on_reset
++                     WHEN 'crash' THEN policy.on_crash
++                   END = 1
++             ORDER BY e.opened_at, e.id",
++            params![account, crate::pty::EXTRA_CHARGES_UNANSWERED],
++            episode,
++        )
 +    }
 +
      pub(crate) fn episode_of(
          &self,
          role: &str,
-@@ -708,7 +736,12 @@ impl Store {
+@@ -708,7 +748,12 @@ impl Store {
                  .filter(|episode| !for_sign_in(episode) && !timeless)
                  .and_then(|episode| episode.due_at)
                  .map(timestamp),
@@ -2902,7 +3255,7 @@ index 555e18d88..330ee1bb5 100644
              last,
              restarted_at: self.last_restart(role)?.map(timestamp),
              waiting_account_id: open
-@@ -840,6 +873,7 @@ fn put_episode(connection: &Connection, episode: &Episode) -> Result<(), StoreEr
+@@ -840,6 +885,7 @@ fn put_episode(connection: &Connection, episode: &Episode) -> Result<(), StoreEr
               account_id = excluded.account_id, wait_reason = excluded.wait_reason,
               wait_due_at = excluded.wait_due_at, wait_started_at = excluded.wait_started_at,
               probe = excluded.probe, due_at = excluded.due_at, op_id = excluded.op_id,
@@ -2911,7 +3264,7 @@ index 555e18d88..330ee1bb5 100644
               confirmed_at = excluded.confirmed_at, reason = excluded.reason,
               mail_id = excluded.mail_id, notice_id = excluded.notice_id,
 diff --git a/crates/ade-core/src/supervisor/duty.rs b/crates/ade-core/src/supervisor/duty.rs
-index 22619f0e8..42c5de4da 100644
+index 22619f0e8..51a779831 100644
 --- a/crates/ade-core/src/supervisor/duty.rs
 +++ b/crates/ade-core/src/supervisor/duty.rs
 @@ -5,7 +5,7 @@
@@ -2958,7 +3311,24 @@ index 22619f0e8..42c5de4da 100644
  /// A dated wait still looks at the account this often, so a reading that shows
  /// room early can wake recovery sooner.
  pub(crate) const DATED_RECHECK_MS: i64 = 900_000;
-@@ -258,7 +263,9 @@ pub(crate) fn tick(service: &Arc<Service>) {
+@@ -77,6 +82,8 @@ pub(crate) struct Duty {
+     closed: Mutex<HashSet<Option<String>>>,
+     /// The accounts that a start was admitted on in the running pass.
+     taken: Mutex<HashSet<String>>,
++    /// Reservations only live for the current attempt and never survive a core restart.
++    charge_looks: Mutex<HashSet<String>>,
+     ready: AtomicBool,
+     running: Mutex<()>,
+     #[cfg(test)]
+@@ -99,6 +106,7 @@ impl Default for Duty {
+             scan: AtomicBool::new(false),
+             closed: Mutex::default(),
+             taken: Mutex::default(),
++            charge_looks: Mutex::default(),
+             ready: AtomicBool::new(false),
+             running: Mutex::new(()),
+             #[cfg(test)]
+@@ -258,10 +266,12 @@ pub(crate) fn tick(service: &Arc<Service>) {
          }
      };
      let mut stepped = false;
@@ -2967,8 +3337,12 @@ index 22619f0e8..42c5de4da 100644
 +        charge_waiters |= episode.wait_reason.as_deref() == Some(EXTRA_CHARGES_UNANSWERED);
          let due = match episode.state {
              EpisodeState::Waiting if duty_roles.contains(&episode.role_id) => {
-                 at >= episode.deadline_at
-@@ -277,6 +284,9 @@ pub(crate) fn tick(service: &Arc<Service>) {
+-                at >= episode.deadline_at
++                deadline_reached(&episode, at)
+             }
+             EpisodeState::Waiting => {
+                 episode.due_at.is_none_or(|due| due <= at)
+@@ -277,6 +287,9 @@ pub(crate) fn tick(service: &Arc<Service>) {
              }
          }
      }
@@ -2978,24 +3352,21 @@ index 22619f0e8..42c5de4da 100644
      continuation::tick(service, &store);
      if stepped {
          // Publish the PM notices the steps committed.
-@@ -285,6 +295,74 @@ pub(crate) fn tick(service: &Arc<Service>) {
+@@ -285,6 +298,70 @@ pub(crate) fn tick(service: &Arc<Service>) {
      deliver_owner_notices(service, &store);
  }
  
 +fn notify_charge_waiters(service: &Arc<Service>, store: &Mutex<Store>, at: i64) {
 +    let pending = {
 +        let db = store.lock().expect("store poisoned");
-+        let Ok(episodes) = db.open_episodes() else {
++        let Ok(episodes) = db.extra_charge_waiters(None) else {
 +            service.trace("recovery.read_failed");
 +            return;
 +        };
 +        // The store returns the oldest open episode first, including across projects.
 +        let mut waiting = BTreeMap::new();
 +        for episode in episodes {
-+            if episode.state == EpisodeState::Waiting
-+                && episode.wait_reason.as_deref() == Some(EXTRA_CHARGES_UNANSWERED)
-+                && let Some(id) = &episode.account_id
-+            {
++            if let Some(id) = &episode.account_id {
 +                let (_, count) = waiting.entry(id.clone()).or_insert_with(|| (episode, 0));
 +                *count += 1;
 +            }
@@ -3015,10 +3386,9 @@ index 22619f0e8..42c5de4da 100644
 +                    return Ok(None);
 +                };
 +                let single = if count == 1 {
-+                    let (Some(role), Some(project)) = (
-+                        db.role_record(&first.role_id, true)?,
-+                        db.project(&first.project_id)?,
-+                    ) else {
++                    let (Some(role), Some(project)) =
++                        (db.role(&first.role_id)?, db.project(&first.project_id)?)
++                    else {
 +                        return Ok(None);
 +                    };
 +                    Some((role.shown_title().to_owned(), project.name))
@@ -3053,7 +3423,7 @@ index 22619f0e8..42c5de4da 100644
  /// A wait wakes before its due time when an account of its plan has a reading or
  /// an edit later than the ones its last attempt judged, and a wait on a hold
  /// when it is lifted (recovery.md, account eligibility).
-@@ -300,6 +378,15 @@ fn newer_evidence(service: &Service, store: &Store, episode: &Episode) -> bool {
+@@ -300,6 +377,15 @@ fn newer_evidence(service: &Service, store: &Store, episode: &Episode) -> bool {
          return false;
      };
      let reason = episode.wait_reason.as_deref();
@@ -3069,7 +3439,7 @@ index 22619f0e8..42c5de4da 100644
      let held = reason == Some("account_held");
      if held {
          if matches!(crate::pick::Hold::on(store, account, now()), Ok(None)) {
-@@ -312,7 +399,7 @@ fn newer_evidence(service: &Service, store: &Store, episode: &Episode) -> bool {
+@@ -312,7 +398,7 @@ fn newer_evidence(service: &Service, store: &Store, episode: &Episode) -> bool {
          if matches!(store.account(account), Ok(Some(record)) if record.changed_at() > checked) {
              return true;
          }
@@ -3078,17 +3448,49 @@ index 22619f0e8..42c5de4da 100644
          // A busy wait hears the other accounts only: its own is looked at by its probe time.
          return false;
      }
-@@ -899,7 +986,9 @@ fn advance(
+@@ -873,9 +959,12 @@ pub(crate) enum By<'a> {
+     Duty { role: &'a str, receipt: &'a Receipt },
+ }
+ 
+-/// A due waiting episode of the writer's tick. An integrated duty's episode
+-/// waits for the duty's request: the writer enforces only its deadline and
+-/// leaves the due time, the duty's not-before time, as the last wait set it.
++fn deadline_reached(episode: &Episode, at: i64) -> bool {
++    at >= episode.deadline_at && episode.wait_reason.as_deref() != Some(EXTRA_CHARGES_UNANSWERED)
++}
++
++/// An integrated duty's episode waits for its request. The core enforces its deadline
++/// while the ordinary recovery clock is running.
+ fn attempt(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -> Result<()> {
+     let authority = store
+         .lock()
+@@ -883,7 +972,7 @@ fn attempt(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode)
+         .recovery_policy(&episode.role_id)?
+         .map(|policy| policy.authority);
+     if authority == Some(RecoveryAuthority::Duty) {
+-        if now() >= episode.deadline_at {
++        if deadline_reached(&episode, now()) {
+             return fail(service, store, &episode.id, &RecoveryEndReason::Deadline);
+         }
+         return Ok(());
+@@ -899,7 +988,7 @@ fn advance(
      by: &By<'_>,
  ) -> Result<Attempt> {
      let began = now();
 -    let exhausted = if began >= episode.deadline_at {
-+    let exhausted = if began >= episode.deadline_at
-+        && episode.wait_reason.as_deref() != Some(EXTRA_CHARGES_UNANSWERED)
-+    {
++    let exhausted = if deadline_reached(&episode, began) {
          Some(RecoveryEndReason::Deadline)
      } else if episode.attempts >= MAX_ATTEMPTS {
          Some(RecoveryEndReason::Attempts)
+@@ -918,7 +1007,7 @@ fn advance(
+         By::Core => (Uuid::now_v7().to_string(), None),
+         By::Duty { role, receipt } => (receipt.request.op_id.to_string(), Some((*role, *receipt))),
+     };
+-    let (result, seen) = service
++    let (result, seen, charge_look) = service
+         .pty
+         .recover_role(service, store, &episode, &op_id, duty);
+     if matches!(result, Attempt::Later) {
 @@ -943,9 +1032,10 @@ fn advance(
      else {
          return Ok(result);
@@ -3101,7 +3503,19 @@ index 22619f0e8..42c5de4da 100644
      ) && service.pty.check_stopping().is_err()
      {
          return Ok(Attempt::Later);
-@@ -1169,7 +1259,9 @@ fn schedule_wait(
+@@ -976,6 +1066,7 @@ fn advance(
+                 (*reason, *until, *evidence, account.clone()),
+                 (began, seen, episode.due_at),
+                 at,
++                charge_look.as_deref(),
+             )?;
+             drop(guard);
+             publish_role(service, store, &episode);
+@@ -1166,10 +1257,13 @@ fn schedule_wait(
+     (reason, until, evidence, account): (&'static str, Option<i64>, bool, Option<String>),
+     (began, seen, read): (i64, Option<i64>, Option<i64>),
+     at: i64,
++    charge_look: Option<&ChargeLook>,
  ) -> Result<()> {
      // A wait for a sign-in shows no time. It keeps the known end of another account all the same:
      // until then the day is not counted, and the next look comes by it.
@@ -3112,7 +3526,7 @@ index 22619f0e8..42c5de4da 100644
      // The next step of the looks for which no time is known: 1, 5, then 15 minutes.
      let next_step = |episode: &mut Episode| {
          let step = (episode.probe as usize).min(PROBE_DELAYS_MS.len() - 1);
-@@ -1183,11 +1275,31 @@ fn schedule_wait(
+@@ -1183,11 +1277,57 @@ fn schedule_wait(
      let was_held = episode.wait_reason.as_deref() == Some("account_held");
      let changed =
          episode.wait_reason.as_deref() != Some(reason) || episode.wait_due_at != shown(until);
@@ -3125,27 +3539,53 @@ index 22619f0e8..42c5de4da 100644
      let until = until.filter(|until| *until > began);
 -    let due = if evidence && let Some(until) = until {
 +    let due = if reason == EXTRA_CHARGES_UNANSWERED {
-+        let schedule = account
++        let same_charge_wait =
++            episode.wait_reason.as_deref() == Some(reason) && episode.account_id == account;
++        if !same_charge_wait {
++            episode.finish_charge_wait(at);
++            episode.wait_started_at = Some(at);
++        }
++        let row = account
 +            .as_deref()
 +            .map(|id| store.account(id))
 +            .transpose()?
 +            .flatten();
-+        let shared = schedule
-+            .as_ref()
-+            .and_then(AccountRecord::extra_charge_recovery_wait);
-+        episode.wait_started_at = Some(shared.map_or(at, |wait| wait.started_at));
-+        let next = shared.filter(|wait| wait.next_at > at).map_or_else(
++        let shared = if let Some(row) = row.as_ref() {
++            let shared = match charge_look.filter(|look| look.matches(row)) {
++                Some(look) => look.finish(store, row)?,
++                None => live_charge_wait(store, row)?.cloned(),
++            };
++            if shared.is_none() && row.account.overage == AccountOverage::Unknown {
++                let wait = RecoveryWait {
++                    home: row.canonical.clone(),
++                    file_id: row.file_id.clone(),
++                    started_at: at,
++                    asked_at: 0,
++                    next_at: at.saturating_add(FIRST_CHARGE_RECHECK_MS),
++                    floor_until: None,
++                    notified: false,
++                };
++                store.save_extra_charge_recovery_wait(row, Some(wait.clone()))?;
++                Some(wait)
++            } else {
++                shared
++            }
++        } else {
++            None
++        };
++        let next = shared.as_ref().map_or_else(
 +            || at.saturating_add(FIRST_CHARGE_RECHECK_MS),
-+            |wait| wait.next_at,
++            |wait| wait.next_at.max(at),
 +        );
-+        until
++        let next = until
 +            .filter(|reset| *reset > at)
-+            .map_or(next, |reset| next.min(reset))
++            .map_or(next, |reset| next.min(reset));
++        next.max(shared.and_then(|wait| wait.floor_until).unwrap_or(at))
 +    } else if evidence && let Some(until) = until {
          // A known future reset: wait for it, looking again now and then.
          episode.wait_started_at = None;
          // The row of a kept try names the reset of the account that was left: nothing is made
-@@ -1238,7 +1350,11 @@ fn schedule_wait(
+@@ -1238,7 +1378,11 @@ fn schedule_wait(
          Some(asked) if Some(asked) != read => due.min(asked),
          _ => due,
      };
@@ -3158,79 +3598,111 @@ index 22619f0e8..42c5de4da 100644
      let history = if changed {
          let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Waiting, at);
          row.reason = Some(reason.into());
-@@ -1266,6 +1382,77 @@ fn schedule_wait(
+@@ -1266,6 +1410,109 @@ fn schedule_wait(
      Ok(())
  }
  
-+/// Claim one due usage question under the store lock. Its caller makes the question after
-+/// releasing the store and project locks. A late tick advances from this look, never from each
-+/// missed interval.
-+pub(crate) fn claim_charge_look(
-+    store: &Store,
-+    id: &str,
-+    episode: &str,
-+    reset: Option<i64>,
-+    at: i64,
-+) -> Result<bool> {
-+    let Some(row) = store.account(id)? else {
-+        return Ok(false);
++fn live_charge_wait<'a>(store: &Store, row: &'a AccountRecord) -> Result<Option<&'a RecoveryWait>> {
++    let Some(wait) = row.extra_charge_recovery_wait() else {
++        return Ok(None);
 +    };
-+    if row.account.overage != AccountOverage::Unknown {
-+        return Ok(false);
-+    }
-+    let mut previous = row.extra_charge_recovery_wait();
-+    if let Some(wait) = previous
-+        && !store.extra_charge_wait_is_active(id, &wait.asked_by)?
-+    {
-+        previous = None;
-+    }
-+    if previous.is_some_and(|wait| {
-+        wait.next_at > at && !reset.is_some_and(|reset| wait.asked_at < reset && reset <= at)
-+    }) {
-+        return Ok(false);
-+    }
-+    let wait = RecoveryWait {
-+        home: row.canonical.clone(),
-+        file_id: row.file_id.clone(),
-+        asked_by: episode.into(),
-+        started_at: previous.map_or(at, |wait| wait.started_at),
-+        asked_at: at,
-+        next_at: at.saturating_add(if previous.is_some() {
-+            CHARGE_RECHECK_MS
-+        } else {
-+            FIRST_CHARGE_RECHECK_MS
-+        }),
-+        notified: previous.is_some_and(|wait| wait.notified),
-+    };
-+    store.save_extra_charge_recovery_wait(&row, Some(wait))?;
-+    Ok(true)
++    Ok((!store
++        .extra_charge_waiters(Some(&row.account.id))?
++        .is_empty())
++    .then_some(wait))
 +}
 +
-+/// The look that this recovery claimed since `began` was cut off by the stop of the core. It is due
-+/// again, and does not count as one that brought no answer.
-+pub(crate) fn give_back_charge_look(
-+    store: &Store,
-+    id: &str,
-+    episode: &str,
++/// One due account question, reserved before the store lock is released. Its new schedule is
++/// saved only after the reader ends and the attempt is still waiting for that same answer.
++pub(crate) struct ChargeLook {
++    service: Arc<Service>,
++    account: AccountRecord,
 +    began: i64,
-+) -> Result<()> {
-+    let Some(row) = store.account(id)? else {
-+        return Ok(());
-+    };
-+    let Some(wait) = row
-+        .extra_charge_recovery_wait()
-+        .filter(|wait| wait.asked_by == episode && wait.asked_at >= began)
-+        .cloned()
-+    else {
-+        return Ok(());
-+    };
-+    // Without an earlier look there is no wait yet.
-+    let wait = (wait.started_at < wait.asked_at).then_some(RecoveryWait {
-+        next_at: wait.asked_at,
-+        ..wait
-+    });
-+    store.save_extra_charge_recovery_wait(&row, wait)?;
-+    Ok(())
++    finished: Option<(i64, Option<i64>)>,
++}
++
++impl ChargeLook {
++    pub(crate) fn ask(&mut self) {
++        let floor = self
++            .service
++            .read_recovery_charge_limits(&self.account.account.id);
++        self.finished = Some((now(), floor));
++    }
++
++    fn matches(&self, row: &AccountRecord) -> bool {
++        row.account.id == self.account.account.id
++            && row.account.overage == AccountOverage::Unknown
++            && row.account.sign_in == self.account.account.sign_in
++            && row.canonical == self.account.canonical
++            && row.file_id.same_object(&self.account.file_id)
++    }
++
++    fn finish(&self, store: &Store, row: &AccountRecord) -> Result<Option<RecoveryWait>> {
++        let previous = live_charge_wait(store, row)?;
++        let Some((finished, floor)) = self.finished else {
++            return Ok(previous.cloned());
++        };
++        if self.service.pty.check_stopping().is_err() {
++            return Ok(previous.cloned());
++        }
++        let asked = previous.map_or(0, |wait| wait.asked_at);
++        let delay = if asked == 0 {
++            FIRST_CHARGE_RECHECK_MS
++        } else {
++            CHARGE_RECHECK_MS
++        };
++        let wait = RecoveryWait {
++            home: row.canonical.clone(),
++            file_id: row.file_id.clone(),
++            started_at: previous.map_or(self.began, |wait| wait.started_at),
++            asked_at: floor.map_or(finished, |_| asked),
++            next_at: floor.unwrap_or_else(|| {
++                finished.saturating_add(delay.max(self.service.accounts.limits.min_interval_ms))
++            }),
++            floor_until: floor,
++            notified: previous.is_some_and(|wait| wait.notified),
++        };
++        store.save_extra_charge_recovery_wait(row, Some(wait.clone()))?;
++        Ok(Some(wait))
++    }
++}
++
++impl Drop for ChargeLook {
++    fn drop(&mut self) {
++        self.service
++            .recovery
++            .charge_looks
++            .lock()
++            .expect("recovery charge looks poisoned")
++            .remove(&self.account.account.id);
++    }
++}
++
++pub(crate) fn claim_charge_look(
++    service: &Arc<Service>,
++    store: &Store,
++    row: &AccountRecord,
++    reset: Option<i64>,
++    at: i64,
++) -> Result<Option<ChargeLook>> {
++    if live_charge_wait(store, row)?.is_some_and(|wait| {
++        wait.floor_until.is_some_and(|floor| floor > at)
++            || wait.next_at > at && !reset.is_some_and(|reset| wait.asked_at < reset && reset <= at)
++    }) {
++        return Ok(None);
++    }
++    let claimed = service
++        .recovery
++        .charge_looks
++        .lock()
++        .expect("recovery charge looks poisoned")
++        .insert(row.account.id.clone());
++    Ok(claimed.then(|| ChargeLook {
++        service: Arc::clone(service),
++        account: row.clone(),
++        began: at,
++        finished: None,
++    }))
 +}
 +
  /// Whether the account that this wait is for has had the one try that its announced time allowed.
@@ -3317,7 +3789,7 @@ index 30fdb1b84..8f57e418a 100644
      Home,
      AlreadyRestarted,
 diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
-index 73eda763e..e0d7bd99d 100644
+index 73eda763e..3e9740f88 100644
 --- a/docs/contracts/accounts.md
 +++ b/docs/contracts/accounts.md
 @@ -51,7 +51,7 @@ Rules:
@@ -3361,7 +3833,7 @@ index 73eda763e..e0d7bd99d 100644
  A role that ADE has stopped waits for that time. Where the project moves its agents, such a skip with a known `until` alone makes an `AccountMoveBlocked` record, with the evidence signal `slowed` when no limit prompt caused it. At `until` the core tries the move once more, in the way and with the ends of an overload ([pick.md](pick.md#an-overloaded-model)), also after a restart. The try chooses anew, so a client that a person chose for the role stays (pick.md, "The client a person chose"). Other agents use that account too, and each use can move the end of its reserve on a little. After a try, no `until` of a kept reserve in that record is therefore earlier than 15 minutes later, the interval at which a recovery looks at a dated wait (`DATED_RECHECK_MS`). When a try finds the account whose reserve has ended without a reading, as where its client gives no new numbers, the skip gets the reason `reading_unknown` with `until` 15 minutes later, and the core tries again then. This lasts an hour from the first such look, which the skip keeps as `unread_since`, whether the client can be asked for its numbers or not. New numbers within it start the agent at the next look. When the look at the end of the hour finds nobody and nothing else in the record brings a try, the wait ends as for a silent client (below): one new record has the skip without `until`, the person gets one notice, whoever gave out the work gets one letter, and the core looks no more. A restart of the core neither begins the hour again nor tells of its end twice, and beside a client that stayed silent to the end there is one notice, that of the client. For an agent that still runs at its limit the time only goes, without a notice. A core or a window that does not know `unread_since` sees an account without a reading. An account whose time was never known gets no try.
  
 -**A client that does not say who is signed in (ADE-969).** An account can be left out of the move after a stop only because its client said nothing: when it was asked who is signed in, or when an old reading had to be renewed first. Its skip has the reason `reading_unknown` and `unanswered`, with the client and the time of its first silence, and alone makes a record as a kept reserve does. The core asks again 1, 6, 21, 36, 51 and 60 minutes after that first silence, each time with a whole try, and an answer that allows the start starts the agent. When the last question has passed and nothing else in the record brings a try, the wait ends: a new record with a new `block_id` has the skip without `until`, `AccountMoveBlocked` is published, the person gets one notice and whoever gave out the work one letter, and nobody asks any more. The next time is written into the record before a question is put, so a restart of the core neither loses the wait nor asks more often. A core that was closed at the time of a question asks once when it runs again; one that comes back after the hour asks nothing and ends the wait at once. Where the end of another account's reserve or overload has come by the same look, the whole try for that one goes first, which can put the question once more, and the wait ends with it if it finds nobody. The wait also ends, without a notice, when a person stops the agent, when the project stops moving its agents or its plan no longer has the account, and when the recovery of the role is switched on, which asks by itself. A start, a move by a person and a finished move clear the record as always. A core or a window that does not know `unanswered` sees an account without a reading and with the time of the next try.
-+**A client that does not say who is signed in (ADE-969).** An account can be left out of the move after a stop only because its client said nothing: when it was asked who is signed in, or when an old reading had to be renewed first. Its skip has the reason `reading_unknown` and `unanswered`, with the client and the time of its first silence, and alone makes a record as a kept reserve does. The core asks again 1, 6, 21, 36, 51 and 60 minutes after that first silence, each time with a whole try, and an answer that allows the start starts the agent. When the last question has passed and nothing else in the record brings a try, the wait ends: a new record with a new `block_id` has the skip without `until`, `AccountMoveBlocked` is published, the person gets one notice and whoever gave out the work one letter, and nobody asks any more. The next time is written into the record before a question is put, so a restart of the core neither loses the wait nor asks more often. The stored record also keeps which core has put the question; no client of the core is told. A core that was closed at the time of a question asks once when it runs again; one that comes back after the hour asks nothing and ends the wait at once. So does one that finds a question cut off whose next time lies after the hour. Where the end of another account's reserve or overload has come by the same look, the whole try for that one goes first, which can put the question once more, and the wait ends with it if it finds nobody. The wait also ends, without a notice, when a person stops the agent, when the project stops moving its agents or its plan no longer has the account, and when the recovery of the role is switched on, which asks by itself: the skips with `unanswered` then leave the record, also where their end has been told, so that no end stands beside the wait of the recovery. A start, a move by a person and a finished move clear the record as always. A core or a window that does not know `unanswered` sees an account without a reading and with the time of the next try.
++**A client that does not say who is signed in (ADE-969).** An account can be left out of the move after a stop only because its client said nothing: when it was asked who is signed in, or when an old reading had to be renewed first. Its skip has the reason `reading_unknown` and `unanswered`, with the client and the time of its first silence, and alone makes a record as a kept reserve does. The core asks again 1, 6, 21, 36, 51 and 60 minutes after that first silence, each time with a whole try, and an answer that allows the start starts the agent. When the last question has passed and nothing else in the record brings a try, the wait ends: a new record with a new `block_id` has the skip without `until`, `AccountMoveBlocked` is published, the person gets one notice and whoever gave out the work one letter, and nobody asks any more. The next time is written into the record before a question is put, so a restart of the core neither loses the wait nor asks more often. The stored record also keeps which core has put the question; no client of the core is told. A core that was closed at the time of a question asks once when it runs again; one that comes back after the hour asks nothing and ends the wait at once. So does one that finds a question cut off whose next time lies after the hour. Where the end of another account's reserve or overload has come by the same look, the whole try for that one goes first, which can put the question once more, and the wait ends with it if it finds nobody. The wait also ends, without a notice, when a person stops the agent and when the project stops moving its agents or its plan no longer has the account. A recovery that was on at the stop asks by itself, and no question of this wait stands beside it. One that is switched on after the stop does not take this agent ([recovery.md](recovery.md), owner policy and qualifying stops): the questions go on to their end, and the end stays. A start, a move by a person and a finished move clear the record as always. A core or a window that does not know `unanswered` sees an account without a reading and with the time of the next try.
  
  In some places Claude Code gets no question about the limits (4.4): on Windows, and on every system in a folder with an organisation's settings, on a plan of an organisation for as long as no session has told its numbers, and with a version older than 2.1.318. There every start that nobody pressed asks who is signed in beside a client that is only introduced (1.5, rule 11), right before the start: ADE's own automatic move of a session that stands at its limit, a new session that ADE begins by itself and the recovery alike. So a key with which a person has signed the account in outside ADE starts nobody there (ADE-967), and when nobody answers, the start waits.
  
@@ -3371,7 +3843,7 @@ index 73eda763e..e0d7bd99d 100644
  The stored record keeps `until`, and what the core shows of it follows the plan: while the project does not move its agents, or its plan no longer has that account, the skip has no `until` and nothing is promised. The tab and the task change as the plan is saved. Moves that are on again before that time bring the try after all, but not for an account with `unanswered`: the core's next look takes its stored `until` away, and that wait is over.
  
 diff --git a/docs/contracts/recovery.md b/docs/contracts/recovery.md
-index d76000dae..4af6360d4 100644
+index d76000dae..c795900cd 100644
 --- a/docs/contracts/recovery.md
 +++ b/docs/contracts/recovery.md
 @@ -188,7 +188,8 @@ The core looks at a standing role once a second. It takes the first obstacle tha
@@ -3391,7 +3863,7 @@ index d76000dae..4af6360d4 100644
 -An account that can cost money ends the recovery at once, before any number is asked for: a key never brings one. The reason is `billing_route` where no plan pays, because the account is stored as `api_key` or `prepaid`, its client names a key or its settings name another payer (accounts.md 1.7), and `metered` for a subscription that has overage or may have it. The overage is judged before the settings, so a key in the settings of a subscription whose overage is not ruled out ends as `metered` too. Where the plan moves agents by itself, another account is tried first, and the reason that is told is the one found on the agent's own account. Nothing opens an ended recovery again, also when the person signs in with the plan afterwards: the start is theirs then.
 +A confirmed paid route ends unattended recovery. The reason is `billing_route` where the account is stored as `api_key` or `prepaid` or its sign-in names a key, and `metered` for confirmed overage or where the account settings, project settings or environment name another payer. A named payer is checked before waiting for an answer about charges. Where the plan moves agents by itself, another account is tried first, and the reason that is told is the one found on the agent's own account.
 +
-+If the program has given no definite answer about extra charges, a recovery stays open as `extra_charges_unanswered` and uses no launch attempt. The first retry is after one minute, and later retries are five minutes apart. The existing usage reader asks outside the project and store locks. All roles waiting for the same account, home and sign-in share that schedule across restarts. After a long sleep only one overdue question runs. A question that the stop of adehq cuts off does not count: the core that closes writes no wait after it, and the next core asks again at once. A reset brings the next check forward, a fresh answer wakes recovery, and a person's own start supersedes it. Admission still requires a safe payer and room. After 30 minutes without an answer, the owner hears once for that account while recovery continues. Time spent waiting for a charge answer does not count toward the ordinary recovery deadline. Where the program cannot be asked, recovery ends as `extra_charges_unchecked` and asks the person to start the agent. Nothing opens an ended recovery again.
++If the program has given no definite answer about extra charges, a recovery stays open as `extra_charges_unanswered` and uses no launch attempt. The first retry is one minute after the question ends. Later retries are due five minutes after the preceding question ends. A read held back by the usage reader’s minimum interval consumes no retry. The existing usage reader asks outside the project and store locks. Live roles waiting for the same account, home and sign-in share that schedule across restarts. When the last such role leaves the wait, the next wait begins a new schedule. After a long sleep only one overdue question runs. A question that the stop of adehq cuts off does not count: the core that closes writes no wait after it, and the next core asks again at once. A reset brings the next check forward, a fresh answer wakes recovery, and a person's own start supersedes it. A hold, a reached limit or an unconfirmed sign-in keeps its own reason while it prevents the question. Admission still requires a safe payer and room. After 30 minutes without an answer, the owner hears once for that account while recovery continues. Time spent waiting for a charge answer does not count toward the ordinary recovery deadline. Where the program cannot be asked, recovery ends as `extra_charges_unchecked` and asks the person to start the agent. Nothing opens an ended recovery again.
  
  Where adehq cannot ask Claude Code for an account's limits (Windows, a folder with an organisation's managed settings, or a plan that Claude Code does not answer for), the announced reset is the proof: once that time has passed, with the account signed in and nothing read since that shows it full, adehq makes one try on it. Every start of the recovery's own on such an account, and every start of it that rests on that time alone, asks Claude Code right before it who is signed in (ADE-835): it starts only on a plan's sign-in that Claude Code names then, not on the stored one and not on an answer that it gave earlier. Without an answer it waits and asks again, and no try is used. A Claude Code that is not found on the machine at all is not such a silence: the recovery ends there, as it does when a launch is refused for want of the program. A silent account that a move left is only left out of that look: the try goes to another account, asked in the same way, that start does not use up the one try of the account that was left, and the recovery history says that no answer came (`sign_in_unanswered`). A try that began after that time has used it up, also when it failed for another reason than the limit, as when the client did not start: there is no second one until a reading or a new time comes. When that try did not start and no time is left to wait for, the record of the stop says `try_failed` and promises nothing, and the PM and whoever gave out the work hear once that the try failed. The notice says to each what that reader can do: where the core lets them replace the role's agent and its session is verified, the command `ade role relaunch <key> --resume`; otherwise that a person has to start the agent. The recovery goes on waiting, and a later reading still starts it. While it waits, the role's recovery reports the waiting reason `try_failed` with no time of a next look, from the same mark; the episode keeps its own reason. A wait that a person has to end first (`project_paused`, `invalid_pick_policy`, `session_open`, `sign_in`) is reported as itself, and meanwhile neither the record of the stop nor the tab asks for the start; both do again once the recovery waits for a reading. While the account is put on hold, the role says that it waits for the hold; after it the mark stands as before, and nobody hears a second time. Only a wait for a new reset ends the mark. An account found signed out after the one try is waited for as `sign_in`, also where the plan moves no agents and would otherwise give up; that wait uses no try. A limit that the try meets is a new reading; without a new time nothing more is promised. So is a limit that Claude Code tells with its reset in a dialogue of adehq's on such an account: it is stored as that window of the account, reached until that time, which the one try, a start that somebody asked for and every other reader of the account then see. It does not stop the agent that stands at that limit, which stays as it is until somebody or its own recovery moves or restarts it. A limit told without a time says nothing of the account, and neither does the limit of one model, which is not read as a limit of the account. Where the client named no reset for the window of a person's bound, the end that the window's length gives serves. The try is admitted on the stored reading as it stands after that time, with the windows that have ended empty; that is never stored, and the choice history shows the account without a number. A try that shows its session and then meets the limit is a live agent at its limit, with the rule of [that section](#a-role-that-stands-at-its-limit-ade-484) for those.
  
@@ -3732,6 +4204,19 @@ index eb185dd4f..bbf6b0d20 100644
    | "account_held"
    | "home"
    | "already_restarted"
+diff --git a/ui/src/team/OwnerPages.tsx b/ui/src/team/OwnerPages.tsx
+index f305b88a7..8607b0731 100644
+--- a/ui/src/team/OwnerPages.tsx
++++ b/ui/src/team/OwnerPages.tsx
+@@ -812,7 +812,7 @@ function ProjectStatus(props: {
+                     <article class="owner-page-card">
+                       <h3>{shownRoleTitle(role)}</h3>
+                       <p class="owner-pages-meta">
+-                        {recoveryStatus(role.recovery)}
++                        {recoveryStatus(role.recovery, role.client)}
+                       </p>
+                     </article>
+                   )}
 diff --git a/ui/src/waiting/payer-unnamed.test.ts b/ui/src/waiting/payer-unnamed.test.ts
 new file mode 100644
 index 000000000..7396fd2a8
