@@ -115,6 +115,47 @@ halves)
         for entry in list.iter().flat_map(|list| &list.roles) {
             let row = "
   half "the notice waits for nobody" $long one_notice_tells_of_all_the_agents_once_each_is_settled ;;
+measure-base|measure-mend)
+  T=crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in
+  if [ $PART = measure-base ]; then
+    git checkout -q 244c95d0a320639b6ea11ccbd14ca017f5e9b357 -- crates || exit 1
+    git checkout -q HEAD -- $T.rs || exit 1
+  fi
+  echo 'mod measure;' >> $T/unpressed.rs
+  mkdir -p $T/unpressed; cp scripts/ci/ade-1004-measure.rs $T/unpressed/measure.rs
+  git status --short | head -20
+  run --lib -- unpressed::measure:: --nocapture; grep -aE "^MEASURED" run.log
+  if [ $PART = measure-mend ]; then run --lib -- unpressed::reopened::a_close --nocapture; grep -aE "closed and open again|the store is closed|the core has ended" run.log; fi ;;
+review)
+  A=crates/ade-core/src/accounts
+  D=crates/ade-core/src/store/window_close.rs
+  say() { grep -aE "closed and open again|the store is closed|the core has ended" run.log; }
+  echo "=== THE CASES"; run --no-fail-fast --lib -- unpressed::reopened:: window_close:: notifications:: --nocapture; say
+  ((failed)) && broken=1
+  told_by="the_agents_of_a_reopened_window_go_on_only_where_the_plan_pays"
+  change $w "by_key.then_some(UnavailableReason::Key)" "(by_key && false).then_some(UnavailableReason::Key)"
+  half "the row does not name the key" ${told_by}_claude ${told_by}_codex
+  change $D "list.opening.as_deref() == Some(opening)" "!opening.is_empty()"
+  half "an answer goes into the list of the next close" an_answer_during_the_next_close_leaves_its_list_alone
+  change $D "            stands
+                || " "            stands || true
+                || "
+  half "a key in hand puts a row back" a_key_in_hand_at_the_persons_press_puts_no_row_back
+  change $D "            stands
+                || " "            stands || true
+                || "
+  change $D "if list.roles.len() == waited {" "if false && list.roles.len() == waited {"
+  half "any late key puts a row back" a_key_in_hand_at_the_persons_press_puts_no_row_back a_key_named_after_the_persons_press_puts_no_row_back
+  change $w "&& !self.is_returning(entry)" "&& (true || !self.is_returning(entry))"
+  half "the look at the rows takes away whom adehq starts" the_look_at_the_rows_takes_no_agent_away_that_adehq_brings_back
+  change $A/whole_run.rs "if may_cut && (heeds.stops)() {" "if false && may_cut && (heeds.stops)() {"
+  half "a status after a proof is waited for" a_close_waits_for_no_client_that_hangs_claude an_outcome_after_a_dismissal_loses_no_agent_that_still_waits
+  change $A/whole_run.rs "if !left.is_zero() && !folders.stops() => {}" "if !left.is_zero() => {}"
+  half "the wait for an answer goes on after the stop" a_close_waits_only_for_the_process_of_a_client_that_can_renew
+  change $A/codex.rs "Err(mpsc::RecvTimeoutError::Timeout) if !stops() => {}" "Err(mpsc::RecvTimeoutError::Timeout) => {}"
+  half "Codex is not cut off" a_close_waits_for_no_client_that_hangs_codex ;;
+stop-older)
+  run --no-fail-fast --lib -- accounts:: account_plan:: window_close supervisor:: ;;
 frames)
   s=ui/e2e/reopened-agents.spec.ts
   browser() {
@@ -137,11 +178,11 @@ frames)
   change $s '.filter({ hasText: says });' '.filter({ hasText: says }).first();'
   echo "=== THE FRAMES"; browser || failed=1
   mkdir -p frames; find artifacts/browser -name 'ade-1004-*.png' -exec cp {} frames/ \;
-  ls frames; [ "$(ls frames | wc -l)" = 24 ] || failed=1
+  ls frames; [ "$(ls frames | wc -l)" = 32 ] || failed=1
   git checkout -q HEAD -- ui
   change ui/src/core/RoleTabHeader.tsx ': waitsForPayer() && sessionGoesOn()' ': waitsForPayer() && false'
   bun run build > build.log 2>&1 || { tail -30 build.log; exit 1; }
-  echo "=== HALF the button keeps its old word, the two with a session fall"; falls 2
+  echo "=== HALF the button keeps its old word, the two that wait with a session fall"; falls 2
   change ui/src/core/RoleTabHeader.tsx ': waitsForPayer() && sessionGoesOn()' ': waitsForPayer()'
   bun run build > build.log 2>&1 || { tail -30 build.log; exit 1; }
   echo "=== HALF the new word also without a session, the third falls"; falls 1 ;;

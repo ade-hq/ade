@@ -3,7 +3,7 @@ name: ADE-1004 agents of a reopened window
 # On the probe branch only, never merged.
 on:
   push:
-    branches: ["real/DXVSI/probe-ade-1004-reopened"]
+    branches: ["real/DXVSI/probe-ade-1004-stop"]
 
 permissions:
   contents: read
@@ -77,7 +77,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {part: dismissed, runner: ubuntu-24.04}
+          - {part: review, runner: ubuntu-24.04}
+          - {part: stop-older, runner: ubuntu-24.04}
+          - {part: measure-base, runner: ubuntu-24.04}
+          - {part: measure-mend, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash
