@@ -70,10 +70,11 @@ async fn a_lead_that_names_an_account_waits_for_the_person_where_the_settings_na
 /// Event: the same with Codex, whose settings send the work to another service, or cannot be read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lead_that_names_a_codex_account_waits_for_the_person_there_too() {
-    const VALUE: &str = "https://fixture-value.invalid";
+    // Put together here, as the value of `payer_files`.
+    let value = ["https://fixture", "value.invalid"].join("-");
     for (text, kind) in [
-        (format!("openai_base_url = \"{VALUE}\"\n"), "way"),
-        (format!("openai_base_url = \"{VALUE}"), "unreadable"),
+        (format!("openai_base_url = \"{value}\"\n"), "way"),
+        (format!("openai_base_url = \"{value}"), "unreadable"),
     ] {
         let mut case = Case::new(AccountClient::Codex).await;
         let mut lead = case.lead().await;
@@ -89,7 +90,7 @@ async fn a_lead_that_names_a_codex_account_waits_for_the_person_there_too() {
         );
         case.nobody_launched();
         let listed = json!(cards(&mut case.owner).await);
-        assert_stays_in(VALUE, &file, &case.core, &[&answer, &listed]);
+        assert_stays_in(&value, &file, &case.core, &[&answer, &listed]);
         let named = &listed[0]["subject"]["terms"]["paid_elsewhere"];
         assert_eq!(named["kind"], kind, "{listed}");
         let path = Path::new(named["path"].as_str().unwrap());
