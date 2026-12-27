@@ -1396,7 +1396,10 @@ export function RoleTabHeader(props: {
     !local() &&
     !props.sandbox &&
     client === "antigravity" &&
-    !accountId
+    !accountId &&
+    // A plain resume can have no registered source. Resolving a default could
+    // name an account the core cannot use for that session.
+    (session !== "resume" || Boolean(resumeAccount()))
       ? {
           session,
           request: {

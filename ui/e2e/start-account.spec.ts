@@ -8640,12 +8640,12 @@ const googleCloudRestart = {
   antigravity_google_cloud: true,
 };
 
-async function runningAntigravity(page: Page, account: Common_Account) {
+async function runningAntigravity(page: Page, account?: Common_Account) {
   const stopped = legacyStopped(true);
   const terminal: Common_Terminal = {
     ...stopped,
     state: "running",
-    accounts: [resolvedLaunch(account, "role").binding],
+    accounts: account ? [resolvedLaunch(account, "role").binding] : [],
     agent: {
       ...stopped.agent,
       client: "antigravity",
@@ -8659,10 +8659,11 @@ async function runningAntigravity(page: Page, account: Common_Account) {
     previews: byPlan,
     unplanned: true,
     resolves: true,
-    accounts:
-      account.id === googleCloudRestart.id
-        ? [own, account]
-        : [own, account, googleCloudRestart],
+    accounts: [
+      own,
+      googleCloudRestart,
+      ...(account && account.id !== googleCloudRestart.id ? [account] : []),
+    ],
     roles: [
       {
         ...savedLegacyRole(terminal),
@@ -8753,6 +8754,29 @@ test(
       question.getByText(ru.core.antigravityRoute.warning, { exact: true }),
     ).toBeVisible();
     await expect(confirm).toBeEnabled();
+  },
+);
+
+test(
+  "ADE-1023 plain Antigravity resume does not name the registered default",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const view = await runningAntigravity(page);
+    const question = await paletteRelaunch(page, "resume");
+    await expect(question.getByText(googleCloudRestart.label)).toHaveCount(0);
+    await expect(
+      question.getByText(ru.core.antigravityRoute.warning, { exact: true }),
+    ).toHaveCount(0);
+    await question
+      .getByRole("button", {
+        name: view.role.confirmYes(view.role.restartSession),
+      })
+      .click();
+    await expect.poll(view.relaunches).toHaveLength(1);
+    const [request] = await view.relaunches();
+    expect(request).toMatchObject({ session: "resume" });
+    expect(request).not.toHaveProperty("account_id");
+    expect(request).not.toHaveProperty("expect_account_id");
   },
 );
 
