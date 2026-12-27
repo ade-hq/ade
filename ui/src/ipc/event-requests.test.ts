@@ -88,6 +88,7 @@ function unmarked(
     path,
   );
   const bindings = new Map<string, unknown>();
+  const methods = new Map<string, unknown>();
   const handlers: unknown[] = [];
   const requests = new Set<Node>();
   walk(tree, (item) => {
@@ -103,7 +104,7 @@ function unmarked(
         );
     } else if (item.type === "Property" && item.method) {
       const id = name(item.key);
-      if (id) bindings.set(id, item.value);
+      if (id) methods.set(id, item.value);
     }
     if (item.type !== "CallExpression") return;
     if (member(item.callee) === "onEvent") handlers.push(args(item)[0]);
@@ -113,7 +114,10 @@ function unmarked(
   // These calls are made by a person's paging or save action.
   // A call reachable from onEvent is still checked by the walk below.
   if (foregroundReader)
-    walk(bindings.get(foregroundReader), (item) => requests.delete(item));
+    walk(
+      bindings.get(foregroundReader) ?? methods.get(foregroundReader),
+      (item) => requests.delete(item),
+    );
   const followed = new Set<unknown>();
   const follow = (value: unknown) => {
     const id = name(value);
