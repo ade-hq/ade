@@ -36,6 +36,7 @@ mod permission;
 mod picked_client;
 mod private_server;
 mod reading_questions;
+mod recovery_letters;
 mod role_profile;
 mod room_wakes;
 mod shared_codex_home;
