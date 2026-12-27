@@ -12,6 +12,7 @@ $user = 'ade859test'
 $localUser = "$env:COMPUTERNAME\$user"
 $target = '127.0.0.2'
 $rdp = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
+Write-Host 'Read the current RDP listener and firewall configuration'
 $port = (Get-ItemProperty "$rdp\WinStations\RDP-Tcp" -Name PortNumber).PortNumber
 $oldDeny = (Get-ItemProperty $rdp -Name fDenyTSConnections).fDenyTSConnections
 $firewall = Get-NetFirewallProfile
@@ -66,6 +67,7 @@ function Print-RdpEvents {
 }
 
 try {
+    Write-Host 'Create the temporary test user and grant Remote Desktop Users membership'
     $password = 'Z9!' + [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
     Write-Host "::add-mask::$password"
     $newUser = New-LocalUser -Name $user -Password (ConvertTo-SecureString $password -AsPlainText -Force)
@@ -74,6 +76,7 @@ try {
 
     # Keep both RDP transports inaccessible from outside the host, even if the
     # image ships with an enabled RDP allow rule. The probe uses IPv4 loopback.
+    Write-Host 'Enable and verify the firewall profiles'
     Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True
     if (Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object Enabled -ne 'True') {
         throw 'Could not establish effective firewall profiles before enabling RDP'
@@ -86,20 +89,24 @@ try {
         @{ Name = 'ADE859-AllowLoopbackRdp'; Protocol = 'TCP'; LocalAddress = '127.0.0.0/8'; RemoteAddress = '127.0.0.0/8'; Action = 'Allow' }
     )
     foreach ($rule in $rules) {
-        New-NetFirewallRule @rule -Direction Inbound -LocalPort $port | Out-Null
+        Write-Host "Install and verify firewall rule $($rule.Name)"
+        New-NetFirewallRule @rule -DisplayName $rule.Name -Direction Inbound -LocalPort $port | Out-Null
         $ruleNames += $rule.Name
         $effective = Get-NetFirewallRule -Name $rule.Name -PolicyStore ActiveStore
         if ($effective.Enabled -ne 'True') { throw "Inactive firewall rule $($rule.Name)" }
     }
+    Write-Host 'Enable the RDP listener after the loopback restrictions are in effect'
     Set-ItemProperty $rdp -Name fDenyTSConnections -Value 0
     Start-Service TermService
+    Write-Host 'Check that the listener answers on IPv4 loopback'
     $listening = Wait-For 20 {
         $socket = [Net.Sockets.TcpClient]::new()
         try { $socket.Connect($target, $port); $true } catch { } finally { $socket.Dispose() }
     }
     if (-not $listening) { throw 'The protected loopback RDP listener did not start' }
 
-    $profile = Join-Path $folder 'proof.rdp'
+    Write-Host 'Write an RDP connection file for the loopback endpoint'
+    $connectionFile = Join-Path $folder 'proof.rdp'
     @"
 full address:s:${target}:$port
 username:s:$localUser
@@ -107,23 +114,32 @@ prompt for credentials:i:0
 authentication level:i:0
 enablecredsspsupport:i:1
 autoreconnection enabled:i:0
-"@ | Set-Content -LiteralPath $profile -Encoding ascii
+"@ | Set-Content -LiteralPath $connectionFile -Encoding ascii
 
     # Try the inbox client first, without a desktop prompt.
     Write-Host 'RDP attempt 1: mstsc with the scoped Windows credential'
     cmdkey.exe "/generic:TERMSRV/$target" "/user:$localUser" "/pass:$password" | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "cmdkey exited $LASTEXITCODE" }
-    $client = Start-Process mstsc.exe -ArgumentList ('"' + $profile + '"') -PassThru
-    $remote = Wait-For 24 { Find-TestSession }
-    cmdkey.exe "/delete:TERMSRV/$target" | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Could not store the mstsc credential (exit $LASTEXITCODE)"
+    } else {
+        try {
+            $client = Start-Process mstsc.exe -ArgumentList ('"' + $connectionFile + '"') -PassThru
+            $remote = Wait-For 24 { Find-TestSession }
+        } catch {
+            Write-Host "Could not launch mstsc: $($_.Exception.Message)"
+        } finally {
+            cmdkey.exe "/delete:TERMSRV/$target" | Out-Null
+        }
+    }
 
     if (-not $remote) {
-        if (-not $client.HasExited) { Stop-Process -Id $client.Id }
+        if ($client -and -not $client.HasExited) { Stop-Process -Id $client.Id }
         Write-Host 'Attempt 1 produced no Active session'
         Print-RdpEvents
 
         # Retry with an independent RDP client and explicit credentials via stdin.
         Write-Host 'RDP attempt 2: FreeRDP SDL'
+        Write-Host 'Install the FreeRDP client from MSYS2'
         $msys = Join-Path $env:SystemDrive 'msys64'
         & "$msys\usr\bin\bash.exe" -lc 'pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-freerdp'
         if ($LASTEXITCODE -ne 0) { throw "FreeRDP install exited $LASTEXITCODE" }
@@ -135,6 +151,7 @@ autoreconnection enabled:i:0
         foreach ($argument in @("/v:${target}:$port", "/d:$env:COMPUTERNAME", "/u:$user", '/from-stdin:force', '/cert:ignore', '/sec:nla')) {
             $start.ArgumentList.Add($argument)
         }
+        Write-Host 'Connect FreeRDP to the loopback listener'
         $client = [Diagnostics.Process]::Start($start)
         $out = $client.StandardOutput.ReadToEndAsync()
         $err = $client.StandardError.ReadToEndAsync()
@@ -142,7 +159,7 @@ autoreconnection enabled:i:0
         $client.StandardInput.Close()
         $remote = Wait-For 24 { Find-TestSession }
         if (-not $remote) {
-            if (-not $client.HasExited) { Stop-Process -Id $client.Id }
+            if ($client -and -not $client.HasExited) { Stop-Process -Id $client.Id }
             $client.WaitForExit()
             Write-Host "FreeRDP exit $($client.ExitCode)"
             Write-Host ($out.GetAwaiter().GetResult())
@@ -157,6 +174,7 @@ autoreconnection enabled:i:0
         throw 'The test session must be separate from the collector'
     }
 
+    Write-Host 'Stage the existing platform fixture for the logged-on test user'
     New-Item -ItemType Directory $root | Out-Null
     icacls.exe $root /grant "${localUser}:(OI)(CI)(M)" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "icacls exited $LASTEXITCODE" }
@@ -178,9 +196,11 @@ exit $LASTEXITCODE
 
     $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$root\listen.ps1`""
     $principal = New-ScheduledTaskPrincipal -UserId $localUser -LogonType Interactive
+    Write-Host 'Register and start the listener task with the user''s interactive token'
     Register-ScheduledTask -TaskName $task -Action $action -Principal $principal | Out-Null
     Start-ScheduledTask -TaskName $task
 
+    Write-Host 'Wait for the fixture to report its own session and readiness'
     $ready = Wait-For 18 {
         (Test-Path $sessionInfo) -and (Test-Path $marker) -and
             ((Get-Content $marker) -contains 'serving')
@@ -196,13 +216,20 @@ exit $LASTEXITCODE
         throw 'The fixture did not report the Active RDP session'
     }
 
-    logoff.exe $remote.Id
+    $current = Find-TestSession
+    if (-not $current -or $current.Id -ne $remote.Id) {
+        throw 'The verified test session is no longer Active'
+    }
+    Write-Host 'Log off only the verified test session'
+    logoff.exe $current.Id
     if ($LASTEXITCODE -ne 0) { throw "logoff exited $LASTEXITCODE" }
+    Write-Host 'Read the SessionEnding marker from the collector session'
     $ended = Wait-For 12 { (Get-Content $marker) -contains 'stop-requested SessionEnding' }
     Get-Content $marker
     if (-not $ended) { throw 'A real logoff did not reach the core fixture as SessionEnding' }
     Write-Host 'Real Windows logoff delivered WM_ENDSESSION to the platform fixture'
 } finally {
+    Write-Host 'Collect the proof files and remove the task, user and temporary RDP rules'
     if (Test-Path $marker) { Copy-Item $marker $folder }
     if (Test-Path $sessionInfo) { Copy-Item $sessionInfo $folder }
     Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
