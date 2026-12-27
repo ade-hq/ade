@@ -1911,6 +1911,24 @@ export const ru: typeof en = {
       stop: "Остановить",
       stopNow: "Остановить сейчас",
       returnStopPending: "Ожидает остановки",
+      onSpare: (reason: string) =>
+        `Агент пока на запасном аккаунте: ${reason}.`,
+      returnDelay: {
+        working: "агент ещё работает",
+        unfinished_task: "у агента есть незаконченная задача",
+        unsent: "в поле ввода есть неотправленный текст",
+        noReading: (account: string) =>
+          `свежих данных о свободном лимите на «${account}» ещё нет`,
+        noRoom: (account: string, until?: string) =>
+          `на «${account}» снова нет места${until ? `, сброс ${moment(until)}` : ""}`,
+        held: (account: string, until?: string) =>
+          `аккаунт «${account}» на паузе${until ? ` до ${moment(until)}` : ""}`,
+        billing: (account: string) =>
+          `не подтверждено, что запуск на «${account}» без доплаты`,
+        signIn: (account: string) => `на «${account}» нужен вход`,
+        retry: (account: string) =>
+          `adehq ещё раз проверит, можно ли вернуться на аккаунт «${account}»`,
+      },
       returnStopWarning:
         "При остановке сейчас черновик или запрос из очереди может потеряться.",
       /** A role that should hear the team and has no open wait (docs/contracts/tasks.md 9.2). */

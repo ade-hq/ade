@@ -157,3 +157,67 @@ async fn a_claude_prompt_stop_400_ms_from_the_window_end_can_return_after_reset(
         .expect("Claude returned after the fractional reset");
     assert_resume(&restored, &pair.first, &spare);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_tab_explains_the_return_checks_actual_wait_then_drops_it_after_return() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, spare, mut peer) = move_at_gate(&core, &mut owner, &pair, now() + 60_000).await;
+    let tab = &started["terminal"];
+    let current = json!({"id":tab["id"],"generation":2});
+    let period = 30 * 60_000;
+    let reset = now() - period - 1_000;
+    let end = now() + 12 * 60_000;
+    let service = core.service();
+    let handle = service.store_handle().unwrap();
+    {
+        let _db = handle.lock().unwrap();
+        keep_model::window_ends(&core, &pair.first, &started, 1);
+        assert_eq!(
+            core.db()
+                .execute(
+                    "UPDATE generations
+                 SET launch = json_replace(launch, '$.adapter.binding.gate_stop.resets_at', ?2)
+                 WHERE terminal_id = ?1 AND n = 1",
+                    params![tab["id"].as_str(), timestamp(reset)],
+                )
+                .unwrap(),
+            1
+        );
+        pair.first.reading(&core, 100, end);
+    }
+    idle(&core, &mut peer, &current, &spare).await;
+    service
+        .pty
+        .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
+    let view = owner
+        .req("terminal.list", json!({"project_id":pair.project}))
+        .await;
+    let tabs = ok(&view)["terminals"].as_array().unwrap();
+    let tab_view = tabs.iter().find(|item| item["id"] == tab["id"]).unwrap();
+    assert_eq!(
+        tab_view["account_return_delay"],
+        json!({
+            "account_id": pair.first.id,
+            "show_at": timestamp(reset + period),
+            "reason": {"kind":"blocked","reason":"reading_full","until":timestamp(end)},
+        })
+    );
+    assert!(pending_failback(&core, &started));
+    assert_no_launch(&core);
+
+    pair.first.reading(&core, 20, now() + FIVE_HOURS);
+    check_gates(&core, &pair.project);
+    let restored = last_launch(&core);
+    assert_resume(&restored, &pair.first, &spare);
+    let returned = json!({"id":tab["id"],"generation":3});
+    let _peer = verified_claude(&core, &returned, &restored, true).await;
+    let view = owner
+        .req("terminal.list", json!({"project_id":pair.project}))
+        .await;
+    let tabs = ok(&view)["terminals"].as_array().unwrap();
+    let tab_view = tabs.iter().find(|item| item["id"] == tab["id"]).unwrap();
+    assert_eq!(tab_view["generation"], 3);
+    assert!(tab_view.get("account_return_delay").is_none());
+}

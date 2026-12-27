@@ -1116,6 +1116,15 @@ impl Manager {
                 .running()
                 .filter(|running| running.generation == terminal.generation)
             {
+                if terminal.state == State::Running {
+                    terminal.account_return_delay = running
+                        .returns
+                        .lock()
+                        .expect("returns poisoned")
+                        .delay
+                        .as_ref()
+                        .map(|(_, delay)| delay.clone());
+                }
                 if let Some(adapter) = &mut adapter {
                     if let Some(at) = running.writer.last_write() {
                         adapter.input(at);
