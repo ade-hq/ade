@@ -1124,10 +1124,12 @@ function AccountItem(props: {
               </>
             )}
           </Show>
-          <Show when={chargesAfterSignIn()}>
-            <br />
-            <span>{text.extraCharges.unchecked}</span>
-          </Show>
+        </p>
+        <p
+          class={chargesAfterSignIn() ? undefined : "visually-hidden"}
+          role="status"
+        >
+          {chargesAfterSignIn() ? text.extraCharges.unchecked : ""}
         </p>
         <Show when={chargesAfterSignIn()}>
           <button
