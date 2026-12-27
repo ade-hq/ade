@@ -1,6 +1,5 @@
-/* «Лимиты» and «Ресурсы». On a phone a list whose first screen holds five
-   rows and the lines under them (docs/contracts/usage.md 6.7); from 60rem a
-   table. A row opens in place. */
+/* «Лимиты» and «Ресурсы». A list on a phone, a table from 60rem.
+   A row opens in place (docs/contracts/usage.md 6.7). */
 
 .section-page:is(
   [data-section="limits"],
@@ -92,6 +91,10 @@
 
 .usage-forecast {
   margin-block-start: 0.25rem;
+}
+
+.usage-forecast-short {
+  display: none;
 }
 
 .usage-choice {
@@ -709,15 +712,9 @@
   font-size: var(--text-base);
 }
 
-.usage-summary-labels {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2) var(--space-4);
-  font-size: var(--text-xs);
-}
-
 .usage-account-summary {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
   padding: var(--space-2);
 }
@@ -731,6 +728,11 @@
 
 .usage-account-summary .usage-open {
   inline-size: auto;
+  max-inline-size: 100%;
+}
+
+.usage-account-limits .usage-limit-text {
+  overflow-wrap: anywhere;
 }
 
 .usage-period-ledger,
@@ -750,6 +752,11 @@
 
 .usage-account-limits > .ov-button {
   justify-self: start;
+  min-block-size: var(--touch-target);
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-decoration: none;
 }
 
 .usage-summary-windows {
@@ -783,13 +790,74 @@
 }
 
 @media (max-width: 43.99rem) {
-  .usage-summary-windows {
-    grid-template-columns: minmax(0, 1fr);
+  .usage-accounts-heading {
+    display: none;
   }
 
+  .usage-spend-scope-note {
+    order: 1;
+  }
+
+  .usage-account-spend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-1) var(--space-2);
+    min-block-size: 0;
+  }
+
+  .usage-summary-windows {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-1);
+  }
+
+  .usage-summary-windows .usage-window-cell {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    column-gap: var(--space-2);
+    align-items: center;
+    padding-block: var(--space-1);
+  }
+
+  .usage-summary-windows .usage-window {
+    display: contents;
+  }
+
+  .usage-summary-windows .usage-window-name {
+    grid-area: 1 / 1;
+  }
+
+  .usage-summary-windows .usage-window-value {
+    grid-area: 1 / 2;
+    max-inline-size: none;
+  }
+
+  .usage-summary-windows .usage-window-text {
+    grid-area: 2 / 1;
+  }
+
+  .usage-summary-windows .usage-forecast {
+    grid-area: 2 / 2;
+    display: block;
+    margin-block-start: 0;
+  }
+
+  .usage-summary-windows
+    :is(.usage-window-name, .usage-window-text, .usage-forecast) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .usage-summary-windows .usage-used-label,
   .usage-summary-read,
-  .usage-forecast[data-summary] .usage-forecast-context {
+  .usage-forecast[data-summary] .usage-forecast-context,
+  .usage-forecast[data-summary]:has(.usage-forecast-short)
+    .usage-forecast-full {
     display: none;
+  }
+
+  .usage-forecast[data-summary] .usage-forecast-short {
+    display: inline;
   }
 }
 

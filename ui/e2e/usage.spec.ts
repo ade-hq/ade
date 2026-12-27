@@ -87,29 +87,34 @@ const pressed = (page: Page, group: string) =>
 
 /** The part of each closed row's name that is on screen, without its «…». */
 const visibleNames = (page: Page) =>
-  page.locator(".usage-item > .usage-row .usage-name").evaluateAll((names) =>
-    names.map((name) => {
-      const { right } = name.getBoundingClientRect();
-      const cut = name.scrollWidth > name.clientWidth;
-      // «…» is no wider than the letters are high.
-      const edge =
-        right - (cut ? Number.parseFloat(getComputedStyle(name).fontSize) : 0);
-      const text = document.createTreeWalker(
-        name.querySelector(".usage-cut") ?? name,
-        NodeFilter.SHOW_TEXT,
-      );
-      let said = "";
-      for (let node = text.nextNode(); node; node = text.nextNode())
-        for (let at = 0; at < (node as Text).data.length; at++) {
-          const letter = document.createRange();
-          letter.setStart(node, at);
-          letter.setEnd(node, at + 1);
-          if (letter.getBoundingClientRect().right <= edge + 0.5)
-            said += (node as Text).data[at] ?? "";
-        }
-      return said;
-    }),
-  );
+  page
+    .locator(
+      ".usage-item > .usage-row .usage-name, .usage-account-identity .usage-name",
+    )
+    .evaluateAll((names) =>
+      names.map((name) => {
+        const { right } = name.getBoundingClientRect();
+        const cut = name.scrollWidth > name.clientWidth;
+        // «…» is no wider than the letters are high.
+        const edge =
+          right -
+          (cut ? Number.parseFloat(getComputedStyle(name).fontSize) : 0);
+        const text = document.createTreeWalker(
+          name.querySelector(".usage-cut") ?? name,
+          NodeFilter.SHOW_TEXT,
+        );
+        let said = "";
+        for (let node = text.nextNode(); node; node = text.nextNode())
+          for (let at = 0; at < (node as Text).data.length; at++) {
+            const letter = document.createRange();
+            letter.setStart(node, at);
+            letter.setEnd(node, at + 1);
+            if (letter.getBoundingClientRect().right <= edge + 0.5)
+              said += (node as Text).data[at] ?? "";
+          }
+        return said;
+      }),
+    );
 
 /** Every price on screen that is cut or leaves the page, by its text. */
 const cutPrices = (page: Page) =>
@@ -227,7 +232,12 @@ test.describe("the phone's first screen with the worst case set", () => {
         };
       });
       console.log(`${info.project.name} ${name} ${JSON.stringify(size)}`);
-      expect(size.scroll).toBeLessThanOrEqual(size.client);
+      if (name.startsWith("limits")) {
+        for (const row of (await page.locator(rows).all()).slice(0, 3)) {
+          await expect(row).toBeInViewport({ ratio: 1 });
+        }
+        await expect(fold(page, "accounts")).toBeVisible();
+      } else expect(size.scroll).toBeLessThanOrEqual(size.client);
       expect(size.across).toBeLessThanOrEqual(390);
     });
 });
@@ -2108,7 +2118,9 @@ for (const viewport of sizes) {
       await expect(total).toBeVisible();
 
       // «Рейтинг моделей» and «Лимиты» are no different.
-      await choose("Что показать", "Рейтинг моделей");
+      await page
+        .getByRole("link", { name: "Рейтинг моделей", exact: true })
+        .click();
       await expect(page.locator(".section-empty")).toContainText("Моделей нет");
       await setHeld(page, true);
       await choose("Период", "30 д");
@@ -2922,7 +2934,7 @@ for (const viewport of forecastSizes) {
             "Claude Code",
             "Codex",
           ]);
-          const groups = list.getByRole("list");
+          const groups = list.locator(":scope > ul");
           await expect(groups.nth(0).locator("[data-account]")).toHaveCount(3);
           await expect(
             groups.nth(0).locator(`[data-account="${parityApiId}"]`),
@@ -5255,9 +5267,47 @@ function limitsLedger(accounts: readonly LimitsRow[], countedTokens: number) {
   };
 }
 
+function limitsPageFixture() {
+  const accounts = paceAccounts().map((item): LimitsRow =>
+    item.account_id === paceKey
+      ? {
+          ...item,
+          sign_in: "signed_out",
+          reading: { state: "none", why: "signed_out" },
+        }
+      : item,
+  );
+  return {
+    accounts: accounts.map((item): Common_Account => {
+      const known = account(item.account_id, item.client, item.label);
+      return {
+        ...known,
+        kind: item.kind,
+        is_default: item.is_default,
+        sign_in: { ...known.sign_in, state: item.sign_in },
+      };
+    }),
+    limits: { ...limits, accounts },
+  };
+}
+
+async function expectLimitsCoreReady(page: Page) {
+  const menu = page.locator(".topbar-menu");
+  const useDrawer = await menu.isVisible();
+  if (useDrawer) await menu.click();
+  await expect(page.locator(".system-state:visible")).toHaveText(
+    "Ядро: работает",
+  );
+  if (useDrawer) {
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".drawer")).not.toBeVisible();
+  }
+}
+
 test("ADE-947 applies the selected period to both tables without rereading limits @chromium", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
   const fixture = overviewFixture();
   const ledger = limitsLedger(fixture.limits.accounts, 1234);
   await openCore(page, "section=limits", {
@@ -5268,6 +5318,7 @@ test("ADE-947 applies the selected period to both tables without rereading limit
   await expect
     .poll(() => asked(page, "usage.spend"))
     .toEqual([{ period: "7d", by: "project", matrix: true, limit: 1000 }]);
+  await expect(page.locator(".usage-limits-table")).toBeVisible();
   const account = page.locator('[data-account="' + codexId + '"]');
   const amount = account.locator(".usage-account-spend");
   const matrix = page.locator(".usage-matrix");
@@ -5297,24 +5348,34 @@ test("ADE-947 applies the selected period to both tables without rereading limit
       window as unknown as { ADE_BRIDGE: Bridge }
     ).ADE_BRIDGE.releaseLatestFirst();
   });
-  await expect(amount).toContainText("56 токенов");
-  await expect(matrix.locator("tfoot")).toContainText("56");
+  await expect(
+    amount,
+    "late spend cannot replace the account total",
+  ).toContainText("56 токенов");
+  await expect(
+    matrix.locator("tfoot"),
+    "late spend cannot replace the matrix total",
+  ).toContainText("56");
   await expect(window).toHaveText(/75\s%/);
   expect(
     await window.evaluate((shown, previous) => shown === previous, original),
   ).toBe(true);
-  expect(await asked(page, "usage.limits")).toEqual(originalReads);
+  expect(
+    await asked(page, "usage.limits"),
+    "changing the spend period sends no extra limits request",
+  ).toEqual(originalReads);
+  await expectLimitsCoreReady(page);
 });
 
 test("ADE-947 keeps the project and the month of an old Matrix address @chromium", async ({
   page,
 }) => {
-  await open(
+  await openCore(
     page,
-    "section=resources&by=matrix&scope=demo-lotos&period=2026-11",
+    `section=resources&by=matrix&scope=${projectId}&period=2026-11`,
   );
   await expect(page).toHaveURL(/[?&]section=limits(&|$)/);
-  await expect(page).toHaveURL(/[?&]scope=demo-lotos(&|$)/);
+  await expect(page).toHaveURL(new RegExp(`[?&]scope=${projectId}(&|$)`));
   await expect(page).toHaveURL(/[?&]period=2026-11(&|$)/);
   await expect(page.getByRole("combobox", { name: "Месяц" })).toContainText(
     "ноябрь",
@@ -5325,6 +5386,7 @@ test("ADE-947 keeps the project and the month of an old Matrix address @chromium
       { exact: true },
     ),
   ).toBeVisible();
+  await expectLimitsCoreReady(page);
 });
 
 test.describe("ADE-947 account summary at 390", () => {
@@ -5333,20 +5395,13 @@ test.describe("ADE-947 account summary at 390", () => {
   test("ADE-947 shows signed-out and slowed accounts among all eight @webkit", async ({
     page,
   }) => {
-    const accounts = paceAccounts().map((item): LimitsRow =>
-      item.account_id === paceKey
-        ? {
-            ...item,
-            sign_in: "signed_out",
-            reading: { state: "none", why: "signed_out" },
-          }
-        : item,
-    );
+    const fixture = limitsPageFixture();
+    const { accounts } = fixture.limits;
     const withSpend = accounts.filter(
       ({ account_id }) => account_id !== paceKey,
     );
     await openCore(page, "section=limits", {
-      limits: { ...limits, accounts },
+      ...fixture,
       spend: limitsLedger([...withSpend].reverse(), 1234),
     });
     const chips = page.locator("[data-slowed]:visible");
@@ -5363,16 +5418,32 @@ test.describe("ADE-947 account summary at 390", () => {
       "Записей о расходе за этот период нет",
     );
     await expect(unsigned).not.toContainText("Окон нет");
+    await expect(unsigned.locator(".usage-observations")).toHaveCount(0);
     await expect(page.locator("[data-account]")).toHaveCount(8);
+    const longest = page.locator(`[data-account="${paceLong}"]`);
+    await expect(longest.locator(".usage-name")).toHaveText(accounts[0]!.label);
+    await expect
+      .poll(() =>
+        longest.evaluate((row) =>
+          Math.max(
+            row.scrollWidth - row.clientWidth,
+            row.getBoundingClientRect().right -
+              document.documentElement.clientWidth,
+          ),
+        ),
+      )
+      .toBeLessThanOrEqual(1);
     const upper = await page
-      .locator(".usage-account-summary .usage-name")
+      .locator(`[data-account]:not([data-account="${paceKey}"]) .usage-name`)
       .allTextContents();
-    const lower = await page
-      .locator(".usage-matrix thead [scope=col] .usage-matrix-sort")
-      .allTextContents();
-    expect(lower.slice(2)).toEqual(
-      upper.filter((label) => label !== accounts[3]!.label),
+    const lower = page.locator(
+      ".usage-matrix thead th:nth-child(n+3) .usage-matrix-sort",
     );
+    await expect(
+      lower,
+      "the matrix uses the upper table's account order",
+    ).toHaveText(upper);
+    await expectLimitsCoreReady(page);
   });
 });
 

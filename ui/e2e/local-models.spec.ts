@@ -731,7 +731,7 @@ async function checkResources(page: Page, info: TestInfo, english: boolean) {
     page,
     info,
     english ? "en-spend-details" : "ru-spend-details",
-    english ? "Spend" : "Расход",
+    english ? "Limits" : "Лимиты",
   );
 }
 
