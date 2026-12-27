@@ -46,7 +46,7 @@ function relevant(
   return true;
 }
 
-function period(window: Common_AccountLimitWindow): string {
+export function accountLimitPeriod(window: Common_AccountLimitWindow) {
   const name = window.name.split(".").at(-1) ?? window.name;
   if (isWeek(window)) return text.week;
   if (
@@ -61,7 +61,7 @@ function period(window: Common_AccountLimitWindow): string {
     return strings.usage.limits.names[name].toLowerCase();
   if (window.window_minutes !== null)
     return windowLength(window.window_minutes);
-  return name;
+  return undefined;
 }
 
 function isWeek(window: Common_AccountLimitWindow): boolean {
@@ -92,7 +92,8 @@ const remainingPercent = (window: Common_AccountLimitWindow) =>
   quotaRemaining(window.used_percent ?? 100, window.reached);
 
 function windowLabel(window: Common_AccountLimitWindow): string {
-  const name = period(window);
+  const name =
+    accountLimitPeriod(window) ?? window.name.split(".").at(-1) ?? window.name;
   const scope = window.model ?? windowGroup(window.name);
   return scope ? `${name} (${scope})` : name;
 }

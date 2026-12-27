@@ -42,7 +42,9 @@ export function RiskForecast(props: {
       data-forecast={props.forecast.verdict}
       title={props.description}
     >
-      {text.riskShort(props.forecast.runs_out_at)}
+      <span aria-hidden="true">
+        {text.riskShort(props.forecast.runs_out_at)}
+      </span>
     </span>
   );
 }

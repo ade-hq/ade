@@ -8040,7 +8040,8 @@ test.describe("ADE-1055 quota rounding", () => {
 
   const frames = process.env.ADE_1055_FRAMES === "1";
   const languages = frames ? (["ru", "en"] as const) : (["en"] as const);
-  const widths = frames ? [390, 1200] : [390];
+  const main = process.env.ADE_1055_MAIN === "1";
+  const widths = frames && !main ? [320, 390, 1200] : [390];
   for (const language of languages)
     for (const width of widths)
       test(
@@ -8083,6 +8084,56 @@ test.describe("ADE-1055 quota rounding", () => {
               });
           };
 
+          const openHeader = async () => {
+            await page.goto(
+              `/?project=${teamProject.id}&tab=terminals&terminal=${workerTerminal}`,
+            );
+            const header = page.locator(".role-tab-header");
+            await expect(header).toBeVisible();
+            const about = header.getByRole("button", {
+              name: words.terminal.role.details,
+              exact: true,
+            });
+            if (await about.isVisible()) await about.click();
+            return { header, about };
+          };
+          const limitsRow = (accountId: string) =>
+            page.locator(
+              `:is(.usage-account-summary, .usage-line)[data-account="${accountId}"]`,
+            );
+          const line = `[data-window="${week.name}"] .usage-percent`;
+          const spentReset = limitsRow(spent.id).locator(
+            `[data-window="${week.name}"] .usage-window-text`,
+          );
+          const readReset = () =>
+            spentReset.evaluate((element) => ({
+              text: element.textContent,
+              scrollWidth: element.scrollWidth,
+              clientWidth: element.clientWidth,
+            }));
+          if (main) {
+            await page.goto("/?section=limits");
+            const limit = limitsRow(measured.id).locator(line);
+            await expect(limit).toBeVisible();
+            await expect(spentReset).toBeVisible();
+            console.log(
+              JSON.stringify({
+                language,
+                limit: await limit.innerText(),
+                reset: await readReset(),
+              }),
+            );
+            await capture("main-limits");
+            const { header } = await openHeader();
+            const facts = header.locator(".role-tab-facts");
+            await expect(facts).toBeVisible();
+            console.log(
+              JSON.stringify({ language, header: await facts.innerText() }),
+            );
+            await capture("main-agent-header");
+            return;
+          }
+
           await page.goto(`/?project=${teamProject.id}`);
           const ring = page
             .getByRole("region", { name: words.overview.limits.title })
@@ -8098,17 +8149,33 @@ test.describe("ADE-1055 quota rounding", () => {
           await capture("project-overview");
 
           await page.goto("/?section=limits");
-          const row = page.locator(
-            `:is(.usage-account-summary, .usage-line)[data-account="${measured.id}"]`,
+          const row = limitsRow(measured.id);
+          const limit = row.locator(line);
+          await expect(limit).toHaveText(left);
+          if (width <= 390) {
+            const lines = await limit.evaluate((element) => {
+              const range = document.createRange();
+              range.selectNodeContents(element);
+              return range.getClientRects().length;
+            });
+            expect(lines).toBe(1);
+          }
+          await expect(spentReset).toHaveText(
+            language === "ru"
+              ? "исчерпан, сброс 31 дек., 08:00"
+              : "used up, resets Dec 31, 08:00",
           );
-          const line = `[data-window="${week.name}"] .usage-percent`;
-          await expect(row.locator(line)).toHaveText(left);
+          if (width <= 390) {
+            const reset = await readReset();
+            expect(reset.scrollWidth).toBeLessThanOrEqual(reset.clientWidth);
+          }
           await capture("limits");
           await row.locator("[data-usage-row]").click();
           const detail = page.locator(".usage-account-detail");
           await expect(detail.locator(line)).toHaveText(left);
           await detail.scrollIntoViewIfNeeded();
           await capture("limits-expanded");
+          if (width === 320) return;
 
           await page.goto(`/?project=${teamProject.id}&tab=agents`);
           await page
@@ -8151,17 +8218,18 @@ test.describe("ADE-1055 quota rounding", () => {
               .scrollIntoViewIfNeeded();
             await capture("project-account-plan");
 
-            await page.goto(
-              `/?project=${teamProject.id}&tab=terminals&terminal=${workerTerminal}`,
+            const { header, about } = await openHeader();
+            const fact = header
+              .locator(".role-tab-facts")
+              .getByText(
+                language === "ru" ? `неделя: ${left}` : `week: ${left}`,
+                { exact: true },
+              );
+            await expect(fact).toBeVisible();
+            const textFits = await fact.evaluate(
+              (element) => element.scrollWidth <= element.clientWidth,
             );
-            const header = page.locator(".role-tab-header");
-            await expect(header).toBeVisible();
-            const about = header.getByRole("button", {
-              name: words.terminal.role.details,
-              exact: true,
-            });
-            if (await about.isVisible()) await about.click();
-            await expect(header.locator(".role-tab-facts")).toContainText(left);
+            expect(textFits).toBe(true);
             await capture("agent-header");
             if (await about.isVisible()) await about.click();
 
