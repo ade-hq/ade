@@ -84,7 +84,7 @@ jobs:
               grep -F "one menu press starts one tab for Antigravity, $kind, at $width px" "$log"
             done
           done
-          test "$(grep -Fc 'expect(locator).toHaveCount() failed' "$log")" = 4
+          test "$(grep -Fc 'expect(locator).toHaveCount(expected) failed' "$log")" = 4
       - name: Prove that keeping consent on page exit fails at both widths
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
