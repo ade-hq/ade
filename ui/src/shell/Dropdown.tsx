@@ -135,6 +135,10 @@ export function Dropdown<T extends string>(props: {
   const selected = () => props.options[selectedIndex()];
   const emptyLabel = () => (selected() ? undefined : props.allowEmpty);
   const description = () => selected()?.description;
+  const controlDescription = () =>
+    (props.describeSelectedOption?.(props.value) ?? true)
+      ? description()
+      : undefined;
   const describesWithHint = (option: DropdownOption<T>) =>
     props.showSelectedDescription &&
     !!option.description &&
@@ -143,10 +147,7 @@ export function Dropdown<T extends string>(props: {
   const describedBy = () =>
     [
       props.describedBy,
-      emptyLabel() ||
-      (description() && (props.describeSelectedOption?.(props.value) ?? true))
-        ? descriptionId
-        : undefined,
+      emptyLabel() || controlDescription() ? descriptionId : undefined,
     ]
       .filter(Boolean)
       .join(" ") || undefined;
@@ -671,7 +672,7 @@ export function Dropdown<T extends string>(props: {
         aria-label={props.labelledBy ? undefined : props.label}
         aria-describedby={describedBy()}
         aria-invalid={props.invalid ? "true" : undefined}
-        title={description()}
+        title={controlDescription()}
         aria-activedescendant={open() ? optionId(active()) : undefined}
         disabled={props.disabled}
         aria-disabled={props.busy ? "true" : undefined}

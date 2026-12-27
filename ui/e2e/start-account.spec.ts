@@ -7803,6 +7803,7 @@ test.describe("ADE-1019 account quota", () => {
 
         await list.getByRole("option", { name: "Willow", exact: true }).click();
         await expect(field).toHaveText("Willow");
+        await expect(field).toHaveAttribute("title", quota[2]!);
         await expect(field).toHaveAccessibleDescription(quota[2]!);
         await expect(
           form.locator(".dropdown-selected-description"),
@@ -7810,6 +7811,23 @@ test.describe("ADE-1019 account quota", () => {
         await shot(page, {
           path: info.outputPath(`ade-1019-chosen-${language}.png`),
         });
+
+        await field.click();
+        const unknown = list.getByRole("option", {
+          name: labels[3],
+          exact: true,
+        });
+        await expect(unknown).toHaveAccessibleDescription(quota[3]!);
+        await unknown.click();
+        await expect(field).toHaveText(labels[3]!);
+        expect(
+          await field.getAttribute("title"),
+          "An unknown quota must not set the combobox title",
+        ).toBeNull();
+        await expect(field).toHaveAccessibleDescription("");
+        await expect(form.locator(".dropdown-selected-description")).toHaveText(
+          quota[3]!,
+        );
       },
     );
 
