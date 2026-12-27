@@ -146,23 +146,11 @@ index f6a3b0c8e..4eed7ff9c 100644
  /// A launch was refused only because its package is not there, and `prepare` can fetch it.
  pub(crate) fn is_missing(refused: &Error<ErrorCode>) -> bool {
      let failure = refused.details.get("failure");
-diff --git a/crates/ade-core/src/ipc/control/tests/account_plan.rs b/crates/ade-core/src/ipc/control/tests/account_plan.rs
-index f1d092007..b0f3a1a23 100644
---- a/crates/ade-core/src/ipc/control/tests/account_plan.rs
-+++ b/crates/ade-core/src/ipc/control/tests/account_plan.rs
-@@ -19,6 +19,7 @@ mod kept_reserve;
- mod late_or_never;
- mod mail_wake;
- mod model_rows;
-+mod move_steps;
- mod named_model;
- mod never_numbered;
- mod new_project;
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs b/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs
-index c5046efd1..c291e4615 100644
+index c5046efd1..35e3c2f13 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs
-@@ -671,6 +671,223 @@ async fn two_stale_accounts_share_the_five_second_wait_of_one_press() {
+@@ -671,6 +671,348 @@ async fn two_stale_accounts_share_the_five_second_wait_of_one_press() {
      assert_eq!(vendor.launches.load(Ordering::SeqCst), 0);
  }
  
@@ -234,6 +222,131 @@ index c5046efd1..c291e4615 100644
 +            "the start goes on after {op}: {answer}"
 +        );
 +        assert_eq!(vendor.launches.load(Ordering::SeqCst), 1, "{op}");
++    }
++}
++
++/// What happens to the agent while the client is asked and says nothing.
++#[derive(Clone, Copy)]
++enum Meanwhile {
++    Stopped,
++    Removed,
++    Renamed,
++    Nothing,
++}
++
++/// The answer to a person's press whose question ends as a refusal. `chosen`: on the account they
++/// chose, which is used up by old numbers; without it by the plan, whose account has an old answer
++/// about extra charges. Beside it, whether the press has chosen again.
++async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) -> (Value, bool) {
++    let core = core();
++    let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
++    let mut owner = core.owner().await;
++    let project = core.project("team");
++    let account = register(&core, &mut owner, AccountClient::ClaudeCode, "unknown").await;
++    plan(&core, &project, &[(&account, None)], &[], false);
++    read(&mut owner, &account).await;
++    let started = worker_at_rest(&mut owner, &vendor, &project).await;
++    let role = started["role"]["id"].clone();
++    if chosen {
++        account.reading_at(&core, 100, now() + HOUR_MS, now() - HOUR_MS / 10);
++        super::super::choice::choose(&core, &role, &account);
++    } else {
++        charges_are_old(&core, &account);
++    }
++    let release = Arc::new(AtomicBool::new(false));
++    *vendor.reply.lock().unwrap() = ClaudeReply::Held {
++        release: release.clone(),
++        enabled: false,
++    };
++    let before = vendor.reads.load(Ordering::SeqCst);
++    let gate = matches!(meanwhile, Meanwhile::Renamed).then(|| core.service().pty.park_choice());
++    let mut window = core.owner().await;
++    let restart = json!({"role_id": role, "expect_generation": 1, "grace_ms": 0,
++        "session": "new"});
++    let restarts = op == "agent.relaunch";
++    let press = tokio::spawn(async move {
++        if restarts {
++            let id = Uuid::now_v7();
++            window.mutation("agent.relaunch", restart, id).await
++        } else {
++            start(&mut window, &project, "worker").await
++        }
++    });
++    wait("the question to the client", || {
++        (vendor.reads.load(Ordering::SeqCst) > before).then_some(())
++    })
++    .await;
++    match meanwhile {
++        Meanwhile::Stopped => {
++            let stop = stop(&started);
++            ok(&owner.mutation("agent.stop", stop, Uuid::now_v7()).await);
++        }
++        Meanwhile::Removed => {
++            let id = json!({"role_id": role});
++            ok(&owner.mutation("role.remove", id, Uuid::now_v7()).await);
++        }
++        Meanwhile::Renamed => {
++            let title = "UPDATE roles SET title = 'renamed' WHERE id = ?1";
++            assert_eq!(core.db().execute(title, [role.as_str()]).unwrap(), 1);
++        }
++        Meanwhile::Nothing => {}
++    }
++    assert!(!press.is_finished(), "{op}: the press waits for the answer");
++    let mut again = false;
++    if let Some(gate) = gate {
++        again = wait("the press to choose again or to end", || {
++            let parks = gate.parks_within(Duration::ZERO);
++            (parks || press.is_finished()).then_some(parks)
++        })
++        .await;
++        gate.open();
++    }
++    let answer = press.await.unwrap();
++    release.store(true, Ordering::SeqCst);
++    assert_eq!(vendor.launches.load(Ordering::SeqCst), 1, "{op}: {answer}");
++    (answer["error"].clone(), again)
++}
++
++/// Event: the client says nothing for the five seconds of a press, so the start is refused, by an
++/// offer to start anyway where the account is used up. Meanwhile the person has stopped the agent,
++/// has removed it, has renamed it, or has done nothing.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_stop_during_a_question_wins_over_its_refusal() {
++    if !claude_usage_is_supported() {
++        return;
++    }
++    for (op, chosen) in [
++        ("agent.start", true),
++        ("agent.relaunch", true),
++        ("agent.start", false),
++        ("agent.relaunch", false),
++    ] {
++        let ((stopped, _), (removed, _), (renamed, again), (nothing, _)) = tokio::join!(
++            refused_after_a_question(op, chosen, Meanwhile::Stopped),
++            refused_after_a_question(op, chosen, Meanwhile::Removed),
++            refused_after_a_question(op, chosen, Meanwhile::Renamed),
++            refused_after_a_question(op, chosen, Meanwhile::Nothing),
++        );
++        let refusal = if chosen {
++            "account_unusable"
++        } else {
++            "no_account"
++        };
++        assert_eq!(
++            [
++                &stopped["code"],
++                &removed["code"],
++                &renamed["code"],
++                &nothing["code"]
++            ],
++            ["interrupted", "not_found", refusal, refusal],
++            "{op}, an account of their choice {chosen}: the refusal goes out first: {stopped}"
++        );
++        assert!(again, "{op}: a renamed agent is not chosen for again");
++        for refused in [&renamed, &nothing] {
++            let offer = &refused["details"]["confirm_full_limit"]["read_at"];
++            assert_eq!(offer.is_string(), chosen, "{op}: the offer: {refused}");
++        }
 +    }
 +}
 +
@@ -386,104 +499,6 @@ index c5046efd1..c291e4615 100644
  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
  async fn codex_expiry_needs_a_new_top_up_answer_when_the_returning_identity_is_unclear() {
      use crate::wire::accounts::{AccountOverage, SignInState};
-diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/move_steps.rs b/crates/ade-core/src/ipc/control/tests/account_plan/move_steps.rs
-new file mode 100644
-index 000000000..9da9c5af4
---- /dev/null
-+++ b/crates/ade-core/src/ipc/control/tests/account_plan/move_steps.rs
-@@ -0,0 +1,92 @@
-+//! What a move writes on its way, and what the page hears of it (accounts.md 5.4).
-+use super::*;
-+
-+const HOUR: i64 = 3_600_000;
-+
-+/// The states of the agent's move in the order that a window hears them, up to its end.
-+async fn states(events: &mut Client, terminal: &Value) -> Vec<String> {
-+    let mut heard = Vec::new();
-+    loop {
-+        let event = events.read().await;
-+        let moved = &event["data"]["move"];
-+        if event["name"] != "account.move.updated" || moved["terminal_id"] != terminal["id"] {
-+            continue;
-+        }
-+        let state = moved["state"].as_str().unwrap().to_owned();
-+        let ended = ["done", "failed"].contains(&state.as_str());
-+        heard.push(state);
-+        if ended {
-+            return heard;
-+        }
-+    }
-+}
-+
-+/// Event: an account is used up. The gate has stopped the agent before the move begins, or a
-+/// person restarts one that still runs. Each state is written and told once, since each write
-+/// holds up everybody else who waits for the store.
-+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-+async fn a_move_writes_each_state_once_and_stops_only_an_agent_that_runs() {
-+    for runs in [false, true] {
-+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
-+        let mut owner = core.owner().await;
-+        let pair = Pair::claude(&core, &mut owner, false).await;
-+        // The case checks the gates itself.
-+        core.service().pty.test_queue_turn_gates();
-+        if runs {
-+            let accounts = [(&pair.first, None), (&pair.second, None)];
-+            plan(&core, &pair.project, &accounts, &[], false);
-+        }
-+        let (started, source) = core
-+            .launch(
-+                &mut owner,
-+                &pair.project,
-+                &pair.first.id,
-+                "worker",
-+                "worker",
-+            )
-+            .await;
-+        let terminal = &started["terminal"];
-+        let mut peer = verified_claude(&core, terminal, &source, false).await;
-+        idle(&core, &mut peer, terminal, &source).await;
-+        let (mut events, _) = core.hello(core.owner_pid, None, FEATURES).await;
-+        ok(&events
-+            .req("events.subscribe", json!({"topics":["accounts"]}))
-+            .await);
-+
-+        pair.first.reading(&core, 100, now() + HOUR);
-+        let pressed = runs.then(|| {
-+            let args = json!({"role_id":started["role"]["id"], "expect_generation":1,
-+                "grace_ms":0, "session":"resume", "by_plan":true});
-+            tokio::spawn(
-+                async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await },
-+            )
-+        });
-+        if !runs {
-+            check_gates(&core, &pair.project);
-+        }
-+        let next = last_launch(&core);
-+        assert_resume(&next, &pair.second, &source);
-+        let carried: Option<String> = core
-+            .db()
-+            .query_row("SELECT carried FROM account_moves", [], |row| row.get(0))
-+            .unwrap();
-+        let carried = carried.expect("the copied file on record before the next process runs");
-+        assert!(carried.contains(&source.session), "{carried}");
-+
-+        let current = json!({"id":terminal["id"], "generation":2});
-+        let _proof = verified_claude(&core, &current, &next, true).await;
-+        let mut expected = vec!["preparing", "starting", "verifying", "done"];
-+        if runs {
-+            expected.insert(0, "stopping");
-+        }
-+        assert_eq!(
-+            states(&mut events, terminal).await,
-+            expected,
-+            "the states of a move, the agent runs: {runs}"
-+        );
-+        if let Some(pressed) = pressed {
-+            assert_account(ok(&pressed.await.unwrap()), &pair.second);
-+        }
-+        assert_no_launch(&core);
-+    }
-+}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs
 index bfc2a6e22..326eb2efa 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs
@@ -1396,64 +1411,8 @@ index 69e6cea63..8e1d16d84 100644
          Ok(route) => {
              // Only a model that the person named starts anyway, and then they have to know.
              if press.source.is_none()
-diff --git a/crates/ade-core/src/pty/lifecycle/moves.rs b/crates/ade-core/src/pty/lifecycle/moves.rs
-index 754bcd2fc..7e6b6583b 100644
---- a/crates/ade-core/src/pty/lifecycle/moves.rs
-+++ b/crates/ade-core/src/pty/lifecycle/moves.rs
-@@ -1069,7 +1069,12 @@ impl Manager {
-                 trigger: MoveTrigger::Relaunch,
-                 evidence: None,
-                 vendor_session_id: id.into(),
--                state: MoveState::Stopping,
-+                // An agent that its gate has stopped has nothing left to stop.
-+                state: if at_limit {
-+                    MoveState::Preparing
-+                } else {
-+                    MoveState::Stopping
-+                },
-                 outcome: None,
-                 lost: Vec::new(),
-                 carried: None,
-@@ -2750,7 +2755,9 @@ impl Run {
-     /// `preparing`: check shared history or carry it into the target home.
-     fn prepare(&mut self) -> Step<Verify> {
-         self.begin_step()?;
--        self.enter(MoveState::Preparing)?;
-+        if self.record.state != MoveState::Preparing {
-+            self.enter(MoveState::Preparing)?;
-+        }
-         if self.record.client == AccountClient::Codex {
-             codex_shared_session(&self.service, &self.record.vendor_session_id)
-                 .map_err(Exit::Failed)?;
-@@ -2779,15 +2786,12 @@ impl Run {
-         let carried = carry::carry(&route)
-             .map_err(carry_failure)
-             .map_err(Exit::Failed)?;
-+        // Stored with the next state: every write waits for the disk under the store's lock.
-         self.record.carried = Some(vec![CarriedFile {
-             path: carried.path.to_string_lossy().into_owned(),
-             bytes: carried.bytes,
-             sha256: carried.sha256.clone(),
-         }]);
--        self.save(&[])?;
--        #[cfg(test)]
--        self.manager()
--            .pass_gate(&format!("{}/carried", self.record.terminal_id));
-         Ok(Verify::File(Expected {
-             path: carried.path,
-             bytes: carried.bytes,
-@@ -2799,6 +2803,9 @@ impl Run {
-     fn start(&mut self) -> Step<u64> {
-         self.begin_step()?;
-         self.enter(MoveState::Starting)?;
-+        #[cfg(test)]
-+        self.manager()
-+            .pass_gate(&format!("{}/carried", self.record.terminal_id));
-         let account = self.record.to_account_id.clone();
-         self.launch(&account, false)
-     }
 diff --git a/crates/ade-core/src/pty/lifecycle/queued_dispatch.rs b/crates/ade-core/src/pty/lifecycle/queued_dispatch.rs
-index 4a7057bb0..edc130f92 100644
+index 4a7057bb0..74d5494f9 100644
 --- a/crates/ade-core/src/pty/lifecycle/queued_dispatch.rs
 +++ b/crates/ade-core/src/pty/lifecycle/queued_dispatch.rs
 @@ -120,6 +120,8 @@ impl Manager {
@@ -1510,11 +1469,13 @@ index 4a7057bb0..edc130f92 100644
              let store = shared.lock().expect("store poisoned");
              let role = roles::live_role(&store, &entry.view.target_role_id)?;
              let row = roles::role_terminal(&store, &role)?;
-@@ -171,15 +192,19 @@ impl Manager {
+@@ -171,15 +192,21 @@ impl Manager {
              if !(ended || can_stop) {
                  return Ok(());
              }
-+            first.sees(self, &role, Some(&row)).map_err(ended_since)?;
++            first
++                .sees(self, &store, &role, Some(&row))
++                .map_err(ended_since)?;
              let managed = role.client == crate::wire::agents::AccountClient::ClaudeCode
                  && crate::pty::managed::inherited_mode(&store, &row.id, row.generation)?;
 -            (role.project_id, managed)
@@ -1532,7 +1493,7 @@ index 4a7057bb0..edc130f92 100644
          let turn = roles::repository_turn(service, shared, &project_id)?;
          let (task, checkout, caller, role, row, binding, location, project, account, stopping) = {
              let store = shared.lock().expect("store poisoned");
-@@ -247,6 +272,12 @@ impl Manager {
+@@ -247,6 +274,12 @@ impl Manager {
          };
          let session = self.session(&row)?;
          super::moves::refuse_moving(&session)?;
@@ -1545,7 +1506,7 @@ index 4a7057bb0..edc130f92 100644
          let args = TaskAssignArgs {
              task_id: entry.args.task_id.clone(),
              purpose: entry.args.purpose,
-@@ -267,6 +298,8 @@ impl Manager {
+@@ -267,6 +300,8 @@ impl Manager {
              service,
              &ApprovalRequest::for_receipt(&receipt.request, None),
          )?;
@@ -1554,7 +1515,7 @@ index 4a7057bb0..edc130f92 100644
          let (subject, review_pool) = if args.purpose == TaskDispatchPurpose::Review {
              let subject = if let Some(head) = &task.summary.head {
                  let checkout = checkout.as_ref().ok_or_else(returns::git_unavailable)?;
-@@ -365,6 +398,20 @@ impl Manager {
+@@ -365,6 +400,20 @@ impl Manager {
          let proof = proof.as_deref();
          let approval = launch.approval_check(&receipt, proof, account, true, Some(brief), payer);
          launch.approval = Some(approval);
@@ -1576,7 +1537,7 @@ index 4a7057bb0..edc130f92 100644
          if entry.idle_input.is_some() {
              {
 diff --git a/crates/ade-core/src/pty/lifecycle/roles.rs b/crates/ade-core/src/pty/lifecycle/roles.rs
-index af9ba9fee..bc37b0439 100644
+index af9ba9fee..992cec494 100644
 --- a/crates/ade-core/src/pty/lifecycle/roles.rs
 +++ b/crates/ade-core/src/pty/lifecycle/roles.rs
 @@ -7,6 +7,7 @@ mod introduction_tests;
@@ -1621,7 +1582,7 @@ index af9ba9fee..bc37b0439 100644
  impl Manager {
      pub(crate) fn set_role_sandbox(
          &self,
-@@ -1105,18 +1126,35 @@ impl Manager {
+@@ -1105,18 +1126,41 @@ impl Manager {
          approval_id: Option<&str>,
          choice: Choice,
      ) -> Result<JsonObject> {
@@ -1631,6 +1592,7 @@ index af9ba9fee..bc37b0439 100644
 -            let result =
 -                self.start_role_once(service, store, receipt, caller, args, approval_id, choice);
 -            // The chosen account was put on hold before the start was admitted: choose again.
++            let mut seen = None;
 +            let result = self.start_role_once(
 +                service,
 +                store,
@@ -1640,6 +1602,7 @@ index af9ba9fee..bc37b0439 100644
 +                approval_id,
 +                choice,
 +                &mut first,
++                &mut seen,
 +                &mut pressed,
 +            );
 +            // The chosen account was put on hold before the start was admitted, or the agent changed
@@ -1648,30 +1611,39 @@ index af9ba9fee..bc37b0439 100644
              match result {
                  Err(cause)
 -                    if super::managed_plan::held_since_choice(&cause)
-+                    if (super::managed_plan::held_since_choice(&cause)
-+                        || changed_while_asked(&cause))
-                         && matches!(
-                             receipt.check(&*store.lock().expect("store poisoned")),
-                             Ok(None)
+-                        && matches!(
+-                            receipt.check(&*store.lock().expect("store poisoned")),
+-                            Ok(None)
 -                        ) => {}
-+                        ) =>
++                    if matches!(
++                        receipt.check(&*store.lock().expect("store poisoned")),
++                        Ok(None)
++                    ) =>
 +                {
++                    let cause = self.refused_after_question(store, &mut first, seen, cause);
++                    if !super::managed_plan::held_since_choice(&cause)
++                        && !changed_while_asked(&cause)
++                    {
++                        return Err(cause);
++                    }
 +                    #[cfg(test)]
 +                    self.pass_choice();
 +                }
                  result => return result,
              }
          }
-@@ -1132,6 +1170,8 @@ impl Manager {
+@@ -1132,6 +1176,10 @@ impl Manager {
          args: &StartArgs,
          approval_id: Option<&str>,
          choice: Choice,
 +        first: &mut First,
++        // The agent as it was before the question under way.
++        seen: &mut Option<Basis>,
 +        pressed_charges: &mut super::managed_plan::PressedCharges,
      ) -> Result<JsonObject> {
          // A saved wizard role can be started by key, including on a project with a plan. A role that
          // has run already, or a start that names a client, a model or an account, is taken as asked.
-@@ -1203,7 +1243,6 @@ impl Manager {
+@@ -1203,7 +1251,6 @@ impl Manager {
          )?;
          let mut held_client = None;
          let mut unchecked = None;
@@ -1679,7 +1651,7 @@ index af9ba9fee..bc37b0439 100644
          let (managed_plan, chosen) = {
              let shared = store;
              let store = shared.lock().expect("store poisoned");
-@@ -1224,6 +1263,12 @@ impl Manager {
+@@ -1224,6 +1271,12 @@ impl Manager {
                      .map_err(store_failure)?
                      .into_iter()
                      .find(|role| role.key == args.role.key);
@@ -1687,12 +1659,12 @@ index af9ba9fee..bc37b0439 100644
 +                    // The question about extra charges below can take seconds.
 +                    let tab = role.terminal_id.as_ref();
 +                    let row = tab.and_then(|_| role_terminal(&store, role).ok());
-+                    first.sees(self, role, row.as_ref())?;
++                    *seen = Some(first.sees(self, &store, role, row.as_ref())?);
 +                }
                  let had = role.as_ref().map(super::managed_plan::kind);
                  let usual = role.as_ref().map(|role| role.client);
                  // A person's start says itself whether they choose a client. Every other one that
-@@ -1411,28 +1456,41 @@ impl Manager {
+@@ -1411,28 +1464,43 @@ impl Manager {
                      return Ok(result);
                  }
                  let project = role_project_record(&store, &args.project_id)?;
@@ -1724,10 +1696,12 @@ index af9ba9fee..bc37b0439 100644
 +                    && let Some(role) = &existing
 +                    && let Ok(row) = role_terminal(&store, role)
 +                {
-+                    first.sees(self, role, Some(&row))?;
++                    first.sees(self, &store, role, Some(&row))?;
                  }
 +                prepare
              };
++            // The charge questions are over. A download that fails says so itself.
++            *seen = None;
              if prepare {
                  managed_package::prepare(service)?;
              }
@@ -1742,7 +1716,7 @@ index af9ba9fee..bc37b0439 100644
          let turn = repository_turn(service, store, &args.project_id)?;
          let past = args
              .resume_past
-@@ -1455,22 +1513,23 @@ impl Manager {
+@@ -1455,22 +1523,23 @@ impl Manager {
          } else {
              gates
          };
@@ -1777,7 +1751,7 @@ index af9ba9fee..bc37b0439 100644
                  past::project_mode(&store, &args.project_id)?
              } else {
                  store
-@@ -1611,7 +1670,7 @@ impl Manager {
+@@ -1611,7 +1680,7 @@ impl Manager {
                      .map_or_else(|| project_cwd(&args.project_id), role_cwd),
              };
              let cwd = adoption.as_ref().map_or(&cwd, |source| &source.cwd);
@@ -1786,7 +1760,7 @@ index af9ba9fee..bc37b0439 100644
              let location = role_location(service, &store, &args.project_id, cwd)?;
              let at = now();
              let registered_role = existing.is_some();
-@@ -1622,7 +1681,7 @@ impl Manager {
+@@ -1622,7 +1691,7 @@ impl Manager {
                  Some(role)
                      if role.first_prompt_set == Some(true)
                          && role.state == AdapterRoleState::NeverStarted
@@ -1795,7 +1769,7 @@ index af9ba9fee..bc37b0439 100644
                          && args.prompt.is_none() =>
                  {
                      store
-@@ -1696,7 +1755,9 @@ impl Manager {
+@@ -1696,7 +1765,9 @@ impl Manager {
                      at,
                  )?,
              };
@@ -1806,7 +1780,7 @@ index af9ba9fee..bc37b0439 100644
                  role,
                  row,
                  location,
-@@ -1704,8 +1765,24 @@ impl Manager {
+@@ -1704,8 +1775,25 @@ impl Manager {
                  project,
                  stored_prompt,
                  adoption,
@@ -1827,12 +1801,13 @@ index af9ba9fee..bc37b0439 100644
 +            StartRead::Done(result) => return Ok(result),
 +            StartRead::Goes(facts) => *facts,
          };
++        *seen = Some(basis);
 +        drop(turn);
 +        drop(order);
          let was_local = role.local.is_some();
          role.local = args
              .local
-@@ -1815,7 +1892,7 @@ impl Manager {
+@@ -1815,7 +1903,7 @@ impl Manager {
                      excluded.clone(),
                      asked.clone(),
                      !args.by_plan,
@@ -1841,7 +1816,7 @@ index af9ba9fee..bc37b0439 100644
                  );
                  let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
                  let pick = match super::managed_plan::choose_asked(
-@@ -1985,19 +2062,20 @@ impl Manager {
+@@ -1985,19 +2073,20 @@ impl Manager {
                  |prompt| format!("{}\n{prompt}", task.prompt),
              )
          });
@@ -1871,16 +1846,19 @@ index af9ba9fee..bc37b0439 100644
          // Check an agent's authority before contacting the chosen server or reading its key.
          if role.local.is_some() && !is_person(&receipt.request.principal) {
              let approval = LaunchApproval {
-@@ -2102,6 +2180,19 @@ impl Manager {
+@@ -2102,6 +2191,22 @@ impl Manager {
                  payer,
              ),
          );
 +        let _order = operations.lock().expect("role operations poisoned");
++        let before = seen.take();
 +        let turn = repository_turn(service, store, &args.project_id)?;
 +        let adoption = match read()? {
 +            StartRead::Done(result) => return Ok(result),
 +            StartRead::Goes(facts) => {
-+                basis.stands(&facts.basis)?;
++                if let Some(before) = before {
++                    before.stands(&facts.basis)?;
++                }
 +                if facts.row.generation == 0 {
 +                    // Another agent can have got a tab meanwhile.
 +                    launch.row.position = facts.row.position;
@@ -1891,7 +1869,7 @@ index af9ba9fee..bc37b0439 100644
          let session = self.session(&launch.row)?;
          let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
          let result = if let Some(source) = adoption {
-@@ -2128,9 +2219,37 @@ impl Manager {
+@@ -2128,9 +2233,42 @@ impl Manager {
          args: &RelaunchArgs,
          approval_id: Option<&str>,
      ) -> Result<JsonObject> {
@@ -1899,6 +1877,7 @@ index af9ba9fee..bc37b0439 100644
 +        let mut first = First::default();
 +        let mut pressed = super::managed_plan::PressedCharges::default();
 +        loop {
++            let mut seen = None;
 +            let result = self.relaunch_role_with(
 +                service,
 +                store,
@@ -1907,17 +1886,21 @@ index af9ba9fee..bc37b0439 100644
 +                approval_id,
 +                None,
 +                &mut first,
++                &mut seen,
 +                &mut pressed,
 +            );
 +            // As on a first start (`start_role_choosing`).
 +            match result {
 +                Err(cause)
-+                    if changed_while_asked(&cause)
-+                        && matches!(
-+                            receipt.check(&*store.lock().expect("store poisoned")),
-+                            Ok(None)
-+                        ) =>
++                    if matches!(
++                        receipt.check(&*store.lock().expect("store poisoned")),
++                        Ok(None)
++                    ) =>
 +                {
++                    let cause = self.refused_after_question(store, &mut first, seen, cause);
++                    if !changed_while_asked(&cause) {
++                        return Err(cause);
++                    }
 +                    #[cfg(test)]
 +                    self.pass_choice();
 +                }
@@ -1930,16 +1913,17 @@ index af9ba9fee..bc37b0439 100644
      fn relaunch_role_with(
          &self,
          service: &Arc<Service>,
-@@ -2139,6 +2258,8 @@ impl Manager {
+@@ -2139,6 +2277,9 @@ impl Manager {
          args: &RelaunchArgs,
          approval_id: Option<&str>,
          promotion: Option<promotion::Promotion<'_>>,
 +        first: &mut First,
++        seen: &mut Option<Basis>,
 +        pressed: &mut super::managed_plan::PressedCharges,
      ) -> Result<JsonObject> {
          let gates = direct_launch_gates(
              receipt,
-@@ -2178,7 +2299,7 @@ impl Manager {
+@@ -2178,7 +2319,7 @@ impl Manager {
          }
          // Nobody pressed: the core restarts a role that stands after its limit has reset.
          let core = by_core(&receipt.request.principal);
@@ -1948,11 +1932,11 @@ index af9ba9fee..bc37b0439 100644
              let store = store.lock().expect("store poisoned");
              if let Some(result) = receipt.check(&*store)? {
                  return Ok(result);
-@@ -2222,17 +2343,39 @@ impl Manager {
+@@ -2222,17 +2363,38 @@ impl Manager {
                  )?;
                  let row = role_terminal(&store, &role)?;
                  expect_generation(row.generation, Some(args.expect_generation))?;
-+                first.sees(self, &role, Some(&row))?;
++                first.sees(self, &store, &role, Some(&row))?;
 +                (role.project_id, role.key, Some(row))
 +            } else {
 +                (role.project_id, role.key, None)
@@ -1971,7 +1955,7 @@ index af9ba9fee..bc37b0439 100644
 +                    return Ok(result);
 +                }
 +                let role = live_role(&store, &args.role_id)?;
-+                first.sees(self, &role, Some(&role_terminal(&store, &role)?))?;
++                first.sees(self, &store, &role, Some(&role_terminal(&store, &role)?))?;
 +            }
              return self.relaunch_handover(service, store, receipt, args, request);
          }
@@ -1988,22 +1972,21 @@ index af9ba9fee..bc37b0439 100644
 +            first.holds(&read)?;
 +            Ok::<_, Failure>(read)
 +        };
-+        let mut before = None;
          let store_handle = store;
          let press = {
              let store = store.lock().expect("store poisoned");
-@@ -2241,8 +2384,9 @@ impl Manager {
+@@ -2241,8 +2403,9 @@ impl Manager {
              }
              if promotion.is_none() && route::concerns(&store, args)? {
                  // The route asks vendors, so what no account changes is refused before it.
 -                let (_, row, _, pristine) =
 +                let (role, row, _, pristine) =
                      relaunchable(service, &store, receipt, args, approval_id)?;
-+                before = Some(basis(&store, &role, &row)?);
++                *seen = Some(basis(&store, &role, &row)?);
                  let session = self.session(&row)?;
                  super::moves::refuse_moving(&session)?;
                  if pristine.is_some() {
-@@ -2259,7 +2403,14 @@ impl Manager {
+@@ -2259,7 +2422,14 @@ impl Manager {
          let named = args.account_id.is_some() && args.confirm_full_limit.is_none();
          let named_client = args.client.is_some();
          let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
@@ -2019,19 +2002,19 @@ index af9ba9fee..bc37b0439 100644
          let routed;
          let args = if let Some(route) = &route {
              route::shown(args.expect_account_id.as_deref(), Some(&route.account_id))?;
-@@ -2289,6 +2440,11 @@ impl Manager {
+@@ -2289,6 +2459,11 @@ impl Manager {
              if promotion.is_some() {
                  promotion::check_target(&store, &role, &row, self.session(&row)?.as_ref())?;
              }
 +            let read = basis(&store, &role, &row)?;
-+            if let Some(before) = before.take() {
++            if let Some(before) = seen.take() {
 +                before.stands(&read)?;
 +            }
-+            before = Some(read);
++            *seen = Some(read);
              let resume = if role.local.is_some() {
                  binding
              } else if let Some(binding) = &binding {
-@@ -2329,7 +2485,7 @@ impl Manager {
+@@ -2329,7 +2504,7 @@ impl Manager {
                                  choice,
                                  saves: route.is_none(),
                              },
@@ -2040,7 +2023,7 @@ index af9ba9fee..bc37b0439 100644
                          );
                      }
                      let (target, _) = crate::accounts::select(
-@@ -2384,6 +2540,7 @@ impl Manager {
+@@ -2384,6 +2559,7 @@ impl Manager {
              let project_record = role_project_record(&store, &project)?;
              (role, row, location, resume, project_record, pristine)
          };
@@ -2048,7 +2031,7 @@ index af9ba9fee..bc37b0439 100644
          let client = args
              .client
              .or_else(|| resume.as_ref().map(|binding| binding.client))
-@@ -2420,7 +2577,7 @@ impl Manager {
+@@ -2420,7 +2596,7 @@ impl Manager {
                  mode = None;
              }
              if role.client == AccountClient::ClaudeCode
@@ -2057,7 +2040,7 @@ index af9ba9fee..bc37b0439 100644
                  && mode != Some(false)
                  && (mode == Some(true)
                      || inherited_managed(&store.lock().expect("store poisoned"), &role)?)
-@@ -2501,15 +2658,8 @@ impl Manager {
+@@ -2501,15 +2677,8 @@ impl Manager {
                  .check(service, &db, &approval.request, terms)?;
          }
          let relaunch_account = args.account_id.as_ref().or(pristine_account.as_ref());
@@ -2075,11 +2058,12 @@ index af9ba9fee..bc37b0439 100644
          if gates == Gates::Pressed
              && let Some(target) = &moved_to
              && service.check_full_limit_without_confirmation(target, limit_check)?
-@@ -2686,6 +2836,21 @@ impl Manager {
+@@ -2686,6 +2855,22 @@ impl Manager {
                  check_waiting_resume(service, store, Some((launch, expected)))
              }
          };
 +        let _order = operations.lock().expect("role operations poisoned");
++        let before = seen.take();
 +        {
 +            let store = store.lock().expect("store poisoned");
 +            if let Some(result) = receipt.check(&*store)? {
@@ -2097,7 +2081,7 @@ index af9ba9fee..bc37b0439 100644
          let progress = progress("relaunching");
          {
              let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-@@ -2970,6 +3135,8 @@ impl Manager {
+@@ -2970,6 +3155,8 @@ impl Manager {
              if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
                  return Ok(result);
              }
@@ -2108,10 +2092,10 @@ index af9ba9fee..bc37b0439 100644
              }
 diff --git a/crates/ade-core/src/pty/lifecycle/roles/order.rs b/crates/ade-core/src/pty/lifecycle/roles/order.rs
 new file mode 100644
-index 000000000..6590cf5b4
+index 000000000..3970623c9
 --- /dev/null
 +++ b/crates/ade-core/src/pty/lifecycle/roles/order.rs
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,214 @@
 +//! Starts one after another (accounts.md 3.4). A client that is asked can stay silent for a long
 +//! time, so a start asks it without the project's order and keeps only the turn of its own agent.
 +//! With the order again it goes on only if what it had read still stands.
@@ -2123,7 +2107,8 @@ index 000000000..6590cf5b4
 +    role: AdapterRole,
 +    session: Option<(AccountClient, Option<String>)>,
 +    tab: (String, u64, Option<i64>),
-+    place: (ade_platform::CanonicalPath, Option<String>),
++    /// `None` before the start has looked for it.
++    place: Option<(ade_platform::CanonicalPath, Option<String>)>,
 +    choice: Option<(AccountClient, String)>,
 +    client: Option<AccountClient>,
 +    stops: u64,
@@ -2139,6 +2124,21 @@ index 000000000..6590cf5b4
 +        location: &Location,
 +        registered: bool,
 +    ) -> Result<Self> {
++        let place = (location.cwd.clone(), location.worktree.clone());
++        Ok(Self {
++            place: Some(place),
++            ..Self::of(manager, store, role, Some(row), registered)?
++        })
++    }
++
++    /// `row`: its tab, if it has one.
++    fn of(
++        manager: &Manager,
++        store: &Store,
++        role: &AdapterRole,
++        row: Option<&TerminalRecord>,
++        registered: bool,
++    ) -> Result<Self> {
 +        let session = role.session.as_ref();
 +        let session = session.map(|session| (session.client, session.id.clone()));
 +        let role = AdapterRole {
@@ -2151,17 +2151,21 @@ index 000000000..6590cf5b4
 +            updated_at: String::new(),
 +            ..role.clone()
 +        };
-+        let known = row.generation != 0;
++        let known = row.filter(|row| row.generation != 0);
 +        Ok(Self {
-+            tab: (row.id.clone(), row.generation, row.closed_at),
-+            place: (location.cwd.clone(), location.worktree.clone()),
++            tab: row
++                .map(|row| (row.id.clone(), row.generation, row.closed_at))
++                .unwrap_or_default(),
++            place: None,
 +            choice: store.role_choice(&role.id).map_err(store_failure)?,
-+            client: if known {
-+                store.chosen_client(&row.id).map_err(store_failure)?
-+            } else {
-+                None
++            client: match known {
++                Some(row) => store.chosen_client(&row.id).map_err(store_failure)?,
++                None => None,
 +            },
-+            stops: stops(manager, row)?,
++            stops: match known {
++                Some(row) => manager.session(row)?.stops(),
++                None => 0,
++            },
 +            registered,
 +            session,
 +            role,
@@ -2191,13 +2195,6 @@ index 000000000..6590cf5b4
 +    }
 +}
 +
-+fn stops(manager: &Manager, row: &TerminalRecord) -> Result<u64> {
-+    if row.generation == 0 {
-+        return Ok(0);
-+    }
-+    Ok(manager.session(row)?.stops())
-+}
-+
 +/// The agent as a request read it first. The request can choose again several times, and a stop or a
 +/// removal that came since then wins over every later attempt too.
 +#[derive(Clone, Default)]
@@ -2224,14 +2221,13 @@ index 000000000..6590cf5b4
 +    pub(in crate::pty::lifecycle) fn sees(
 +        &mut self,
 +        manager: &Manager,
++        store: &Store,
 +        role: &AdapterRole,
 +        row: Option<&TerminalRecord>,
-+    ) -> Result<()> {
-+        let (tab, stops) = match row {
-+            Some(row) => (row.id.as_str(), stops(manager, row)?),
-+            None => ("", 0),
-+        };
-+        self.compare(Some(&role.id), tab, stops)
++    ) -> Result<Basis> {
++        let now = Basis::of(manager, store, role, row, true)?;
++        self.holds(&now)?;
++        Ok(now)
 +    }
 +
 +    fn compare(&mut self, role: Option<&String>, tab: &str, stops: u64) -> Result<()> {
@@ -2279,20 +2275,78 @@ index 000000000..6590cf5b4
 +    pub(in crate::pty::lifecycle) fn role_turn(&self, project: &str, key: &str) -> Arc<Mutex<()>> {
 +        self.project_role_operations(&format!("{project}/{key}"))
 +    }
++
++    /// The answer to a request that ended with `cause` before it was admitted. `seen`: the agent as
++    /// it was when a client was asked, if the request has not looked at it since. A refusal for an
++    /// agent that a person has stopped or removed meanwhile would offer them a start that they have
++    /// ended, and one for another setup is no answer to the present one.
++    pub(in crate::pty::lifecycle) fn refused_after_question(
++        &self,
++        store: &SharedStore,
++        first: &mut First,
++        seen: Option<Basis>,
++        cause: Failure,
++    ) -> Failure {
++        // Nobody can stop an agent that only this request knows.
++        let Some(before) = seen.filter(|seen| seen.registered) else {
++            return cause;
++        };
++        let operations = self.project_role_operations(&before.role.project_id);
++        let _order = operations.lock().expect("role operations poisoned");
++        let store = store.lock().expect("store poisoned");
++        let look = || -> Result<()> {
++            let id = &before.role.id;
++            let role = live_role(&store, id)?;
++            if role.removed_at.is_some() {
++                return Err(not_found("role", id));
++            }
++            let tab = role.terminal_id.as_ref();
++            let row = tab.and_then(|_| role_terminal(&store, &role).ok());
++            let mut now = first.sees(self, &store, &role, row.as_ref())?;
++            // The next attempt looks for the place itself.
++            now.place.clone_from(&before.place);
++            before.stands(&now)
++        };
++        look().err().unwrap_or(cause)
++    }
 +}
 diff --git a/crates/ade-core/src/pty/lifecycle/roles/promotion.rs b/crates/ade-core/src/pty/lifecycle/roles/promotion.rs
-index cd6641463..809b64fcb 100644
+index cd6641463..c58b76be1 100644
 --- a/crates/ade-core/src/pty/lifecycle/roles/promotion.rs
 +++ b/crates/ade-core/src/pty/lifecycle/roles/promotion.rs
-@@ -99,6 +99,8 @@ impl Manager {
+@@ -89,7 +89,8 @@ impl Manager {
+                 go_on: None,
+             }
+         };
+-        self.relaunch_role_with(
++        let (mut first, mut seen) = (First::default(), None);
++        let result = self.relaunch_role_with(
+             service,
+             store,
+             receipt,
+@@ -99,7 +100,21 @@ impl Manager {
                  caller,
                  task: args.task.as_ref(),
              }),
-+            &mut First::default(),
+-        )
++            &mut first,
++            &mut seen,
 +            &mut super::super::managed_plan::PressedCharges::default(),
-         )
++        );
++        let admitted = !matches!(
++            receipt.check(&*store.lock().expect("store poisoned")),
++            Ok(None)
++        );
++        result.map_err(|cause| {
++            if admitted {
++                cause
++            } else {
++                self.refused_after_question(store, &mut first, seen, cause)
++            }
++        })
      }
  }
+ 
 diff --git a/crates/ade-core/src/pty/managed.rs b/crates/ade-core/src/pty/managed.rs
 index 0840ae913..f50477479 100644
 --- a/crates/ade-core/src/pty/managed.rs
@@ -2525,14 +2579,14 @@ index a60fbd36f..cbe44b3bb 100644
              self.unread_mail = false;
              self.unread_mail_count = None;
 diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
-index 00d75a5b1..a94441e97 100644
+index 00d75a5b1..4c669a19e 100644
 --- a/docs/contracts/accounts.md
 +++ b/docs/contracts/accounts.md
 @@ -452,6 +452,14 @@ Schema v41 adds `project_account_settings.all_accounts`. A managed plan with `ac
  
  An implicit managed role start uses the per-kind model, effort and account selected by [the native picker](pick.md). A model or an effort that the start names stays as named ([pick.md](pick.md#a-start-that-names-a-model)), and so does a client that somebody chose ([pick.md](pick.md#a-start-on-a-chosen-client)). It ranks all primary tuples before overflow and uses saved account order to break ties within a tuple. The running account belongs to the generation. Managed selection leaves the saved per-client preferences available to legacy starts.
  
-+**Starts one after another (ADE-1008).** The starts and restarts of a project go one after another, but none of them waits for the client of another's account. A client that is asked who is signed in, or for its limits, can stay silent for a minute and more. Meanwhile the start keeps only the turn of its own agent, so a second press for the same agent waits and starts nobody more. After the answer the core reads the agent once more:
++**Starts one after another (ADE-1008).** The starts and restarts of a project go one after another, but none of them waits for the client of another's account. A client that is asked who is signed in, or for its limits, can stay silent for a minute and more. Meanwhile the start keeps only the turn of its own agent, so a second press for the same agent waits and starts nobody more. After the answer the core reads the agent once more. It does so before a refusal goes out too: nobody is asked whether to start on a full account for an agent that they have stopped meanwhile.
 +
 +- it was stopped meanwhile: the start ends with `interrupted`; it was removed: with `not_found`. This counts from the first time the core read the agent for this request, before the download of its client and before the question about extra charges too, also when it has chosen again since;
 +- what the start had read of it has changed (its account, client, model, effort, permission, folder, title, place or session): the core chooses and asks again. A person's press waits at most 5 s in all for answers about extra charges, however often it chooses. In the task queue the next pass does so, and a stop between two passes refuses the task with `conflict`, except in two waits. While the task waits for the person's approval, that approval is the later word and starts the agent. While it waits for this agent's own end ([tasks.md 2.2](tasks.md#22-operations)), the stop is what it waits for. A promotion is refused with `conflict`, which can be tried again;
@@ -2543,15 +2597,6 @@ index 00d75a5b1..a94441e97 100644
  #### Which account a role starts on in a project with a plan
  
  A start, a relaunch and a replacement that someone asks for take the first of these:
-@@ -861,7 +869,7 @@ Every step runs in the terminal's serial order (core-ipc 4.5.9): a step holds th
- | --- | --- |
- | `waiting_turn_end` | Wait until the adapter reports the end of the current turn, at most `move_turn_wait_ms` (config, default 600,000). A Claude session that stands at its limit (5.2) has already ended its turn, so this state passes at once; if a report or input came between the request and this step, the wait is for the session to stand at its limit again, and the same bound applies. The step ends by holding the tab's input, so the owner cannot type between the check and the stop (the fence of 4.4's stop). Timeout: `failed` with `timeout` (`what: "turn_end"`) and no `outcome`; nothing changed and the old binding stays. |
- | `stopping` | For a move by hand the target is asked once more first, since input or a report after the request can have kept the move in `waiting_turn_end` for minutes: while its folder is taken (1.5) or without an answer, the agent is not stopped, and a refusal ends the move `failed` with no `outcome`. An automatic move goes by its admission a moment before. Then the adapter's orderly exit for the client (ADE-15). If the process still runs after the grace, the core runs steps 1 to 3 of the close procedure of core-ipc 4.5.9, as 4.5.10 does after a root exit; it does not call `terminal.close`, which would mark the tab `closed`, and `terminal.respawn` refuses closed tabs. One transaction then ends the generation (`reason: exited`) with 4.5.10's survivor evidence and marks the tab `exited`, never `closed`. If the stop timed out (`Wedged`), or the generation's survivors stay `possible` after it (adapters.md 5.3), the old process may still write the session, and the lease of adapters.md I4 would refuse the target's spawn and the rollback's, so the move ends `failed` with `timeout` (`what: "stop"`) and no `outcome`. The tab stays `exited` with the old binding, and nothing is started. |
--| `preparing` | Claude Code: carry the session's history into the target home (5.5) and record what was carried: the path, the byte length and the SHA-256 of the carried transcript. Qwen Code: nothing to carry, since every created home uses the one runtime directory (5.5); the step checks that the session's record is in that directory and records no `carried` file. The Claude text that follows applies to Claude Code only. The same-id check of 5.5 is also made at admission, read-only, so a move that would end in `history_conflict` is refused before the session is stopped; this step makes it again. Codex also carries nothing. Both homes must use the shared store, and the bound id must have a rollout in its shared `sessions/` at admission and in this step. For Qwen the admission check is that the session's file is in the shared runtime directory (`not_resumable`, `reason: "missing"` otherwise). The admission rule of 5.3 is not run here but in `starting`, right before the spawn. |
-+| `preparing` | Claude Code: carry the session's history into the target home (5.5) and record what was carried: the path, the byte length and the SHA-256 of the carried transcript, stored in one write with the next state. A move of an agent that a gate has already stopped begins in this state, since there is nothing to stop. Qwen Code: nothing to carry, since every created home uses the one runtime directory (5.5); the step checks that the session's record is in that directory and records no `carried` file. The Claude text that follows applies to Claude Code only. The same-id check of 5.5 is also made at admission, read-only, so a move that would end in `history_conflict` is refused before the session is stopped; this step makes it again. Codex also carries nothing. Both homes must use the shared store, and the bound id must have a rollout in its shared `sessions/` at admission and in this step. For Qwen the admission check is that the session's file is in the shared runtime directory (`not_resumable`, `reason: "missing"` otherwise). The admission rule of 5.3 is not run here but in `starting`, right before the spawn. |
- | `starting` | The move itself starts generation n+1 in the same tab, in the order of core-ipc 4.5.11: queue for a cwd in a worktree, admission with a `spawning` generation, spawn, record. It uses T's environment (3.2) and the adapter's resume command for the same vendor session id. Right before the spawn the whole rule of 5.3 runs again, but only by what the core knows: the hold, the plan and its pause, the stored sign-in and reading, and the gates. Between the stop and the spawn no client is asked about the account, its sign-in or its limits, and none that runs is waited for. The launch planning asks the program only for its version there, as at every start. What the target's client said to this move before the stop counts, however old its proof has become, and a reading without a verdict by then does not refuse the target. The gates are looked at again in the section that commits the spawn, as for every start (4.4). If the rule fails, nothing is spawned and the move rolls back with that refusal as its failure. The account's kind and overage are read once more in the store's lock section that commits the spawn, because the launch planning before it runs without that lock: an edit that lands during the planning refuses the move with `metered_target`. The close mark is read again under the project's role lock, which the spawn then holds. |
- | `verifying` | The adapter confirms three things. First, the same vendor session id (ADE-15's identity check). Second, the transcript the resumed generation actually uses: the adapter reports the `transcript_path` that Claude Code passes to the generation's `SessionStart` hook (source `resume`); `transcript_path` is a common hook input field, "Path to conversation JSON" ([hooks, common input fields](https://code.claude.com/docs/en/hooks#common-input-fields)). Its canonical path must equal the canonical path of the file ADE carried into the target home. `claude --resume <session-id>` looks first in "The current project directory and its git worktrees" ([sessions, resume by session ID or name](https://code.claude.com/docs/en/sessions)), so a same-id transcript of a worktree's project could win over the carried copy. Third, that file still begins with the carried bytes (the same length prefix and SHA-256). Any mismatch rolls back. For Qwen Code, with no carried file, the second and third points are one: the core resolves the session's record in the shared runtime directory (2.4) the way the usage reader does, the one regular file `<runtime>/projects/<project>/chats/<session id>.jsonl` for the moved session id, and the `SessionStart` hook (source `resume`) must report a `transcript_path` whose canonical path is that very file and lies under the canonical shared runtime directory, so a `projects` folder that was moved elsewhere and linked back does not count. A directory with the file's name, a same-named file under a nested `projects` folder, a path outside the shared directory, a missing file and a path the hook did not report all fail the check. Qwen Code's hook does carry the field (recorded, adapters.md 6.4); a `Confirmed` without it, or with another path, rolls back. Codex uses the live native process of this generation's `codex resume <id>` launch and the rollout for that id in the shared store. Codex queues `SessionStart` on resume and runs it inside the first turn ([queue](https://github.com/openai/codex/blob/rust-v0.177.0/codex-rs/core/src/session/session.rs#L2367-L2403), [first turn](https://github.com/openai/codex/blob/rust-v0.177.0/codex-rs/core/src/session/turn.rs#L382-L399)). The binding can therefore still be `pending` for the expected id. If a trusted hook has already reported a mismatch, verification fails. ADE submits no prompt. The root process must still be alive by the platform's exit state. For Claude and Qwen, a hook confirmation counts only while the current binding is verified for the moved session id. For Codex, a recorded native process must still be alive and the binding must be pending or verified for that id. The verification wait is bounded by `move_confirm_ms` (config, default 120,000, adapters.md 5.3); `Mismatch`, `Confirmed` without a required `transcript_path`, `Ended` and the bound's expiry all roll back; the failure the move records for an expiry is `timeout` with `what: "confirm"`. |
- | `done` | Only while the target's generation is still running with the moved session id. Claude Code and Qwen Code require a verified binding. Codex repeats the live native-process and shared-rollout check of `verifying` and accepts a pending binding for that id. Its first turn's trusted `SessionStart` verifies the binding or marks it unverified (adapters.md 5.2). If the check in `done` fails, the move rolls back. One transaction: the tab's binding for the client, R's saved account by the rules of 3.4, and the departure record (5.3) when the move carries evidence. The departure's `until` is the latest of the reset time the adapter reported at admission, which the move keeps, and the reached windows of the source's reading. `outcome: moved`; `lost` names `pending_continuation` when Claude Code had not confirmed idle, since its own wait for the reset may have ended with the process, and `prompt_input` when an unsent line of Claude Code stood in the input as the move took it (control.md 7.1). The tab's binding is its `terminal_accounts` row (section 7), and R's saved account is its `role_accounts` row. A move by hand and a relaunch on an account the person named make T their choice. A relaunch by the plan saves no account, and an automatic move does not change the person's choice in a project with a plan (3.4). Neither row is written before this transaction, not even by the target generation's own launch, which is started as an explicit launch that leaves the role's saved account alone. A running generation shows the account of its own launch, so the tab header shows T from `starting` on and S again after a rollback; a tab that a crash left `lost` has S pinned by the recovery (below), which decides alone only in a project without a plan. |
 diff --git a/docs/contracts/adapters.md b/docs/contracts/adapters.md
 index 6910d8379..ad665725b 100644
 --- a/docs/contracts/adapters.md
