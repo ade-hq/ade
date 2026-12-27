@@ -1953,7 +1953,7 @@ async fn a_failed_restore_tells_the_person_once_and_leaves_the_role_stopped() {
         ),
         (
             "ru",
-            "worker не работает: Codex не начал работу, а сеанс Claude Code вернуть не удалось. Запустите агента сами.",
+            "worker не работает: Codex не начал работу, а сессию Claude Code вернуть не удалось. Запустите агента сами.",
         ),
     ] {
         let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);

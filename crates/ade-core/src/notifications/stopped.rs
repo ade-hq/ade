@@ -134,7 +134,7 @@ impl Notifications {
                 "{role} is not working: {target} did not begin work, and the {claude} session could not be brought back. Start the agent yourself."
             ),
             Language::Russian => format!(
-                "{role} не работает: {target} не {began} работу, а сеанс {claude} вернуть не удалось. Запустите агента сами."
+                "{role} не работает: {target} не {began} работу, а сессию {claude} вернуть не удалось. Запустите агента сами."
             ),
         };
         service.trace("notifications.cut_turn_stopped");
