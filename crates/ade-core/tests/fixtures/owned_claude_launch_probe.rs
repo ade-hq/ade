@@ -118,7 +118,7 @@ fn linked_key_turn_uses_the_real_ade_launch() {
         "provider" => json!({"env":{"CLAUDE_CODE_USE_BEDROCK":"1",
             "AWS_REGION": "us-east-1", "ANTHROPIC_BEDROCK_BASE_URL": B,
             "AWS_BEARER_TOKEN_BEDROCK": format!("fixture-{seed}")}}),
-        "inherited" | "live" => json!({}),
+        "inherited" | "live" | "managed" => json!({}),
         _ => panic!("unknown fixture row"),
     };
     fs::write(&file, project_override.to_string()).unwrap();
@@ -174,6 +174,31 @@ fn linked_key_turn_uses_the_real_ade_launch() {
     assert_eq!(counter(&observed, "A", "messages"), 0);
     assert_eq!(counter(&observed, "B", "requests"), 0);
     fs::write(&admission, id.as_bytes()).unwrap();
+    if row == "managed" {
+        println!("ADE924 stage=managed-policy");
+        let settings = Path::new("/etc/claude-code/managed-settings.json");
+        assert!(!settings.exists());
+        let written = json!({"env": {"ANTHROPIC_BASE_URL": B}}).to_string();
+        fs::write(settings, &written).unwrap();
+
+        let refused = core.fixture_reply("agent.start", args.clone());
+        start_result("managed-policy", &refused);
+        let details = &refused["error"]["details"];
+        assert!(refused["ok"] == false);
+        assert!(refused["error"]["code"] == "account_unusable");
+        assert!(details["reason"] == "key_route");
+        assert!(details["account_id"] == id);
+        assert!(details["vendor"] == "Anthropic");
+        assert!(details["path"].as_str() == settings.to_str());
+        assert!(details["host"] == "127.0.0.1");
+        assert!(fs::read(settings).unwrap() == written.as_bytes());
+        assert_eq!(counter(&observed, "A", "messages"), 0);
+        assert_eq!(counter(&observed, "B", "requests"), 0);
+        println!(
+            "managed refusal=key_route file=managed-settings.json host=127.0.0.1 unchanged=true A-messages=0 B-requests=0"
+        );
+        fs::remove_file(settings).unwrap();
+    }
     println!("ADE924 stage=admitted");
     let started = core.fixture_reply("agent.start", args);
     start_result("admitted", &started);

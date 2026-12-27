@@ -148,6 +148,10 @@ async function caseRun(executable, binary, mode, row) {
     child.stderr.on("data", (data) => errors.push(data));
     const [exit] = await once(child, "close");
     const output = Buffer.concat(chunks).toString();
+    for (const line of output.split("\n")) {
+      if (line === "managed refusal=key_route file=managed-settings.json host=127.0.0.1 unchanged=true A-messages=0 B-requests=0")
+        console.log(line);
+    }
     const result = output.split("\n").find((line) => line.startsWith(`${row} fixed=`));
     if (result && /^[a-z0-9_/= -]+$/iu.test(result)) console.log(result);
     else {
@@ -185,7 +189,7 @@ try {
   const [executable, binary, mode, row] = process.argv.slice(2);
   if (!binary || !["pinned", "control"].includes(mode) || process.getuid() === 0)
     throw new Error("FixtureArgs");
-  const rows = ["project", "inherited", "foreign-key", "foreign-token", "provider", "live"];
+  const rows = ["project", "inherited", "foreign-key", "foreign-token", "provider", "live", "managed"];
   if (row && !rows.includes(row)) throw new Error("FixtureRow");
   const selected = row ? [row] : rows;
   let passed = 0;

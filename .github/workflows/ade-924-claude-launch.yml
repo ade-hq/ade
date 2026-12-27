@@ -1,7 +1,7 @@
-name: ADE-924 real Claude launch with a linked key
+name: ADE-924 managed Claude policy refusal through adehq
 on:
   push:
-    branches: [DXVSI/probe-ade-924-claude-launch]
+    branches: [DXVSI/probe-ade-924-claude-managed]
 permissions:
   contents: read
 defaults:
@@ -12,14 +12,10 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 jobs:
   real-launch:
-    name: Real adehq Claude launch (${{ matrix.mode }})
+    name: Refuse a managed Claude address before launch
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 50
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [pinned, control]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,11 +43,9 @@ jobs:
           bun install --frozen-lockfile
           bun run build
       - name: Build the isolated fixture
-        env:
-          MODE: ${{ matrix.mode }}
         run: |
           set -euo pipefail
-          python3 .github/probe-924-claude-launch/prepare.py "$MODE"
+          python3 .github/probe-924-claude-launch/prepare.py pinned
           build="$RUNNER_TEMP/ade-924-claude-launch/build.json"
           cargo test --locked -p ade-core --features test-loopback --test claude_real --no-run \
             --message-format=json-render-diagnostics > "$build"
@@ -60,12 +54,12 @@ jobs:
           printf '%s\n' "CASES=$selected" >> "$GITHUB_ENV"
       - name: Run the actual core and Claude with loopback and a throwaway keyring
         timeout-minutes: 15
-        env:
-          MODE: ${{ matrix.mode }}
         run: |
           set -euo pipefail
           root="$RUNNER_TEMP/ade-924-claude-launch"
-          mkdir -m 700 "$root/home" "$root/scratch" "$root/keyring"
+          mkdir -m 700 "$root/home" "$root/scratch" "$root/keyring" "$root/managed"
+          sudo mkdir /etc/claude-code
+          trap 'sudo rmdir /etc/claude-code' EXIT
           cat > "$root/run.sh" <<'SCRIPT'
           set -euo pipefail
           ver=$("$1" --version)
@@ -77,16 +71,17 @@ jobs:
           gdbus call --session --dest org.freedesktop.secrets --object-path /org/freedesktop/secrets \
             --method org.freedesktop.Secret.Service.SetAlias default \
             /org/freedesktop/secrets/collection/login >/dev/null
-          exec "$3" "$4" "$5" "$1" "$6"
+          exec "$3" "$4" "$5" "$1" pinned managed
           SCRIPT
           runtime="/run/user/$(id -u)"
-          sudo unshare --net -- bash -eu -c '
+          sudo unshare --mount --propagation private --net -- bash -eu -c '
             ip link set lo up
             other_up=$(ip -o link show up | cut -d: -f2 | tr -d " " | grep -vx lo || :)
             [[ -z "$other_up" && -z "$(ip route show default)" && -z "$(ip -6 route show default)" ]]
+            mount --bind "$2/managed" /etc/claude-code
             exec sudo -u "$1" -- env -i HOME="$2/home" TMPDIR="$2/scratch" PATH=/usr/bin:/bin LANG=C.UTF-8 \
               XDG_RUNTIME_DIR="$3" DBUS_SESSION_BUS_ADDRESS="unix:path=$3/bus" \
               systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
-              bash "$2/run.sh" "$2/claude" "$2" "$4" "$5" "$6" "$7"
+              bash "$2/run.sh" "$2/claude" "$2" "$4" "$5" "$6"
           ' _ "$(id -un)" "$root" "$runtime" "$(command -v node)" \
-            "$GITHUB_WORKSPACE/.github/probe-924-claude-launch/stand-ins.mjs" "$CASES" "$MODE"
+            "$GITHUB_WORKSPACE/.github/probe-924-claude-launch/stand-ins.mjs" "$CASES"
