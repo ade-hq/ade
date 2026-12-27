@@ -388,10 +388,25 @@ async fn the_limit_tab_answers_once_when_the_move_finds_no_account() {
             .then_some(())
     })
     .await;
+    let updates = limit_updates_for(&mut window, &worker.started["terminal"]).await;
+    let has_gate_stop = |frame: &Value| !frame["data"]["terminal"]["agent"]["gate_stop"].is_null();
+    let first_stop = updates
+        .iter()
+        .position(has_gate_stop)
+        .unwrap_or_else(|| panic!("the tab sends the limit stop: {updates:#?}"));
+    let (before_stop, after_stop) = updates.split_at(first_stop);
+    assert!(
+        limit_answers(before_stop).iter().all(Value::is_null),
+        "updates without a limit stop carry no limit answer: {before_stop:#?}"
+    );
+    assert!(
+        after_stop.iter().all(has_gate_stop),
+        "updates after the first limit stop keep that stop: {after_stop:#?}"
+    );
     assert_eq!(
-        limit_tab_answers(&mut window, &worker).await,
+        limit_answers(after_stop),
         vec![Value::Null, json!(false)],
-        "the move starts unanswered and sends one manual-start answer when it gives up"
+        "the move starts unanswered and sends one manual-start answer when it gives up: {updates:#?}"
     );
     let tab = tab_after_limit(&mut window, &pair, &worker).await;
     assert!(tab["account_move_blocked"].is_null(), "{tab}");
