@@ -140,7 +140,8 @@ function runClaude() {
       if (name === "dispatch-queued") report("Notification", { notification_type: "idle_prompt" });
     }
     if (args.includes("--")) {
-      fs.writeFileSync(join(dir, name + ".brief"), option("--"));
+      fs.writeFileSync(join(dir, name + ".brief.tmp"), option("--"));
+      fs.renameSync(join(dir, name + ".brief.tmp"), join(dir, name + ".brief"));
       report("UserPromptSubmit", { prompt: option("--"), permission_mode: "default" });
       finishTurn();
       report("Notification", { notification_type: "idle_prompt" });
