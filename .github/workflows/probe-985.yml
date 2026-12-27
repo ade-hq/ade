@@ -77,23 +77,17 @@ jobs:
       - run: bun run format:rust
       - run: bun run build
       - run: bash scripts/ci/tests-in-memory.sh
-      - name: Account plan, recovery and standing
+      - name: The three cases, five times
         if: ${{ !cancelled() }}
         timeout-minutes: 45
         run: |
           code=0
-          cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- account_plan:: recovery agents::standing:: > with-lib.log 2>&1 || code=$?
-          grep -a -A4 "panicked at\|^test result\|^error" with-lib.log | cut -c1-300 | tail -80 || true
-          grep -a "^test .*FAILED" with-lib.log | cut -c1-300 || true
-          exit "$code"
-      - name: The moves by hand
-        if: ${{ !cancelled() }}
-        timeout-minutes: 20
-        run: |
-          code=0
-          cargo test --locked -p ade-core --features sandbox --test claude_adapter --no-fail-fast -- move_by_hand > with-hand.log 2>&1 || code=$?
-          grep -a -A4 "panicked at\|^test result\|^error" with-hand.log | cut -c1-300 | tail -40 || true
-          grep -a "^test .*FAILED" with-hand.log | cut -c1-300 || true
+          for round in 1 2 3 4 5; do
+            cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- a_hand_move_does_not_go_by_room_that_was_read_before_the_leave a_hand_move_does_not_go_by_room_that_the_press_did_not_get a_hand_move_to_an_account_that_still_shows_no_room_says_that_it_was_checked > "with-$round.log" 2>&1 || code=1
+            echo "== round $round"
+            grep -a -A4 "panicked at\|^test \|^error" "with-$round.log" | cut -c1-400 | tail -40 || true
+            grep -aq "test result: ok. 3 passed" "with-$round.log" || code=1
+          done
           exit "$code"
       - if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -137,7 +131,7 @@ jobs:
           set +o pipefail
           cp .github/probe/red985.py "$RUNNER_TEMP/red985.py"
           bad=()
-          for half in $(python3 -I "$RUNNER_TEMP/red985.py" list none); do
+          for half in no-before no-answered no-press; do
             git checkout -q -- crates ui
             echo "== half $half"
             python3 -I "$RUNNER_TEMP/red985.py" patch "$half" || { bad+=("$half"); continue; }
