@@ -12,6 +12,7 @@ import {
   endedLimits,
   leaving,
   moved,
+  outsideBefore,
   pickable,
   planOf,
   rowOrder,
@@ -29,6 +30,7 @@ const account = (id: string, more: Partial<Common_Account> = {}) =>
     kind: "subscription",
     client: "claude_code",
     sign_in: { state: "signed_in", method: "claude.ai" },
+    home: { state: "ok" },
     ...more,
   }) as Common_Account;
 const one = account("one");
@@ -121,9 +123,20 @@ test("a moved account takes the place of the other in both directions", () => {
     accounts,
   );
   const ids = (choice: typeof saved) => chosenIds(choice, accounts);
-  expect(ids(moved(saved, "three", "one"))).toEqual(["three", "one", "two"]);
-  expect(ids(moved(saved, "one", "two"))).toEqual(["two", "one", "three"]);
-  expect(moved(saved, "one", undefined)).toBe(saved);
+  const to = (id: string, target?: string, connected = accounts) =>
+    moved(saved, id, target, connected);
+  expect(ids(to("three", "one"))).toEqual(["three", "one", "two"]);
+  expect(ids(to("one", "two"))).toEqual(["two", "one", "three"]);
+  expect(to("one")).toBe(saved);
+  // One connected while the choice is open takes its place as well.
+  const late = [...accounts, account("late")];
+  expect(to("late", "one", late).order.slice(0, 2)).toEqual(["late", "one"]);
+});
+
+test("«all» stands in the core's order: the default accounts, then the oldest", () => {
+  const connected = [key, one, account("main", { is_default: true }), three];
+  expect(rowOrder([], connected)).toEqual(["main", "one", "three", "key"]);
+  expect(rowOrder(["three"], connected)[0]).toBe("three");
 });
 
 test("a project without a plan shows the accounts of its old list first, in their order", () => {
@@ -163,21 +176,27 @@ test("what «all» ends is one limit only where every account has the same", () 
   );
 });
 
-test("an agent leaves an account that the choice held before, named or not", () => {
+test("a list keeps no agent outside it, and «all» only one that a person named the account for", () => {
   const before = new Set(["one", "two"]);
   const choice = choiceOf(list(entry("one")), accounts);
   const now = [agent("one"), agent("two"), agent("key")];
   const named = (roleId: string) => roleId === "key" || roleId === "two";
   expect(leaving(choice, before, accounts, now, named)).toEqual({
-    names: ["two"],
-    accounts: ["two"],
+    names: ["two", "key"],
+    accounts: ["two", "key"],
     goOn: true,
     unstopped: [],
   });
-  expect(leaving(choice, before, accounts, now, nobody).names).toEqual([
-    "two",
-    "key",
-  ]);
+  expect(outsideBefore(choice, before, accounts, now)).toEqual([]);
+
+  const every = choiceOf(all, accounts);
+  const left = (held: Set<string>, who: (roleId: string) => boolean = named) =>
+    leaving(every, held, accounts, now, who).names;
+  expect(outsideBefore(every, before, accounts, now)).toEqual(["key"]);
+  expect(left(before)).toEqual([]);
+  expect(left(before, nobody)).toEqual(["key"]);
+  // The list held the key, so its agent was there by the list.
+  expect(left(new Set(["one", "key"]))).toEqual(["key"]);
 });
 
 test("an agent goes on only where adehq may start one by itself", () => {
@@ -209,17 +228,20 @@ test("an agent goes on only where adehq may start one by itself", () => {
 });
 
 test("a program whose turns nobody sees end is named, not promised to stop", () => {
-  const qwen = account("qwen", { client: "qwen_code" });
-  const connected = [one, qwen];
-  const left = leaving(
-    choiceOf(list(entry("one")), connected),
-    new Set(["one", "qwen"]),
-    connected,
-    [agent("qwen")],
-    nobody,
-  );
-  expect(left.names).toEqual([]);
-  expect(left.unstopped).toEqual(["qwen_code"]);
+  // Neither on its subscription nor on a paid key.
+  for (const kind of ["api_key", "subscription"] as const) {
+    const qwen = account("qwen", { client: "qwen_code", kind });
+    const connected = [one, qwen];
+    const left = leaving(
+      choiceOf(list(entry("one")), connected),
+      new Set(["one", "qwen"]),
+      connected,
+      [agent("qwen")],
+      nobody,
+    );
+    expect(left.names, kind).toEqual([]);
+    expect(left.unstopped, kind).toEqual(["qwen_code"]);
+  }
 });
 
 test("only accounts that adehq could pick count as unchecked", () => {
@@ -253,6 +275,40 @@ test("an account on a token takes over no agent of another", () => {
   } as Common_Account["sign_in"];
   expect(pickable(one)).toBe(true);
   expect(pickable(account("token", { sign_in }))).toBe(false);
+});
+
+test("adehq takes no account where the core refuses the start", () => {
+  const by = (method: string, client: Common_Account["client"]) =>
+    account("refused", {
+      client,
+      sign_in: { state: "signed_in", method } as Common_Account["sign_in"],
+    });
+  const folder = (home: Partial<Common_Account["home"]>) =>
+    account("refused", { home: { state: "ok", ...home } as never });
+  const refused = {
+    "a key of Claude Code": by("api_key", "claude_code"),
+    "a key of Codex": by("apiKey", "codex"),
+    Antigravity: account("refused", { client: "antigravity" }),
+    paused: account("refused", { limit_ceiling_percent: 0 }),
+    "no folder": folder({ state: "missing" }),
+    "another folder": folder({ changed: true }),
+  };
+  const taken = Object.entries(refused).filter(([, one]) => pickable(one));
+  expect(taken.map(([name]) => name)).toEqual([]);
+  expect(pickable(by("chatgpt", "codex"))).toBe(true);
+  expect(pickable(account("half", { limit_ceiling_percent: 50 }))).toBe(true);
+
+  // An account on hold takes nobody over until the hold ends.
+  const goes = (held: string) =>
+    leaving(
+      choiceOf(list(entry("one")), accounts),
+      new Set(["one", "two"]),
+      accounts,
+      [agent("two")],
+      nobody,
+      (id) => id === held,
+    ).goOn;
+  expect([goes("three"), goes("one")]).toEqual([true, false]);
 });
 
 test("the lines of the choice follow how many accounts and agents there are", () => {

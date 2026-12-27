@@ -75,6 +75,16 @@ type Setup = FixtureBuild & {
     limits: Read["limits"];
   } | null;
   oldLimit: number | null;
+  /** The old settings moved agents at a limit. */
+  oldMoves: boolean;
+  /** The check of a draft is answered on the event «preview-answers», with the limits it brings. */
+  holdPreviews: boolean;
+  /** Who chose an agent's account is answered on the event «question-answers». */
+  holdQuestions: boolean;
+  /** The save is done and told of, and its own answer is an error on the event «save-fails». */
+  saveFails: boolean;
+  /** Connected on the event «connects». */
+  later: { account: Common_Account; usage: Result<"usage.limits"> } | null;
   /** The accounts that a project without a plan had listed. */
   oldList: Common_Account[];
   /** Agents whose account a person named. */
@@ -123,7 +133,31 @@ function bridge(setup: Setup) {
   let usage = setup.usage;
   let reads = 0;
   const saves: unknown[] = [];
-  Object.assign(window, { ADE_SAVED_CHOICES: saves });
+  const previews: ((limits: Read["limits"]) => void)[] = [];
+  const questions: (() => void)[] = [];
+  let failSave = () => {};
+  const seen = { previews, planReads: 0 };
+  Object.assign(window, { ADE_SAVED_CHOICES: saves, ADE_CHOICE_SEEN: seen });
+  document.addEventListener("preview-answers", (event) =>
+    previews.shift()?.((event as CustomEvent<Read["limits"]>).detail),
+  );
+  document.addEventListener("question-answers", () => {
+    for (const reply of questions.splice(0)) reply();
+  });
+  document.addEventListener("save-fails", () => failSave());
+  const tell = (name: string, data: object) =>
+    send({ t: "evt", sub: 1, ev: ++ev, name, data });
+  document.addEventListener("account-changes", () => {
+    accounts = accounts.map((account, at) =>
+      at === 0 ? { ...account, label: `${account.label}.` } : account,
+    );
+    tell("account.updated", { account: accounts[0] });
+  });
+  document.addEventListener("connects", () => {
+    accounts = [...accounts, setup.later!.account];
+    usage = setup.later!.usage;
+    tell("account.added", { account: setup.later!.account });
+  });
   const callbacks = new Map<number, (message: unknown) => void>();
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
@@ -213,7 +247,7 @@ function bridge(setup: Setup) {
               client,
               spend_cap: null,
             })),
-            auto_move: false,
+            auto_move: setup.oldMoves,
             ...(setup.oldLimit === null
               ? {}
               : { limit_share_percent: setup.oldLimit }),
@@ -251,29 +285,37 @@ function bridge(setup: Setup) {
               details: {},
             },
           });
+        seen.planReads++;
         return result(read);
       case "account.plan.preview": {
-        const { role_id } = args as { role_id: string };
+        const { role_id, plan } = args as { role_id: string; plan?: Plan };
         const terminal = setup.terminals.find(
           (one) => one.agent?.role_id === role_id,
         );
         const bound = terminal?.accounts?.[0];
-        return result({
-          outcome: null,
-          active: bound
-            ? {
-                account_id: bound.account_id,
-                client: bound.client,
-                chosen_by: setup.byPerson.includes(role_id) ? "person" : "plan",
-              }
-            : null,
-          next: null,
-          reason: null,
-          retry_at: null,
-          limits: [],
-          auto_move: true,
-          skipped: [],
-        });
+        const reply = (limits: Read["limits"]) =>
+          result({
+            outcome: null,
+            active: bound
+              ? {
+                  account_id: bound.account_id,
+                  client: bound.client,
+                  chosen_by: setup.byPerson.includes(role_id)
+                    ? "person"
+                    : "plan",
+                }
+              : null,
+            next: null,
+            reason: null,
+            retry_at: null,
+            limits,
+            auto_move: true,
+            skipped: [],
+          });
+        if (plan && setup.holdPreviews) return void previews.push(reply);
+        if (!plan && setup.holdQuestions)
+          return void questions.push(() => reply([]));
+        return reply([]);
       }
       case "account.plan.set": {
         const change = args as Args<"account.plan.set">;
@@ -317,6 +359,29 @@ function bridge(setup: Setup) {
         if (lose) {
           lose = false;
           return drop();
+        }
+        if (setup.saveFails) {
+          failSave = () =>
+            send({
+              t: "res",
+              id,
+              ev,
+              ok: false,
+              error: {
+                code: "internal",
+                message: "Refused",
+                retryable: true,
+                admitted: true,
+                details: {},
+              },
+            });
+          return tell("account.project.updated", {
+            settings: {
+              project_id: setup.project.id,
+              allowed: plan.allowed,
+              auto_move: plan.auto_move,
+            },
+          });
         }
         return result(read);
       }
@@ -396,6 +461,11 @@ interface Scene {
   plan?: Plan;
   accounts?: Common_Account[];
   oldLimit?: number;
+  oldMoves?: boolean;
+  holdPreviews?: boolean;
+  holdQuestions?: boolean;
+  saveFails?: boolean;
+  later?: Common_Account;
   oldList?: Common_Account[];
   /** The accounts of the two agents that work now. */
   working?: [Common_Account, Common_Account];
@@ -425,12 +495,13 @@ async function prepare(page: Page, scene: Scene) {
   const usage = (
     used: Record<string, number> = {},
     next_change_at: string | null = null,
+    connected = accounts,
   ) =>
     ({
       as_of: now,
       fresh_ms: 600_000,
       next_change_at,
-      accounts: accounts.map(({ id, client, label, kind }, index) => ({
+      accounts: connected.map(({ id, client, label, kind }, index) => ({
         account_id: id,
         client,
         label,
@@ -546,11 +617,28 @@ async function prepare(page: Page, scene: Scene) {
                 .filter(({ kind }) => kind === "subscription")
                 .map((account) => row(account)),
             }
-          : (scene.plan ?? null),
+          : // For a project without a choice the core answers with its old list as a plan.
+            (scene.plan ?? {
+              auto_move: scene.oldMoves ?? false,
+              allowed: (scene.oldList ?? []).map((account) =>
+                row(account, scene.oldLimit ?? null),
+              ),
+              overflow: [],
+            }),
       roles: team.map(({ id, title }) => ({ id, title })),
       limits: scene.limits ?? [],
     },
     oldLimit: scene.oldLimit ?? null,
+    oldMoves: scene.oldMoves ?? false,
+    holdPreviews: scene.holdPreviews ?? false,
+    holdQuestions: scene.holdQuestions ?? false,
+    saveFails: scene.saveFails ?? false,
+    later: scene.later
+      ? {
+          account: scene.later,
+          usage: usage(scene.used, null, [...accounts, scene.later]),
+        }
+      : null,
     oldList: scene.oldList ?? [],
     byPerson: scene.byPerson ? team.map(({ id }) => id) : [],
     loseReply: scene.loseReply ?? false,
@@ -816,6 +904,232 @@ test("@chromium the line over the list tells a token from an account that nobody
   await expect(row).toContainText(words.byToken);
   await line.scrollIntoViewIfNeeded();
   await shot(page, { path: info.outputPath("token-line-two.png") });
+});
+
+const seen = (page: Page) =>
+  page.evaluate(() => {
+    const { previews, planReads } = (
+      window as unknown as {
+        ADE_CHOICE_SEEN: { previews: unknown[]; planReads: number };
+      }
+    ).ADE_CHOICE_SEEN;
+    return { waiting: previews.length, planReads };
+  });
+const event = (page: Page, name: string, detail?: Read["limits"]) =>
+  page.evaluate(
+    ([type, data]) =>
+      document.dispatchEvent(new CustomEvent(type, { detail: data })),
+    [name, detail] as const,
+  );
+const orderOf = (block: Locator) =>
+  block
+    .locator("li[data-account]:visible")
+    .evaluateAll((rows) =>
+      rows.map((one) => (one as HTMLElement).dataset.account),
+    );
+
+test("@chromium an old project that moved agents turns the move on with its first choice", async ({
+  page,
+}, info) => {
+  const block = await open(page, {
+    oldLimit: 40,
+    oldList: [work],
+    oldMoves: true,
+  });
+  await expect(block).toContainText(words.nowListed([work.label], false));
+  await shot(page, { path: info.outputPath("old-project-before.png") });
+  await block.getByRole("button", { name: words.toAll }).click();
+  // With one account there was nowhere to move.
+  await expect(block.getByRole("switch")).toBeChecked();
+  await expect(block.getByText(words.moveUnsaved)).toBeVisible();
+  await expect(block).toContainText(words.moveHint);
+  await shot(page, { path: info.outputPath("old-project-after.png") });
+  await save(block).click();
+  await expect(block.getByText(words.savedAll, { exact: true })).toBeVisible();
+  expect((await saves(page))[0]?.plan).toEqual(all);
+});
+
+test("@chromium a list names an agent outside it also where a person chose its account", async ({
+  page,
+}, info) => {
+  const block = await open(page, {
+    plan: all,
+    working: [work, key],
+    byPerson: true,
+  });
+  await mode(block, words.chosen).check();
+  await tick(block, key).uncheck();
+  const warning = block.locator(".account-choice-warning");
+  await expect(warning).toContainText(words.moves(["Разработка"]));
+  await expect(warning).toContainText(words.unticked([key.label]));
+  await shot(page, { path: info.outputPath("placed-by-hand.png") });
+});
+
+test("@chromium who leaves is not said in part while the core is asked", async ({
+  page,
+}) => {
+  const other: Common_Account = {
+    ...key,
+    id: accountId(6),
+    label: "Второй ключ",
+  };
+  const block = await open(page, {
+    plan: list([row(work), row(key)]),
+    accounts: [work, studio, key, other],
+    working: [key, other],
+    holdQuestions: true,
+  });
+  await mode(block, words.all).check();
+  await expect(save(block)).toBeVisible();
+  await expect(
+    block.getByText(ru.accounts.plan.checking, { exact: true }),
+  ).toBeVisible();
+  await expect(block.locator(".account-choice-warning")).toHaveCount(0);
+  await event(page, "question-answers");
+  await expect(block.locator(".account-choice-warning")).toContainText(
+    words.movesAll([...names]),
+  );
+});
+
+test("@chromium all subscriptions stand in the order in which adehq takes them", async ({
+  page,
+}) => {
+  const older: Common_Account = { ...work, is_default: false };
+  const main: Common_Account = { ...home, overage: "none", is_default: true };
+  const block = await open(page, {
+    accounts: [older, studio, main],
+    plan: list([row(older), row(main), row(studio)]),
+  });
+  expect(await orderOf(block)).toEqual([older.id, main.id, studio.id]);
+  await mode(block, words.all).check();
+  await expect
+    .poll(() => orderOf(block))
+    .toEqual([studio.id, main.id, older.id]);
+});
+
+/** A spare account past its week limit, and a draft that counts the five hours there. */
+async function otherWindow(page: Page) {
+  const checked: Common_Account = { ...home, overage: "none" };
+  const limits = spareGate(60, "at", 84);
+  limits[0]!.gates.push({
+    kind: "ceiling",
+    limit_percent: 80,
+    gate: {
+      state: "at",
+      percent: 84,
+      window: "seven_day",
+      resets_at: later(90),
+    },
+    vendor_percent: null,
+  });
+  const block = await open(page, {
+    accounts: [work, studio, checked],
+    plan: list([row(work), row(studio)], spareOf(60)),
+    limits,
+    used: { [home.id]: 84 },
+    fiveHours: [home.id],
+    holdPreviews: true,
+  });
+  const spare = block.locator(`li[data-account="${home.id}"]`);
+  await expect(spare).toContainText(words.spareOver(60, "неделя", later(90)));
+  await spare.getByRole("button", { name: words.setLimit }).click();
+  const height = () =>
+    spare.evaluate((one) => (one as HTMLElement).offsetHeight);
+  const before = await height();
+  await spare.getByRole("combobox", { name: ru.accounts.plan.window }).click();
+  await page.getByRole("option", { name: "5 часов" }).click();
+  await expect(spare).toContainText(words.spareIs(60, "5 часов"));
+  const [answered] = spareGate(60, "at", 84);
+  const gate = answered!.gates[0]!;
+  return {
+    block,
+    spare,
+    height,
+    before,
+    answer: [
+      {
+        ...answered!,
+        gates: [
+          {
+            ...gate,
+            gate: {
+              ...gate.gate,
+              window: "codex.primary",
+              resets_at: later(3),
+            },
+          },
+        ],
+      },
+    ] satisfies Read["limits"],
+  };
+}
+
+test("@chromium an edited limit shows no older answer, and its row does not jump", async ({
+  page,
+}) => {
+  const { spare, height, before, answer } = await otherWindow(page);
+  await expect.poll(async () => (await seen(page)).waiting).toBe(1);
+  await expect(spare).not.toContainText("израсходовано больше");
+  expect(await height()).toBeGreaterThanOrEqual(before);
+  await event(page, "preview-answers", answer);
+  await expect(spare).toContainText(words.spareOver(60, "5 часов", later(3)));
+});
+
+test("@chromium an answer about the accounts of before is not shown for those of now", async ({
+  page,
+}) => {
+  const { spare, answer } = await otherWindow(page);
+  const waiting = () =>
+    expect.poll(async () => (await seen(page)).waiting).toBe(1);
+  // Each change comes while the check of the accounts before it is under way.
+  for (let change = 0; change < 2; change++) {
+    await waiting();
+    await event(page, "account-changes");
+    await event(page, "preview-answers", answer);
+  }
+  await waiting();
+  await expect(spare).not.toContainText("израсходовано больше");
+  await event(page, "preview-answers", answer);
+  await expect(spare).toContainText(words.spareOver(60, "5 часов", later(3)));
+});
+
+test("@chromium a save that was done and answered with an error ends the draft", async ({
+  page,
+}) => {
+  const block = await open(page, {
+    plan: list([row(work), row(studio)]),
+    saveFails: true,
+  });
+  await tick(block, home).check();
+  const { planReads } = await seen(page);
+  await save(block).click();
+  await expect
+    .poll(async () => (await seen(page)).planReads)
+    .toBeGreaterThan(planReads);
+  await event(page, "save-fails");
+  await expect(block.getByText(words.saved, { exact: true })).toBeVisible();
+  await expect(block.getByRole("alert")).toHaveCount(0);
+  expect(await saves(page)).toHaveLength(1);
+});
+
+test("@chromium the overview takes a subscription connected later into a project on all of them", async ({
+  page,
+}) => {
+  await prepare(page, {
+    plan: all,
+    accounts: [key],
+    working: [key, key],
+    later: work,
+  });
+  await page.goto(`/?project=${teamProject.id}&tab=overview`);
+  const card = page.locator('.ov-cell[data-block="limits"]');
+  const none = card.getByText(ru.accounts.plan.noProjectAccount);
+  await expect(none).toBeVisible();
+  await event(page, "connects");
+  const added = card.locator(`li[data-account="${work.id}"]`);
+  await expect(added).toBeVisible();
+  await expect(added).not.toContainText(ru.overview.limits.outsidePlan);
+  await expect(none).toHaveCount(0);
 });
 
 test("@chromium a save whose connection broke leaves what the core has saved on the page", async ({

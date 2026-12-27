@@ -139,18 +139,17 @@ export function AccountChoiceRow(props: {
     ).value;
   const limited = () => {
     const row = props.chosen;
-    return (
-      row !== undefined &&
-      (row.week ?? row.five ?? row.maximum ?? null) !== null
-    );
+    if (!row) return false;
+    return (row.spare ? row.maximum : (row.week ?? row.five)) !== null;
   };
 
   /** The core's answer about this very limit; an edited one waits for its own. */
-  const answered = (kind: Gate["kind"], percent: number) =>
+  const answered = (kind: Gate["kind"], percent: number, window?: string) =>
     props.status?.gates.find(
       (gate) =>
         gate.kind === kind &&
         gate.limit_percent === percent &&
+        (!window || (gate.gate.window ?? window) === window) &&
         !notCounted(gate),
     )?.gate;
   const share = (
@@ -178,7 +177,7 @@ export function AccountChoiceRow(props: {
       ];
     if (!row.maximum) return [words.spareNote];
     const { max_percent, window } = row.maximum;
-    const gate = answered("overflow_maximum", max_percent);
+    const gate = answered("overflow_maximum", max_percent, window);
     const name = period(window).toLowerCase();
     return [
       words.spareNote,

@@ -169,7 +169,9 @@ export function AccountPlanEditor(props: {
     { equals: sameStamp },
   );
   const base = createMemo(() => {
-    const choice = choiceOf(saved()?.plan ?? null, accounts(), oldList());
+    // For a project without a choice the core answers with its old list as a plan.
+    const plan = legacy() ? null : (saved()?.plan ?? null);
+    const choice = choiceOf(plan, accounts(), oldList());
     // A core that does not know «all» has only the list.
     return choice.all && !props.actions.planAllAvailable()
       ? { ...choice, all: false }
@@ -270,23 +272,34 @@ export function AccountPlanEditor(props: {
       props.core.terminalClient(),
     ],
   });
-  /** Said only when the answer is late: most come at once, and a line that flashes tells nothing. */
-  const [slowCheck, setSlowCheck] = createSignal(false);
+  const status = (id: string) =>
+    (dirty() ? preview.result()?.limits : saved()?.limits)?.find(
+      (row) => row.account_id === id,
+    );
+  // The lines of an older answer go with the edit, and the rows keep their height until the new one.
+  const rowElements = () =>
+    section?.querySelectorAll<HTMLElement>("li[data-account]") ?? [];
+  const holdRows = () => {
+    const heights = [...rowElements()].map(
+      (element) => [element, element.offsetHeight] as const,
+    );
+    for (const [element, height] of heights)
+      element.style.minBlockSize = height > 0 ? `${height}px` : "";
+  };
   createEffect(
-    () => !!sent() && preview.loading() && !preview.result(),
-    (waits) => {
-      setSlowCheck(false);
-      if (!waits) return;
-      const timer = setTimeout(() => setSlowCheck(true), SLOW_CHECK_MS);
-      return () => clearTimeout(timer);
+    () =>
+      [
+        draft(),
+        !!sent() &&
+          !!saved()?.roles[0] &&
+          !preview.result() &&
+          !preview.error(),
+      ] as const,
+    ([, waits]) => {
+      if (waits) return;
+      for (const element of rowElements()) element.style.minBlockSize = "";
     },
   );
-  const status = (id: string) =>
-    (dirty()
-      ? (preview.result()?.limits ??
-        (preview.error() ? [] : (saved()?.limits ?? [])))
-      : (saved()?.limits ?? [])
-    ).find((row) => row.account_id === id);
 
   let active = true;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -426,7 +439,8 @@ export function AccountPlanEditor(props: {
       if (asked.has(role_id)) continue;
       asked.add(role_id);
       const know = (kept: boolean) => {
-        if (active) setNamed((known) => ({ ...known, [role_id]: kept }));
+        if (active && asked.has(role_id))
+          setNamed((known) => ({ ...known, [role_id]: kept }));
       };
       untrack(() => props.actions)
         .previewPlan({ project_id: project, role_id })
@@ -436,20 +450,28 @@ export function AccountPlanEditor(props: {
         );
     }
   });
+  /** Until the core has answered for each of them, who leaves is not said in part. */
+  const allNamed = () =>
+    unsure().every((roleId) => named()[roleId] !== undefined);
+  /** Said only when the answer is late: most come at once, and a line that flashes tells nothing. */
+  const [slowCheck, setSlowCheck] = createSignal(false);
+  createEffect(
+    () => (!!sent() && preview.loading() && !preview.result()) || !allNamed(),
+    (waits) => {
+      setSlowCheck(false);
+      if (!waits) return;
+      const timer = setTimeout(() => setSlowCheck(true), SLOW_CHECK_MS);
+      return () => clearTimeout(timer);
+    },
+  );
   const leaves = createMemo(() =>
     leaving(
       choice(),
       before(),
       accounts(),
-      dirty()
-        ? agents().filter(
-            ({ roleId }) =>
-              !roleId ||
-              !unsure().includes(roleId) ||
-              named()[roleId] !== undefined,
-          )
-        : [],
+      dirty() && allNamed() ? agents() : [],
       (roleId) => named()[roleId] ?? false,
+      (accountId) => !!heldUntil(accountId),
     ),
   );
   /** «На всех» has no limits of its own, so those of now end with the save. */
@@ -471,6 +493,7 @@ export function AccountPlanEditor(props: {
     setNote(undefined);
     const held = draft();
     const next = update(choice());
+    holdRows();
     setDraft({
       revision: held?.changed ? held.revision : value.revision,
       choice: next,
@@ -524,12 +547,15 @@ export function AccountPlanEditor(props: {
     value.plan?.accounts === "all" && projectId()
       ? words.savedAll
       : words.saved;
-  createEffect(arrived, (done) => {
-    const value = untrack(saved);
-    if (!done || !value || untrack(action.running)) return;
-    drop();
-    setNote(savedNote(value));
-  });
+  createEffect(
+    () => arrived() && !action.running(),
+    (done) => {
+      const value = untrack(saved);
+      if (!done || !value) return;
+      drop();
+      setNote(savedNote(value));
+    },
+  );
 
   function save(event: SubmitEvent) {
     event.preventDefault();
@@ -550,9 +576,11 @@ export function AccountPlanEditor(props: {
     });
   }
 
-  const order = createMemo(() => rowOrder(choice().order, accounts()), {
-    equals: sameStamp,
-  });
+  /** «All» has the core's own order; the order of the ticks waits for the other answer. */
+  const order = createMemo(
+    () => rowOrder(choice().all && !now() ? [] : choice().order, accounts()),
+    { equals: sameStamp },
+  );
   const isSubscription = (id: string) =>
     accountById(id)?.kind === "subscription";
   const rows = createMemo(
@@ -594,7 +622,7 @@ export function AccountPlanEditor(props: {
   };
   const move = (id: string, target: string | undefined) =>
     target && target !== id
-      ? () => edit((held) => moved(held, id, target))
+      ? () => edit((held) => moved(held, id, target, accounts()))
       : undefined;
   const rowOf = (target: EventTarget | null) =>
     target instanceof Element
@@ -630,13 +658,16 @@ export function AccountPlanEditor(props: {
   };
   const moveHint = () => {
     if (!choice().autoMove) return words.moveOff;
-    return accountsOf(choice(), accounts()).filter(pickable).length > 1
-      ? words.moveHint
-      : words.nowhere;
+    const open = accountsOf(choice(), accounts()).filter(
+      (account) => pickable(account) && !heldUntil(account.id),
+    );
+    return open.length > 1 ? words.moveHint : words.nowhere;
   };
   /** Agents of an old list with two accounts move already, before there is a choice to save. */
   const movesNow = () =>
-    saved()?.plan?.auto_move ?? (oldList().length > 1 && !!old()?.auto_move);
+    legacy()
+      ? oldList().length > 1 && !!old()?.auto_move
+      : !!saved()?.plan?.auto_move;
   const staysWithClient = () => {
     const clients = new Set(
       accountsOf(choice(), accounts()).map(({ client }) => client),
