@@ -340,6 +340,24 @@ impl Service {
         }))
     }
 
+    /// When the client named the key that the account shows, by its last word or by what is stored. That
+    /// the person registered the account with a key is no word of its client.
+    pub(crate) fn key_shown_at(
+        &self,
+        store: &crate::store::Store,
+        id: &str,
+    ) -> Result<Option<i64>> {
+        let Some(row) = store.account(id).map_err(|_| internal())? else {
+            return Ok(None);
+        };
+        let shown = (self.accounts.proofs.named_key(&row))
+            .or_else(|| (row.account.payer() == Payer::Key).then_some(row.account.sign_in));
+        Ok(shown.map(|shown| {
+            let named_at = shown.checked_at.as_deref().and_then(parse_limit_timestamp);
+            named_at.unwrap_or_else(now)
+        }))
+    }
+
     /// Whether the client named the token of a subscription when it was last asked.
     pub(crate) fn token_named(&self, row: &AccountRecord) -> bool {
         (self.accounts.proofs.denied(row)).is_some_and(|live| names_a_token(row, &live))

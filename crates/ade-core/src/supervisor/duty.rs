@@ -991,6 +991,14 @@ fn advance(
             // A due time that changed since this pass read it: somebody gave room while it
             // judged, so the next pass judges again.
             if duty.is_some() || current.due_at == episode.due_at {
+                // Before the end is written: the notice of it goes by this mark.
+                if matches!(reason, RecoveryEndReason::BillingRoute)
+                    && (service.pty)
+                        .tell_ended_by_key(service, &guard, &current)
+                        .is_err()
+                {
+                    service.trace("recovery.key_mark_failed");
+                }
                 finish_failed(service, &mut guard, &mut current, reason, Vec::new(), at)?;
                 drop(guard);
                 publish_role(service, store, &episode);
