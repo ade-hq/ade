@@ -485,24 +485,38 @@ impl Service {
                 }
                 Ok(Request::AdapterStopContext(request)) if call.agents => {
                     let args = &request.args;
-                    if args.prompt_id.is_some()
-                        && principal
-                            .set
-                            .is_some_and(crate::agents::open_wait::hears_mail)
-                        && binding.admits_generation(&args.terminal_id, args.generation)
-                    {
+                    if !binding.admits_generation(&args.terminal_id, args.generation) {
+                        let result = object(crate::wire::agents::StopContextResult { text: None });
+                        self.finish_call(connection, id, call.trace, Ok(Some(result)));
+                        return;
+                    }
+                    let received = now();
+                    let listens = principal
+                        .set
+                        .is_some_and(crate::agents::open_wait::hears_mail);
+                    let look = listens && args.prompt_id.is_some();
+                    let pending = principal
+                        .role_id
+                        .as_deref()
+                        .filter(|_| listens)
+                        .map_or_else(Vec::new, |role| {
+                            self.mail
+                                .claims
+                                .pending(role, &args.terminal_id, args.generation)
+                        });
+                    if look || !pending.is_empty() {
                         let (service, args, trace) = (self.clone(), args.clone(), call.trace);
                         tokio::spawn(async move {
-                            let text = service.pty.stop_request_after_look(&service, &args).await;
+                            let text = crate::pty::Manager::stop_request_after_wait(
+                                &service, args, received, look, pending,
+                            )
+                            .await;
                             let result = object(crate::wire::agents::StopContextResult { text });
                             service.finish_call(connection, id, trace, Ok(Some(result)));
                         });
                         return;
                     }
-                    let text = binding
-                        .admits_generation(&args.terminal_id, args.generation)
-                        .then(|| self.pty.stop_request(self, args))
-                        .flatten();
+                    let text = self.pty.stop_request_of(self, args, received);
                     Ok(object(crate::wire::agents::StopContextResult { text }))
                 }
                 Ok(Request::CoreStatus(_)) => {

@@ -191,30 +191,31 @@ impl Running {
 }
 
 impl Manager {
+    /// Give the delivery and a wait still on its way a chance to settle before counting mail.
+    pub(crate) async fn stop_request_after_wait(
+        service: &std::sync::Arc<Service>,
+        args: PromptContextArgs,
+        received: i64,
+        look: bool,
+        pending: Vec<tokio::sync::watch::Receiver<()>>,
+    ) -> Option<String> {
+        tokio::join!(service.mail.wait_for_delivery(pending), async {
+            if look {
+                service
+                    .mail
+                    .waits
+                    .opens(&args.terminal_id, args.generation, ON_ITS_WAY)
+                    .await;
+            }
+        });
+        let service = service.clone();
+        tokio::task::spawn_blocking(move || service.pty.stop_request_of(&service, &args, received))
+            .await
+            .ok()
+            .flatten()
+    }
+
     /// The words for a `Stop` that names no open wait. `None` lets the turn end.
-    pub(crate) fn stop_request(
-        &self,
-        service: &Service,
-        args: &PromptContextArgs,
-    ) -> Option<String> {
-        // Before any lock: a hook that waited too long for them has reported its `Stop` since.
-        self.stop_request_of(service, args, now())
-    }
-
-    /// The same for a client whose `Stop` does not name its commands.
-    pub(crate) async fn stop_request_after_look(
-        &self,
-        service: &Service,
-        args: &PromptContextArgs,
-    ) -> Option<String> {
-        let received = now();
-        let waits = &service.mail.waits;
-        waits
-            .opens(&args.terminal_id, args.generation, ON_ITS_WAY)
-            .await;
-        self.stop_request_of(service, args, received)
-    }
-
     pub(crate) fn stop_request_of(
         &self,
         service: &Service,
