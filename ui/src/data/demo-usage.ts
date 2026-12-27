@@ -587,8 +587,79 @@ export function createDemoUsageSource(
   return {
     watchLimits(scope) {
       const [busy, setBusy] = createSignal<string | null>(null);
+      const parameters = new URLSearchParams(location.search);
+      const count = Number(parameters.get("probe_ade973_count"));
+      const sequence = parameters.has("probe_ade973_sequence");
+      const [phase, setPhase] = createSignal<string>("statuses");
+      if (sequence)
+        window.addEventListener("probe-ade973-reading", (event) =>
+          setPhase((event as CustomEvent<string>).detail),
+        );
       return {
-        ...settled(scope, ({ projectId }) => limits(projectId)),
+        ...settled(scope, ({ projectId }) => {
+          const result = limits(projectId);
+          if (projectId !== "demo-lotos") return result;
+          if (count > 0) {
+            const labels = [
+              "codex-1",
+              "claude-1",
+              "claude-2",
+              "codex-2",
+              "gemini-1",
+              "claude-6",
+              "claude-7",
+              "codex-5",
+            ].slice(0, count);
+            const working = count === 8 ? 2 : count;
+            return {
+              ...result,
+              accounts: labels.map((label, index): LimitsAccount => {
+                const source = result.accounts.find(
+                  (row) => row.label === label,
+                );
+                if (!source) throw new Error(`Missing demo account ${label}`);
+                const bound = index < working;
+                return {
+                  ...source,
+                  place: bound ? "bound" : "used",
+                  projects: [
+                    {
+                      project_id: projectId,
+                      name: "Lotos",
+                      relations: bound ? ["bound", "used"] : ["used"],
+                    },
+                  ],
+                };
+              }),
+            };
+          }
+          if (!sequence) return result;
+          const current = phase();
+          return {
+            ...result,
+            accounts: result.accounts.map((account): LimitsAccount => {
+              if (current === "statuses")
+                return {
+                  ...account,
+                  reading: { state: "none", why: "no_reading" },
+                };
+              if (
+                current === "note" &&
+                account.label === "claude-1" &&
+                account.reading.state === "fresh"
+              )
+                return {
+                  ...account,
+                  reading: {
+                    ...account.reading,
+                    state: "stale",
+                    no_new_data: true,
+                  },
+                };
+              return account;
+            }),
+          };
+        }),
         reading: (id) => busy() === id,
         readFailed: () => false,
         // The demo has no client to ask: it only shows how a read looks.
