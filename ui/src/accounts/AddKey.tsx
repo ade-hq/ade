@@ -8,6 +8,7 @@ import {
   onCleanup,
 } from "solid-js";
 import { dropRepeatedEnter } from "../actions/keys";
+import { createAction } from "../core/parts";
 import type { CoreActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
@@ -33,6 +34,73 @@ export const keyVendorInfo = {
 export type KeyClient = keyof typeof keyVendorInfo;
 type KeyModel = Result<"account.key_add">["models"][number];
 type Answer = Result<"account.key_add">;
+
+export function KeyCleanupNotice(props: {
+  core: CoreActions;
+  client?: KeyClient;
+  opId?: string;
+  adding?: boolean;
+  locked?: boolean;
+  onChanged: () => void;
+}) {
+  const action = createAction(props.core);
+  const vendor = () => props.client && keyVendorInfo[props.client];
+  const [unlocking, setUnlocking] = createSignal(false);
+  const failure = () => {
+    const cause = action.error();
+    return cause instanceof CoreError
+      ? cause.payload.details.reason
+      : undefined;
+  };
+
+  async function retry() {
+    const connected = props.core.terminalClient();
+    const opId = props.opId;
+    if (!connected || !opId || action.running()) return;
+    setUnlocking(props.locked || failure() === "store_locked");
+    if (
+      await action.run(() =>
+        connected.request("account.key_cleanup", { op_id: opId }),
+      )
+    ) {
+      props.onChanged();
+    }
+  }
+
+  return (
+    <div class="accounts-note" onKeyDown={dropRepeatedEnter}>
+      <p role="status">
+        {props.adding ? text.pendingAddCleanup : text.pendingReplacement}
+      </p>
+      <Show when={action.error()}>
+        <p role="alert">
+          {keyErrorText(failure(), "remove", vendor()?.name ?? "")}
+        </p>
+      </Show>
+      <Show when={action.running() && unlocking()}>
+        <p role="status">{text.unlockPrompt}</p>
+      </Show>
+      <div class="core-form-actions">
+        <Show when={props.opId}>
+          <button
+            type="button"
+            disabled={action.running() || !props.core.terminalClient()}
+            onClick={() => void retry()}
+          >
+            {text.retryCleanup}
+          </button>
+        </Show>
+        <Show when={vendor()}>
+          {(provider) => (
+            <a href={provider().keys} target="_blank" rel="noreferrer">
+              {text.revokeKey(provider().name)}
+            </a>
+          )}
+        </Show>
+      </div>
+    </div>
+  );
+}
 
 export function KeyFacts(props: {
   client: KeyClient;
@@ -104,6 +172,7 @@ export function AddKey(props: {
   accountId?: string;
   checkedAt?: string;
   storeLocked?: boolean;
+  cleanupPending?: boolean;
   onChanged: () => void;
   onClose: () => void;
 }) {
@@ -194,23 +263,8 @@ export function AddKey(props: {
     setChecking(true);
     setFailure(undefined);
     try {
-      let operation = await submission.receipt(connected);
+      const operation = await submission.receipt(connected);
       if (closed) return;
-      if (
-        operation?.state === "running" &&
-        props.accountId &&
-        (operation.phase === "retiring_previous_key" ||
-          operation.phase === "retiring_previous_key_store_locked")
-      ) {
-        setRecovering(false);
-        // Retry the retirement through Check without sending the replacement key again.
-        await connected.request("account.key_check", {
-          account_id: props.accountId,
-        });
-        if (closed) return;
-        operation = await submission.receipt(connected);
-        if (closed) return;
-      }
       if (!operation) {
         const { accounts } = await connected.request("account.list", {
           client: props.client,
@@ -298,31 +352,28 @@ export function AddKey(props: {
       </Match>
       <Match when={pending() || settled()}>
         <div class="accounts-note" onKeyDown={dropRepeatedEnter}>
-          <p role="status">
-            {settled() === "changed"
-              ? text.interrupted
-              : settled() === "saved"
-                ? text.saved
-                : recovering()
-                  ? text.recovering
-                  : props.accountId
-                    ? text.pendingReplacement
+          <Show when={!props.cleanupPending || settled()}>
+            <p role="status">
+              {settled() === "changed"
+                ? text.interrupted
+                : settled() === "saved"
+                  ? text.saved
+                  : recovering() || props.accountId
+                    ? text.recovering
                     : text.pendingAdd}
-          </p>
-          <Show when={failure()}>
+            </p>
+          </Show>
+          <Show when={failure() && !props.cleanupPending}>
             <p role="alert">{failureText()}</p>
           </Show>
-          <Show when={checking() && lastStoreLocked()}>
-            <p>{text.unlockPrompt}</p>
-          </Show>
           <div class="core-form-actions">
-            <Show when={pending()}>
+            <Show when={pending() && !props.cleanupPending}>
               <button
                 type="button"
                 disabled={checking() || !props.core.terminalClient()}
                 onClick={() => void checkReceipt()}
               >
-                {lastStoreLocked() ? text.retry : text.checkStatus}
+                {text.checkStatus}
               </button>
             </Show>
             <button type="button" onClick={props.onClose}>

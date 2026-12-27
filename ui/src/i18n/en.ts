@@ -6402,7 +6402,12 @@ export const en = {
       checkAgain: "Check again",
       checkStatus: "Check status",
       pendingAdd: "The key is still being saved.",
-      pendingReplacement: "The previous key is still being removed.",
+      pendingReplacement:
+        "The previous key could not be deleted and is still stored on this computer. adehq will try again.",
+      pendingAddCleanup:
+        "A key that was not added could not be deleted and is still stored on this computer. adehq will try again.",
+      revokeKey: (vendor: string) => `Revoke the key at ${vendor}`,
+      retryCleanup: "Try again",
       recovering: "Check whether the key was saved before trying again.",
       saved: "Key saved",
       chip: {

@@ -1751,6 +1751,24 @@
         "result": { "$ref": "common.schema.json#/$defs/account_create_result" }
       }
     },
+    "key_cleanup_request": {
+      "$ref": "envelope.schema.json#/$defs/request_base",
+      "properties": {
+        "op": { "const": "account.key_cleanup" },
+        "op_id": false,
+        "args": {
+          "type": "object",
+          "required": ["op_id"],
+          "properties": { "op_id": { "$ref": "common.schema.json#/$defs/Uuid7" } },
+          "additionalProperties": false
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "key_cleanup_response": {
+      "$ref": "envelope.schema.json#/$defs/response_ok",
+      "properties": { "result": { "type": "object", "additionalProperties": false } }
+    },
     "key_added": {
       "type": "object",
       "required": ["account", "payer", "models"],

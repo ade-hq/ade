@@ -263,10 +263,8 @@ jobs:
               '        }',
             ],
             interrupted: [
-              '        let adding = operation.request.op == ADD;',
-              '        if operation.request.op == REPLACE {\n' +
-                '            return Ok(true);\n        }\n' +
-                '        let adding = operation.request.op == ADD;',
+              '        if selected != Some(slot)',
+              '        if operation.request.op != REPLACE && selected != Some(slot)',
             ],
           };
           const [before, after] = patches[mode];
@@ -333,7 +331,41 @@ jobs:
             tee "$RUNNER_TEMP/ade-924-roster.log"
           grep -E '^[[:space:]]+1 passed' "$RUNNER_TEMP/ade-924-roster.log"
       - name: Run the key page cases
+        id: key_pages
         if: ${{ !cancelled() && steps.browser_ready.outcome == 'success' }}
         env:
           ENGINE: ${{ matrix.engine }}
         run: bash scripts/browser-e2e.sh account-key-locked.spec.ts --project "$ENGINE" --workers 1 --reporter line
+      - name: Upload the Russian phone cleanup frame
+        if: matrix.engine == 'webkit' && steps.key_pages.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-924-cleanup-ru-390
+          path: artifacts/browser/**/cleanup-ru-390.png
+          if-no-files-found: error
+      - name: Prove that the cleanup warning depends on the account field
+        if: matrix.engine == 'chromium' && steps.key_pages.outcome == 'success'
+        run: |
+          source=ui/e2e/account-key-locked.spec.ts
+          backup="$RUNNER_TEMP/ade-924-cleanup-page.ts"
+          log="$RUNNER_TEMP/ade-924-cleanup-page.log"
+          cp "$source" "$backup"
+          trap 'cp "$backup" "$source"' EXIT
+          node --input-type=module - "$source" <<'EOF'
+          import { strictEqual } from 'node:assert';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const [, , path] = process.argv;
+          const text = readFileSync(path, 'utf8');
+          const before = 'const account = { ...fixture, label, key: pendingKey };';
+          strictEqual(text.split(before).length, 2);
+          const after = 'const account = { ...fixture, label, key: savedKey };';
+          writeFileSync(path, text.replace(before, after));
+          EOF
+          if bash scripts/browser-e2e.sh account-key-locked.spec.ts --project chromium --workers 1 +            --grep 'pending replacement survives closing and reloading' --reporter line | tee "$log"; then
+            printf '%s\n' 'Expected the missing cleanup field to hide the notice' >&2
+            exit 1
+          fi
+          grep -F 'Running 1 test' "$log"
+          grep -E '^[[:space:]]+1 failed' "$log"
+          grep -F 'The previous key could not be deleted and is still stored on this computer.' "$log"
+          grep -F 'element(s) not found' "$log"

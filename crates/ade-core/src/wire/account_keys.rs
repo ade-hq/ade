@@ -104,9 +104,27 @@ pub struct AccountKey {
     pub state: AccountKeyState,
     pub added_at: Timestamp,
     pub checked_at: Timestamp,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cleanup_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_op_id: Option<uuid::Uuid>,
     /// Private system-store entry selected by the committed account row.
     #[serde(skip)]
     pub(crate) slot: Option<uuid::Uuid>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyVendor {
+    Anthropic,
+    OpenAi,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PendingKeyAdd {
+    pub op_id: uuid::Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<KeyVendor>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]

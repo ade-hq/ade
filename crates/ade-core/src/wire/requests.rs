@@ -119,6 +119,7 @@ requests! {
     AccountKeyCheck(Call<accounts::AccountIdArgs>) => "account.key_check", "accounts", "key_check_request";
     AccountKeyReplace(IdempotentCall<account_keys::KeyReplaceArgs>) => "account.key_replace", "accounts", "key_replace_request";
     AccountKeyRemove(IdempotentCall<accounts::AccountIdArgs>) => "account.key_remove", "accounts", "key_remove_request";
+    AccountKeyCleanup(Call<session::OperationGetArgs>) => "account.key_cleanup", "accounts", "key_cleanup_request";
     AccountUpdate(Call<accounts::UpdateArgs>) => "account.update", "accounts", "update_request";
     AccountGeneratorGet(Call<accounts::GeneratorGetArgs>) => "account.generator.get", "accounts", "generator_get_request";
     AccountGeneratorPreview(Call<accounts::GeneratorPreviewArgs>) => "account.generator.preview", "accounts", "generator_preview_request";

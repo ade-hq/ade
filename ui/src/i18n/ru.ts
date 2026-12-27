@@ -6451,7 +6451,12 @@ export const ru: typeof en = {
       checkAgain: "Проверить ещё раз",
       checkStatus: "Проверить состояние",
       pendingAdd: "Ключ ещё сохраняется.",
-      pendingReplacement: "Прежний ключ ещё удаляется.",
+      pendingReplacement:
+        "Прежний ключ удалить не удалось, он ещё хранится на этом компьютере. adehq попробует снова.",
+      pendingAddCleanup:
+        "Недобавленный ключ удалить не удалось, он ещё хранится на этом компьютере. adehq попробует снова.",
+      revokeKey: (vendor: string) => `Отозвать ключ у ${vendor}`,
+      retryCleanup: "Повторить",
       recovering: "Прежде чем повторить, проверьте, сохранился ли ключ.",
       saved: "Ключ сохранён",
       chip: {
@@ -6534,10 +6539,10 @@ export const ru: typeof en = {
       inUseTerminal: (tab: string, others: number) =>
         others
           ? `Ключ открыт в терминале ${tab} и ещё в ${counted(others, {
-              one: "сеансе",
-              few: "сеансах",
-              many: "сеансах",
-              other: "сеансах",
+              one: "сессии",
+              few: "сессиях",
+              many: "сессиях",
+              other: "сессиях",
             })}. Остановите агентов или закройте терминалы и повторите.`
           : `Ключ открыт в терминале ${tab}. Закройте терминал и повторите.`,
       unavailable: {

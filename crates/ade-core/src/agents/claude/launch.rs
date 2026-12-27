@@ -17,7 +17,13 @@ use uuid::Uuid;
 use super::{Generation, status_line::first_choice};
 use crate::{
     accounts::{CLAUDE_OVERRIDES, billing_route, gate::Gates},
-    agents::{checkout::main_checkout, refused::Refused},
+    agents::{
+        checkout::main_checkout,
+        policy_files::{
+            claude_preferences, claude_registry_policy, policy_file_may_exist, policy_user,
+        },
+        refused::Refused,
+    },
     ipc::{error, internal},
     supervisor::{Service, timestamp},
     wire::{
@@ -833,21 +839,10 @@ pub(crate) struct Layer {
 /// be read, or a policy that ADE does not read stands above them.
 pub(crate) fn settings_layers(home: &Path, cwd: &Path, env: &Environment) -> Option<Vec<Layer>> {
     // What the company's server sent last, and the policies the system keeps outside files.
-    let mut elsewhere = vec![home.join("remote-settings.json")];
-    if host_os() == HostOs::Macos {
-        let profiles = Path::new("/Library/Managed Preferences");
-        let user = env.get(OsStr::new("USER")).map(|user| profiles.join(user));
-        elsewhere.extend(
-            [Some(profiles.into()), user]
-                .into_iter()
-                .flatten()
-                .map(|dir: PathBuf| dir.join("com.anthropic.claudecode.plist")),
-        );
-    }
-    if ade_platform::policy_value_exists(r"SOFTWARE\Policies\ClaudeCode", "Settings")
-        || !elsewhere
-            .iter()
-            .all(|path| matches!(path.try_exists(), Ok(false)))
+    if claude_registry_policy().is_some()
+        || std::iter::once(home.join("remote-settings.json"))
+            .chain(claude_preferences(host_os(), policy_user(env)))
+            .any(|path| policy_file_may_exist(&path))
     {
         return None;
     }

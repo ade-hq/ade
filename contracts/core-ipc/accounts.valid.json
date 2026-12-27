@@ -3639,6 +3639,37 @@
       }
     },
     {
+      "name": "retry key cleanup by the original submission ID",
+      "ref": "accounts.schema.json#/$defs/key_cleanup_request",
+      "message": {
+        "t": "req",
+        "id": 1,
+        "op": "account.key_cleanup",
+        "args": { "op_id": "019c0000-0000-7000-8000-000000000002" }
+      }
+    },
+    {
+      "name": "key cleanup succeeded",
+      "ref": "accounts.schema.json#/$defs/key_cleanup_response",
+      "message": { "t": "res", "id": 1, "ev": 1, "ok": true, "result": {} }
+    },
+    {
+      "name": "an unfinished add with a key to clean up",
+      "ref": "accounts.schema.json#/$defs/list_response",
+      "message": {
+        "t": "res",
+        "id": 1,
+        "ev": 1,
+        "ok": true,
+        "result": {
+          "accounts": [],
+          "pending_key_adds": [
+            { "op_id": "019c0000-0000-7000-8000-000000000002", "vendor": "openai" }
+          ]
+        }
+      }
+    },
+    {
       "name": "remove the key from the linked account",
       "ref": "accounts.schema.json#/$defs/key_remove_request",
       "message": {

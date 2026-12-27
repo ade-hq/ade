@@ -55,6 +55,7 @@ pub(crate) const OPS: &[&str] = &[
     "account.key_check",
     "account.key_replace",
     "account.key_remove",
+    "account.key_cleanup",
     "account.update",
     "account.generator.get",
     "account.generator.preview",
@@ -884,6 +885,8 @@ pub struct ListArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListResult {
     pub accounts: Vec<Account>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_key_adds: Vec<super::account_keys::PendingKeyAdd>,
 }
 
 macro_rules! args {

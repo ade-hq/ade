@@ -107,6 +107,8 @@ pub(crate) struct Registry {
     pub(crate) model_catalogs: model_catalog::Catalogs,
     key_mutation: Mutex<()>,
     key_access: Mutex<keys::KeyAccess>,
+    #[cfg(feature = "test-loopback")]
+    pub(crate) key_cleanup_delays: std::sync::OnceLock<[Duration; 4]>,
     pub(crate) projections: projection::Projections,
 }
 
@@ -163,6 +165,8 @@ impl Default for Registry {
             model_catalogs: model_catalog::Catalogs::default(),
             key_mutation: Mutex::default(),
             key_access: Mutex::default(),
+            #[cfg(feature = "test-loopback")]
+            key_cleanup_delays: std::sync::OnceLock::new(),
             projections: projection::Projections::default(),
         }
     }
@@ -289,7 +293,10 @@ impl Service {
             .filter(|row| client.is_none_or(|client| row.account.client == client))
             .map(|row| self.account_view(row))
             .collect();
-        Ok(ListResult { accounts })
+        Ok(ListResult {
+            accounts,
+            pending_key_adds: self.pending_key_adds(client),
+        })
     }
 
     pub(crate) fn account_project(
@@ -992,7 +999,7 @@ impl Service {
         let removal = owned_key.then(|| self.block_key_starts(id));
         if removal.is_some() {
             drop(store);
-            let deleted = self.delete_owned_key_entries(&row);
+            let deleted = self.delete_owned_key_entries(&handle, &row);
             store = handle.lock().expect("store poisoned");
             row = match deleted.and_then(|()| {
                 require_idle(&store)?;

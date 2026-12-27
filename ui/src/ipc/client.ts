@@ -155,6 +155,7 @@ const EARLY: ReadonlySet<Operation> = new Set<Operation>([
 const ACTS: ReadonlySet<Operation> = new Set<RequestOperation>([
   "account.import.cancel",
   "account.import.confirm",
+  "account.key_cleanup",
   "account.own_skills.set",
   "account.plan.set",
   "account.profile.cancel",

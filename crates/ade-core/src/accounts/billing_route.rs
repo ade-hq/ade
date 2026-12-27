@@ -6,12 +6,18 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use ade_platform::Environment;
+use ade_platform::{Environment, host_os};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{Value, json};
 
 use crate::{
-    agents::claude,
+    agents::{
+        claude,
+        policy_files::{
+            CODEX_INCLUDE, CODEX_UNIX_CONFIG, claude_preferences, claude_registry_policy,
+            codex_home_layers, codex_system_layers, policy_user,
+        },
+    },
     homes::{HomeFs, StdFs, fs::EntryKind, guard::Guard},
     supervisor::Service,
     wire::{
@@ -25,7 +31,6 @@ mod tests;
 
 use super::{
     launch::{CLAUDE_OVERRIDES, CODEX_OVERRIDES, CODEX_SQLITE_VARIABLE},
-    model_catalog::codex::system_layers,
     moves::Whose,
 };
 
@@ -290,11 +295,20 @@ pub(crate) fn require_owned_key_route(
 ) -> super::Result<()> {
     let fs = StdFs::new(service.platform.paths.clone());
     let system = match client {
-        AccountClient::Codex => system_layers(env),
+        AccountClient::Codex => codex_system_layers(env),
+        AccountClient::ClaudeCode => {
+            owned_key_registry_layer(claude_registry_policy())
+                .map_err(|cause| owned_key_route_error(client, id, cause))?;
+            claude_preferences(host_os(), policy_user(env))
+        }
         _ => Vec::new(),
     };
     owned_key_settings(&fs, client, home, cwd, env, &system)
         .map_err(|cause| owned_key_route_error(client, id, cause))
+}
+
+fn owned_key_registry_layer(path: Option<&Path>) -> Shown {
+    path.map_or(Ok(()), |path| Err(in_file(Kind::Unreadable, path)))
 }
 
 fn owned_key_route_error(client: AccountClient, id: &str, cause: NoPlan) -> Error<ErrorCode> {
@@ -343,40 +357,64 @@ fn owned_key_settings(
             {
                 found.push(claude_config(fs, &main, claude::LOCAL_SETTINGS, false));
             }
-            first_of(claude_environment(env).into_iter().chain(found))
+            first_of(
+                claude_environment(env)
+                    .into_iter()
+                    .chain(found)
+                    .chain(system.iter().map(|path| opaque_policy_layer(fs, path))),
+            )
         }
-        AccountClient::Codex => first_of(
-            codex_environment(env, CODEX_OWNED_OVERRIDES)
-                .chain(system.iter().map(|path| owned_key_system_layer(fs, path)))
-                .chain(
-                    std::iter::once((home, "config.toml"))
-                        .chain(codex_project_configs(fs, home, cwd))
-                        .map(|(root, file)| {
-                            let Some(config) = read_codex_config(fs, root, file)? else {
-                                return Ok(());
-                            };
-                            let overrides_provider = config
-                                .get("model_providers")
-                                .and_then(toml::Value::as_table)
-                                .is_some_and(|providers| {
-                                    providers.contains_key(CODEX_OWNED_PROVIDER)
-                                });
-                            if overrides_provider
-                                || codex_config_shown(&config, root, file, &mut Vec::new(), true)
+        AccountClient::Codex => {
+            let home_layers = codex_home_layers(home, host_os())
+                .map_err(|path| in_file(Kind::Unreadable, &path))?;
+            first_of(
+                codex_environment(env, CODEX_OWNED_OVERRIDES)
+                    .chain(system.iter().map(|path| owned_key_system_layer(fs, path)))
+                    .chain(home_layers.iter().map(|path| opaque_policy_layer(fs, path)))
+                    .chain(
+                        std::iter::once((home, "config.toml"))
+                            .chain(codex_project_configs(fs, home, cwd))
+                            .map(|(root, file)| {
+                                let Some(config) = read_codex_config(fs, root, file)? else {
+                                    return Ok(());
+                                };
+                                let overrides_provider = config
+                                    .get("model_providers")
+                                    .and_then(toml::Value::as_table)
+                                    .is_some_and(|providers| {
+                                        providers.contains_key(CODEX_OWNED_PROVIDER)
+                                    });
+                                if config.contains_key(CODEX_INCLUDE)
+                                    || overrides_provider
+                                    || codex_config_shown(
+                                        &config,
+                                        root,
+                                        file,
+                                        &mut Vec::new(),
+                                        true,
+                                    )
                                     .is_err()
-                            {
-                                Err(in_file_with_host(
-                                    Kind::Way,
-                                    &root.join(file),
-                                    codex_route_host(&config),
-                                ))
-                            } else {
-                                Ok(())
-                            }
-                        }),
-                ),
-        ),
+                                {
+                                    Err(in_file_with_host(
+                                        Kind::Way,
+                                        &root.join(file),
+                                        codex_route_host(&config),
+                                    ))
+                                } else {
+                                    Ok(())
+                                }
+                            }),
+                    ),
+            )
+        }
         _ => Err(NoPlan::Unproven),
+    }
+}
+
+fn opaque_policy_layer(fs: &dyn HomeFs, path: &Path) -> Shown {
+    match fs.metadata(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        _ => Err(in_file(Kind::Unreadable, path)),
     }
 }
 
@@ -607,7 +645,8 @@ fn codex_outer_configs<'a>(
 ) -> Vec<(&'a Path, &'static str)> {
     let mut files = codex_project_configs(fs, home, cwd);
     if std::env::consts::OS == "linux" {
-        files.push((Path::new("/etc/codex"), "config.toml"));
+        let file = Path::new(CODEX_UNIX_CONFIG);
+        files.extend(file.parent().zip(file.file_name().and_then(OsStr::to_str)));
     }
     files
 }

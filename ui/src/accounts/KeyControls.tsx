@@ -6,7 +6,13 @@ import { CoreError, prepareOperation } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import type { Common_Account } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { AddKey, KeyFacts, keyVendorInfo, type KeyClient } from "./AddKey";
+import {
+  AddKey,
+  KeyCleanupNotice,
+  KeyFacts,
+  keyVendorInfo,
+  type KeyClient,
+} from "./AddKey";
 import { accountErrorText, keyErrorText } from "./errors";
 
 const text = strings.accounts.keys;
@@ -162,6 +168,15 @@ export function KeyControls(props: {
               <p role="status">{text.working}</p>
             </Show>
           </Show>
+          <Show when={key().cleanup_pending}>
+            <KeyCleanupNotice
+              core={props.core}
+              client={props.client}
+              opId={key().cleanup_op_id}
+              locked={key().state === "locked"}
+              onChanged={props.onChanged}
+            />
+          </Show>
           <Show when={replace()}>
             <AddKey
               core={props.core}
@@ -169,6 +184,7 @@ export function KeyControls(props: {
               accountId={props.account.id}
               checkedAt={key().checked_at}
               storeLocked={key().state === "locked" || retry()}
+              cleanupPending={key().cleanup_pending}
               onChanged={props.onChanged}
               onClose={() => setReplace(false)}
             />

@@ -3861,7 +3861,9 @@
       "properties": {
         "state": { "enum": ["stored", "missing", "locked", "rejected"] },
         "added_at": { "$ref": "#/$defs/Timestamp" },
-        "checked_at": { "$ref": "#/$defs/Timestamp" }
+        "checked_at": { "$ref": "#/$defs/Timestamp" },
+        "cleanup_pending": { "const": true },
+        "cleanup_op_id": { "$ref": "#/$defs/Uuid7" }
       }
     },
     "Account": {
@@ -4617,7 +4619,21 @@
     "account_list_result": {
       "type": "object",
       "required": ["accounts"],
-      "properties": { "accounts": { "type": "array", "items": { "$ref": "#/$defs/Account" } } }
+      "properties": {
+        "accounts": { "type": "array", "items": { "$ref": "#/$defs/Account" } },
+        "pending_key_adds": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["op_id"],
+            "properties": {
+              "op_id": { "$ref": "#/$defs/Uuid7" },
+              "vendor": { "enum": ["anthropic", "openai"] }
+            }
+          }
+        }
+      }
     },
     "account_register_args": {
       "description": "Register an existing home in place (op_id). ADE moves and copies nothing.",
