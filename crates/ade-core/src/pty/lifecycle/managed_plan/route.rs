@@ -1017,14 +1017,9 @@ impl Press {
             pressed.ask(service, target, &self.cwd)?;
         };
         if let Some((client, account_id)) = unchecked {
+            let charge_read = preflight == Some(account_id.as_str()) || pressed.read(&account_id);
             if let Some(source) = &self.source {
-                self.own_account(
-                    service,
-                    db,
-                    source,
-                    preview,
-                    preflight == Some(account_id.as_str()) || pressed.read(&account_id),
-                )?;
+                self.own_account(service, db, source, preview, charge_read)?;
             } else {
                 let to = (client, account_id.as_str());
                 startable_with_read(
@@ -1033,11 +1028,11 @@ impl Press {
                     &self.role.project_id,
                     to,
                     (preview, self.gates),
-                    pressed.read(&account_id),
+                    charge_read,
                 )?;
             }
             return Ok(Route {
-                charge_read: preflight == Some(account_id.as_str()) || pressed.read(&account_id),
+                charge_read,
                 account_id,
                 client,
                 pick: None,
