@@ -588,7 +588,80 @@ export function createDemoUsageSource(
     watchLimits(scope) {
       const [busy, setBusy] = createSignal<string | null>(null);
       return {
-        ...settled(scope, ({ projectId }) => limits(projectId)),
+        ...settled(scope, ({ projectId }): LimitsResult => {
+          const result = limits(projectId);
+          const query = new URLSearchParams(location.search);
+          const scene = query.get("ade973_no_deploy");
+          if (projectId !== "demo-lotos" || !scene) return result;
+          const rooms = new Map<string, readonly [number, number]>([
+            ["one", [1, 1]],
+            ["two-of-eight", [2, 8]],
+            ["three-with-idle", [3, 5]],
+            ["three-alone", [3, 3]],
+            ["four-alone", [4, 4]],
+          ]);
+          const room = rooms.get(scene);
+          if (!room) return result;
+          const [working, total] = room;
+          const mixed = [
+            "codex-1",
+            "claude-1",
+            "claude-2",
+            "codex-2",
+            "gemini-1",
+            "claude-6",
+            "claude-7",
+            "codex-5",
+          ];
+          return {
+            ...result,
+            accounts: Array.from(
+              { length: total },
+              (_, index): LimitsAccount => {
+                const active = index < working;
+                const label =
+                  scene === "two-of-eight" ? mixed[index] : "claude-1";
+                const sample = result.accounts.find(
+                  (item) => item.label === label,
+                );
+                if (!sample) throw new Error(`Missing demo account ${label}`);
+                const reading =
+                  scene !== "two-of-eight" && "windows" in sample.reading
+                    ? {
+                        ...sample.reading,
+                        windows: sample.reading.windows
+                          .filter(
+                            ({ class: kind }) =>
+                              kind === "five_hour" || kind === "week",
+                          )
+                          .map((window) => ({
+                            ...window,
+                            forecast: { verdict: "not_enough_data" as const },
+                          })),
+                      }
+                    : sample.reading;
+                return {
+                  ...sample,
+                  account_id: `probe-ade-973-account-${index + 1}`,
+                  label:
+                    scene === "two-of-eight"
+                      ? sample.label
+                      : `Account ${index + 1}`,
+                  is_default: false,
+                  reading,
+                  place: active ? "bound" : "used",
+                  projects: [
+                    {
+                      project_id: projectId,
+                      name: "Lotos",
+                      relations: active ? ["bound", "used"] : ["used"],
+                    },
+                  ],
+                };
+              },
+            ),
+          };
+        }),
         reading: (id) => busy() === id,
         readFailed: () => false,
         // The demo has no client to ask: it only shows how a read looks.

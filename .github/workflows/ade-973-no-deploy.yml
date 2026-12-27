@@ -1,0 +1,66 @@
+name: ADE-973 Overview without Deploy
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-973-no-deploy
+
+permissions:
+  contents: read
+
+jobs:
+  frames:
+    name: Linux Chromium, no-Deploy frames and comparisons
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ADE_FIXED_HEAD: eb764bd7feaa2c92cd7a5693c80589f5dcf80d0d
+      ADE_MAIN_HEAD: 3bd91ed75a2824b7a77546f67aa5887feab68560
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 16
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux packages and Bun
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - name: Prepare the shared fixture
+        run: |
+          git merge-base --is-ancestor "$ADE_FIXED_HEAD" HEAD
+          git merge-base --is-ancestor "$ADE_MAIN_HEAD" "$ADE_FIXED_HEAD"
+          git diff --binary "$ADE_FIXED_HEAD" HEAD -- ui/src/data/demo-source.ts ui/src/data/demo-usage.ts ui/e2e/ade-973-no-deploy-probe.spec.ts > "$RUNNER_TEMP/ade-973-no-deploy.patch"
+          mkdir -p ade-973-no-deploy/frames
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Measure candidate and main
+        shell: bash
+        run: |
+          status=0
+          for revision in candidate main; do
+            head="$ADE_FIXED_HEAD"
+            if [[ "$revision" == main ]]; then head="$ADE_MAIN_HEAD"; fi
+            git switch --detach "$head"
+            git log -1 --format='%H %s'
+            git apply "$RUNNER_TEMP/ade-973-no-deploy.patch"
+            bun install --frozen-lockfile
+            bun run build
+            bun run e2e:browser --project=chromium --workers=2 --retries=0 --reporter=list \
+              --grep="ADE-973 no-Deploy $revision" ui/e2e/ade-973-no-deploy-probe.spec.ts \
+              2>&1 | tee "ade-973-no-deploy/$revision.log" || status=1
+            find artifacts/browser -name "$revision-ru-1200-*.png" -exec cp {} ade-973-no-deploy/frames/ \;
+            git apply -R "$RUNNER_TEMP/ade-973-no-deploy.patch"
+          done
+          exit "$status"
+      - name: Save frames and measurements
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-973-no-deploy
+          path: ade-973-no-deploy/
+          if-no-files-found: error
+          retention-days: 7
