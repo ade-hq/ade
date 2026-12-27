@@ -1,0 +1,51 @@
+name: ADE-1025 Run card browsers
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1025-run-card]
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: Run card in ${{ matrix.engine }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and install Bun
+        run: |
+          node scripts/check-public.mjs
+          bash scripts/ci/hosted-setup.sh bun
+      - name: Build the candidate
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Run the unchanged Run card browser file
+        shell: bash
+        env:
+          ADE_PLAYWRIGHT_CONTAINER: "1"
+          ADE_CONTAINER_ENGINE: docker
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          bash scripts/browser-e2e.sh --project="$ENGINE" --workers=1 --retries=0 \
+            --reporter=list --trace=retain-on-failure ui/e2e/run-button.spec.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: run-card-${{ matrix.engine }}
+          path: artifacts/browser/
+          if-no-files-found: warn
+          retention-days: 7
