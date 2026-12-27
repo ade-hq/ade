@@ -1523,7 +1523,7 @@ fn removing_an_account_deletes_its_selected_and_staged_entries() {
     vendor.finish();
 }
 
-fn version_42_database(root: &Path) -> PathBuf {
+fn database_before_key_binding(root: &Path, version: i64) -> PathBuf {
     let empty_vendor = Vendor::start(Vec::new());
     let (mut original, _, mut stream) = start(root, &empty_vendor);
     let database = original.client.paths.dirs().state.join("ade.sqlite3");
@@ -1534,18 +1534,18 @@ fn version_42_database(root: &Path) -> PathBuf {
     {
         let connection = rusqlite::Connection::open(&database).unwrap();
         connection
-            .execute_batch(
-                "ALTER TABLE accounts DROP COLUMN key_binding; PRAGMA user_version = 42;",
-            )
+            .execute_batch("ALTER TABLE accounts DROP COLUMN key_binding;")
+            .unwrap();
+        connection
+            .pragma_update(None, "user_version", version)
             .unwrap();
     }
     database
 }
 
-#[test]
-fn migration_43_allows_key_add_after_a_version_42_store() {
+fn migrated_key_database(from: i64, steps: &[(i64, i64)]) {
     let root = tempfile::tempdir().unwrap();
-    let database = version_42_database(root.path());
+    let database = database_before_key_binding(root.path(), from);
 
     let key = synthetic_key();
     let vendor = Vendor::start(vec![(&key, 200)]);
@@ -1558,7 +1558,7 @@ fn migration_43_allows_key_add_after_a_version_42_store() {
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert!(version >= 43);
+    assert_eq!(version, 44);
     let bindings: i64 = connection
         .query_row(
             "SELECT count(*) FROM accounts WHERE key_binding IS NOT NULL",
@@ -1567,12 +1567,65 @@ fn migration_43_allows_key_add_after_a_version_42_store() {
         )
         .unwrap();
     assert_eq!(bindings, 1);
+
+    let mut statement = connection
+        .prepare("SELECT path, from_version, to_version FROM backups ORDER BY from_version")
+        .unwrap();
+    let backups = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                (row.get::<_, i64>(1)?, row.get::<_, i64>(2)?),
+            ))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(
+        backups.iter().map(|(_, pair)| *pair).collect::<Vec<_>>(),
+        steps
+    );
+    for (file, (version, _)) in backups {
+        let path = database.with_file_name("backups").join(file);
+        let backup =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap();
+        assert_eq!(
+            backup
+                .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap(),
+            version
+        );
+        let bindings: i64 = backup
+            .query_row(
+                "SELECT count(*) FROM pragma_table_info('accounts') WHERE name = 'key_binding'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(bindings, 0);
+    }
+}
+
+#[test]
+fn migration_44_allows_key_add_after_a_version_42_store() {
+    migrated_key_database(42, &[(42, 43), (43, 44)]);
+}
+
+#[test]
+fn migration_44_allows_key_add_after_a_version_43_store() {
+    migrated_key_database(43, &[(43, 44)]);
 }
 
 #[test]
 fn a_migrated_store_and_its_backups_and_wal_hold_only_the_key_reference() {
+    check_key_storage_after_upgrade(42, &[42, 43]);
+    check_key_storage_after_upgrade(43, &[43]);
+}
+
+fn check_key_storage_after_upgrade(from: i64, backup_versions: &[i64]) {
     let root = tempfile::tempdir().unwrap();
-    let database = version_42_database(root.path());
+    let database = database_before_key_binding(root.path(), from);
     let state = database.parent().unwrap();
 
     let stand_in = synthetic_key();
@@ -1641,12 +1694,17 @@ fn a_migrated_store_and_its_backups_and_wal_hold_only_the_key_reference() {
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect();
-    assert!(
-        backups.iter().any(|path| path
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("ade-v42-"))),
-        "the upgrade must create a backup of version 42"
-    );
+    assert_eq!(backups.len(), backup_versions.len());
+    for version in backup_versions {
+        let prefix = format!("ade-v{version}-");
+        assert!(
+            backups.iter().any(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(prefix.as_str()))
+            }),
+            "the upgrade must create a backup of version {version}"
+        );
+    }
     let wal = state.join("ade.sqlite3-wal");
     assert!(
         fs::metadata(&wal).unwrap().len() > 32,

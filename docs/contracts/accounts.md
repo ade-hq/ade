@@ -710,7 +710,7 @@ The reading has no percentage and no reset time, so the screen shows none. An ac
 
 ### 4.6 Spending limits for API accounts
 
-This section specifies the spending controls to be implemented with schema 44. The linked-key operations in 1.9 and their start refusal are available without these controls.
+This section specifies the spending controls to be implemented with schema 45. The linked-key operations in 1.9 and their start refusal are available without these controls.
 
 The person can enable spending on an `api_key` or `prepaid` account with `account.spending_set`. The limit is required and applies over a rolling day, week or 30 days in US dollars (usage.md 3.7). The form proposes $20 over 30 days and leaves the optional task limit blank. The person sees the proposed amount and period before consent. Spending starts disabled. Saving a new limit while spending is off leaves it off until the person confirms that spending should start.
 
