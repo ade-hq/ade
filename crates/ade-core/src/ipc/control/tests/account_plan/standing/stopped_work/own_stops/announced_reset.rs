@@ -729,6 +729,42 @@ async fn a_signed_out_account_is_not_tried_whatever_the_time_says() {
     }
 }
 
+/// Event: before the announced reset a reading shows room on the account that cannot be asked, its
+/// client says nothing of who is signed in, and a key can have been signed in outside adehq since.
+/// The stored sign-in does not say who pays: nothing is started until the client names the plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_client_is_not_replaced_by_the_stored_sign_in_before_the_reset() {
+    for &settings in ways() {
+        let (core, pair, worker, reset) = stopped_with_nowhere_to_go(settings).await;
+        client_says(&pair.first, "silent");
+        under_lock(&core, || {
+            pair.first.reading(&core, 20, reset);
+            looks_again(&core);
+        });
+        let started = wait("a start, or the wait for the sign-in", || {
+            if core.launches.try_recv().is_ok() {
+                return Some(true);
+            }
+            let (_, reason, _) = waiting_now(&core)?;
+            (reason.as_deref() == Some("sign_in_check")).then_some(false)
+        })
+        .await;
+        assert!(
+            !started,
+            "a start on the stored sign-in of a client that said nothing"
+        );
+        assert!(questions(&pair.first) > 0);
+        two_looks(&core).await;
+        assert_no_launch(&core);
+
+        client_says(&pair.first, "claude.ai");
+        under_lock(&core, || looks_again(&core));
+        let launch = (core.launches.recv_timeout(BOUND))
+            .expect("the agent goes on when its client names the plan");
+        assert_resume(&launch, &pair.first, &worker.launch);
+    }
+}
+
 /// Event: another session of the account brings numbers before the recovery looks: they decide.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reading_of_another_session_decides_before_the_time_does() {
