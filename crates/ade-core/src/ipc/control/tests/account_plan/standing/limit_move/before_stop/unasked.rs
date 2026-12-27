@@ -104,7 +104,7 @@ async fn no_agent_goes_from_its_limit_to_a_key_where_the_limits_are_not_asked() 
             continue;
         }
         assert!(!started, "no session starts there: a key pays");
-        let key = (json!(pair.second.id), json!("metered"));
+        let key = (json!(pair.second.id), json!("billing_route_unknown"));
         assert_eq!(left_out(&core, &role).await, key);
         stays_where_it_is(&core, &role);
         assert_no_launch(&core);
@@ -134,7 +134,7 @@ async fn no_new_session_begins_from_a_limit_on_a_key_where_the_limits_are_not_as
             continue;
         }
         assert!(!started, "no session starts there: a key pays");
-        let key = (json!(pair.second.id), json!("metered"));
+        let key = (json!(pair.second.id), json!("billing_route_unknown"));
         assert_eq!(left_out(&core, &role).await, key);
         assert_eq!(handovers(&core), 0, "a handover was begun");
         assert_no_launch(&core);
