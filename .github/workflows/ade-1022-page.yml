@@ -1,0 +1,78 @@
+name: ADE-1022 account plan page
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1022-page"]
+
+permissions:
+  contents: read
+
+jobs:
+  page:
+    name: ${{ matrix.engine }} account plan decisions and Russian frames
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    defaults:
+      run:
+        shell: bash
+    env:
+      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+
+      - name: Verify the summary and row, and capture 390 and 1200
+        run: |
+          set -o pipefail
+          log="$(mktemp)"
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --reporter=list \
+            account-choice.spec.ts --grep 'ADE-1022|the account count and the refused row use the core decision' 2>&1 | tee "$log"
+          expected=2
+          if [ "$PLAYWRIGHT_PROJECT" = chromium ]; then expected=3; fi
+          grep -Eq "^[[:space:]]*$expected passed" "$log"
+          mkdir -p artifacts/ade-1022-frames
+          find artifacts/browser -type f -name '*-ru-*.png' -exec cp {} artifacts/ade-1022-frames/ \;
+          test "$(find artifacts/ade-1022-frames -name '*.png' | wc -l)" -eq 4
+
+      - name: Require both assertions to fail with the old page
+        run: |
+          set -o pipefail
+          git restore --source=fc4807e6407e45701fe7d3f49a5033fdbba73d26 -- \
+            ui/src/accounts/{AccountChoiceRow.tsx,AccountPlanEditor.tsx,AccountPlanStatus.tsx,account-choice.ts}
+          bun run build
+          log="$(mktemp)"
+          if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --reporter=list \
+            account-choice.spec.ts --grep 'ADE-1022' 2>&1 | tee "$log"; then
+            echo "The old page passed unexpectedly"
+            exit 1
+          fi
+          grep -Eq '^[[:space:]]*2 failed' "$log"
+          grep -Fq 'the summary must exclude the refused subscription' "$log"
+          grep -Fq "the row must show the core's billing refusal" "$log"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ade-1022-ru-${{ matrix.engine }}
+          path: artifacts/ade-1022-frames
+          if-no-files-found: error
+          retention-days: 7

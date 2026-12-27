@@ -1605,3 +1605,51 @@ test("@chromium a list that adehq reads again by itself shows no error beside th
     ).toHaveCount(0);
   }
 });
+
+const evaluatorProbe: Scene = {
+  plan: all,
+  accounts: [work, studio],
+  automaticRefusals: { [studio.id]: "billing_unverified" },
+};
+
+test("ADE-1022 the summary counts the accounts accepted by the core", async ({
+  page,
+}, info) => {
+  const block = await open(page, evaluatorProbe);
+  const summary = block.locator(".account-choice-few p");
+  await expect(
+    summary,
+    "the summary must exclude the refused subscription",
+  ).toHaveText("adehq сам выбирает только 1 из 2 аккаунтов.");
+  for (const size of [
+    { width: 390, height: 844 },
+    { width: 1200, height: 900 },
+  ]) {
+    await page.setViewportSize(size);
+    await summary.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`account-count-ru-${size.width}.png`),
+    });
+  }
+});
+
+test("ADE-1022 the refused account row shows the core's reason", async ({
+  page,
+}, info) => {
+  const block = await open(page, evaluatorProbe);
+  const row = block.locator(`li[data-account="${studio.id}"]`);
+  await expect(
+    row,
+    "the row must show the core's billing refusal",
+  ).toContainText(ru.accounts.plan.billing);
+  for (const size of [
+    { width: 390, height: 844 },
+    { width: 1200, height: 900 },
+  ]) {
+    await page.setViewportSize(size);
+    await row.scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath(`account-row-ru-${size.width}.png`),
+    });
+  }
+});
