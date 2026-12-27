@@ -150,8 +150,9 @@ async fn a_stop_while_the_client_is_asked_wins_over_the_start() {
     }
 }
 
-/// Event: the person chooses another account while the first one's client is asked, so the start is
-/// to choose again. Before it does, they stop the agent or remove it.
+/// Event: the person chooses another account while the first one's client is asked, or another title
+/// for an agent that goes on with its conversation, so the start is to choose again. Before it does,
+/// they stop the agent or remove it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_before_the_start_chooses_again_wins_over_it() {
     for (road, op, refusal) in ENDS {
@@ -160,8 +161,16 @@ async fn a_stop_before_the_start_chooses_again_wins_over_it() {
         let person = case.core.owner().await;
         let waits = Asked::begins(&case, lead, asks, &case.own).await;
         let gate = case.core.service().pty.park_choice();
-        super::super::super::choice::choose(&case.core, &role.started["role"]["id"], &case.other);
-        let before = asked_who(&case.other);
+        let id = &role.started["role"]["id"];
+        if road == Road::Resumed {
+            // Another account would have the conversation moved, which is a road of its own.
+            let title = "UPDATE roles SET title = 'renamed' WHERE id = ?1";
+            assert_eq!(case.core.db().execute(title, [id.as_str()]).unwrap(), 1);
+        } else {
+            super::super::super::choice::choose(&case.core, id, &case.other);
+        }
+        let asked = || [asked_who(&case.own), asked_who(&case.other)];
+        let before = asked();
         *case.answer.lock().unwrap() = Some("claude.ai");
         assert!(
             gate.parks_within(BOUND),
@@ -176,11 +185,7 @@ async fn a_stop_before_the_start_chooses_again_wins_over_it() {
             answer["error"]["code"], refusal,
             "the start goes on after {op}, {road:?}: {answer}"
         );
-        assert_eq!(
-            asked_who(&case.other),
-            before,
-            "{road:?}: asked for nothing"
-        );
+        assert_eq!(asked(), before, "{road:?}: asked for nothing");
         case.nobody_launched();
     }
 }
