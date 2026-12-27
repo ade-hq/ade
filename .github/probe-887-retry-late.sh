@@ -17,14 +17,24 @@ e2e() {
     2>&1 | tee "$report/$label.log"
 }
 
-if [[ "$mode" == fixed ]]; then
+if [[ "$mode" == chromium ]]; then
   bun run build
   e2e chromium chromium-fixed "$spec" ui/e2e/global-roster.spec.ts \
     --grep "$case_filter|a saved card with or without a model can retry|a failed account check offers Retry|keeps the targeted launch card visible when the pane clamps"
   grep -Eq '^[[:space:]]+6 passed' "$report/chromium-fixed.log"
+  exit
+fi
+
+if [[ "$mode" == webkit ]]; then
+  bun run build
   e2e webkit webkit-fixed "$spec" ui/e2e/global-roster.spec.ts \
-    --grep "$case_filter|keeps the targeted launch card visible when the pane clamps"
-  grep -Eq '^[[:space:]]+2 passed' "$report/webkit-fixed.log"
+    --grep "$case_filter|ADE-887 saved-account row keeps its height|keeps the targeted launch card visible when the pane clamps"
+  grep -Eq '^[[:space:]]+6 passed' "$report/webkit-fixed.log"
+  exit
+fi
+
+if [[ "$mode" == frames ]]; then
+  bun run build
   e2e webkit frames-candidate "$spec" --grep 'ADE-887 frames candidate'
   grep -Eq '^[[:space:]]+4 passed' "$report/frames-candidate.log"
   exit
