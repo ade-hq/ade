@@ -303,8 +303,8 @@ const OLD_NUMBERS: &str = "old numbers";
 /// The client does not say who is signed in until the case has another answer.
 const HELD: &str = "held";
 
-/// In the account's folder: one byte for each time its Claude was asked who is signed in.
-const ASKED_WHO: &str = "claude-asked-who";
+/// In the account's folder: one byte for each time its client was asked who is signed in.
+const ASKED_WHO: &str = "asked-who";
 
 /// In the account's folder: how this one is signed in, whatever the others answer.
 const CLAUDE_SIGNED_IN_WITH: &str = "claude-signed-in-with";
@@ -415,6 +415,14 @@ fn fake_claude(core: &mut Core, answer: Answer) {
 /// either.
 fn codex_that_says(core: &Core, answer: Answer) -> mpsc::Receiver<Launch> {
     fake_codex_with_requests(core, move |ctx, method| {
+        if method == "account/read"
+            && let Some(home) = ctx.environment().get(OsStr::new("CODEX_HOME"))
+        {
+            let asked = Path::new(home).join(ASKED_WHO);
+            let mut all = fs::read(&asked).unwrap_or_default();
+            all.push(b'.');
+            fs::write(asked, all).unwrap();
+        }
         let asked = matches!(method, "account/read" | "account/rateLimits/read");
         if asked && answer.lock().unwrap().is_none() {
             ctx.exit(1);

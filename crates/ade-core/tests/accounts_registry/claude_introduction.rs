@@ -130,13 +130,7 @@ impl Claude {
         assert!(claude_answers::introduces(&request), "{request}");
         let (way, scene) = {
             let mut state = self.state();
-            state.log.push("introduced");
             state.running += 1;
-            let answers = matches!(
-                state.introduced,
-                Introduced::Stays | Introduced::LeavesEarly
-            );
-            state.beside += usize::from(answers);
             (state.introduced, state.scene)
         };
         let answers = matches!(way, Introduced::Stays | Introduced::LeavesEarly);
@@ -145,8 +139,15 @@ impl Claude {
             if late.is_some_and(|late| !matches!(ctx.sleep(late), Ok(None))) {
                 return;
             }
-            self.state().answered = Some(Instant::now());
+            // It counts as introduced once it has answered. No status looks between the two.
+            let mut state = self.state();
             claude_answers::introduced(ctx, &request);
+            state.answered = Some(Instant::now());
+            state.beside += 1;
+            state.log.push("introduced");
+        } else {
+            // It was asked for it, and never answers.
+            self.state().log.push("introduced");
         }
         while way != Introduced::Ends && !self.gone(way, scene) {
             match ctx.next_event(true, LOOK) {
@@ -260,6 +261,48 @@ fn a_question_who_is_signed_in_never_runs_without_an_introduced_client() {
     assert_eq!(check(&mut fx, &id)["state"], "signed_in");
     assert_eq!(claude.log(), ["introduced", "status", "status"]);
     assert_eq!(claude.state().beside, 1);
+    claude.stands(Introduced::Stays);
+}
+
+/// Event: the same update, and the new build takes its time before it answers the introduction. The
+/// status waits for that answer, not only for the client to run.
+#[test]
+fn a_question_who_is_signed_in_waits_for_a_slow_introduction() {
+    let (mut fx, claude, id) = account();
+    claude.stands(Introduced::Stays);
+    {
+        let mut state = claude.state();
+        state.ran_out = true;
+        state.answers_after = Some(Duration::from_millis(500));
+    }
+    let sign_in = check(&mut fx, &id);
+    println!("{:?}: {sign_in}", claude.log());
+    assert!(!claude.state().lost, "the status has lost the sign-in");
+    assert_eq!(sign_in["state"], "signed_in");
+    assert_eq!(claude.log(), ["introduced", "status"]);
+    claude.stands(Introduced::Stays);
+}
+
+/// Event: the same update, and the folder in which the client would be introduced cannot be used,
+/// since somebody has left a file there. Claude Code is installed, so the status would be its first
+/// run: nobody is asked, and what is stored stays with its time.
+#[test]
+fn where_the_client_cannot_be_introduced_nobody_says_who_is_signed_in() {
+    let (mut fx, claude, id) = account();
+    claude.stands(Introduced::Stays);
+    claude.state().ran_out = true;
+    let before = stored(&mut fx, &id);
+    let left = fx.core.client.paths.dirs().data.join("empty/left-here");
+    fs::write(&left, "").unwrap();
+    let after = check(&mut fx, &id);
+    println!("{:?}: {after}", claude.log());
+    assert!(!claude.state().lost, "the status has lost the sign-in");
+    assert!(claude.log().is_empty(), "{:?}", claude.log());
+    assert_eq!(after, before);
+
+    fs::remove_file(left).unwrap();
+    assert_eq!(check(&mut fx, &id)["state"], "signed_in");
+    assert_eq!(claude.log(), ["introduced", "status"]);
     claude.stands(Introduced::Stays);
 }
 

@@ -992,9 +992,8 @@ async fn an_agent_asks(client: AccountClient, roads: &[Road]) {
             let began = Instant::now();
             let answer = asks_for(&case, &mut lead, &role, road).await;
             let took = began.elapsed().as_millis();
-            // Only the stand-in for Claude Code counts the questions.
-            let asked = (client == AccountClient::ClaudeCode).then(|| asked_who(account) - before);
-            println!("TOOK {took} ms, {client:?}, {road:?}, {now_stands:?}: asked {asked:?}");
+            let asked = asked_who(account) - before;
+            println!("TOOK {took} ms, {client:?}, {road:?}, {now_stands:?}: asked {asked}");
             println!("{answer}");
             let details = &answer["error"]["details"];
             let outcome = if answer["error"].is_null() {
@@ -1037,7 +1036,7 @@ async fn an_agent_asks(client: AccountClient, roads: &[Road]) {
             };
             // Without a plan a silent client is asked once more.
             let twice = road.in_no_plan() && now_stands == Now::Silent;
-            let asked = (client == AccountClient::ClaudeCode).then_some(1 + usize::from(twice));
+            let asked = 1 + usize::from(twice);
             expected.push((road, now_stands, outcome, asked, Some(stored.to_owned())));
         }
     }
@@ -1061,7 +1060,12 @@ async fn a_start_of_an_agent_on_the_persons_choice_asks_who_pays_there_now() {
 /// Event: the same with Codex, which is asked for its account.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_start_of_an_agent_on_the_persons_choice_asks_who_pays_there_now() {
-    let roads = [Road::Resumed, Road::NewThere, Road::NewElsewhere];
+    let roads = [
+        Road::Resumed,
+        Road::NewThere,
+        Road::NewElsewhere,
+        Road::StartedAgain,
+    ];
     an_agent_asks(AccountClient::Codex, &roads).await;
 }
 
@@ -1127,8 +1131,20 @@ async fn a_start_that_is_asked_for_again_while_the_client_is_silent_starts_one_a
             })
             .await;
             drop(cut);
+            // The first start keeps the project's starts in line while it asks. The second has come to
+            // the core once it stands in that line too.
+            let line = case
+                .core
+                .service()
+                .pty
+                .project_role_operations(&case.project);
+            let first_alone = Arc::strong_count(&line);
             again.send(&ask(again.id + 1, second)).await;
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            wait("the second command in line behind the first", || {
+                (Arc::strong_count(&line) > first_alone).then_some(())
+            })
+            .await;
+            drop(line);
             case.nobody_launched();
             *case.answer.lock().unwrap() = Some("claude.ai");
             let answer = again.read().await;
@@ -1274,6 +1290,88 @@ async fn no_session_of_an_agent_goes_to_the_persons_choice_where_a_key_pays_by_n
         case.nobody_launched();
         assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
     }
+}
+
+/// Event: the same with Codex. Its silence is named as silence, and not as an account that may cost
+/// money.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_codex_session_of_an_agent_goes_to_the_persons_choice_where_codex_says_nothing() {
+    let road = Road::TakenElsewhere;
+    for now_stands in [Now::Key, Now::Silent] {
+        let (case, mut lead, role) = chosen(AccountClient::Codex, road, now_stands).await;
+        let answer = asks_for(&case, &mut lead, &role, road).await;
+        println!("{now_stands:?}: {answer}");
+        let reason = &answer["error"]["details"]["reason"];
+        let expected = match now_stands {
+            Now::Key => "billing_unverified",
+            _ => "sign_in_unanswered",
+        };
+        assert_eq!(reason, expected, "{answer}");
+        case.nobody_launched();
+        assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
+    }
+}
+
+/// Event: a session of Codex would move to another account, at the press of a person or an agent or by
+/// adehq itself, and Codex there answers in each of its ways. Each answer has its own refusal. Silence
+/// is marked for an agent, whose command names it, and for adehq, which asks again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_answer_of_codex_about_another_account_has_its_own_refusal() {
+    use crate::accounts::moves::{BillingCheck, TargetRequest, no_answer};
+    let mut case = Case::new(AccountClient::Codex).await;
+    let role = case.working().await;
+    let both = [(&case.own, None), (&case.other, None)];
+    plan(&case.core, &case.project, &both, &[], false);
+    let says = case.other.home.join(SIGNED_IN_WITH);
+    let (mut came, mut expected) = (Vec::new(), Vec::new());
+    for by in ["a person", "an agent", "adehq"] {
+        for answer in ["silent", "apiKey", NOBODY, ANOTHER_PROVIDER, "chatgpt"] {
+            fs::write(&says, answer).unwrap();
+            *case.answer.lock().unwrap() = (answer != "silent").then_some("chatgpt");
+            let key = role.started["role"]["id"].as_str().unwrap().to_owned();
+            let (source, target) = (case.own.id.clone(), case.other.id.clone());
+            let project = case.project.clone();
+            let told = case
+                .asks_of(&case.other, move |service, _, cwd, billing| {
+                    let admitted = service.admit_managed_move_target(&TargetRequest {
+                        role_key: &key,
+                        source: &source,
+                        target: &target,
+                        client: AccountClient::Codex,
+                        cwd,
+                        project: Some(&project),
+                        confirm_spend: false,
+                        billing: (by == "adehq").then_some(BillingCheck {
+                            codex_openai_thread: true,
+                            ..billing
+                        }),
+                        permission: crate::wire::agents::RolePermission::default(),
+                        by_hand: by == "a person",
+                        by_agent: by == "an agent",
+                    });
+                    match admitted {
+                        Ok(_) => json!("goes there"),
+                        Err(refusal) => json!([
+                            refusal.code,
+                            refusal.details.get("skipped").map(|skip| &skip["reason"]),
+                            no_answer(&refusal)
+                        ]),
+                    }
+                })
+                .await;
+            println!("{by}, {answer}: {told}");
+            came.push((by, answer, told));
+            let refusal = match answer {
+                "silent" if by != "a person" => json!(["no_move_target", "reading_unknown", true]),
+                NOBODY => json!(["no_move_target", "signed_out", false]),
+                "chatgpt" => json!("goes there"),
+                _ => json!(["metered_target", null, false]),
+            };
+            expected.push((by, answer, refusal));
+        }
+    }
+    assert_eq!(came, expected, "{came:#?}");
+    case.nobody_launched();
 }
 
 /// Event: the same key, and the person presses. They chose the account or name it, so nobody is asked
