@@ -87,10 +87,10 @@ jobs:
 
   browser:
     name: Confirmation in Chromium and WebKit
-    if: github.repository == 'ade-hq/ade'
-    needs: check
+    needs: [check, core]
+    if: ${{ !cancelled() && needs.check.result == 'success' && github.repository == 'ade-hq/ade' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -113,9 +113,14 @@ jobs:
           bash scripts/browser-e2e.sh --pull-image
       - name: Confirm a planned waiting start in Chromium
         run: bun run e2e:browser --project=chromium ui/e2e/full-limit.spec.ts
+      - name: Add the held-Enter proof to the browser probe
+        if: ${{ !cancelled() }}
+        run: |
+          printf '\n' >> ui/e2e/full-limit.spec.ts
+          cat scripts/ci/ade-1000-held-enter.txt >> ui/e2e/full-limit.spec.ts
       - name: Check the focus, progress and legacy-core cases in WebKit
         if: ${{ !cancelled() }}
         run: bun run e2e:browser --project=webkit ui/e2e/full-limit.spec.ts
-      - name: Isolate route cancellation and the new session's chosen client
+      - name: Prove each browser assertion against the previous behavior
         if: ${{ !cancelled() }}
         run: bash scripts/ci/ade-1000-r4-proof.sh

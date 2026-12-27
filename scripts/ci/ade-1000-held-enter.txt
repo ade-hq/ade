@@ -1,0 +1,33 @@
+test(
+  "holding Enter on Resume leaves the spending question open",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { dialog, text, press } = await openFullLimit(
+      page,
+      390,
+      "en",
+      true,
+    );
+    await page.keyboard.press("Escape");
+    await expect(press).toBeFocused();
+
+    await page.keyboard.down("Enter");
+    const cancel = dialog.getByRole("button", { name: text.cancel });
+    await expect(cancel).toBeFocused();
+    await page.keyboard.down("Enter");
+    await page.keyboard.up("Enter");
+
+    await expect(
+      dialog,
+      "a held Enter must leave the question open",
+    ).toBeVisible();
+    await expect(cancel).toBeFocused();
+    const attempts = (await controlRequests(page)).filter(
+      ({ op }) => op === "agent.relaunch",
+    );
+    expect(attempts.map(({ args }) => args.confirm_full_limit)).toEqual([
+      undefined,
+      undefined,
+    ]);
+  },
+);

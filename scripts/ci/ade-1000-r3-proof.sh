@@ -41,8 +41,8 @@ if [[ "$1" == positive ]]; then
   else
     positive "$vendor_window" 19
   fi
-  positive a_claude_key_report_cannot_be_overridden_by_full_limit_consent 1
-  positive a_full_limit_confirmation_cannot_move_a_past_session 1
+  positive account_plan::paid_sign_in:: 12
+  positive account_plan::past_sessions:: 10
   exit
 fi
 
