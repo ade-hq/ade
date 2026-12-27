@@ -205,6 +205,12 @@ fn reset_wait(
     let proof_at = db
         .limit_evidence_at(source, &reading)
         .map_err(store_failure)?;
+
+    #[cfg(test)]
+    eprintln!(
+        "ADE744 reset source={source} proof={proof_at:?} reset={reset} now={at} window={window} read={} source_kind={:?} windows={:?}",
+        reading.read_at, reading.source, reading.windows
+    );
     let fresh_ms = service.accounts.limits.fresh_ms;
     if reading_proves_reset(&reading, proof_at, at, fresh_ms, reset, window) {
         return Ok(None);
@@ -976,10 +982,18 @@ impl Manager {
         origin: Option<&TurnOrigin>,
     ) -> Result<()> {
         use crate::wire::accounts::MoveState;
+        macro_rules! look {
+            ($($arg:tt)*) => {{
+                #[cfg(test)]
+                eprintln!("ADE744 failback gen={} {}", checked.generation, format_args!($($arg)*));
+            }};
+        }
+        look!("begin");
         let account = checked.account.as_str();
         let Some(process) = session.running().filter(|process| {
             process.generation == checked.generation && session.moving().is_none()
         }) else {
+            look!("process absent, different generation, or moving");
             return Ok(());
         };
         let waits = || now() < process.returns.lock().expect("returns poisoned").next;
@@ -1021,18 +1035,21 @@ impl Manager {
             if let Some(origin) = origin
                 && !origin.current(self, &db)?
             {
+                look!("origin changed before reset check");
                 return Ok(());
             }
             let Some(target) = GateTarget::read(&db, &session.id, process.generation)
                 .map_err(store_failure)?
                 .filter(|target| target.account == account)
             else {
+                look!("gate target absent or account changed");
                 return Ok(());
             };
             let Some(plan) =
                 super::managed_plan::read(&db, &target.project)?.filter(|plan| plan.plan.auto_move)
             else {
                 self.show_return_wait(service, &db, session, &process, None);
+                look!("plan missing or automatic moves off");
                 return Ok(());
             };
             let revision = plan.revision();
@@ -1047,9 +1064,11 @@ impl Manager {
                 self.show_return_wait(service, &db, session, &process, None);
             }
             if waits() {
+                look!("backoff before reset check");
                 return Ok(());
             }
             let Some(role) = db.role_id(&session.id).map_err(store_failure)? else {
+                look!("role missing");
                 return Ok(());
             };
             if db
@@ -1057,12 +1076,14 @@ impl Manager {
                 .map_err(store_failure)?
                 .is_some()
             {
+                look!("handover unfinished");
                 return Ok(());
             }
             let Some(adapter) = db
                 .claude_generation(&session.id, target.generation)
                 .map_err(store_failure)?
             else {
+                look!("adapter missing");
                 return Ok(());
             };
             let moved = db
@@ -1093,6 +1114,7 @@ impl Manager {
                 _ => None,
             };
             let Some((source, generation)) = departed else {
+                look!("no completed departure for current account");
                 return Ok(());
             };
             let stop = db
@@ -1104,6 +1126,7 @@ impl Manager {
                 let reset = parse_limit_timestamp(stop.resets_at.as_deref()?)?;
                 Some((reset, stop.window?))
             }) else {
+                look!("no source gate stop matching the current plan with a named reset window");
                 return Ok(());
             };
             let checked_return = Failback {
@@ -1114,10 +1137,12 @@ impl Manager {
             };
             if let Some(reason) = self.return_input_wait(session, &process, &adapter, input) {
                 show(&db, &checked_return, reason);
+                look!("input or idle check before proof: {reason:?}");
                 return Ok(());
             }
             if keeps_task(&db, &role, &checked_return.account)? {
                 show(&db, &checked_return, AccountReturnReason::UnfinishedTask);
+                look!("unfinished task before proof");
                 return Ok(());
             }
             let why = wait_for_reset(
@@ -1136,6 +1161,7 @@ impl Manager {
         let read_refusal = if reset_pending {
             // Ahead of the announced reset the account is not asked for this.
             if checked_return.reset > now() {
+                look!("reset still in the future and early proof missing");
                 return Ok(());
             }
             service
@@ -1153,6 +1179,7 @@ impl Manager {
             if let Some(origin) = origin
                 && !origin.current(self, &db)?
             {
+                look!("origin changed after reset check");
                 return Ok(());
             }
             let Some(adapter) = db
@@ -1165,15 +1192,18 @@ impl Manager {
                             .is_some_and(|current| current.generation == process.generation)
                 })
             else {
+                look!("process stopped, moving, or adapter changed after proof");
                 return Ok(());
             };
             let Some(plan) = super::managed_plan::read(&db, &project)?
                 .filter(|plan| plan.revision() == checked_return.revision)
             else {
+                look!("plan changed after proof");
                 return Ok(());
             };
             if let Some(reason) = self.return_input_wait(session, &process, &adapter, input) {
                 show(&db, &checked_return, reason);
+                look!("input or idle check after proof: {reason:?}");
                 return Ok(());
             }
             // Nobody asked for this return, so it waits for a command as a ceiling does.
@@ -1191,12 +1221,14 @@ impl Manager {
                 )
             {
                 show(&db, &checked_return, AccountReturnReason::Working);
+                look!("current turn still working");
                 return Ok(());
             }
             let role = super::roles::live_role(&db, &adapter.binding.role_id)?;
             let left = (checked_return.account.as_str(), checked_return.left);
             if keeps_task(&db, &role.id, left.0)? {
                 show(&db, &checked_return, AccountReturnReason::UnfinishedTask);
+                look!("unfinished task after proof");
                 return Ok(());
             }
             if let Some(until) =
@@ -1207,9 +1239,11 @@ impl Manager {
                     Some(crate::supervisor::timestamp(until)),
                 );
                 show(&db, &checked_return, reason);
+                look!("return model overloaded");
                 return Ok(());
             }
             if waits() {
+                look!("backoff before consumption");
                 return Ok(());
             }
             if let Some(reason) = wait_for_reset(
@@ -1226,6 +1260,7 @@ impl Manager {
                     reason
                 };
                 show(&db, &checked_return, reason);
+                look!("reset proof refused: {reason:?}");
                 return Ok(());
             }
             // Consume before ranking or launching. The original reset and
@@ -1235,10 +1270,12 @@ impl Manager {
                 .consume_failback(&session.id, checked_return.left)
                 .map_err(store_failure)?
             {
+                look!("return already consumed");
                 return Ok(());
             }
             self.show_return_wait(service, &db, session, &process, None);
         }
+        look!("room, plan, idle and task checks passed; choosing return");
         let moved = self.move_at_boundary(
             service,
             store,
@@ -1249,6 +1286,16 @@ impl Manager {
                 input,
             },
         );
+
+        #[cfg(test)]
+        match &moved {
+            Ok(did_move) => look!("move_at_boundary completed moved={did_move}"),
+            Err(cause) => look!(
+                "move_at_boundary rejected code={:?} reason={:?}",
+                cause.code,
+                cause.details.get("reason")
+            ),
+        }
         self.stays_down(service, store, &session.id);
         moved.map(drop)
     }

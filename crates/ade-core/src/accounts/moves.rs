@@ -960,8 +960,50 @@ impl Service {
         whose: Whose,
         codex: CodexBilling<'_>,
     ) -> std::result::Result<(), RouteFailure> {
-        self.route_stands(row, cwd, env, whose, codex)?;
+        #[cfg(test)]
+        eprintln!(
+            "ADE744 payer account={} client={:?} kind={:?} home={:?} sign_in={:?} overage={:?} charges_checked={} quota={:?}",
+            row.account.id,
+            row.account.client,
+            row.account.kind,
+            row.account.home.state,
+            row.account.sign_in.state,
+            row.account.overage,
+            row.account
+                .extra_charges
+                .as_ref()
+                .is_some_and(|answer| answer.checked_at.is_some()),
+            row.account.limits.as_ref().map(|reading| reading.verdict)
+        );
+        self.route_stands(row, cwd, env, whose, codex)
+            .inspect_err(|cause| {
+                #[cfg(test)]
+                {
+                    let reason = match cause {
+                        RouteFailure::Wait(reason) => *reason,
+                        RouteFailure::GiveUp(reason) => reason.code(),
+                    };
+                    eprintln!(
+                        "ADE744 payer route_stands account={} refused {reason}",
+                        row.account.id
+                    );
+                }
+                #[cfg(not(test))]
+                let _ = cause;
+            })?;
+        #[cfg(test)]
+        eprintln!(
+            "ADE744 payer route_stands account={} passed",
+            row.account.id
+        );
         if let Some((live, method)) = self.live_sign_in(row, cwd, start)? {
+            #[cfg(test)]
+            eprintln!(
+                "ADE744 payer live account={} state={:?} method_matches={}",
+                row.account.id,
+                live.state,
+                live.method.as_deref() == Some(method)
+            );
             match live.state {
                 SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
                 _ if whose == Whose::AgentsOwn

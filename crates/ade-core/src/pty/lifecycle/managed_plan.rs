@@ -1399,6 +1399,9 @@ fn skips_from_candidates(
             });
             continue;
         }
+
+        #[cfg(test)]
+        eprintln!("ADE744 plan skip account={id} reasons={}", item["reasons"]);
         let first = item["reasons"]
             .as_array()
             .and_then(|reasons| {

@@ -144,6 +144,13 @@ pub(super) fn check_successor_account(
 ) -> Result<()> {
     let account = || pick.recheck(service, &store.lock().expect("store poisoned"), None);
     let row = account()?;
+    #[cfg(test)]
+    eprintln!(
+        "ADE744 successor read charges account={} client={:?} needs_reading={}",
+        row.account.id,
+        row.account.client,
+        service.extra_charges_need_reading(&row)
+    );
     if service.extra_charges_need_reading(&row) {
         let _ = service.read_limits_for_start(&row.account.id);
     }
@@ -154,7 +161,19 @@ pub(super) fn check_successor_account(
     };
     service.check_new_session(&account()?, cwd, billing)?;
     // A new sign-in can invalidate the charge answer on which we chose the account.
-    check_charges(service, &account()?)
+    let result = check_charges(service, &account()?);
+    #[cfg(test)]
+    eprintln!(
+        "ADE744 successor charge answer account={} allowed={} reason={:?}",
+        row.account.id,
+        result.is_ok(),
+        result
+            .as_ref()
+            .err()
+            .and_then(|error| error.details.get("skipped"))
+            .and_then(|skip| skip.get("reason"))
+    );
+    result
 }
 
 /// The two admitted adapters report work separately from a successful native spawn.

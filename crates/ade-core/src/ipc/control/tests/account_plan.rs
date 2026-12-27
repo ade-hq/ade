@@ -425,9 +425,26 @@ async fn verified_claude(core: &Core, terminal: &Value, launch: &Launch, resume:
         proof["args"]["payload"]["source"] = json!("resume");
         proof["args"]["payload_bytes"] = json!(proof["args"]["payload"].to_string().len());
     }
+
+    let generation = terminal["generation"].clone();
+    eprintln!("ADE744 fixture SessionStart generation={generation} resume={resume}");
     peer.send(&proof).await;
+    let mut last = None;
     wait("verified session", || {
         let adapter = adapter(core, terminal)?;
+        let binding = &adapter["binding"];
+        let reading = json!({
+            "state": binding["state"],
+            "mode": binding["session_mode"],
+            "verification": binding["session"]["verification"],
+            "resumable": binding["session"]["resumable"],
+            "launch_session_matches": binding["session"]["id"] == launch.session,
+            "notes": binding["notes"],
+        });
+        if last.as_ref() != Some(&reading) {
+            eprintln!("ADE744 fixture proof generation={generation} state={reading}");
+            last = Some(reading);
+        }
         (adapter["binding"]["session"]["verification"] == "verified"
             && adapter["binding"]["session"]["resumable"] == true)
             .then_some(())

@@ -1666,7 +1666,13 @@ impl Manager {
                         }
                         Err(error) => return Err(error),
                     };
+
                     let account_id = &pick.selected.account_id;
+                    #[cfg(test)]
+                    eprintln!(
+                        "ADE744 cut pick client={:?} account={account_id}",
+                        pick.selected.tuple.client
+                    );
                     let checked = if pick.selected.tuple.client == role.client {
                         admit(account_id, false, Some(billing)).and_then(|account| {
                             check_history(&account)?;
@@ -1702,7 +1708,12 @@ impl Manager {
                             match fetch_missing(service, store, &mut fetch, client, tab)? {
                                 Package::There => {}
                                 Package::Fetched => continue,
+
                                 Package::Missing => {
+                                    #[cfg(test)]
+                                    eprintln!(
+                                        "ADE744 cut package unavailable client={client:?} account={account_id}"
+                                    );
                                     skipped_targets.push(AccountMoveSkip {
                                         account_id: account_id.clone(),
                                         reason: MoveSkipReason::Unavailable,
@@ -1736,6 +1747,17 @@ impl Manager {
                                 Ok(result) => return Ok(result),
                                 Err(error) => error,
                             };
+
+                            #[cfg(test)]
+                            eprintln!(
+                                "ADE744 cut handover refused account={account_id} code={:?} reason={:?} skip={:?}",
+                                error.code,
+                                error.details.get("reason"),
+                                error
+                                    .details
+                                    .get("skipped")
+                                    .and_then(|skip| skip.get("reason"))
+                            );
                             fetch.handover_failed(&error);
                             let current =
                                 terminal(&store.lock().expect("store poisoned"), &row.id)?;

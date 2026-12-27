@@ -678,6 +678,13 @@ impl Generation {
                 };
                 if seen != self.binding.session.id.as_deref() || evidence.source != expected_source
                 {
+                    #[cfg(test)]
+                    eprintln!(
+                        "ADE744 Claude start mismatch gen={} expected_source={expected_source:?} received_source={:?} id_matches={}",
+                        self.generation,
+                        evidence.source,
+                        seen == self.binding.session.id.as_deref()
+                    );
                     self.confirmation = Some(Confirmation::Mismatch(evidence));
                     self.unverify(at);
                     if self.binding.session_mode == AdapterSessionMode::Resume {
@@ -685,6 +692,12 @@ impl Generation {
                     }
                     return false;
                 }
+
+                #[cfg(test)]
+                eprintln!(
+                    "ADE744 Claude start verified gen={} source={:?}",
+                    self.generation, evidence.source
+                );
                 self.confirmation = Some(Confirmation::Confirmed(evidence));
                 self.bind(
                     seen.expect("launch has an expected id"),
@@ -727,6 +740,14 @@ impl Generation {
                     }
                     _ => {}
                 }
+
+                #[cfg(test)]
+                eprintln!(
+                    "ADE744 Claude already-confirmed start unverified gen={} source={:?} id_matches={}",
+                    self.generation,
+                    source(),
+                    seen == self.binding.session.id.as_deref()
+                );
                 self.unverify(at);
                 return false;
             }

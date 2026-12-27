@@ -474,6 +474,13 @@ impl Manager {
             let mark = db
                 .recovery_mark(&terminal.id, args.generation)
                 .map_err(store_failure)?;
+
+            #[cfg(test)]
+            eprintln!(
+                "ADE744 successor stop fence generation={} person_stop={}",
+                args.generation,
+                mark.stop.is_some()
+            );
             if mark.stop.is_some()
                 || db
                     .return_stop(&terminal.id, args.generation)
@@ -645,7 +652,13 @@ impl Manager {
             })
         };
         // The choice itself has just asked Codex, and it asks for the room of every client.
+
         let client = pick.selected.tuple.client;
+        #[cfg(test)]
+        eprintln!(
+            "ADE744 successor preflight client={client:?} account={}",
+            pick.selected.account_id
+        );
         if client == crate::wire::agents::AccountClient::ClaudeCode {
             let env = super::moves::billing_environment(service, client)?;
             let billing = BillingCheck {
@@ -674,8 +687,28 @@ impl Manager {
             &record,
             &row,
             (judged, None),
-        )?;
-        pick.pin(service, &account()?, &mut launch.plan)?;
+        )
+        .inspect_err(|cause| {
+            #[cfg(test)]
+            eprintln!(
+                "ADE744 successor plan_role code={:?} reason={:?}",
+                cause.code,
+                cause.details.get("reason")
+            );
+            #[cfg(not(test))]
+            let _ = cause;
+        })?;
+        pick.pin(service, &account()?, &mut launch.plan)
+            .inspect_err(|cause| {
+                #[cfg(test)]
+                eprintln!(
+                    "ADE744 successor pin code={:?} reason={:?}",
+                    cause.code,
+                    cause.details.get("reason")
+                );
+                #[cfg(not(test))]
+                let _ = cause;
+            })?;
         if matches!(args.source, ManagedSource::Prompt(key) if key.may_wait)
             && row.request.from.client == crate::wire::agents::AccountClient::ClaudeCode
             && super::limit_handover::target(client)

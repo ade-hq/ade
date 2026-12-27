@@ -241,6 +241,10 @@ async fn the_cut_turn_keeps_its_worktree_and_is_named_in_the_pack() {
     })
     .await;
     window_ends(&core, &pair.first, &started, 1);
+    eprintln!(
+        "ADE744 fixture window_ends source={} generation=1",
+        pair.first.id
+    );
     let returned = wait("the single return from the cut-turn handover", || {
         check_gates(&core, &pair.project);
         core.launches.try_recv().ok()
@@ -582,6 +586,21 @@ async fn a_cut_turn_needs_a_proved_antigravity_payer_and_never_considers_qwen() 
     let skipped = blocks(&core, &role).pop().unwrap().0;
     let skipped = skipped.as_array().unwrap();
     assert_eq!(skipped[0]["account_id"], antigravity.id);
+    {
+        let service = core.service();
+        let handle = service.store_handle().unwrap();
+        let db = handle.lock().unwrap();
+        let row = db.account(&antigravity.id).unwrap().unwrap();
+        eprintln!(
+            "ADE744 fixture Antigravity account={} kind={:?} home={:?} sign_in={:?} quota={:?} skip={}",
+            row.account.id,
+            row.account.kind,
+            row.account.home.state,
+            row.account.sign_in.state,
+            row.account.limits.as_ref().map(|reading| reading.verdict),
+            skipped[0]["reason"]
+        );
+    }
     assert_eq!(skipped[0]["reason"], "billing_route_unknown");
     assert!(
         skipped.iter().all(|skip| skip["account_id"] != qwen.id),
