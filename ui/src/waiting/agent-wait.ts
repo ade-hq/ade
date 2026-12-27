@@ -16,10 +16,11 @@ export function agentWait(terminal: Common_Terminal): Common_Waits | undefined {
   return waits?.reason === "move_blocked" ? undefined : waits;
 }
 
-const titles: Record<
+// Read at each call, since the person can change the language.
+const titles = (): Record<
   Exclude<Common_Waits["reason"], "move_blocked">,
   (role: string, letters: number) => string
-> = {
+> => ({
   permission: strings.waiting.asksPermission,
   question: strings.waiting.asksAnswer,
   hooks_question: strings.waiting.asksAboutHooks,
@@ -30,7 +31,7 @@ const titles: Record<
   unread: strings.waiting.idleUnread,
   try_failed: strings.waiting.tryFailed,
   payer_changed: strings.waiting.payerChanged,
-};
+});
 
 /** Nobody can say who pays there: the whole sentence, with what to do. */
 export function payerUnknown(wait: Common_Waits): string | undefined {
@@ -68,7 +69,7 @@ export function waitTitle(terminal: Common_Terminal, wait: Common_Waits) {
   if (refusedAgain(wait)) return strings.waiting.limitRefused(terminal.title);
   if (wait.by_room) return strings.waiting.limitRoom(terminal.title);
   if (keptLetter(wait)) return strings.waiting.payer.letterKept(terminal.title);
-  return titles[wait.reason](terminal.title, terminal.unread_mail_count ?? 1);
+  return titles()[wait.reason](terminal.title, terminal.unread_mail_count ?? 1);
 }
 
 /** A letter that adehq does not hand over, since the plan does not pay there. */
