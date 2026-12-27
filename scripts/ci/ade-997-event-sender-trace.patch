@@ -1,0 +1,24 @@
+diff --git a/crates/ade-core/src/events/mod.rs b/crates/ade-core/src/events/mod.rs
+index 90de2b3f2..cae1b3334 100644
+--- a/crates/ade-core/src/events/mod.rs
++++ b/crates/ade-core/src/events/mod.rs
+@@ -530,0 +531 @@ impl Hub {
++    #[track_caller]
+@@ -586,0 +588,11 @@ impl Hub {
++        if let TerminalUpdated { terminal } = &data
++            && terminal.account_move_blocked.as_ref().is_some_and(|block| {
++                block.skipped.iter().any(|skip| skip.client_version.is_some())
++            })
++        {
++            eprintln!(
++                "ADE-997 tab event={} terminal={} answer={:?} sender={} thread={:?}",
++                state.head, terminal.id, terminal.limit_goes_on,
++                std::panic::Location::caller(), std::thread::current().name(),
++            );
++        }
+diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
+index 73599eca8..92d7c9a21 100644
+--- a/crates/ade-core/src/pty/mod.rs
++++ b/crates/ade-core/src/pty/mod.rs
+@@ -1938,0 +1939 @@ impl Manager {
++    #[track_caller]

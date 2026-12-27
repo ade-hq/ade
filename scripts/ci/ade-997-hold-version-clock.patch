@@ -1,0 +1,24 @@
+--- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
++++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+@@ -1337,6 +1337,9 @@
+ /// (pick.md, "An overloaded model"; accounts.md 5.3). The end leaves the block first, so each end
+ /// gives one try, also after a restart of the core.
+ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
++    if !std::thread::current().name().is_some_and(|name| name.ends_with("the_limit_tab_follows_a_successor_without_a_retry_date")) {
++        return;
++    }
+     let Some(shared) = service.store_handle() else {
+         return;
+     };
+--- a/crates/ade-core/src/pty/lifecycle/gates.rs
++++ b/crates/ade-core/src/pty/lifecycle/gates.rs
+@@ -375,6 +375,9 @@
+         };
+         if let GateScope::Project(project) = &scope {
+             super::managed_plan::follow_plan(service, &store, project);
++            if std::thread::current().name().is_some_and(|name| name.ends_with("the_limit_tab_follows_a_successor_without_a_retry_date")) {
++                super::managed_plan::follow_ends(service);
++            }
+         }
+         let (scope, origin) = match scope {
+             GateScope::Turn(terminal, generation, binding) => {

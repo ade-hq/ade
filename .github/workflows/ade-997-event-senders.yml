@@ -1,0 +1,89 @@
+name: ADE-997 stopped-tab event senders
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-997-event-senders
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  ADE_CASE: ipc::control::tests::account_plan::standing::stopped_work::no_account::the_limit_tab_follows_a_successor_without_a_retry_date
+
+jobs:
+  trace:
+    name: Linux loopback trace (${{ matrix.replay }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        replay: [standing-group, held-clock]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun and native test dependencies
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Restore Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build the web assets used by the core
+        run: |
+          git rev-parse HEAD^
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/ci/tests-in-memory.sh
+          git apply --unidiff-zero scripts/ci/ade-997-event-sender-trace.patch
+      - name: Trace the publishers in the complete standing group
+        if: matrix.replay == 'standing-group'
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/ade-997-standing-senders.log"
+          result=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
+            ipc::control::tests::account_plan::standing:: --nocapture >"$log" 2>&1 || result=$?
+          grep -E 'running [0-9]+ tests|test result: |FAILED|panicked at|left: \[Bool|right: \[Bool' "$log" \
+            || { tail -80 "$log"; exit 1; }
+          tab="$(grep -F "thread=Some(\"$ADE_CASE\")" "$log" | grep -F 'ADE-997 tab' \
+            | head -1 | sed -E 's/.* terminal=([^ ]+).*/\1/')" \
+            || { grep -F 'ADE-997 tab' "$log"; exit 1; }
+          grep -F "terminal=$tab " "$log"
+          exit "$result"
+      - name: Let the version clock look just after the project check
+        if: matrix.replay == 'held-clock'
+        shell: bash
+        run: |
+          git apply scripts/ci/ade-997-hold-version-clock.patch
+          log="$RUNNER_TEMP/ade-997-held-clock.log"
+          if cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
+            "$ADE_CASE" --exact --nocapture 2>&1 | tee "$log"; then
+            echo "The held version clock did not reproduce the duplicate"
+            exit 1
+          fi
+          source=crates/ade-core/src/pty/lifecycle/managed_plan.rs
+          plan="$(awk '/^fn publish_waits\(/ {inside=1} inside && /service\.pty\.publish_updated/ {print NR}' "$source" | head -1)"
+          clock="$(grep -nF 'service.pty.publish_updated(service, store, row.clone())?;' "$source" | cut -d: -f1)"
+          rows="$(grep -F 'ADE-997 tab' "$log" | grep -F 'answer=Some(true)')"
+          printf '%s\n' "$rows"
+          test "$(printf '%s\n' "$rows" | wc -l)" -eq 2
+          printf '%s\n' "$rows" | sed -n '1p' | grep -F "$source:$plan:"
+          printf '%s\n' "$rows" | sed -n '2p' | grep -F "$source:$clock:"
+          grep -E "thread '$ADE_CASE' \([0-9]+\) panicked at .*stopped_work/no_account\.rs:554:" "$log"
+          grep -F '  left: [Bool(true), Bool(true)]' "$log"
+          grep -F ' right: [Bool(true)]' "$log"
+          grep -F 'test result: FAILED. 0 passed; 1 failed;' "$log"
