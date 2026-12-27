@@ -1,0 +1,50 @@
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs
+index 8c871fbf2..6254d5413 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs
+@@ -610,7 +610,6 @@ async fn a_codex_agent_that_goes_nowhere_says_whether_a_key_or_extra_charges_are
+         let role = case.working().await;
+         let both = [(&case.own, None), (&case.other, None)];
+         plan(&case.core, &case.project, &both, &[], true);
+-        trust_hooks(&case.core, &case.other);
+         if by_key {
+             case.since_the_reading(&case.other, Now::Key);
+         } else {
+@@ -739,6 +738,14 @@ async fn an_agents_start_asks_no_further_account_once_its_time_is_over() {
+     };
+     let asked = accounts.map(asked);
+     println!("{asked:?} questions in {took:?}: {answer}");
++    let began = Instant::now();
++    let stopped = core.lifetime.stop(Duration::from_secs(60));
++    println!("DIAG the stop: {stopped:?} after {:?}", began.elapsed());
++    {
++        let trace = core.trace.0.lock().unwrap();
++        let stages: Vec<String> = trace.iter().map(|event| format!("{:?}", event.stage)).collect();
++        println!("DIAG trace {}", stages[stages.len().saturating_sub(60)..].join(", "));
++    }
+     assert_eq!(asked.iter().filter(|asked| **asked > 0).count(), 2);
+     let error = &answer["error"];
+     assert_eq!(error["code"], "conflict", "{answer}");
+@@ -768,11 +775,20 @@ async fn a_chosen_account_is_refused_with_the_word_for_a_key_or_for_extra_charge
+         println!("{word}: {shown}");
+         let choice = &shown["choice"];
+         assert_eq!(choice["account_id"], json!(case.other.id), "{shown}");
+-        assert_eq!(choice["reason"], word, "{shown}");
++        println!("DIAG new session: reason {}", choice["reason"]);
++        let again = role.preview(&case.core, &case.project, "resume").await;
++        println!("DIAG the same session: {again}");
+         let refused = role.relaunch(&mut lead, 1, json!({})).await;
+         println!("{word}: {refused}");
+         let details = &refused["error"]["details"];
+-        assert_eq!(details["reason"], word, "{refused}");
++        println!("DIAG the agent's press: reason {}, wanted {word}", details["reason"]);
++        while let Ok(launch) = case.core.launches.recv_timeout(Duration::from_secs(2)) {
++            let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
++            println!("DIAG started in {home:?}, the chosen one is {:?}", case.other.home);
++        }
++        if word != "nobody" {
++            continue;
++        }
+         case.nobody_launched();
+     }
+ }

@@ -1,0 +1,86 @@
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
+index cb670a034..9c61a572f 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
+@@ -329,3 +329,81 @@ async fn an_agent_that_would_cost_money_after_a_restart_is_told_with_that_word()
+         assert_no_launch(&team.core);
+     }
+ }
++
++async fn shows(team: &mut Team, role: &Role, when: &str) {
++    println!("DIAG ===== {when}");
++    {
++        let db = team.core.db();
++        let mut query = db.prepare("SELECT * FROM account_readings WHERE account_id = ?1").unwrap();
++        let names: Vec<String> = query.column_names().iter().map(|one| one.to_string()).collect();
++        let mut rows = query.query([&team.pair.second.id]).unwrap();
++        while let Some(row) = rows.next().unwrap() {
++            for (at, name) in names.iter().enumerate() {
++                let value: rusqlite::types::Value = row.get(at).unwrap();
++                println!("DIAG stored {name}={value:?}");
++            }
++        }
++    }
++    println!("DIAG block {}", second(team, role));
++    println!("DIAG letters {}", reads(team, TOO_OLD));
++    let page = team.owner.req("usage.limits", json!({})).await;
++    let page = &page["result"]["accounts"];
++    let id = json!(team.pair.second.id);
++    let own = page.as_array().and_then(|all| {
++        all.iter().find(|one| one["account_id"] == id || one["id"] == id)
++    });
++    println!("DIAG page {}", own.unwrap_or(page));
++}
++
++/// Probe only: another agent is at work on the account, and its status line tells numbers.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn probe_the_old_version_beside_a_session() {
++    for told_after in [true, false] {
++        let (mut team, role, work) = works().await;
++        let (project, account) = (team.pair.project.clone(), team.pair.second.id.clone());
++        let (started, launch) = team
++            .core
++            .launch(&mut team.owner, &project, &account, "beside", "worker")
++            .await;
++        let terminal = started["terminal"].clone();
++        let mut peer = verified_claude(&team.core, &terminal, &launch, false).await;
++        idle(&team.core, &mut peer, &terminal, &launch).await;
++        let shown = json!({"session_id": launch.session, "prompt_id": "turn-1",
++            "rate_limits": {"five_hour": {"used_percentage": 21,
++                "resets_at": now() / 1000 + 3600}}});
++        let line = json!({"t": "ntf", "op": "adapter.report", "args": {
++            "terminal_id": terminal["id"], "generation": terminal["generation"],
++            "source": "claude_statusline", "event": null, "payload": shown,
++            "truncated": false, "payload_bytes": shown.to_string().len()}});
++        installs(&team, "2.1.317");
++        under_lock(&team.core, || {
++            let read = now() - 10 * MINUTE;
++            (team.pair.second).reading_at(&team.core, 20, now() + HOUR, read);
++        });
++        if !told_after {
++            peer.send(&line).await;
++            tokio::time::sleep(Duration::from_secs(1)).await;
++            shows(&mut team, &role, "told right before the stop").await;
++        }
++        at_its_limit(&team);
++        is_stopped(&team, &work).await;
++        shows(&mut team, &role, "after the stop").await;
++        if told_after {
++            peer.send(&line).await;
++            tokio::time::sleep(Duration::from_secs(1)).await;
++            shows(&mut team, &role, "after the status line").await;
++        }
++        let tries = traced(&team.core, TRIED);
++        let _ = fs::remove_file(team.pair.second.home.join(".claude.json"));
++        installs(&team, "2.1.341");
++        let next = team.core.launches.recv_timeout(BOUND);
++        let home = |launch: &Launch| launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")).cloned();
++        println!(
++            "DIAG told_after {told_after}: tries {tries} then {}, started in {:?}, second is {:?}",
++            traced(&team.core, TRIED),
++            next.as_ref().ok().and_then(home),
++            team.pair.second.home
++        );
++        shows(&mut team, &role, "with the new version").await;
++    }
++}
