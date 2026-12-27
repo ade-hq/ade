@@ -57,11 +57,13 @@ jobs:
           test -d 'D:/'
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Clippy
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --lib --tests -- -D warnings
       - name: Run the single cross-project dispatch case on the baseline
         run: |
           set -euo pipefail
           case_name=ipc::control::tests::account_plan::dispatch_wake::a_queued_dispatch_in_another_project_starts_while_antigravity_is_silent
-          log=$(mktemp)
+          log=ade-1069-baseline.log
           set +e
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" -- --exact --nocapture 2>&1 | tee "$log"
           result=${PIPESTATUS[0]}
@@ -72,9 +74,18 @@ jobs:
           fi
           if ! grep -Fq "thread '$case_name'" "$log" ||
              ! grep -Fq "the other project's queued task did not start while Antigravity was silent" "$log" ||
+             ! grep -Eq '^Second queue entry before releasing Antigravity: .*"state":"queued"' "$log" ||
              ! grep -Fq 'test result: FAILED. 0 passed; 1 failed' "$log"; then
             echo '::error::The baseline did not reach the expected assertion.'
             exit 1
           fi
           echo 'ADE-1069 baseline reached the cross-project assertion.'
           exit "$result"
+      - name: Upload the case log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1069-baseline-${{ matrix.platform }}
+          path: ade-1069-baseline.log
+          if-no-files-found: ignore
+          retention-days: 7
