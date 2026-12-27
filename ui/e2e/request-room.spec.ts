@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import type { Result } from "../src/ipc/wire";
 import type {
   Common_AdapterRole,
@@ -29,7 +29,8 @@ type Setup = FixtureBuild & {
   epoch: string;
   slowRunReads: boolean;
   refusePmReads?: boolean;
-  reader?: "decision.list" | "agent.question" | "strictness.get";
+  reader?: "decision.list" | "agent.question" | "strictness.get" | "project.ci";
+  press?: "strictness" | "page-retry" | "page-more" | "status";
 };
 
 type Pending = { operation: string; ageMs: number };
@@ -98,6 +99,9 @@ function bridge(setup: Setup) {
   let refusePm = setup.refusePmReads;
   let runReads = 0;
   let holding = false;
+  let holdEventRead = false;
+  let refuseStatusCi = setup.press === "status";
+  let strictness: "usual" | "draft" = "usual";
   let readerReads = 0;
   let revision = 0;
   let nextCallback = 0;
@@ -160,10 +164,23 @@ function bridge(setup: Setup) {
       for (const reply of held.splice(0)) reply();
     },
     async publishReader(count = 12) {
+      if (setup.press) holdEventRead = true;
+      // The Status Retry alert has appeared. Hold the read from this event.
+      refuseStatusCi = false;
       for (let update = 0; update < count; update++) {
         revision++;
         ev++;
         for (const sub of subscriptions) {
+          if (setup.press === "status") {
+            send({
+              t: "evt",
+              sub,
+              ev,
+              name: "project.updated",
+              data: { project },
+            });
+            continue;
+          }
           const change =
             setup.reader === "decision.list"
               ? {
@@ -289,7 +306,10 @@ function bridge(setup: Setup) {
             features: [
               "agents",
               "project_run",
-              ...(setup.reader === "decision.list" ? ["owner_pages"] : []),
+              ...(setup.reader === "decision.list" ||
+              setup.reader === "project.ci"
+                ? ["owner_pages"]
+                : []),
               ...(setup.reader === "agent.question" ? ["agent_answer"] : []),
               ...(setup.reader === "strictness.get"
                 ? ["tasks", "strictness"]
@@ -330,7 +350,36 @@ function bridge(setup: Setup) {
           send({ t: "res", id: data.id, ev, ok: true, result });
         }
         function reader(result: object) {
+          if (setup.press && data.op !== setup.reader) {
+            reply(result);
+            return;
+          }
           readerReads++;
+          if (setup.press) {
+            if (
+              refuseStatusCi ||
+              (setup.press === "page-retry" && readerReads === 1)
+            ) {
+              pending.delete(data.id);
+              send({
+                t: "res",
+                id: data.id,
+                ev,
+                ok: false,
+                error: {
+                  code: "unavailable",
+                  admitted: true,
+                  retryable: false,
+                  details: {},
+                  message: "The first read failed",
+                },
+              });
+            } else if (holdEventRead && setup.press !== "status") {
+              holdEventRead = false;
+              heldReader.push(() => reply(result));
+            } else reply(result);
+            return;
+          }
           if (revision > 0)
             heldReader.push((refused = false) => {
               if (!refused) {
@@ -402,7 +451,7 @@ function bridge(setup: Setup) {
                 branch,
                 one_maker: false,
                 strictness: {
-                  step: "usual",
+                  step: strictness,
                   by: { kind: "core" },
                   at: project.added_at,
                 },
@@ -413,10 +462,12 @@ function bridge(setup: Setup) {
             reader({
               decisions: [
                 {
-                  id: project.id,
+                  id: data.args.cursor ? terminals[0]!.id : project.id,
                   project_id: project.id,
                   topics: ["product"],
-                  title: `Decision revision ${revision}`,
+                  title: data.args.cursor
+                    ? "Decision from the next page"
+                    : `Decision revision ${revision}`,
                   words: "Use the latest decision.",
                   date: project.added_at.slice(0, 10),
                   links: [],
@@ -430,7 +481,10 @@ function bridge(setup: Setup) {
                   current: true,
                 },
               ],
-              next_cursor: null,
+              next_cursor:
+                setup.press === "page-more" && !data.args.cursor
+                  ? "next-page"
+                  : null,
             } satisfies Result<"decision.list">);
             break;
           case "agent.question":
@@ -447,7 +501,15 @@ function bridge(setup: Setup) {
             } satisfies Result<"agent.question">);
             break;
           case "terminal.list":
-            reply({ terminals });
+            // The Status batch reads terminals. The project CI watch does not.
+            if (
+              setup.press === "status" &&
+              holdEventRead &&
+              data.args.project_id === project.id
+            ) {
+              holdEventRead = false;
+              heldReader.push(() => reply({ terminals }));
+            } else reply({ terminals });
             break;
           case "worktree.list":
             reply({ worktrees: [] });
@@ -531,6 +593,23 @@ function bridge(setup: Setup) {
             break;
           }
           default:
+            if (data.op === "project.ci" && setup.reader === "project.ci") {
+              reader({
+                state: "connect_github",
+              } satisfies Result<"project.ci">);
+              break;
+            }
+            if (data.op === "strictness.set" && setup.press === "strictness") {
+              if (data.args.step === "draft") strictness = "draft";
+              reply({
+                strictness: {
+                  step: strictness,
+                  by: { kind: "owner" },
+                  at: project.added_at,
+                },
+              } satisfies Result<"strictness.set">);
+              break;
+            }
             pending.delete(data.id);
             send({
               t: "res",
@@ -778,3 +857,124 @@ for (const scene of [
     });
   });
 }
+
+test.describe("foreground refresh", { tag: "@chromium" }, () => {
+  test.use({ viewport: { width: 1200, height: 900 } });
+
+  async function open(page: Page, press: NonNullable<Setup["press"]>) {
+    const reader =
+      press === "strictness"
+        ? "strictness.get"
+        : press === "status"
+          ? "project.ci"
+          : "decision.list";
+    const view =
+      press === "strictness"
+        ? ""
+        : `&tab=agents&team=${press === "status" ? "status" : "decisions"}`;
+    await addCoreBridge<Setup>(page, bridge, {
+      project: workspace,
+      terminals: [worker],
+      roles: roles.filter(({ project_id }) => project_id === teamId),
+      epoch,
+      slowRunReads: false,
+      press,
+      reader,
+    });
+    await page.goto(`/?project=${teamId}${view}`);
+  }
+
+  async function holdEventRead(page: Page, operation: string) {
+    await page.evaluate(() => window.adeRequestRoom.publishReader(1));
+    const pending = () =>
+      page.evaluate(
+        (op) =>
+          window.adeRequestRoom
+            .read()
+            .pending.filter(({ operation }) => operation === op).length,
+        operation,
+      );
+    await expect.poll(pending).toBe(1);
+    return pending;
+  }
+
+  test("Strictness save reads while its event reply is held", async ({
+    page,
+  }) => {
+    await open(page, "strictness");
+    const card = page.getByRole("region", { name: "Strictness" });
+    const step = card.getByRole("combobox", { name: "Strictness" });
+    await expect(step).toHaveText("Usual");
+
+    const pending = await holdEventRead(page, "strictness.get");
+    await step.click();
+    await page
+      .getByRole("listbox", { name: "Strictness" })
+      .getByRole("option", { name: /^Draft/ })
+      .click();
+
+    await expect(step).toHaveText("Draft");
+    expect(await pending()).toBe(1);
+    await page.evaluate(() => window.adeRequestRoom.releaseReader());
+    await expect.poll(pending).toBe(0);
+    await expect(step).toHaveText("Draft");
+  });
+
+  test("Decisions Retry reads while its event reply is held", async ({
+    page,
+  }) => {
+    await open(page, "page-retry");
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    await expect(retry).toBeVisible();
+
+    const pending = await holdEventRead(page, "decision.list");
+    await retry.click();
+    await expect(
+      page.getByText("Decision revision 1", { exact: true }),
+    ).toBeVisible();
+    expect(await pending()).toBe(1);
+    await expect(retry).toHaveCount(0);
+  });
+
+  test("Decisions Show more reads while its event reply is held", async ({
+    page,
+  }) => {
+    await open(page, "page-more");
+    const more = page.getByRole("button", { name: "Show more", exact: true });
+    await expect(more).toBeEnabled();
+
+    const pending = await holdEventRead(page, "decision.list");
+    await more.click();
+    const next = page.getByText("Decision from the next page", { exact: true });
+    await expect(next).toBeVisible();
+    expect(await pending()).toBe(1);
+    await page.evaluate(() => window.adeRequestRoom.releaseReader());
+    await expect.poll(pending).toBe(0);
+    await expect(next).toBeVisible();
+    await expect(
+      page.getByText("Decision revision 0", { exact: true }),
+    ).toBeVisible();
+  });
+
+  test("Owner Status Retry reads while its event reply is held", async ({
+    page,
+  }) => {
+    await open(page, "status");
+    const status = page.getByRole("tabpanel", { name: "Agents" });
+    const retry = status
+      .getByRole("alert")
+      .getByRole("button", { name: "Retry" });
+    // The overview also reads project.ci. Both readers get a refusal until
+    // the Status batch shows its own Retry.
+    await expect(retry).toBeVisible();
+
+    // The Status event reread stays unanswered while Retry reads again.
+    const pending = await holdEventRead(page, "terminal.list");
+    await retry.click();
+    await expect(
+      page.getByText("No Run binding", { exact: true }),
+    ).toBeVisible();
+    expect(await pending()).toBe(1);
+    await expect(retry).toHaveCount(0);
+  });
+});

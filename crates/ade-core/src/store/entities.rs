@@ -731,7 +731,7 @@ pub(super) fn read_one<T>(
     connection: &Connection,
     sql: &str,
     params: impl Params,
-    decode: fn(&Row<'_>) -> Result<T, StoreError>,
+    decode: impl FnOnce(&Row<'_>) -> Result<T, StoreError>,
 ) -> Result<Option<T>, StoreError> {
     let mut statement = connection.prepare(sql)?;
     statement.query(params)?.next()?.map(decode).transpose()

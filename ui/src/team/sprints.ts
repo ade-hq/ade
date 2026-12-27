@@ -1,4 +1,4 @@
-import { createMemo, createSignal, onCleanup } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { CoreError } from "../ipc/client";
 import type {
   Common_Sprint,
@@ -46,6 +46,14 @@ export function createSprints(actions: SprintActions) {
     if (!background) revision++;
     return reads.poke(background);
   };
+  function watch(open: () => boolean) {
+    createEffect(
+      () => (open() ? changes() : undefined),
+      (version, previous) => {
+        if (version !== undefined) void refresh(previous !== undefined);
+      },
+    );
+  }
   onCleanup(() => {
     revision++;
     reads.stop();
@@ -82,7 +90,7 @@ export function createSprints(actions: SprintActions) {
     loadFailed,
     refresh,
     record,
-    changes,
+    watch,
     invalidate: () => setChanges((count) => count + 1),
   };
 }

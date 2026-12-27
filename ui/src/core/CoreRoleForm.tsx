@@ -65,6 +65,7 @@ import {
   limitDetails,
   previewAccountHint,
   accountsOf,
+  chargeCheckHint,
   changedOn,
   clientAtLimit,
   createClientPick,
@@ -81,6 +82,11 @@ import {
   usesAccountLaunchOrder,
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
+import {
+  createChargeProgress,
+  createEarlyChargeCheck,
+  pressChargeAccount,
+} from "./launch-charge-check";
 import type { ErrorTexts } from "./errors";
 import {
   availableTeam,
@@ -241,6 +247,10 @@ export function CoreRoleForm(props: {
   const [prompt, setPrompt] = draft.task;
   const [confirmed, setConfirmed] = createSignal(false);
   const busy = () => props.controls.busy();
+  const chargeProgress = createChargeProgress(
+    busy,
+    props.controls.trackChargeCheck,
+  );
   // ADE-485: a new role of a project with a plan starts on the plan's account, named here.
   const [asked, setAsked] = createSignal(0);
   const { mode: planMode, atLimit } = usePlanRead({
@@ -300,6 +310,7 @@ export function CoreRoleForm(props: {
   const limitNow = createMinuteClock(() => !local() && !resume());
   const launch = createLaunchPreview({
     actions: props.controls.accounts,
+    checkCharges: () => !local() && !resume(),
     args: () =>
       !local() && planned() && !resume()
         ? {
@@ -314,6 +325,10 @@ export function CoreRoleForm(props: {
       props.controls.operationError(),
       asked(),
     ],
+  });
+  createEarlyChargeCheck(props.controls.accounts, () => {
+    const account = local() || resume() ? undefined : selectedAccount();
+    return account ? [account] : undefined;
   });
   /** The first item has no account yet, so the form starts nothing on it. */
   const naming = () =>
@@ -343,13 +358,27 @@ export function CoreRoleForm(props: {
   // The press sends the account the form showed; the core refuses a changed one.
   const shownAccounts = press.hold(accounts);
   const shownPlanAccount = press.hold(planAccount);
+  const chargeHint = () =>
+    planned() && !local() && !resume() && !selectedAccount() && !busy()
+      ? chargeCheckHint(launch.preview())
+      : undefined;
+  const chargesToCheck = press.hold(() =>
+    !local() && !resume() && planned() && !selectedAccount()
+      ? pressChargeAccount(
+          launch.preview(),
+          props.controls.accounts()?.list(),
+          picked(),
+        )
+      : undefined,
+  );
   const shownPaused = press.hold(() => isPaused(launch.preview()));
   const unnamed = createUnnamedPress(
     () =>
       planMode() !== "none" &&
       !resume() &&
       !selectedAccount() &&
-      !planAccount(),
+      !planAccount() &&
+      !chargesToCheck(),
   );
   const unnamedWhy = press.hold(() =>
     unnamed.waiting() && !naming()
@@ -379,6 +408,7 @@ export function CoreRoleForm(props: {
             planAccount(),
             props.controls.accounts()?.list(),
           )) ||
+        chargesToCheck()?.client ||
         client(),
   );
   // ADE-550: what «Как у клиента» means for the start that a press would make.
@@ -554,7 +584,11 @@ export function CoreRoleForm(props: {
         team={teamAround(sentKey(), roles() ?? [], props.controls.terminals())}
         busy={busy()}
         fixedName={props.single ? roleTitle("agent") : undefined}
-        submitLabel={submitLabel()}
+        submitLabel={
+          chargeProgress.active()
+            ? strings.core.launchAccount.checkingCharges
+            : submitLabel()
+        }
         submitDisabled={
           sandboxBlocked() ||
           gone() ||
@@ -566,6 +600,7 @@ export function CoreRoleForm(props: {
         onCancel={props.onClose}
         identity={{ area: draft.area, name: draft.name }}
         onSubmit={({ area, name }) => {
+          if (busy()) return;
           const source = resume();
           if (source && !confirmed()) return;
           if (local() && !destination()) return;
@@ -579,7 +614,8 @@ export function CoreRoleForm(props: {
             !source &&
             !id &&
             planMode() !== "none" &&
-            !expected
+            !expected &&
+            !chargesToCheck()
           ) {
             setAsked((times) => times + 1);
             if (charged()) {
@@ -606,6 +642,7 @@ export function CoreRoleForm(props: {
           // Keep the sent key on a lost reply. A replacement takes it only after removal.
           if (!instead) setSentKey(key);
           answer.pressed();
+          chargeProgress.begin(Boolean(chargesToCheck()));
           props.controls.mutateRole(
             "agent.start",
             {
@@ -984,6 +1021,7 @@ export function CoreRoleForm(props: {
           </Show>
         </div>
       </RoleForm>
+      <Show when={chargeHint()}>{(line) => <p class="muted">{line()}</p>}</Show>
       <Show when={modelAsked()?.empty}>
         <p id={modelWhyId} class="muted">
           {strings.core.pickPolicy.chooseModel}
@@ -1048,6 +1086,7 @@ export function CoreRoleForm(props: {
         <Show
           when={
             props.controls.action.running() &&
+            !props.controls.checkingCharges() &&
             !props.controls.managedPreparing()
           }
         >

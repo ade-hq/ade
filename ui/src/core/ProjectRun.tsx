@@ -64,10 +64,10 @@ export function createProjectRun(
     clearTimeout(noticeTimer);
     setNoticeRunId(undefined);
   }
-
   function refresh() {
-    return runReads?.poke(false);
+    return runReads?.press();
   }
+
   // Project updates can reevaluate active() without changing the connection.
   const activeClient = createMemo(() =>
     active() ? core.terminalClient() : undefined,
@@ -78,7 +78,7 @@ export function createProjectRun(
       return;
     }
     setConnection(client);
-    const reads = createReadPacer(0, async (background) => {
+    const reads = createReadPacer(0, async (background, signal) => {
       try {
         const result = await client.request(
           "project.run.show",
@@ -86,9 +86,9 @@ export function createProjectRun(
             project_id: projectId,
           },
           undefined,
-          { background },
+          { background, read: true, signal },
         );
-        if (runReads !== reads) return;
+        if (signal.aborted) return;
         const previous = state()?.run;
         const run = result.run;
         // The first snapshot is history. Delivery updates to one result also
@@ -128,7 +128,7 @@ export function createProjectRun(
           break;
       }
     });
-    void reads.poke(true);
+    void reads.poke(false);
     return () => {
       cancel();
       runReads = undefined;

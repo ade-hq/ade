@@ -843,6 +843,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     },
     checkSignIn: (accountId) =>
       ask("account.check_sign_in", { account_id: accountId }),
+    readLimits: (accountId) =>
+      ask("account.read_limits", { account_id: accountId }),
     async sameAccount(accountId) {
       const { account } = await live().request("account.check_sign_in", {
         account_id: accountId,
@@ -903,6 +905,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       return live().request("account.model_options_refresh", args);
     },
     shownConnection: shown,
+    catalogueVersions: store.clientVersions,
     planAvailable: () =>
       untrack(shown)?.welcome.features.includes("account_plan") ?? false,
     planAllAvailable: () =>

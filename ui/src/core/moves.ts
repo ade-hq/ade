@@ -293,6 +293,22 @@ function silence(terminal: Common_Terminal): string | undefined {
     : text.moveUnanswered(program);
 }
 
+/**
+ * The account whose limits stayed unknown for an hour after its reserve, once
+ * the core looks no more and nothing else ends by itself (accounts.md 5.3). An
+ * agent that still runs has nothing to start.
+ */
+const unreadForGood = (terminal: Common_Terminal) =>
+  terminal.state === "running" ||
+  holdEnded(terminal) ||
+  overloadEnded(terminal) ||
+  blockedBy(terminal) ||
+  silentSkips(terminal).length
+    ? undefined
+    : terminal.account_move_blocked?.skipped.find(
+        (skip) => skip.unread_since && !skip.until,
+      );
+
 /** Whether the line on the agent has to be read to its end. */
 export const waitsForTry = (terminal: Common_Terminal): boolean =>
   (blockedByOverload(terminal) ?? blockedByReserve(terminal)) !== undefined ||
@@ -307,13 +323,16 @@ export const standingSkips = (terminal: Common_Terminal) =>
 
 /**
  * The same without what the line above them says already: an account whose
- * reserve it names, or a program that is asked again, with its time.
+ * reserve or whose unknown limits it names, or a program that is asked again,
+ * with its time.
  */
 export const noticeSkips = (terminal: Common_Terminal) => {
   const first = blockedBy(terminal);
   const said = saidSilent(terminal);
+  const unread = unreadForGood(terminal);
   return standingSkips(terminal).filter(
     ({ account_id, reason, until, unanswered }) =>
+      account_id !== unread?.account_id &&
       !(
         unanswered &&
         unanswered.client === said?.unanswered?.client &&
@@ -381,6 +400,11 @@ export function moveNoticeText(
   }
   const silent = silence(terminal);
   if (silent) return said ? silent : `${text.sentence(stopped)} ${silent}`;
+  const unread = unreadForGood(terminal);
+  if (unread) {
+    const start = text.moveLimitsUnknown(label(unread.account_id));
+    return said ? start : `${text.sentence(stopped)} ${start}`;
+  }
   if (!said) return moveBlockedText(terminal);
   return blockedText(
     terminal,

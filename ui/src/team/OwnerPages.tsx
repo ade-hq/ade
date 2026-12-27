@@ -25,7 +25,7 @@ import { roleStateLabel } from "../core/RoleTabHeader";
 import { headlineNotes, headlineRun } from "../overview/CiCard";
 import { en } from "../i18n/en";
 import { strings } from "../strings";
-import { createPacer, createReadPacer } from "../usage/refresh";
+import { createReadPacer } from "../usage/refresh";
 import { OwnerPagesImport } from "./OwnerPagesImport";
 import {
   ProposalCard,
@@ -219,6 +219,7 @@ export function OwnerPages(props: {
                     project={props.project}
                     client={connection}
                     version={proposalVersion}
+                    canImport={props.canImport}
                     draft={draft}
                     pending={pending}
                     setPending={setPendingFor}
@@ -229,6 +230,7 @@ export function OwnerPages(props: {
                     project={props.project}
                     client={connection}
                     version={decisionVersion}
+                    canImport={props.canImport}
                   />
                 </Match>
                 <Match when={props.section === "status"}>
@@ -278,21 +280,23 @@ function createPage<T>(
   let nextPage = false;
   let seen = untrack(version);
   createEffect(scope, ([client]) => {
-    const visit = new AbortController();
-    const { signal } = visit;
     nextPage = false;
     seen = untrack(version);
-    const reads = createReadPacer(0, async (background) => {
+    const reads = createReadPacer(0, async (background, signal) => {
       const more = nextPage;
       nextPage = false;
       const previous = more ? (untrack(cursor) ?? undefined) : undefined;
-      setLoading(true);
-      setFailed(false);
+      // Event refreshes leave Retry and pagination usable while room clears.
+      if (!background) {
+        setLoading(true);
+        setFailed(false);
+      }
       try {
         const reply = await load(client, previous, background, signal);
         if (signal.aborted) return;
         setItems((saved) => (more ? [...saved, ...reply.items] : reply.items));
         setCursor(reply.next);
+        setFailed(false);
       } catch {
         if (!signal.aborted) setFailed(true);
       } finally {
@@ -304,7 +308,6 @@ function createPage<T>(
     return () => {
       page = undefined;
       reads.stop();
-      visit.abort();
     };
   });
   createEffect(version, (value) => {
@@ -314,15 +317,17 @@ function createPage<T>(
   });
   async function refresh(more = false) {
     nextPage = more;
-    await page?.poke(false);
+    await page?.press();
   }
-  return { items, cursor, loading, failed, refresh };
+  const empty = () => !loading() && !failed() && items().length === 0;
+  return { items, cursor, loading, failed, empty, refresh };
 }
 
 function ProposalList(props: {
   project: string;
   client(): CoreClient;
   version(): number;
+  canImport: boolean;
   draft: Map<string, Draft>;
   pending(): ReadonlyMap<string, VerdictOperation>;
   setPending(id: string, operation: VerdictOperation | undefined): void;
@@ -371,27 +376,40 @@ function ProposalList(props: {
   }
   return (
     <div class="owner-pages-stack">
-      <section class="owner-pages-stack">
-        <h2>{text.open}</h2>
-        {cards(open)}
-      </section>
-      <section class="owner-pages-stack">
-        <h2>{text.answered}</h2>
-        {cards(answered)}
-      </section>
+      <Show
+        when={open.empty() && answered.empty()}
+        fallback={
+          <>
+            <section class="owner-pages-stack">
+              <h2>{text.open}</h2>
+              {cards(open)}
+            </section>
+            <section class="owner-pages-stack">
+              <h2>{text.answered}</h2>
+              {cards(answered)}
+            </section>
+          </>
+        }
+      >
+        <p class="muted">{text.emptyProposalsHelp}</p>
+        <Show when={props.canImport}>
+          <p class="muted">{text.importEmptyHint(text.importTitle)}</p>
+        </Show>
+      </Show>
     </div>
   );
 }
 
 function PageStatus(props: {
   page: {
-    items(): readonly unknown[];
     cursor(): string | null;
     loading(): boolean;
     failed(): boolean;
+    empty(): boolean;
     refresh(more?: boolean): Promise<void>;
   };
   empty: string;
+  emptyHint?: string;
 }) {
   return (
     <>
@@ -412,14 +430,11 @@ function PageStatus(props: {
           </button>
         </div>
       </Show>
-      <Show
-        when={
-          !props.page.loading() &&
-          !props.page.failed() &&
-          !props.page.items().length
-        }
-      >
+      <Show when={props.page.empty()}>
         <p class="muted">{props.empty}</p>
+        <Show when={props.emptyHint}>
+          <p class="muted">{props.emptyHint}</p>
+        </Show>
       </Show>
       <Show when={props.page.cursor()}>
         <button
@@ -439,6 +454,7 @@ function DecisionLog(props: {
   project: string;
   client(): CoreClient;
   version(): number;
+  canImport: boolean;
 }) {
   const [withdrawn, setWithdrawn] = createSignal(false);
   const [history, setHistory] = createSignal<string>();
@@ -535,7 +551,21 @@ function DecisionLog(props: {
           </Show>
         </Show>
       </Show>
-      <PageStatus page={page} empty={text.emptyDecisions} />
+      <PageStatus
+        page={page}
+        empty={
+          history()
+            ? text.emptyDecisions
+            : withdrawn()
+              ? text.emptyWithdrawnDecisions
+              : text.emptyCurrentDecisions
+        }
+        emptyHint={
+          props.canImport && !history() && !withdrawn()
+            ? text.importEmptyHint(text.importTitle)
+            : undefined
+        }
+      />
     </div>
   );
 }
@@ -594,12 +624,11 @@ function ProjectStatus(props: {
   };
   const [state, setState] = createSignal<Status>();
   const [failed, setFailed] = createSignal(false);
-  const [retry, setRetry] = createSignal(0);
   let current:
     | {
         client: CoreClient;
         project: string;
-        reads: ReturnType<typeof createPacer>;
+        reads: ReturnType<typeof createReadPacer>;
       }
     | undefined;
   onCleanup(() => {
@@ -607,30 +636,27 @@ function ProjectStatus(props: {
     current = undefined;
   });
   createEffect(
-    () => [props.client(), props.project, props.version(), retry()] as const,
+    () => [props.client(), props.project, props.version()] as const,
     ([client, project]) => {
       if (current?.client === client && current.project === project) {
-        void current.reads.poke();
+        void current.reads.poke(true);
         return;
       }
       current?.reads.stop();
       const args = { project_id: project };
-      const reads = createPacer(200, async () => {
+      const reads = createReadPacer(200, async (background, signal) => {
         // A failed read must not start the next batch while its siblings are
         // still answering.
+        const reading = { background, read: true, signal };
         const [roles, terminals, run, ci] = await Promise.allSettled([
-          client.request("role.list", args, undefined, { background: true }),
-          client.request("terminal.list", args, undefined, {
-            background: true,
-          }),
+          client.request("role.list", args, undefined, reading),
+          client.request("terminal.list", args, undefined, reading),
           client.welcome.features.includes("project_run")
-            ? client.request("project.run.show", args, undefined, {
-                background: true,
-              })
+            ? client.request("project.run.show", args, undefined, reading)
             : undefined,
-          client.request("project.ci", args, undefined, { background: true }),
+          client.request("project.ci", args, undefined, reading),
         ]);
-        if (current?.reads !== reads) return;
+        if (signal.aborted) return;
         if (
           roles.status === "fulfilled" &&
           terminals.status === "fulfilled" &&
@@ -647,7 +673,7 @@ function ProjectStatus(props: {
         } else setFailed(true);
       });
       current = { client, project, reads };
-      void reads.poke();
+      void reads.poke(true);
     },
   );
   const roles = () =>
@@ -716,7 +742,7 @@ function ProjectStatus(props: {
           <button
             type="button"
             class="owner-page-button"
-            onClick={() => setRetry((n) => n + 1)}
+            onClick={() => void current?.reads.press()}
           >
             {text.retry}
           </button>

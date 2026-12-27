@@ -117,12 +117,19 @@ import {
   createUnnamedPress,
   planClient,
   chargedHint,
+  chargeCheckHint,
   planItem,
   planPick,
   type LaunchPair,
   unnamedReason,
   usesAccountLaunchOrder,
 } from "./launch-account";
+import {
+  createChargeProgress,
+  createEarlyChargeCheck,
+  pressChargeAccount,
+  previewChargeAccounts,
+} from "./launch-charge-check";
 import { createClientPrompts } from "./client-prompts";
 import { StartError } from "./StartError";
 import {
@@ -317,7 +324,12 @@ export function SingleAgent(props: {
             </Show>
           </Show>
           <ManagedLaunchNotice controls={props.controls} answer={answer} />
-          <Show when={!props.controls.managedPreparing()}>
+          <Show
+            when={
+              !props.controls.managedPreparing() &&
+              !props.controls.checkingCharges()
+            }
+          >
             <Progress
               action={action}
               what={strings.terminal[props.controls.activity()]}
@@ -1302,6 +1314,22 @@ export function StartForm(props: {
   const gone = () =>
     Boolean(unoffered() || goneFolder() || (!local() && past.lost()));
   const account = () => pickedAccount()?.id ?? "";
+  createEarlyChargeCheck(props.controls.accounts, () => {
+    if (!props.open || props.collapsed || local() || past.selected()) return;
+    const id = account();
+    if (id) return [id];
+    const preview = selection()?.preview;
+    return preview ? previewChargeAccounts(preview) : [];
+  });
+  const chargesToCheck = press.hold(() =>
+    !local() && !past.selected() && planned() && !account()
+      ? pressChargeAccount(
+          selection()?.preview,
+          props.controls.accounts()?.list(),
+          pickedClient(),
+        )
+      : undefined,
+  );
   /** The client of the form's own fields: an account picked by name brings its client. */
   const client = () =>
     (past.selected() ? undefined : pickedAccount()?.client) ?? ownClient();
@@ -1310,7 +1338,8 @@ export function StartForm(props: {
       planMode() !== "none" &&
       !past.selected() &&
       !account() &&
-      !plannedAccount(),
+      !plannedAccount() &&
+      !chargesToCheck(),
   );
   /** Only the person starts on these accounts, so the field asks for one. */
   const charged = press.hold(() =>
@@ -1340,6 +1369,7 @@ export function StartForm(props: {
             plannedAccount(),
             props.controls.accounts()?.list(),
           )) ||
+        chargesToCheck()?.client ||
         client(),
   );
   // ADE-550: what «Как у клиента» means for the start that a press would make.
@@ -1434,13 +1464,18 @@ export function StartForm(props: {
     return undefined;
   };
   const busy = () => props.controls.busy();
+  const chargeProgress = createChargeProgress(
+    busy,
+    props.controls.trackChargeCheck,
+  );
+  const chargeHint = () =>
+    byPlan() && !busy() ? chargeCheckHint(selection()?.preview) : undefined;
   /**
-   * A team's page stays here for a past session and leaves for «Терминалы» with a new one. Only
-   * the first is answered here.
+   * Keep a past-session answer or an extra-charge check on the form before opening the terminal.
    */
-  const [resumed, setResumed] = createSignal(false);
+  const [stayForAnswer, setStayForAnswer] = createSignal(false);
   const refusal = () =>
-    resumed() ? props.controls.startRefusal("agent") : undefined;
+    stayForAnswer() ? props.controls.startRefusal("agent") : undefined;
   const answer = createAnswerView(refusal, () =>
     props.controls.action.running(),
   );
@@ -1481,14 +1516,19 @@ export function StartForm(props: {
             !resume &&
             !account &&
             planMode() !== "none" &&
-            !expected
+            !expected &&
+            !chargesToCheck()
           ) {
             setAsked((times) => times + 1);
             selection()?.again();
             unnamed.made();
             return;
           }
-          setResumed(Boolean(resume && props.onStarted));
+          const checksCharges = Boolean(chargesToCheck());
+          setStayForAnswer(
+            Boolean((resume || checksCharges) && props.onStarted),
+          );
+          chargeProgress.begin(checksCharges);
           props.controls.mutateRole(
             "agent.start",
             {
@@ -1523,10 +1563,10 @@ export function StartForm(props: {
               ...(model ? { model } : {}),
               ...(effort ? { effort } : {}),
             },
-            resume ? props.onStarted : undefined,
+            resume || checksCharges ? props.onStarted : undefined,
             resume ? past.refresh : undefined,
           );
-          if (!resume) props.onStarted?.();
+          if (!resume && !checksCharges) props.onStarted?.();
         }}
       >
         <div class="single-agent-start-head">
@@ -1825,15 +1865,20 @@ export function StartForm(props: {
             }
           >
             <ClientMark client={startClient()} />
-            {!local() && (past.selected() || past.lost())
-              ? strings.terminal.past.submit
-              : startClient() === "codex"
-                ? strings.shell.palette.actions.launchCodex
-                : startClient() === "claude_code"
-                  ? text.start
-                  : text.startClient(strings.accounts.clients[startClient()])}
+            {chargeProgress.active()
+              ? strings.core.launchAccount.checkingCharges
+              : !local() && (past.selected() || past.lost())
+                ? strings.terminal.past.submit
+                : startClient() === "codex"
+                  ? strings.shell.palette.actions.launchCodex
+                  : startClient() === "claude_code"
+                    ? text.start
+                    : text.startClient(strings.accounts.clients[startClient()])}
           </button>
         </div>
+        <Show when={chargeHint()}>
+          {(line) => <p class="muted">{line()}</p>}
+        </Show>
       </form>
       <Show when={refusal()}>
         {(error) => (

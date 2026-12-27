@@ -20,7 +20,8 @@ type PlanScenario =
   | "none"
   | "failed"
   | "silent"
-  | "preview";
+  | "preview"
+  | "automatic-preview";
 
 type Setup = FixtureBuild & {
   project: typeof teamProject;
@@ -43,6 +44,8 @@ type Probe = {
   ) => void;
   answerRemovalChecks: () => void;
   refuseNextPreview: () => void;
+  refuseNextAutomaticPreview: () => void;
+  automaticPreviewRefused: boolean;
   previewDrafts: (boolean | null)[];
   counts: () => { asks: number; open: number; peak: number };
   log: unknown[];
@@ -119,7 +122,11 @@ function bridge(setup: Setup) {
           : setup.accounts
               .slice(
                 0,
-                setup.scenario === "none" || setup.scenario === "mixed" ? 2 : 1,
+                setup.scenario === "none" ||
+                  setup.scenario === "mixed" ||
+                  setup.scenario === "automatic-preview"
+                  ? 2
+                  : 1,
               )
               .map(allowed),
       overflow: [],
@@ -162,6 +169,7 @@ function bridge(setup: Setup) {
   let hold = false;
   let holdRemovalCheck = setup.scenario === "silent";
   let refusePreview = false;
+  let refuseAutomaticPreview = false;
   let asks = 0;
   let peak = 0;
   let ev = 1;
@@ -199,6 +207,10 @@ function bridge(setup: Setup) {
     previewDrafts: [],
     refuseNextPreview() {
       refusePreview = true;
+    },
+    automaticPreviewRefused: false,
+    refuseNextAutomaticPreview() {
+      refuseAutomaticPreview = true;
     },
     answerRemovalChecks() {
       holdRemovalCheck = false;
@@ -334,8 +346,16 @@ function bridge(setup: Setup) {
           },
         });
       case "account.plan.preview": {
-        const draft = (args as { plan?: { auto_move: boolean } }).plan;
-        if (setup.scenario === "preview") {
+        const {
+          plan: draft,
+          role_id,
+          target,
+        } = args as {
+          plan?: { auto_move: boolean };
+          role_id?: string;
+          target?: "automatic_accounts";
+        };
+        if (setup.scenario === "preview" && role_id) {
           probe.previewDrafts.push(draft?.auto_move ?? null);
           if (refusePreview) {
             refusePreview = false;
@@ -343,6 +363,14 @@ function bridge(setup: Setup) {
           }
         }
         const account = setup.accounts[0]!;
+        const automatic =
+          setup.scenario === "automatic-preview" &&
+          target === "automatic_accounts";
+        if (automatic && refuseAutomaticPreview && draft?.auto_move) {
+          refuseAutomaticPreview = false;
+          probe.automaticPreviewRefused = true;
+          return refuse(id, "response_too_large", false);
+        }
         return reply(id, {
           active: null,
           next: null,
@@ -350,6 +378,16 @@ function bridge(setup: Setup) {
           retry_at: null,
           auto_move: false,
           skipped: [],
+          ...(automatic && {
+            automatic_accounts: [
+              { account_id: account.id, reason: null, charge_note: null },
+              {
+                account_id: setup.accounts[1]!.id,
+                reason: "no_room",
+                charge_note: null,
+              },
+            ],
+          }),
           limits:
             setup.scenario === "preview"
               ? [
@@ -452,7 +490,10 @@ async function fixture(page: Page, scenario?: PlanScenario) {
       (terminal) => terminal.project_id === teamProject.id,
     ),
     roles: roles.filter((role) => role.project_id === teamProject.id),
-    accounts,
+    accounts:
+      scenario === "automatic-preview"
+        ? accounts.map((account) => ({ ...account, overage: "none" }))
+        : accounts,
     scenario,
   });
 }
@@ -614,6 +655,40 @@ test("@chromium @nightly-webkit ADE-944 a refused changed draft clears the previ
   await expect(plan.getByRole("alert")).toHaveText(
     "The list of the project’s accounts is too long for adehq to show.",
   );
+});
+
+test("@chromium @nightly-webkit ADE-1022 a refused automatic accounts preview clears the old count and reasons", async ({
+  page,
+}) => {
+  const plan = await open(page, "automatic-preview");
+  await answer(page);
+  const count = plan.locator(".account-choice-few p");
+  const reason = en.accounts.plan.noRoom;
+  const row = (account: (typeof accounts)[number]) =>
+    plan.locator(`li[data-account="${account.id}"]`);
+  const main = row(accounts[0]!);
+  const spare = row(accounts[1]!);
+  await expect(count).toHaveText(en.accounts.choice.few(1, 2, [], [], 1));
+  await expect(spare).toContainText(reason);
+  await expect(main).not.toContainText(reason);
+
+  await page.evaluate(() =>
+    window.ADE_PLAN_READ_PROBE.refuseNextAutomaticPreview(),
+  );
+  await plan.getByRole("switch", { name: goesOn }).check();
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.ADE_PLAN_READ_PROBE.automaticPreviewRefused),
+    )
+    .toBe(true);
+  await expect(
+    count,
+    "a refused automatic accounts preview must clear the old count",
+  ).toHaveCount(0);
+  await expect(plan.getByText(reason, { exact: true })).toHaveCount(0);
+  await expect(main).toBeVisible();
+  await expect(spare).toBeVisible();
+  await expect(plan).not.toContainText(en.accounts.choice.nowhere);
 });
 
 test("@chromium @nightly-webkit ADE-944 a first preview window error keeps checking and retries", async ({

@@ -112,7 +112,8 @@ const tokenCount = (count: number) =>
   });
 
 /** «в 14:00» today, «12 дек., 14:00» on another day. */
-const at = (iso: string) => (isToday(iso) ? `в ${moment(iso)}` : moment(iso));
+const at = (iso: string, space = " ") =>
+  isToday(iso) ? `в${space}${moment(iso)}` : moment(iso);
 const quota = createQuotaText(percentOf, {
   left: (amount) => `осталось ${amount}`,
   used: (amount) => `израсходовано ${amount}`,
@@ -1170,8 +1171,10 @@ export const ru: typeof en = {
     },
     /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
     launchAccount: {
+      checkingCharges: "Проверяем доплату…",
       byPlan: (account: string) => `Автоматически: «${account}»`,
       byPlanNone: "Автоматически: сейчас нет аккаунта с запасом",
+      byPlanChargeCheck: "Автоматически: доплату проверим при запуске",
       byPlanNoneUntil: (until: string) =>
         `В проекте сейчас нет аккаунта с запасом.${startable(until)}`,
       /** ADE-620: the person picked the client, and the plan cannot start it. */
@@ -2048,6 +2051,9 @@ export const ru: typeof en = {
         `${program} не ответил, кто вошёл в аккаунт. ${appName} спросит ещё раз ${at(until)}.`,
       moveUnanswered: (program: string) =>
         `Агент не перешёл на другой аккаунт: ${program} не ответил, кто в него вошёл. Запустите агента сами.`,
+      /** Nobody learned its limits within an hour after its reserve. */
+      moveLimitsUnknown: (account: string) =>
+        `${appName} не продолжит сам: лимиты аккаунта «${account}» неизвестны. Запустите агента сами.`,
       moveHeld: (role: string, until: string) =>
         `${role} не может продолжить: аккаунт на паузе до ${moment(until)}.`,
       moveHoldEnded: (role: string) =>
@@ -3021,7 +3027,14 @@ export const ru: typeof en = {
     more: "Показать ещё",
     loadFailed: "Не удалось загрузить раздел.",
     emptyProposals: "Здесь пока нет предложений.",
+    emptyProposalsHelp:
+      "Здесь команда спрашивает вас, когда выбрать должны вы: варианты и кнопки ответа. Пока вопросов нет.",
     emptyDecisions: "Здесь пока нет решений.",
+    emptyCurrentDecisions:
+      "Здесь хранятся ваши решения, вашими словами, чтобы агенты не спрашивали об одном и том же. Они появляются, когда PM записывает их из разговора с вами. Если какого-то нет, попросите PM его записать.",
+    emptyWithdrawnDecisions: "Отозванных решений нет.",
+    importEmptyHint: (button: string) =>
+      `Если команда вела предложения и решения в файлах до adehq, их перенесёт кнопка «${button}».`,
     current: "Действующие",
     withdrawn: "Отозванные",
     decisionHistory: "История решения",
@@ -6449,6 +6462,20 @@ export const ru: typeof en = {
   accounts: {
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
+      checked: (iso: string) => `Доплаты нет. Проверено ${at(iso, "\u00a0")}.`,
+      checkedEnabled: (iso: string) =>
+        `Доплата включена. Проверено ${at(iso, "\u00a0")}.`,
+      creditsMayBeSpent: (iso: string) =>
+        `На балансе есть кредиты, работа может их тратить. Проверено ${at(iso, "\u00a0")}.`,
+      byYourAnswer: "Доплаты нет, по вашему ответу.",
+      checkFailed: "Сейчас проверить не удалось.",
+      checkAgain: "Проверить ещё раз",
+      enabled: "Доплата включена: после лимита тратятся деньги",
+      credits: (balance: string) => `Кредитов на балансе: ${balance}`,
+      automaticTopUp: (name: string) =>
+        `Включено ли автопополнение у «${name}»? Кредитов сейчас ноль, но с автопополнением OpenAI может купить их сам.`,
+      topUpWhere: "Settings, Usage",
+      topUp: { off: "Выключено", on: "Включено", dont_know: "Не знаю" },
       /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */
       leftToPerson,
       /** The same two of accounts that are signed in with a token. */
@@ -6465,7 +6492,8 @@ export const ru: typeof en = {
       startOn: (account: string) => `Запустить на «${account}»`,
       check: "Проверить",
       title: "Возможна ли доплата после лимита?",
-      lead: "Загляните в настройки каждого аккаунта.",
+      lead: "Проверить не удалось, ответьте сами. Загляните в настройки каждого аккаунта.",
+      noAutoMove: "Сам adehq сюда не перейдёт.",
       /** Not for a program that never shows who pays. */
       promise:
         "Если доплаты нет, adehq сможет сам запускать на нём агентов. Если есть или вы не уверены, будет запускать только по вашей просьбе.",
@@ -6485,6 +6513,7 @@ export const ru: typeof en = {
       save: "Сохранить ответы",
       saving: "Сохраняю…",
       later: "Не сейчас",
+      close: "Закрыть",
     },
     /** ADE-946: which accounts a project works on. */
     choice: {
@@ -6508,6 +6537,8 @@ export const ru: typeof en = {
       moveUnsaved: "Сейчас выключено. Включится, когда вы сохраните.",
       nowhere:
         "Перейти пока некуда: другого проверенного аккаунта нет. Когда лимит кончится, агент остановится и подождёт сброса.",
+      nowhereWithDatedAnswer:
+        "Перейти пока некуда: adehq пока не выбирает сам ни один другой аккаунт.",
       now: "Сейчас агент запускается на аккаунте, где работал в прошлый раз, а новый на аккаунте по умолчанию для своей программы. Если лимит кончился, агент ждёт сброса.",
       nowListed: (accounts: readonly string[], moves: boolean) =>
         accounts.length === 1
@@ -6548,6 +6579,12 @@ export const ru: typeof en = {
         "Не проверено, возможна ли на аккаунтах доплата после лимита. Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает.",
       oneUnchecked:
         "Не проверено, возможна ли на этом аккаунте доплата после лимита. Агентов запускать можно, а сам adehq его пока не выбирает.",
+      recheckCharges: (count: number) =>
+        `Ещё на ${count === 1 ? "одном" : numbers.format(count)} нужно проверить, возможна ли доплата после лимита.`,
+      checkAgainAtStart: (iso: string) =>
+        `Доплаты не было ${at(iso, "\u00a0")}, перед запуском adehq проверит снова.`,
+      needsNewCheck: (iso: string) =>
+        `Доплаты не было ${at(iso, "\u00a0")}, нужно проверить снова.`,
       unchecked:
         "adehq не берёт его сам: не проверено, возможна ли здесь доплата после лимита.",
       possible:
@@ -6693,6 +6730,14 @@ export const ru: typeof en = {
       held: "Аккаунт на паузе",
       overloaded: "Модель сейчас перегружена у поставщика",
       paused: "Проект на паузе",
+      limitsUnknown: "Лимиты ещё не проверены",
+      noRoom: "Не хватает свободного лимита",
+      reserveReached: "Остался только запас этого аккаунта",
+      newWorkerRoom: "Остаток лимита оставлен уже работающим агентам",
+      burstCap: "За 20 минут здесь запущено много агентов, новый чуть позже",
+      homeMissing: "Папка аккаунта не найдена",
+      homeChanged: "Папка аккаунта заменена",
+      noEligibleOption: "Сейчас ни одна модель этого аккаунта не подходит",
       noCandidate: "Нет доступного аккаунта",
       resume: (program: string | undefined) =>
         program

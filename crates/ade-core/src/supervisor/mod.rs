@@ -662,6 +662,7 @@ impl Service {
         let opened = opened.and_then(|mut store| {
             store.hold_instance(self.guard.clone());
             store.set_profile_paths(self.platform.paths.clone());
+            store.account_reading_fresh_ms = self.accounts.limits.fresh_ms;
             store.fence_admissions(self.lan.fence.clone());
             store.set_usage_sink(self.usage_sink());
             let status = store.status()?;

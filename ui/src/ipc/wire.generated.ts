@@ -2638,6 +2638,13 @@ export type Common_account_plan_preview_args =
     }
   | {
       project_id: Common_Uuid7;
+      target: "automatic_accounts";
+      plan?: Common_AccountPlan;
+      role_id?: never;
+      client?: never;
+    }
+  | {
+      project_id: Common_Uuid7;
       role_id: Common_Uuid7;
       session: Common_AdapterSessionMode;
       client?: Common_AccountClient;
@@ -2659,8 +2666,12 @@ export type Common_account_plan_preview_result = {
     account_id: Common_Uuid7;
     reason: string;
   }[];
+  automatic_accounts?: Common_AccountPlanAutomaticAccount[];
   slowed_from?: Common_AccountPlanSlowedFrom;
   choice?: Common_AccountPlanRoleChoice | null;
+  charge_check?: {
+    account_id: Common_Uuid7;
+  };
 };
 
 export type Accounts_profile_review_args = {
@@ -2902,6 +2913,7 @@ export type Common_account_update_args = {
   kind?: Common_AccountKind;
   limit_ceiling_percent?: number | null;
   overage?: Common_AccountOverage;
+  codex_top_up?: Common_CodexTopUp;
   projection?: "ade" | "external" | "none";
   confirm_sole_writer?: boolean;
   handover?: Common_GeneratorHandover;
@@ -4397,6 +4409,7 @@ export type Common_Account = {
   kind: Common_AccountKind;
   limit_ceiling_percent?: number;
   overage: Common_AccountOverage;
+  extra_charges?: Common_ExtraCharges;
   home: Common_AccountHome;
   is_default: boolean;
   sign_in: Common_AccountSignIn;
@@ -5145,6 +5158,13 @@ export type Common_AccountPlanChoice = {
   transition: "start" | "resume" | "handover";
 };
 
+export type Common_AccountPlanAutomaticAccount = {
+  account_id: Common_Uuid7;
+  reason: string | null;
+  catalogue_pending?: boolean;
+  charge_note: "unchecked" | "possible" | "token" | "payer_unseen" | null;
+};
+
 export type Common_AccountPlanSlowedFrom = {
   account_id: Common_Uuid7;
   reason:
@@ -5459,6 +5479,8 @@ export type Common_AccountSignIn = {
 export type Common_AccountKind = "subscription" | "api_key" | "prepaid";
 
 export type Common_AccountOverage = "none" | "possible" | "unknown";
+
+export type Common_CodexTopUp = "off" | "on" | "dont_know";
 
 export type Common_GeneratorHandover = {
   review: Common_Uuid7;
@@ -7118,6 +7140,14 @@ export type Events_load_attribution = {
   other: Events_process_load;
 };
 
+export type Common_ExtraCharges = {
+  source?: "person" | "claude_usage" | "codex_credits" | "antigravity_settings";
+  checked_at?: Common_Timestamp;
+  ask_codex_top_up?: boolean;
+  codex_top_up?: Common_CodexTopUp;
+  last_known?: Common_LastKnownExtraCharges;
+};
+
 export type Common_AccountHome = {
   path: Common_DisplayPath;
   canonical_path: Common_AbsPath | null;
@@ -7268,6 +7298,7 @@ export type Common_AccountMoveSkip = {
     client: Common_AccountClient;
     since: Common_Timestamp;
   };
+  unread_since?: Common_Timestamp;
   client_version?: "too_old" | "blocked";
   asked?: "no_room" | "no_answer";
 };
@@ -7768,6 +7799,7 @@ export type Common_AccountLimitWindow = {
 };
 
 export type Common_CodexCredits = {
+  has_credits?: boolean;
   balance?: number;
   unlimited?: boolean;
 };
@@ -8811,6 +8843,13 @@ export type Events_project_load = {
 export type Events_process_load = {
   cpu_hundredths: number | null;
   rss_bytes: number;
+};
+
+export type Common_LastKnownExtraCharges = {
+  overage: "none" | "possible" | "unknown";
+  source: "person" | "claude_usage" | "codex_credits" | "antigravity_settings";
+  checked_at: Common_Timestamp;
+  check_failed?: boolean;
 };
 
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";

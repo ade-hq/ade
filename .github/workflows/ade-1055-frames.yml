@@ -1,4 +1,4 @@
-name: ADE-1055 quota review
+name: ADE-1055 Compact phone Limits
 
 on:
   push:
@@ -7,70 +7,129 @@ on:
 permissions:
   contents: read
 
+env:
+  ADE_PRODUCT_HEAD: 70e81d05840164b897dfbd63b7b8d49bc0c963b7
+  ADE_CONTAINER_ENGINE: docker
+  ADE_PLAYWRIGHT_CONTAINER: "1"
+
 jobs:
-  frames:
+  browser:
     if: github.repository == 'ade-hq/ade'
-    name: Quota review cases in both engines
+    name: Limits and quota cases (${{ matrix.engine }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
     env:
-      ADE_PRODUCT_HEAD: 1c7c1e3942073a9fe118df24a6d6def17779497a
-      ADE_CONTAINER_ENGINE: docker
+      ENGINE: ${{ matrix.engine }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 2
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - name: Check public content and the product revision
+      - name: Check public content and product tree
         run: |
           node scripts/check-public.mjs
-          git merge-base --is-ancestor "$ADE_PRODUCT_HEAD" HEAD
-          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . ':(exclude).github/workflows/quick.yml' ':(exclude).github/workflows/ade-1055-frames.yml'
+          test "$(git rev-parse HEAD^2)" = "$ADE_PRODUCT_HEAD"
+          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . ':!.github/workflows/quick.yml' ':!.github/workflows/ade-1055-frames.yml'
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
       - run: bun run build
-      - run: bash scripts/browser-e2e.sh --pull-image
-      - name: Check the changed cases and capture the role header
+      - id: image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the full usage file and the quota scenes
         run: |
-          mkdir -p artifacts/ade-1055-review artifacts/browser
-          image=$(sed -n 's/^image=//p' scripts/browser-e2e.sh)
-          failed=0
-          for engine in chromium webkit; do
-            capture=0
-            cases=1
-            if [[ "$engine" == webkit ]]; then
-              capture=1
-              cases=3
-            fi
-            report="artifacts/ade-1055-review/$engine.json"
-            status=0
-            docker run --rm --pull=never --user "$(id -u):$(id -g)" --network=none \
-              --shm-size=1g --env HOME=/tmp --env CI=true --env LIBGL_ALWAYS_SOFTWARE=1 \
-              --env "ADE_1055_REVIEW_FRAMES=$capture" \
-              --volume "$PWD:/work" --workdir /work \
-              "$image" node node_modules/@playwright/test/cli.js test \
-                --config ui/playwright.config.ts --project="$engine" --workers=2 --retries=0 \
-                --grep 'one reading.*and plan|the role and plan show the Sonnet|the account plan has an empty danger ring' \
-                --reporter=json ui/e2e/start-account.spec.ts > "$report" || status=$?
-            if ! jq -e --argjson cases "$cases" '.stats | .expected == $cases and .unexpected == 0 and .flaky == 0 and .skipped == 0' "$report" || (( status != 0 )); then
-              jq -r '.. | objects | .message? // empty' "$report" | tail -n 48
-              failed=1
-            fi
+          mkdir -p artifacts/ade-1055-compact
+          report=artifacts/ade-1055-compact/usage.json
+          usage=0
+          pages=0
+          bash scripts/browser-e2e.sh --project="$ENGINE" --workers=2 --retries=0 \
+            --reporter=json ui/e2e/usage.spec.ts > "$report" || usage=$?
+          bash scripts/browser-e2e.sh --project="$ENGINE" --workers=2 --retries=0 \
+            --reporter=json --grep 'ADE-1055 quota rounding' \
+            ui/e2e/start-account.spec.ts > artifacts/ade-1055-compact/quotas.json || pages=$?
+          for result in "$report" artifacts/ade-1055-compact/quotas.json; do
+            jq '.stats' "$result"
+            jq -r '.. | objects | .message? // empty' "$result" | tail -n 25
+            jq -e '.stats | .expected > 0 and .unexpected == 0 and .flaky == 0' "$result"
           done
-          for view in role-header plan; do
-            name="ade-1055-$view-scoped-ru-390.png"
-            find artifacts/browser -type f -name "$name" -exec cp '{}' artifacts/ade-1055-review/ \;
-            test -s "artifacts/ade-1055-review/$name" || failed=1
-          done
-          exit "$failed"
+          test "$usage" -eq 0
+          test "$pages" -eq 0
+          if [[ "$ENGINE" == webkit ]]; then
+            jq -e '[.. | objects | select(.title? | strings | contains("shows two accounts and the next account")) | .tests[] | select(.status == "expected")] | length == 1' "$report"
+          fi
+      - name: Capture the ADE-947 phone scene and check 200 percent text
+        if: ${{ !cancelled() && steps.image.outcome == 'success' && matrix.engine == 'webkit' }}
+        run: |
+          mkdir -p artifacts/ade-1055-compact
+          cat >> ui/e2e/usage.spec.ts <<'TS'
+
+          test("ADE-1055 compact Limits frame and enlarged text", async ({ page }) => {
+            await page.setViewportSize({ width: 390, height: 844 });
+            await openPhoneLimitsWithWindows(page, 3);
+            const rows = page.locator(".usage-account-summary");
+            await expect(rows).toHaveCount(5);
+            await expect(rows.first().locator(".usage-window-cell")).toHaveCount(3);
+            await expectLimitsCoreReady(page);
+            await page.screenshot({
+              path: "artifacts/ade-1055-compact/ade-1055-compact-limits-ru-390.png",
+              animations: "disabled",
+            });
+
+            const firstWindow = rows.first().locator(".usage-window").first();
+            await expect(firstWindow).toHaveCSS("display", "contents");
+
+            // Exercise larger text separately from the unchanged viewport capture.
+            await page.evaluate(() => {
+              document.documentElement.style.fontSize = "200%";
+            });
+            await expect(firstWindow).toHaveCSS("display", "grid");
+            const firstWindows = rows.first().locator(".usage-window-cell");
+            const text = firstWindows.locator(
+              ".usage-window-name, .usage-percent, .usage-window-text, .usage-forecast",
+            );
+            const clipped = await text.evaluateAll((elements) =>
+              elements
+                .filter((element) => {
+                  const bounds = element.getBoundingClientRect();
+                  return (
+                    element.scrollWidth > element.clientWidth + 1 ||
+                    bounds.right > document.documentElement.clientWidth + 1
+                  );
+                })
+                .map((element) => element.textContent),
+            );
+            expect(clipped).toEqual([]);
+            const captions = await firstWindows.locator(".usage-percent").evaluateAll(
+              (elements) => elements.map((element) => {
+                const range = document.createRange();
+                range.selectNodeContents(element);
+                return range.getClientRects().length;
+              }),
+            );
+            expect(captions.length).toBeGreaterThan(0);
+            expect(captions).toEqual(captions.map(() => 1));
+          });
+          TS
+          report=artifacts/ade-1055-compact/frame.json
+          status=0
+          bash scripts/browser-e2e.sh --project=webkit --workers=1 --retries=0 \
+            --grep 'ADE-1055 compact Limits frame and enlarged text' \
+            --reporter=json ui/e2e/usage.spec.ts > "$report" || status=$?
+          jq -r '.. | objects | .message? // empty' "$report" | tail -n 30
+          jq -e '.stats | .expected == 1 and .unexpected == 0' "$report"
+          test "$status" -eq 0
+          test -s artifacts/ade-1055-compact/ade-1055-compact-limits-ru-390.png
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:
-          name: ade-1055-quota-review
-          path: artifacts/ade-1055-review/
+          name: ade-1055-compact-${{ matrix.engine }}
+          path: artifacts/ade-1055-compact/
           if-no-files-found: error
           retention-days: 7

@@ -8210,6 +8210,10 @@ test.describe("ADE-1055 quota rounding", () => {
       const source = terminals[0]!;
       const agent = source.agent!;
       const model = "claude-sonnet-4-6";
+      const scopedPreview = (transition: "start" | "resume") => {
+        const answer = activePreview(scopedAccount, sonnet, transition);
+        return { ...answer, next: { ...answer.next!, model } };
+      };
       const saved = roles.find((role) => role.id === agent.role_id)!;
       await page.clock.setFixedTime(new Date(readAt));
       await open(page, "ru", 390, {
@@ -8217,8 +8221,8 @@ test.describe("ADE-1055 quota rounding", () => {
         planOf: [scopedAccount],
         roles: [{ ...saved, model }],
         previews: {
-          new: activePreview(scopedAccount, sonnet, "start"),
-          resume: activePreview(scopedAccount, sonnet, "resume"),
+          new: scopedPreview("start"),
+          resume: scopedPreview("resume"),
         },
         terminal: {
           ...source,

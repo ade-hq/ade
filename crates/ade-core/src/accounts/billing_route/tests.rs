@@ -180,17 +180,32 @@ fn a_codex_config_is_named_where_it_sets_another_payer() {
     ] {
         files.names(files.codex(&written), "config.toml", Kind::Way);
     }
-    // A move cannot follow a profile or another store, and neither says who pays.
-    for written in ["profile = \"work\"", "sqlite_home = \"elsewhere\""] {
-        assert_eq!(files.codex(written), Err(NoPlan::Unproven), "{written}");
-    }
+    let written = "profile = \"work\"";
+    assert_eq!(files.codex(written), Err(NoPlan::Unproven), "{written}");
     for written in [
         "",
         "model_provider = \"openai\"",
         "forced_login_method = \"chatgpt\"",
+        "sqlite_home = \"elsewhere\"",
     ] {
         assert_eq!(files.codex(written), Ok(()), "{written}");
     }
+}
+
+#[test]
+fn a_codex_move_cannot_use_another_sqlite_store() {
+    let files = Files::new();
+    fs::write(files.path("config.toml"), "sqlite_home = 'elsewhere'").unwrap();
+    assert_eq!(
+        check_codex_config(
+            &files.fs,
+            files.root.path(),
+            "config.toml",
+            &mut Vec::new(),
+            false,
+        ),
+        Err(NoPlan::Unproven),
+    );
 }
 
 #[test]

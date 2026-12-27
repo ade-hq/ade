@@ -25,6 +25,7 @@ import type {
   Common_TaskMergeCheck,
   Common_Terminal,
   Common_Worktree,
+  Owner_pages_decision,
   Owner_pages_proposal,
 } from "../../src/ipc/wire.generated";
 import { addCoreBridge, type FixtureBuild } from "./core-build";
@@ -669,6 +670,7 @@ export type ControlSetup = {
   letters?: Partial<Record<string, Common_ControlApprovalLetter>>;
   /** The core offers the owner's pages: «Агенты» has its sections. */
   ownerPages?: boolean;
+  decisions?: Owner_pages_decision[];
   /** The answer to `project.ci`; without it the core refuses the request. */
   ci?: Result<"project.ci">;
   /** Accounts whose spending past the plan changed after the requests came. */
@@ -1480,6 +1482,13 @@ function controlBridge(setup: BridgeSetup) {
     publish("account.added", { account });
   };
   Object.assign(window, { ADE_CONTROL_ACCOUNT: publishAccount });
+  const updateAccount: AccountProbe = (account) => {
+    setup.accounts = setup.accounts?.map((item) =>
+      item.id === account.id ? account : item,
+    );
+    publish("account.updated", { account });
+  };
+  Object.assign(window, { ADE_CONTROL_UPDATE_ACCOUNT: updateAccount });
 
   let initialBranchReadHeld = false;
   let branchSubscription: number | undefined;
@@ -1648,6 +1657,7 @@ function controlBridge(setup: BridgeSetup) {
       op === "role.set_profile" ||
       op === "role.apply_permission_default" ||
       op === "role.recovery.set" ||
+      op === "account.read_limits" ||
       op === "project.set_agent_mode" ||
       (op === "settings.set" &&
         (args.id === "terminal_history_lines" ||
@@ -1677,6 +1687,16 @@ function controlBridge(setup: BridgeSetup) {
     switch (op) {
       case "core.status":
         return reply(id, { ...status, limits, control });
+      case "decision.list":
+        if (!setup.decisions) break;
+        return reply(id, {
+          decisions: setup.decisions.filter(
+            (row) =>
+              row.project_id === args.project_id &&
+              row.withdrawn === (args.view === "withdrawn"),
+          ),
+          next_cursor: null,
+        });
       case "events.subscribe":
         return reply(id, {
           sub: 1,
@@ -2444,6 +2464,17 @@ export function addAccount(page: Page, account: Common_Account) {
       (
         window as unknown as { ADE_CONTROL_ACCOUNT: AccountProbe }
       ).ADE_CONTROL_ACCOUNT(account),
+    account,
+  );
+}
+
+/** The core publishes a fresh reading for an existing account. */
+export function updateAccount(page: Page, account: Common_Account) {
+  return page.evaluate(
+    (account) =>
+      (
+        window as unknown as { ADE_CONTROL_UPDATE_ACCOUNT: AccountProbe }
+      ).ADE_CONTROL_UPDATE_ACCOUNT(account),
     account,
   );
 }

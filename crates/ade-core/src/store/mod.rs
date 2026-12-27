@@ -40,7 +40,7 @@ pub mod tasks;
 mod usage;
 pub(crate) mod window_close;
 
-pub use accounts::AccountRecord;
+pub use accounts::{AccountRecord, Answers};
 pub use arguments::hash_arguments;
 pub(crate) use claude::{PreparedLaunch, saved_session};
 pub(crate) use cleanup::{CloseRecord, FolderTasks};
@@ -608,6 +608,7 @@ pub struct Store {
     profile_paths: Option<Arc<dyn ade_platform::Paths>>,
     /// Hears of each commit of usage buckets (usage.md 5.6).
     usage_sink: Option<UsageSink>,
+    pub(crate) account_reading_fresh_ms: i64,
     /// Fields drop in order: the instance lock goes only after `connection` has closed.
     _instance: Option<Arc<InstanceGuard>>,
 }

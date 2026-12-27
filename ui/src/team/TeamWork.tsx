@@ -191,13 +191,8 @@ function TabArea(props: {
   const [sprintId, setSprintId] = createSignal("");
   const sprints = props.session.sprints;
   const watchSprints = () =>
-    props.tab === "tasks" && props.open && props.session.team.ready;
-  createEffect(
-    () => (watchSprints() ? sprints?.changes() : undefined),
-    (changes) => {
-      if (changes !== undefined) void sprints?.refresh(true);
-    },
-  );
+    props.tab === "tasks" && props.open && props.session.team.ready === true;
+  sprints?.watch(watchSprints);
   createEffect(watchSprints, (open) => {
     if (!open || !sprints) return;
     const refresh = () => void sprints.refresh(true);

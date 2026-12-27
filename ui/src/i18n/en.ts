@@ -1169,8 +1169,10 @@ export const en = {
     },
     /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
     launchAccount: {
+      checkingCharges: "Checking extra charges…",
       byPlan: (account: string) => `Automatic: “${account}”`,
       byPlanNone: "Automatic: no account has room now",
+      byPlanChargeCheck: "Automatic: extra charges are checked at the start",
       byPlanNoneUntil: (until: string) =>
         `No account of the project has room now.${startable(until)}`,
       byPlanNoAccountOf: (client: string) => `Automatic: no ${client} account`,
@@ -2049,6 +2051,9 @@ export const en = {
         `${program} did not say who is signed in. ${appName} will ask again ${at(until)}.`,
       moveUnanswered: (program: string) =>
         `The agent did not move to another account: ${program} did not say who is signed in there. Start the agent yourself.`,
+      /** Nobody learned its limits within an hour after its reserve. */
+      moveLimitsUnknown: (account: string) =>
+        `${appName} will not go on by itself: the limits of “${account}” are unknown. Start the agent yourself.`,
       moveHeld: (role: string, until: string) =>
         `${role} cannot continue: the account is on hold until ${moment(until)}.`,
       moveHoldEnded: (role: string) =>
@@ -3017,7 +3022,14 @@ export const en = {
     more: "Show more",
     loadFailed: "Could not load this view.",
     emptyProposals: "No proposals here.",
+    emptyProposalsHelp:
+      "When a choice is yours, the team asks here: the options and buttons to answer. No questions yet.",
     emptyDecisions: "No decisions here.",
+    emptyCurrentDecisions:
+      "Your decisions are kept here, in your own words, so that agents do not ask the same thing twice. They appear when the PM records them from your talks. If one is missing, ask the PM to record it.",
+    emptyWithdrawnDecisions: "No withdrawn decisions.",
+    importEmptyHint: (button: string) =>
+      `If your team kept proposals and decisions in files before adehq, "${button}" brings them in.`,
     current: "Current",
     withdrawn: "Withdrawn",
     decisionHistory: "Decision history",
@@ -6399,6 +6411,20 @@ export const en = {
   accounts: {
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
+      checked: (iso: string) => `No extra charges. Checked ${at(iso)}.`,
+      checkedEnabled: (iso: string) =>
+        `Extra charges are on. Checked ${at(iso)}.`,
+      creditsMayBeSpent: (iso: string) =>
+        `There are credits on the balance, and work may spend them. Checked ${at(iso)}.`,
+      byYourAnswer: "No extra charges, by your answer.",
+      checkFailed: "It could not be checked just now.",
+      checkAgain: "Check again",
+      enabled: "Extra charges are on: usage after the limit costs money",
+      credits: (balance: string) => `Credit balance: ${balance}`,
+      automaticTopUp: (name: string) =>
+        `Is automatic top-up on for “${name}”? It has no credits now, but with top-up on OpenAI can buy them by itself.`,
+      topUpWhere: "Settings, Usage",
+      topUp: { off: "Off", on: "On", dont_know: "I don't know" },
       /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */
       leftToPerson,
       /** The same two of accounts that are signed in with a token. */
@@ -6415,7 +6441,8 @@ export const en = {
       startOn: (account: string) => `Start on “${account}”`,
       check: "Check",
       title: "Can it charge extra after the limit?",
-      lead: "Look in the settings of each account.",
+      lead: "It could not be checked, please answer yourself. Look in the settings of each account.",
+      noAutoMove: "adehq will not move here by itself.",
       /** Not for a program that never shows who pays. */
       promise:
         "Where nothing extra can be charged, adehq can start agents by itself. Where it can, or you are not sure, it starts them only when you ask.",
@@ -6435,6 +6462,7 @@ export const en = {
       save: "Save the answers",
       saving: "Saving…",
       later: "Not now",
+      close: "Close",
     },
     /** ADE-946: which accounts a project works on. */
     choice: {
@@ -6458,6 +6486,8 @@ export const en = {
       moveUnsaved: "Off now. It turns on when you save.",
       nowhere:
         "There is nowhere to continue yet: no other account has been checked. When the limit runs out, the agent stops and waits for the reset.",
+      nowhereWithDatedAnswer:
+        "There is nowhere to continue yet: adehq does not pick any other account by itself at the moment.",
       now: "Now an agent starts on the account it used last time, and a new one on the default account of its program. When the limit runs out, the agent waits for the reset.",
       nowListed: (accounts: readonly string[], moves: boolean) =>
         accounts.length === 1
@@ -6499,6 +6529,14 @@ export const en = {
       unseen: unseenPayer,
       noneChecked:
         "Nobody has checked whether the accounts can charge extra after the limit. Agents can start on them, but adehq does not pick them by itself yet.",
+      recheckCharges: (count: number) =>
+        count === 1
+          ? "One more account needs a check for extra charges after the limit."
+          : `${numbers.format(count)} more accounts need a check for extra charges after the limit.`,
+      checkAgainAtStart: (iso: string) =>
+        `No extra charges ${at(iso)}, adehq checks again before a start.`,
+      needsNewCheck: (iso: string) =>
+        `No extra charges ${at(iso)}, needs a new check.`,
       oneUnchecked:
         "Nobody has checked whether this account can charge extra after the limit. Agents can start on it, but adehq does not pick it by itself yet.",
       unchecked:
@@ -6647,6 +6685,15 @@ export const en = {
       held: "Account on hold",
       overloaded: "The provider's model is overloaded right now",
       paused: "The project is paused",
+      limitsUnknown: "Limits have not been checked",
+      noRoom: "Not enough limit left",
+      reserveReached: "Only this account's reserve is left",
+      newWorkerRoom: "The rest of the limit is kept for agents already at work",
+      burstCap:
+        "Many agents were started here within 20 minutes, a new one a little later",
+      homeMissing: "Account folder is missing",
+      homeChanged: "The account's folder was replaced",
+      noEligibleOption: "None of this account's models fits right now",
       noCandidate: "No eligible account",
       resume: (program: string | undefined) =>
         program

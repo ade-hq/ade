@@ -329,3 +329,154 @@ async fn a_standing_agent_asks_at_its_own_time_after_a_start_that_got_no_answer(
     two_looks(&core).await;
     assert_eq!(vendor.asked(), 2);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pressed_resume_renews_expired_charge_evidence_on_its_own_account() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair, one) =
+        alone(looks_often("reading_min_interval_ms = 1\n")).await;
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id": pair.first.id, "overage": "unknown"}),
+        )
+        .await);
+    vendor.updated.store(true, Ordering::SeqCst);
+    vendor
+        .extra_usage
+        .lock()
+        .unwrap()
+        .insert(pair.first.home.clone(), false);
+    let read = core.service();
+    let account_id = pair.first.id.clone();
+    tokio::task::spawn_blocking(move || read.read_limits_for_start(&account_id).unwrap())
+        .await
+        .unwrap();
+    let at = now() - 6 * MINUTE;
+    under_lock(&core, || {
+        assert_eq!(
+            core.db()
+                .execute(
+                    "UPDATE accounts SET extra_charge_evidence = json_set(
+                         extra_charge_evidence, '$.program.at', ?1
+                     ) WHERE id = ?2",
+                    params![at, pair.first.id],
+                )
+                .unwrap(),
+            1
+        );
+    });
+    let before = vendor.asked_of(&pair.first);
+    let args = json!({"role_id": one.id, "expect_generation": 1, "session": "resume",
+                      "grace_ms": 0, "by_plan": true});
+    let answer = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(vendor.asked_of(&pair.first), before + 1, "{answer}");
+    assert_eq!(ok(&answer)["terminal"]["generation"], 2);
+    assert_resume(&last_launch(&core), &pair.first, &one.launch);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unpressed_resume_goes_to_the_spare_after_the_last_payer_read_turns_on() {
+    if !has_a_probe() {
+        return;
+    }
+    use super::extra_usage::{extra_usage_for, with_extra_usage};
+
+    let (core, vendor, mut owner, pair) = with_extra_usage().await;
+    extra_usage_for(&vendor, &mut owner, &pair.first, false).await;
+    extra_usage_for(&vendor, &mut owner, &pair.second, false).await;
+    let (lead, launch) = core
+        .launch(&mut owner, &pair.project, &pair.second.id, "pm", "pm")
+        .await;
+    let _peer = verified_claude(&core, &lead["terminal"], &launch, false).await;
+    let (mut caller, _) = core.capability(&launch).await;
+    let worker = idle_one(&core, &mut owner, &pair.project, &pair.first, false).await;
+    let at = now() - 2 * MINUTE;
+    five_hour(&core, &pair.first, (20, at + FIVE_HOURS), at);
+    core.service().accounts.proofs.age(2 * MINUTE);
+    let before = vendor.asked_of(&pair.first);
+    vendor
+        .extra_usage
+        .lock()
+        .unwrap()
+        .insert(pair.first.home.clone(), true);
+
+    let args = json!({"role_id":worker.id, "expect_generation":1, "session":"resume",
+        "by_plan":true, "grace_ms":0, "expect_account_id":pair.second.id});
+    let press = tokio::spawn(async move {
+        caller
+            .mutation("agent.relaunch", args, Uuid::now_v7())
+            .await
+    });
+    let replacement = wait("the replacement or its refusal", || {
+        core.launches
+            .try_recv()
+            .ok()
+            .map(Some)
+            .or_else(|| press.is_finished().then_some(None))
+    })
+    .await;
+    let _proof = if let Some(replacement) = &replacement {
+        let current = json!({"id":worker.terminal["id"], "generation":2});
+        Some(verified_claude(&core, &current, replacement, true).await)
+    } else {
+        None
+    };
+    let response = press.await.unwrap();
+    assert_eq!(vendor.asked_of(&pair.first), before + 1, "{response}");
+    assert_account(ok(&response), &pair.second);
+    assert_resume(&replacement.unwrap(), &pair.second, &worker.launch);
+}
+
+async fn charge_read_beside_live_numbers(vendor_age: i64, live_age: i64, expected: &str) {
+    let (core, vendor, mut owner, pair, _) =
+        alone(looks_often("reading_min_interval_ms = 1\n")).await;
+    let own = &pair.first;
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id": own.id, "overage": "unknown"}),
+        )
+        .await);
+    core.service().accounts.proofs.age(3 * MINUTE);
+    five_hour(&core, own, (27, now() + FIVE_HOURS), now() - live_age);
+    let before = stored(&core, own);
+    vendor.updated.store(true, Ordering::SeqCst);
+    vendor
+        .charge_reading_age
+        .store(vendor_age, Ordering::SeqCst);
+    vendor
+        .extra_usage
+        .lock()
+        .unwrap()
+        .insert(own.home.clone(), false);
+    let reads = vendor.asked_of(own);
+    let service = core.service();
+    let id = own.id.clone();
+    tokio::task::spawn_blocking(move || service.read_limits_for_start(&id).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(vendor.asked_of(own), reads + 1);
+    let handle = store(&core);
+    let row = handle.lock().unwrap().account(&own.id).unwrap().unwrap();
+    assert_eq!(json!(row.account.overage), expected);
+    if vendor_age > live_age {
+        assert_eq!(stored(&core, own), before);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_beside_charge_answer_with_old_numbers_cannot_confirm_no_extra_charges() {
+    if has_a_probe() {
+        charge_read_beside_live_numbers(2 * MINUTE, 3 * MINUTE, "unknown").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_charge_answer_beside_a_newer_live_reading_keeps_the_live_numbers() {
+    if has_a_probe() {
+        charge_read_beside_live_numbers(5_000, 1_000, "none").await;
+    }
+}

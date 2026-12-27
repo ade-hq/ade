@@ -85,6 +85,12 @@ const labels = {
 
 type Language = keyof typeof labels;
 
+/** What the tab says at the end of that hour (ADE-1020). */
+const unknown = {
+  ru: "adehq не продолжит сам: лимиты аккаунта «Claude, ночной» неизвестны. Запустите агента сами.",
+  en: "adehq will not go on by itself: the limits of “Claude, ночной” are unknown. Start the agent yourself.",
+} as const;
+
 const blockId = "01a254bc-f780-7011-8011-5eed00000609";
 const stopped = new Date(today.now.getTime() - 5 * 60_000).toISOString();
 
@@ -399,6 +405,37 @@ test.describe("an agent whose other account keeps its reserve", () => {
       await expect(notice.locator("li")).toHaveText([text.spare]);
       await notice.scrollIntoViewIfNeeded();
       await frame(page, info, "549-own-limit");
+    });
+
+    // ADE-1020: nobody learned the limits of that account within an hour after its reserve.
+    test(`its tab says that the limits are unknown and who starts it, ${at}`, async ({
+      page,
+    }, info) => {
+      const text = labels[language];
+      const since = new Date(today.now.getTime() - 60 * 60_000).toISOString();
+      const unread = {
+        reason: "reading_unknown",
+        unread_since: since,
+      } as const;
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 950 });
+      await open(
+        page,
+        language,
+        waitingTab(language, gates.limit, { ...unread, until: today.next }),
+      );
+      await page.goto(
+        `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+      );
+      const notice = page.locator("div.role-tab-notice");
+      await expect(notice.locator("p")).toHaveText(text.noneFree);
+      await expect(notice.locator("li")).toHaveText([text.unread]);
+
+      await publishTerminal(page, waitingTab(language, gates.limit, unread));
+      await expect(notice.locator("p")).toHaveText(unknown[language]);
+      await expect(notice.locator("li")).toHaveCount(0);
+      await notice.scrollIntoViewIfNeeded();
+      await expectShown(notice.locator("p"), unknown[language]);
+      await frame(page, info, "1020-unknown");
     });
   }
 });

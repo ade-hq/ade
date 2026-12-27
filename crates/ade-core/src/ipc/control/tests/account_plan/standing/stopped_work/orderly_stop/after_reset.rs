@@ -323,6 +323,23 @@ async fn resume_at_limit(by_itself: bool) {
         allow(&mut team.owner, &role, "ade", &["reset"], 0).await;
     }
     team.restarts().await;
+    let held = by_itself.then(|| {
+        let service = team.core.service();
+        let (ready, holding) = std::sync::mpsc::channel();
+        let (release, pressed) = std::sync::mpsc::channel::<()>();
+        let worker = thread::spawn(move || {
+            let mut turn = None;
+            wait_blocking("the recovery writer", || {
+                turn = service.recovery.try_writer();
+                turn.is_some()
+            });
+            ready.send(()).unwrap();
+            let _ = pressed.recv_timeout(BOUND);
+        });
+        holding.recv_timeout(BOUND).unwrap();
+        (release, worker)
+    });
+    // This is an answer to a question asked after the stop.
     five_hour(&team.core, &team.pair.first, (2, far_reset()), now());
     let answer = team
         .owner
@@ -332,6 +349,10 @@ async fn resume_at_limit(by_itself: bool) {
             Uuid::now_v7(),
         )
         .await;
+    if let Some((release, worker)) = held {
+        drop(release);
+        worker.join().unwrap();
+    }
     let result = ok(&answer);
     let launch = last_launch(&team.core);
     assert_eq!(launch.session, role.launch.session);

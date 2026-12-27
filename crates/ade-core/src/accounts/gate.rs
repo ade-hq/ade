@@ -858,8 +858,18 @@ impl Service {
         project: Option<&str>,
         gates: Gates,
     ) -> Result<()> {
+        self.check_start_gates_with_read(id, project, gates, false)
+    }
+
+    pub(crate) fn check_start_gates_with_read(
+        &self,
+        id: &str,
+        project: Option<&str>,
+        gates: Gates,
+        already_asked: bool,
+    ) -> Result<()> {
         let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
-        let mut first = true;
+        let mut first = !already_asked;
         loop {
             let refusal = {
                 let store = handle.lock().expect("store poisoned");

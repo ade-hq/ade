@@ -341,6 +341,7 @@ impl Manager {
                 resume: Some(&binding),
                 gated: true,
                 gates_judged: false,
+                asked_account: None,
                 gates: if entry.idle_input.is_some() {
                     Gates::of(&entry.principal)
                 } else {

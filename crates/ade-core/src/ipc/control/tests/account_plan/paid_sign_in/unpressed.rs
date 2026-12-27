@@ -2,10 +2,12 @@
 //! 5.3). The stored reading shows room and is a minute old, and the person has signed the account in
 //! with a key outside adehq since. Only the client knows it.
 use super::{all_accounts::works_on_all, failed_answers::agy, *};
+use payer_files::Names;
 
 mod by_task;
 mod remembered;
 mod unasked;
+mod unnamed_token;
 
 const MINUTE: i64 = 60_000;
 
@@ -166,9 +168,23 @@ async fn a_reading_with_room_resumes_no_session_for_an_agent_where_a_key_pays_by
     }
 }
 
+/// The plan has nobody, and the account itself says that the subscription is not confirmed to pay,
+/// for each model that was looked at.
+fn says_unverified(answer: &Value, account: &Account) {
+    let details = &answer["error"]["details"];
+    assert_eq!(details["reason"], "no_eligible_option", "{answer}");
+    let why: Vec<_> = (details["candidates"].as_array().unwrap().iter())
+        .filter(|candidate| candidate["account_id"] == account.id)
+        .map(|candidate| candidate["reasons"].as_array().unwrap())
+        .collect();
+    assert!(!why.is_empty(), "{answer}");
+    let unverified = json!("billing_unverified");
+    assert!(why.iter().all(|why| why.contains(&unverified)), "{answer}");
+}
+
 /// Event: the person has given the account the token of their subscription since. The agent's own
-/// session goes on there as before, and no agent is brought to such an account: adehq cannot tell
-/// whose subscription the token is of (accounts.md 1.4).
+/// session goes on there where the settings name the token, and no agent is brought to such an
+/// account: adehq cannot tell whose subscription the token is of (accounts.md 1.4).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_token_carries_the_agents_own_session_on_and_brings_no_agent_there() {
     let client = AccountClient::ClaudeCode;
@@ -183,6 +199,13 @@ async fn a_token_carries_the_agents_own_session_on_and_brings_no_agent_there() {
         let press = json!({"session": "resume"});
         let answer = role.relaunch(&mut lead, 1, press).await;
         println!("its own session, in the settings {in_settings}: {answer}");
+        if !in_settings {
+            // The client gives the same name to a sign-in that is billed by use.
+            case.refused(&answer, Now::Token);
+            says_unverified(&answer, &case.own);
+            assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
+            continue;
+        }
         assert_account(ok(&answer), &case.own);
         assert_eq!(case.launched().session, role.launch.session);
     }
@@ -262,10 +285,14 @@ const TOKEN: Stands = ("subscription", "none", Some("oauth_token"));
 /// names the token at that moment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lead_on_a_token_starts_another_agent_on_its_own_account_only() {
-    // The core has heard of the token before, or only the client knows of it.
+    // The core has heard of the token before, or only the settings and the client know of it.
     for (stored, numbered) in [(true, true), (true, false), (false, true)] {
         for now_stands in [Now::Token, Now::Key, Now::Silent] {
             let (case, mut lead) = a_lead_on_its_own_account().await;
+            // The client is asked only where the settings name the token.
+            if now_stands != Now::Key {
+                Names::Token.written(&case.core, &case.own);
+            }
             case.since_the_reading(&case.own, now_stands);
             let by_plan = ("subscription", "none", Some("claude.ai"));
             let row = if stored { TOKEN } else { by_plan };
@@ -391,6 +418,7 @@ async fn a_lead_on_a_token_starts_nobody_where_extra_charges_are_not_ruled_out()
         ("unknown", "unknown"),
     ] {
         let (case, mut lead) = a_lead_on_its_own_account().await;
+        Names::Token.written(&case.core, &case.own);
         case.since_the_reading(&case.own, Now::Token);
         let other = ("subscription", of_the_other, Some("claude.ai"));
         stands(&case.core, &case.other, other);
@@ -429,6 +457,7 @@ async fn a_lead_on_a_token_starts_on_it_beside_an_account_nobody_answered_for() 
         return;
     }
     let (case, mut lead) = a_lead_on_its_own_account().await;
+    Names::Token.written(&case.core, &case.own);
     case.since_the_reading(&case.own, Now::Token);
     stands(&case.core, &case.own, TOKEN);
     case.other.reading(&case.core, 20, now() + HOUR);
@@ -447,6 +476,7 @@ async fn a_lead_on_a_token_starts_on_it_beside_an_account_nobody_answered_for() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lead_on_a_token_is_asked_who_pays_where_nobody_asks_for_the_limits() {
     let (own, project) = ("own", "project");
+    let token = json!({"env": {"CLAUDE_CODE_OAUTH_TOKEN": "fixture"}});
     let key = json!({"env": {"ANTHROPIC_API_KEY": "fixture"}});
     let command = json!({"apiKeyHelper": "print-a-key"});
     let address = json!({"env": {"ANTHROPIC_BASE_URL": "https://fixture.invalid"}});
@@ -455,7 +485,7 @@ async fn a_lead_on_a_token_is_asked_who_pays_where_nobody_asks_for_the_limits() 
     let mut expected = Vec::new();
     for (what, settings, starts) in [
         ("a stored token", None, false),
-        ("a token that the client names", None, true),
+        ("a token that the client names", Some((own, &token)), true),
         ("a key", Some((own, &key)), false),
         ("a key of the project", Some((project, &key)), false),
         ("a command", Some((own, &command)), false),
@@ -506,6 +536,10 @@ async fn a_lead_on_a_token_whose_numbers_a_session_told_is_asked_who_pays() {
     let mut came = Vec::new();
     for now_stands in [Now::Token, Now::Key, Now::Silent] {
         let (case, mut lead) = a_lead_on_its_own_account().await;
+        // The client is asked only where the settings name the token.
+        if now_stands != Now::Key {
+            Names::Token.written(&case.core, &case.own);
+        }
         case.since_the_reading(&case.own, now_stands);
         on_a_plan_without_numbers(&case.core, &case.own, true);
         stands(&case.core, &case.own, TOKEN);
@@ -1368,6 +1402,7 @@ async fn an_account_by_a_token_starts_as_before_where_an_agent_names_it() {
     for road in BY_NAME {
         let (case, mut lead, role) = chosen(AccountClient::ClaudeCode, road, Now::Token).await;
         let account = road.account(&case);
+        Names::Token.written(&case.core, account);
         let answer = asks_for(&case, &mut lead, &role, road).await;
         println!("{road:?}: {answer}");
         assert_account(ok(&answer), account);
@@ -1402,6 +1437,9 @@ async fn an_account_nobody_answered_for_and_a_key_since_make_one_request() {
             stands(&case.core, &case.other, paid);
             let open = ("subscription", "unknown", Some(stored));
             stands(&case.core, &case.own, open);
+            if by_token {
+                Names::Token.written(&case.core, &case.own);
+            }
 
             let mut args = json!({"project_id": case.project, "client": "claude_code",
                 "role": {"key": "another", "title": "another"}, "cwd": {"kind": "project"},
@@ -1640,15 +1678,15 @@ async fn the_persons_own_start_on_their_choice_asks_nobody_who_pays() {
 
 /// Event: the computer restarts, and the agent's own account has the token of the person's
 /// subscription. The agent comes back there by itself, as by the plan's own sign-in, where the client
-/// names the token now. Where it names a key, or gives no answer, the stored token starts nobody, and
-/// the agent's row says which of the two it is.
+/// names the token now and the settings name it. Where no settings do, or the client names a key or
+/// gives no answer, the stored token starts nobody, and the agent's row says why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_ended_agent_comes_back_on_its_own_token_only_where_the_client_names_it() {
     let token = ("subscription", "none", Some("oauth_token"));
     // What the client says after the restart, whether the token stands in the account's settings,
     // where a person puts it, and what comes of it.
     for (answer, in_settings, held) in [
-        ("unread oauth_token", false, None),
+        ("unread oauth_token", false, Some("billing_route")),
         ("unread oauth_token", true, None),
         ("unread silent", false, Some("sign_in_check")),
         ("unread api_key", false, Some("billing_route")),

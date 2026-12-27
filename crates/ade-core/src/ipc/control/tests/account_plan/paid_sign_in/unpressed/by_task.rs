@@ -2,6 +2,9 @@
 //! is a start like the others, so who pays there is asked before it (docs/contracts/accounts.md 4.4).
 use super::*;
 
+mod unknown_charges;
+mod unnamed_token;
+
 /// `by` gives the role a task.
 async fn given(case: &Case, by: &mut Client, role: &Value) -> Value {
     let task = json!({"project_id": case.project, "kind": "research", "title": "Count the rows"});
@@ -54,6 +57,9 @@ fn still_at_rest(case: &Case, role: &Working) {
 async fn a_task_takes_a_resting_role_up_again_after_one_question() {
     for now_stands in [Now::Plan, Now::Token] {
         let (case, mut lead, role) = at_rest(AccountClient::ClaudeCode, "", now_stands).await;
+        if now_stands == Now::Token {
+            Names::Token.written(&case.core, &case.own);
+        }
         let before = asked_who(&case.own);
         gives(&case, &mut lead, &role.started).await;
         let next = case.launched();
