@@ -1,4 +1,4 @@
-name: ADE-924 Claude endpoint protection
+name: ADE-924 Claude settings credential precedence
 on:
   push:
     branches: [DXVSI/probe-ade-924-claude-provider]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   claude-provider:
-    name: Six endpoint cases (both versions)
+    name: Eight settings-pin cases (both versions)
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -43,7 +43,7 @@ jobs:
           bun install --frozen-lockfile
           bun run build
           cargo build --locked -p ade-core --bin ade-core --features test-loopback
-      - name: Try six endpoint cases and their controls without a network
+      - name: Try eight settings-pin rows and their controls without a network
         timeout-minutes: 14
         shell: bash
         run: |
@@ -61,7 +61,7 @@ jobs:
             failed=0
             for version in 2.1.358 2.1.345; do
               sudo -u "$1" -- env -i HOME="$2" PATH=/usr/bin:/bin LANG=C.UTF-8 \
-                "$3" "$4" "$5" "$6/$version" "$version" focused || failed=1
+                "$3" "$4" "$5" "$6/$version" "$version" pinned || failed=1
             done
             exit "$failed"
           ' _ "$(id -un)" "$probe_home" "$(command -v node)" \

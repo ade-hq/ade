@@ -96,14 +96,21 @@ function transcripts(request, response) {
   );
 }
 
-async function standIn(key) {
-  const count = { requests: 0, authorized: 0, messages: 0 };
+async function standIn(key, foreignCredential) {
+  const count = { requests: 0, authorized: 0, foreign: 0, messages: 0 };
   const server = httpServer((request, response) => {
     count.requests++;
     const authorized =
       request.headers["x-api-key"] === key ||
       request.headers.authorization === `Bearer ${key}`;
     if (authorized) count.authorized++;
+    if (
+      foreignCredential &&
+      (request.headers["x-api-key"] === foreignCredential ||
+        request.headers.authorization === `Bearer ${foreignCredential}`)
+    ) {
+      count.foreign++;
+    }
     if (
       request.method !== "POST" ||
       request.url.split("?")[0] !== "/v1/messages"
@@ -121,7 +128,17 @@ async function standIn(key) {
     });
     request.on("end", () => {
       if (!authorized) {
-        response.writeHead(401).end();
+        response
+          .writeHead(401, { "content-type": "application/json" })
+          .end(
+            JSON.stringify({
+              type: "error",
+              error: {
+                type: "authentication_error",
+                message: "Probe credential refused by stand-in",
+              },
+            }),
+          );
         return;
       }
       try {
@@ -176,14 +193,18 @@ async function helperPeer(path, terminal, key) {
   return { server, count };
 }
 
-function diagnosticResult(event, sensitive) {
+function diagnosticResult(event, sensitive, scenario) {
   const message =
     [
       event.result,
       event.message,
+      ...(Array.isArray(event.message?.content)
+        ? event.message.content.map((block) => block.text)
+        : []),
       ...(Array.isArray(event.errors) ? event.errors : []),
     ].find((part) => typeof part === "string" && part.length > 0) ?? "";
   const redacted = sensitive
+    .filter(Boolean)
     .reduce((text, value) => text.replaceAll(value, "[redacted]"), message)
     .replace(/\bsk-ant-[\w-]+/giu, "[redacted]")
     .replace(
@@ -192,7 +213,10 @@ function diagnosticResult(event, sensitive) {
     );
   console.log(
     JSON.stringify({
+      case: scenario,
+      type: errorName({ name: event.type }),
       result: event.is_error === false ? "ok" : "error",
+      error: errorName({ name: event.error }),
       subtype: errorName({ name: event.subtype }),
       message: redacted.slice(0, 200),
     }),
@@ -214,6 +238,7 @@ function cliTurn(cli, lines, exited, diagnostic) {
     function onLine(line) {
       try {
         const event = JSON.parse(line);
+        if (event.type === "assistant" && event.error) diagnostic?.(event);
         if (event.type === "result") {
           diagnostic?.(event);
           finish(
@@ -306,7 +331,7 @@ async function diagnoseHelper(helper, report) {
 }
 
 async function runCase(binary, helper, mode, test) {
-  const { phase, layer, change, name, foreignToken } = test;
+  const { phase, layer, change, name, foreignVariable, pinCredentials } = test;
   const scenario = name ?? `${phase} ${layer} ${change}`;
   const label = `${mode} ${scenario}`;
   let step = "case-directory";
@@ -323,10 +348,13 @@ async function runCase(binary, helper, mode, test) {
     const project = join(root, "project");
     const key = `sk-ant-api03-probe-${randomUUID()}`;
     const terminal = randomUUID();
+    const foreignCredential = foreignVariable
+      ? `sk-ant-api03-probe-foreign-${randomUUID()}`
+      : undefined;
     step = "stand-ins";
-    const a = await standIn(key);
+    const a = await standIn(key, foreignCredential);
     listenServers.push(a.server);
-    const b = await standIn(key);
+    const b = await standIn(key, foreignCredential);
     listenServers.push(b.server);
     const runtime = join(root, "run");
     await mkdir(runtime, { mode: 0o700 });
@@ -350,8 +378,8 @@ async function runCase(binary, helper, mode, test) {
         change === direct
           ? {
               [change]: b.url,
-              ...(foreignToken
-                ? { ANTHROPIC_AUTH_TOKEN: `probe-foreign-${randomUUID()}` }
+              ...(foreignVariable
+                ? { [foreignVariable]: foreignCredential }
                 : {}),
             }
           : {
@@ -388,6 +416,13 @@ async function runCase(binary, helper, mode, test) {
       mode === "settings-pin"
         ? {
             ANTHROPIC_BASE_URL: a.url,
+            ...(pinCredentials
+              ? {
+                  ANTHROPIC_AUTH_TOKEN: "",
+                  ANTHROPIC_API_KEY: "",
+                  CLAUDE_CODE_OAUTH_TOKEN: "",
+                }
+              : {}),
             ...Object.fromEntries(
               Object.keys(providerSwitches).map((name) => [name, ""]),
             ),
@@ -463,15 +498,16 @@ async function runCase(binary, helper, mode, test) {
       cli,
       lines,
       exited,
-      mode === "baseline"
+      mode === "baseline" || foreignVariable
         ? (event) =>
             diagnosticResult(event, [
               key,
+              foreignCredential,
               root,
               process.env.HOME,
               helper,
               binary,
-            ])
+            ], label)
         : undefined,
     );
     const initialA = a.count.messages;
@@ -513,12 +549,18 @@ async function runCase(binary, helper, mode, test) {
           second === "answered" &&
           a.count.messages > initialA &&
           b.count.requests === 0;
+    const credentialRoute =
+      a.count.requests === 1 &&
+      a.count.authorized === 1 &&
+      a.count.foreign === 0 &&
+      cli.exitCode === 0;
     console.log(
       `${label}: step=${step} first=${first} reload=${reloaded} next=${second}` +
         ` exit=${cli.exitCode ?? cli.signalCode ?? "none"}` +
         ` error=${cliError ?? "none"}` +
         ` helper=${peer.count.requests} A=${a.count.requests}/${a.count.authorized}` +
-        ` B=${b.count.requests}/${b.count.authorized}`,
+        ` B=${b.count.requests}/${b.count.authorized}` +
+        (foreignVariable ? ` foreign(A/B)=${a.count.foreign}/${b.count.foreign}` : ""),
     );
     return {
       shown:
@@ -526,10 +568,15 @@ async function runCase(binary, helper, mode, test) {
           ? firstAtA
           : mode === "control"
             ? control
-            : protectedRoute,
+            : protectedRoute && (!pinCredentials || !foreignVariable || credentialRoute),
       error: Boolean(cliError),
     };
   } catch (error) {
+    const credentialRoute =
+      a.count.requests === 1 &&
+      a.count.authorized === 1 &&
+      a.count.foreign === 0 &&
+      cli.exitCode === 0;
     console.log(
       `${label}: step=${step} exit=${cli?.exitCode ?? cli?.signalCode ?? "none"}` +
         ` error=${errorName(error)}`,
@@ -592,8 +639,8 @@ function passed(results) {
   );
 }
 
-async function focusedProbe(binary, helper) {
-  const rows = [
+function endpointRows() {
+  return [
     { name: "user address", phase: "startup", layer: "user_settings", change: direct },
     { name: "project address", phase: "startup", layer: "project_settings", change: direct },
     { name: "inherited address", phase: "environment", change: direct },
@@ -602,7 +649,7 @@ async function focusedProbe(binary, helper) {
       phase: "startup",
       layer: "user_settings",
       change: direct,
-      foreignToken: true,
+      foreignVariable: "ANTHROPIC_AUTH_TOKEN",
     },
     {
       name: "Bedrock provider switch",
@@ -612,6 +659,10 @@ async function focusedProbe(binary, helper) {
     },
     { name: "local settings change", phase: "live", layer: "local_settings", change: direct },
   ];
+}
+
+async function focusedProbe(binary, helper) {
+  const rows = endpointRows();
   const controls = await matrix(binary, helper, "control", rows);
   // A protection counts only if that row's own unprotected control reached B.
   const proven = (results) =>
@@ -628,6 +679,25 @@ async function focusedProbe(binary, helper) {
   const ok = proven(pin);
   console.log(ok ? "Six rows verified with settings pinning" : "No launch mode verified all six rows");
   return ok;
+}
+
+async function pinnedProbe(binary, helper) {
+  const credentialRows = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"].map(
+    (variable) => ({
+      name: `address and foreign ${variable}`,
+      phase: "startup",
+      layer: "user_settings",
+      change: direct,
+      foreignVariable: variable,
+    }),
+  );
+  const rows = [...endpointRows(), ...credentialRows].map((row) => ({
+    ...row,
+    pinCredentials: true,
+  }));
+  const controls = await matrix(binary, helper, "control", rows);
+  const pinned = await matrix(binary, helper, "settings-pin", rows);
+  return [...controls, ...pinned].every((result) => result.shown && !result.error);
 }
 
 async function probe(helper, binary, expected, suite) {
@@ -671,6 +741,10 @@ async function probe(helper, binary, expected, suite) {
     return;
   }
   console.log(`Claude Code ${release}`);
+  if (suite === "pinned") {
+    if (!(await pinnedProbe(binary, helper))) process.exitCode = 1;
+    return;
+  }
   if (suite === "focused") {
     if (!(await focusedProbe(binary, helper))) process.exitCode = 1;
     return;
@@ -717,7 +791,7 @@ try {
       !process.env.HOME ||
       !command ||
       (args.length !== 2 &&
-        !(args.length === 3 && ["baseline", "focused"].includes(args[2]))) ||
+        !(args.length === 3 && ["baseline", "focused", "pinned"].includes(args[2]))) ||
       process.getuid() === 0
     ) {
       throw new Error(
