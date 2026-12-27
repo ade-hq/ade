@@ -34,7 +34,7 @@ jobs:
         run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - name: Keep runtime test files in memory as in the quick job
         run: bash scripts/ci/tests-in-memory.sh
-      - name: Build the quick core-control test binary for each tree
+      - name: Build the quick loopback tasks test binary for each tree
         shell: bash
         run: |
           logs="$RUNNER_TEMP/ade-1003-dispatch-wake"
@@ -57,9 +57,9 @@ jobs:
           import assert from "node:assert/strict";
           import fs from "node:fs";
           import { rustTestCommands } from "./scripts/ci/rust-tests.mjs";
-          const [args] = rustTestCommands(JSON.parse(fs.readFileSync(process.argv[2], "utf8")))["library-control"];
+          const [args] = rustTestCommands(JSON.parse(fs.readFileSync(process.argv[2], "utf8")))["loopback-tasks"];
           const separator = args.indexOf("--");
-          assert.deepEqual(args.slice(separator + 1), ["ipc::control"]);
+          assert.deepEqual(args.slice(separator + 1), ["tasks::", "ipc::control"]);
           console.log(args.slice(0, separator).join("\n"));
           ARGS
               mapfile -t cargo_args < "$logs/$tree-cargo-args.txt"
@@ -70,41 +70,43 @@ jobs:
             )
             binary=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "ade_core" and .profile.test and .executable != null) | .executable' "$logs/$tree-build.json")
             test -x "$binary"
-            cp "$binary" "$CARGO_TARGET_DIR/debug/deps/ade-core-$tree-probe"
+            probe_binary="$(dirname "$binary")/ade-core-$tree-probe"
+            cp "$binary" "$probe_binary"
+            test -x "$probe_binary"
+            printf '%s\n' "$probe_binary" > "$logs/$tree-binary.txt"
             printf 'Built %s %s\n' "$tree" "$sha"
           done
           case_path=crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs
           cmp "$RUNNER_TEMP/ade-1003-head/$case_path" "$RUNNER_TEMP/ade-1003-base/$case_path"
           cmp "$RUNNER_TEMP/ade-1003-head/$case_path" "$RUNNER_TEMP/ade-1003-group80/$case_path"
-      - name: Run 30 isolated, five dispatch wake and one quick core-control pass per tree
+      - name: Run 30 isolated, five dispatch wake and one quick loopback tasks pass per tree
         shell: bash
         run: |
           logs="$RUNNER_TEMP/ade-1003-dispatch-wake"
-          binaries="$RUNNER_TEMP/ade-1003-build/debug/deps"
           group=ipc::control::tests::account_plan::dispatch_wake::
           case_name="${group}codex_keeps_its_unread_task_at_its_own_limit_on_resume"
           failures=0
-          for scope in alone group core-control; do
+          for scope in alone group loopback-tasks; do
             case "$scope" in
               alone) filters=("$case_name" --exact); repetitions=30 ;;
               group) filters=("$group"); repetitions=5 ;;
-              core-control) filters=(ipc::control); repetitions=1 ;;
+              loopback-tasks) filters=(tasks:: ipc::control); repetitions=1 ;;
             esac
             for tree in base head group80; do
-              binary="$binaries/ade-core-$tree-probe"
+              binary=$(<"$logs/$tree-binary.txt")
               "$binary" "${filters[@]}" --list > "$logs/$tree-$scope-list.log"
               count=$(grep -c ': test$' "$logs/$tree-$scope-list.log")
               grep -Fx "$case_name: test" "$logs/$tree-$scope-list.log"
               case "$scope" in
                 alone) test "$count" -eq 1 ;;
                 group) test "$count" -gt 1 ;;
-                core-control) test "$count" -gt 1000 ;;
+                loopback-tasks) test "$count" -gt 1000 ;;
               esac
               printf '%s %s lists %d cases\n' "$tree" "$scope" "$count"
             done
             for ((attempt = 1; attempt <= repetitions; attempt++)); do
               for tree in base head group80; do
-                binary="$binaries/ade-core-$tree-probe"
+                binary=$(<"$logs/$tree-binary.txt")
                 workdir="$RUNNER_TEMP/ade-1003-$tree/crates/ade-core"
                 log="$logs/$tree-$scope-$attempt.log"
                 count=$(grep -c ': test$' "$logs/$tree-$scope-list.log")
@@ -125,7 +127,7 @@ jobs:
               done
             done
           done
-          printf 'Completed 30 isolated, five dispatch wake and one quick core-control pass of each tree; failing invocations: %s\n' "$failures"
+          printf 'Completed 30 isolated, five dispatch wake and one quick loopback tasks pass of each tree; failing invocations: %s\n' "$failures"
           test "$failures" -eq 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ always() }}
