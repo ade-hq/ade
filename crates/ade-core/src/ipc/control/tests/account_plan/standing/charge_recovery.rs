@@ -6,6 +6,48 @@ fn look(core: &Core) {
     crate::supervisor::duty::tick(&core.service());
 }
 
+/// Other account tests use an empty .git placeholder. Reconciliation at startup
+/// needs a real repository in that same folder.
+fn recovery_repo(core: &Core) {
+    let root = core.root.path().canonicalize().unwrap();
+    let config = root.join("recovery-gitconfig");
+    fs::write(&config, "").unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(root.join("team"))
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "--quiet", "--template=", "--initial-branch=main"]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "Fixture",
+    ]);
+}
+
+async fn restart_and_look(core: &mut Core) {
+    core.restart();
+    let _owner = core.owner().await;
+    look(core);
+}
+
 async fn recover_after_reboot(owner: &mut Client, started: &Value) {
     ok(&owner.req("role.recovery.set", json!({
         "role_id":started["role"]["id"], "on_reboot":true, "on_reset":false, "on_crash":false,
@@ -48,6 +90,7 @@ async fn claude_wait_scene() -> (Core, Arc<Vendor>, Client, Pair) {
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
     let scene = with_pair(core).await;
+    recovery_repo(&scene.0);
     scene.1.updated.store(true, Ordering::SeqCst);
     scene.1.says(30, now() + 60 * MINUTE);
     scene
@@ -103,8 +146,7 @@ async fn silent_charge_read_retries_once_for_two_recoveries_after_a_restart() {
     }
     know_charges(&mut owner, account, "unknown").await;
     let before = vendor.asked_of(account);
-    core.restart();
-    look(&core);
+    restart_and_look(&mut core).await;
 
     for (started, _) in &agents {
         let record = waiting_role(&core, started);
@@ -119,8 +161,7 @@ async fn silent_charge_read_retries_once_for_two_recoveries_after_a_restart() {
     let first = next_look(&core, account);
     assert_eq!(first.1 - first.0, MINUTE);
 
-    core.restart();
-    look(&core);
+    restart_and_look(&mut core).await;
     assert_eq!(next_look(&core, account), first, "restart kept the cadence");
     assert_eq!(vendor.asked_of(account), before + 1);
 
@@ -153,8 +194,7 @@ async fn silent_charge_read_retries_once_for_two_recoveries_after_a_restart() {
         notices + 1,
         "one notice for both roles"
     );
-    core.restart();
-    look(&core);
+    restart_and_look(&mut core).await;
     assert_eq!(
         traced(&core, delivery),
         notices + 1,
@@ -192,8 +232,7 @@ async fn switching_off_the_waiting_recovery_prevents_its_charge_notice() {
     let account = &pair.first;
     let (started, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "worker").await;
     know_charges(&mut owner, account, "unknown").await;
-    core.restart();
-    look(&core);
+    restart_and_look(&mut core).await;
     let waiting = waiting_role(&core, &started);
     let mut owner = core.owner().await;
     ok(&owner
@@ -237,8 +276,7 @@ async fn stopping_or_removing_the_last_waiter_resets_the_charge_retry_interval()
         let account = &pair.first;
         let (old, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "old").await;
         know_charges(&mut owner, account, "unknown").await;
-        core.restart();
-        look(&core);
+        restart_and_look(&mut core).await;
         let old_episode = waiting_role(&core, &old);
         move_due_look_into_the_past(&core, account, 1);
         look(&core);
@@ -267,8 +305,7 @@ async fn stopping_or_removing_the_last_waiter_resets_the_charge_retry_interval()
         let (new, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "new").await;
         know_charges(&mut owner, account, "unknown").await;
         let before = vendor.asked_of(account);
-        core.restart();
-        look(&core);
+        restart_and_look(&mut core).await;
         waiting_role(&core, &new);
         let (asked_at, next_at) = next_look(&core, account);
         assert_eq!(
@@ -303,6 +340,7 @@ async fn a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait(
     core.service().pty.test_queue_turn_gates();
     let mut owner = core.owner().await;
     let project = core.project("team");
+    recovery_repo(&core);
     let account = Account::create_codex(&mut owner, "only").await;
     account.catalogue(&["gpt-6.2-sol"]);
     crate::ipc::control::tests::account_plan::paid_sign_in::trust_hooks(&core, &account);
@@ -322,8 +360,7 @@ async fn a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait(
         )
         .await);
     let before = requests.load(Ordering::SeqCst);
-    core.restart();
-    look(&core);
+    restart_and_look(&mut core).await;
 
     let role = started["role"]["id"].as_str().unwrap();
     let waiting = store(&core)
