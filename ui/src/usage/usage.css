@@ -798,6 +798,14 @@
     order: 1;
   }
 
+  .usage-account-summary {
+    row-gap: var(--space-1);
+  }
+
+  .usage-account-identity {
+    flex-wrap: nowrap;
+  }
+
   .usage-account-spend {
     display: flex;
     flex-wrap: wrap;

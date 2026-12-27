@@ -881,7 +881,7 @@ for (const viewport of sizes) {
 test("«Лимиты»: four client groups and all their accounts in one view at 1440", async ({
   page,
 }, info) => {
-  await page.setViewportSize({ width: 1440, height: 1800 });
+  await page.setViewportSize({ width: 1440, height: 2195 });
   await open(page, "section=limits");
   const table = page.locator(".usage-limits-table");
   const labels = table.locator(".usage-group-line th");
@@ -5444,5 +5444,88 @@ test.describe("ADE-947 account summary at 390", () => {
       "the matrix uses the upper table's account order",
     ).toHaveText(upper);
     await expectLimitsCoreReady(page);
+  });
+});
+
+async function openPhoneLimitsWithWindows(page: Page, windowCount: 2 | 3) {
+  const fixture = limitsPageFixture();
+  const labels = [
+    "Основной аккаунт Claude для ночной разработки и проверки большого проекта",
+    "Запасной аккаунт Claude для разработки и автоматических проверок проекта",
+    "Отдельный аккаунт Claude для ревью и проверки большого рабочего проекта",
+  ];
+  const accounts = fixture.limits.accounts.map((entry, index): LimitsRow => {
+    if (index >= labels.length || !("windows" in entry.reading)) return entry;
+    const windows = entry.reading.windows.slice(0, windowCount);
+    if (windowCount === 3) {
+      windows.push({
+        ...windows[1]!,
+        name: "seven_day_scoped.gemini",
+        model: "Gemini",
+      });
+    }
+    return {
+      ...entry,
+      label: labels[index]!,
+      reading: { ...entry.reading, windows },
+    };
+  });
+  const extra = {
+    ...accounts[2]!,
+    account_id: "01a254bc-f780-7004-8004-133000000897",
+    label: "Claude дополнительный",
+  };
+  accounts.push(extra);
+  await openCore(page, "section=limits", {
+    accounts: accounts.map((entry): Common_Account => {
+      const known = account(entry.account_id, entry.client, entry.label);
+      return {
+        ...known,
+        kind: entry.kind,
+        sign_in: { ...known.sign_in, state: entry.sign_in },
+      };
+    }),
+    limits: { ...fixture.limits, accounts },
+    spend: limitsLedger(accounts, 1234),
+  });
+}
+
+test.describe("ADE-947 first phone screen with quota windows", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test("shows two accounts and the next account's first window @webkit", async ({
+    context,
+  }) => {
+    for (const windowCount of [3, 2] as const) {
+      const page = await context.newPage();
+      await openPhoneLimitsWithWindows(page, windowCount);
+      const rows = page.locator(".usage-account-summary");
+      await expect(rows).toHaveCount(5);
+      await expect(fold(page, "accounts")).toBeVisible();
+      await expectLimitsCoreReady(page);
+      for (const i of [0, 1, 2])
+        await expect(rows.nth(i).locator(".usage-window-cell")).toHaveCount(
+          windowCount,
+        );
+      await expect(rows.nth(0)).toBeInViewport({ ratio: 1 });
+      await expect(rows.nth(1)).toBeInViewport({ ratio: 1 });
+      await expect(rows.nth(2).locator(".usage-name")).toBeInViewport({
+        ratio: 1,
+      });
+      await expect(
+        rows.nth(2).locator(".usage-window-cell").first(),
+        "the next account's first window fits",
+      ).toBeInViewport({ ratio: 1 });
+      if (windowCount === 2)
+        await expect(rows.nth(2)).toBeInViewport({ ratio: 1 });
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(390);
+      const first = rows.first();
+      const fullName = await first.locator(".usage-name").textContent();
+      await opener(first).click();
+      await expect(first.locator(".usage-detail-name")).toHaveText(fullName!);
+      await page.close();
+    }
   });
 });
