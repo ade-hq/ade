@@ -296,6 +296,7 @@ pub(crate) mod tests {
             kind: AccountKind::Subscription,
             limit_ceiling_percent: None,
             overage: AccountOverage::Unknown,
+            extra_charges: None,
             home: AccountHome {
                 path: canonical.as_str().into(),
                 canonical_path: Some(canonical.as_str().into()),
@@ -326,6 +327,7 @@ pub(crate) mod tests {
                 file_id: paths.file_id(&home).unwrap(),
                 canonical,
                 limit_failure: None,
+                charges: Default::default(),
                 sole_writer_confirmed_at: None,
                 created_at: 0,
                 updated_at: 0,
@@ -364,6 +366,7 @@ pub(crate) mod tests {
                 &env,
                 crate::accounts::gate::Gates::Skipped,
                 true,
+                None,
             )
             .unwrap()
         });

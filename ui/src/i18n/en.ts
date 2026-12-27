@@ -1129,8 +1129,11 @@ export const en = {
     },
     /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
     launchAccount: {
+      checkingCharges: "Checking extra charges…",
       byPlan: (account: string) => `Automatic: “${account}”`,
       byPlanNone: "Automatic: no account has room now",
+      byPlanChargeCheck:
+        "By the project plan: extra charges are checked at the start",
       byPlanNoneUntil: (until: string) =>
         `No account of the project has room now.${startable(until)}`,
       byPlanNoAccountOf: (client: string) => `Automatic: no ${client} account`,
@@ -6372,6 +6375,20 @@ export const en = {
   accounts: {
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
+      checked: (iso: string) => `No extra charges. Checked ${at(iso)}.`,
+      checkedEnabled: (iso: string) =>
+        `Extra charges are on. Checked ${at(iso)}.`,
+      creditsMayBeSpent: (iso: string) =>
+        `There are credits on the balance, and work may spend them. Checked ${at(iso)}.`,
+      byYourAnswer: "No extra charges, by your answer.",
+      checkFailed: "It could not be checked just now.",
+      checkAgain: "Check again",
+      enabled: "Extra charges are on: usage after the limit costs money",
+      credits: (balance: string) => `Credit balance: ${balance}`,
+      automaticTopUp: (name: string) =>
+        `Is automatic top-up on for “${name}”? It has no credits now, but with top-up on OpenAI can buy them by itself.`,
+      topUpWhere: "Settings, Usage",
+      topUp: { off: "Off", on: "On", dont_know: "I don't know" },
       /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */
       leftToPerson,
       /** The same two of accounts that are signed in with a token. */
