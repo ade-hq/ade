@@ -409,20 +409,23 @@ async fn a_repeated_request_and_a_second_press_start_the_agent_once() {
     case.nobody_launched();
 }
 
-/// Event: two presses on one agent, one behind the other, and the client says nothing to anybody. The
-/// second one would wait for its turn and then for a question of its own. Each ends within half a
-/// minute in all.
+/// Event: three presses on one agent, one behind the other, and the client says nothing to anybody. The
+/// question of the opening ends for the first one after 10 s, and the second asks for 15 s more. The last
+/// one has waited 25 s for its turn when it asks, and its question alone would take it to 40 s. Each ends
+/// within half a minute in all. Codex, since a Claude Code that is silent is not asked a second time while
+/// it still runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_press_waits_for_half_a_minute_in_all() {
-    let mut case = Case::of_a_window(AccountClient::ClaudeCode).await;
+    let mut case = Case::of_a_window(AccountClient::Codex).await;
     let agent = Resting::new(&case, "worker", &case.own).await;
     let _window = case.closes().await;
     case.since_the_reading(&case.own, Now::Plan);
-    hangs_at_the_opening(&mut case).await;
+    let asked = hangs_at_the_opening(&mut case).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
     let mut ends = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..3 {
         let since = Instant::now();
-        let (seen, ends_by) = (Some("checking"), Duration::from_secs(40));
+        let (seen, ends_by) = (Some("checking"), Duration::from_secs(60));
         let press = agent
             .is_pressed_within(&case, &case.own, seen, ends_by)
             .await;
@@ -430,12 +433,20 @@ async fn a_press_waits_for_half_a_minute_in_all() {
             (press.await.unwrap(), since.elapsed())
         }));
     }
+    let mut longest = Duration::ZERO;
     for end in ends {
         let (answer, took) = end.await.unwrap();
         println!("a press on an agent of a silent client: {took:?}, {answer}");
         is_told(&answer, "payer_unanswered");
         assert!(took < Duration::from_secs(33), "{took:?}");
+        longest = longest.max(took);
     }
+    assert!(longest > Duration::from_secs(29), "{longest:?}");
+    assert_eq!(
+        questions(&case.own),
+        asked + 2,
+        "the last one has asked too"
+    );
     case.nobody_launched();
     answers(&case);
 }
