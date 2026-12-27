@@ -404,7 +404,11 @@ async fn pack_and_return(observed: Option<&str>, restart: bool) {
             Some(target.home.as_os_str())
         );
         let line = restart_line(&core);
-        assert_eq!(first_message(&resumed), Some(line.as_str()));
+        eprintln!(
+            "ADE744 Codex launch messages generation 2={:?} generation 3={:?}",
+            first_message(&launched),
+            first_message(&resumed)
+        );
         let terminal = json!({"id":terminal["id"],"generation":3});
         wait("the resumed Codex generation", || {
             terminal_generation(&core, &terminal, 3)
@@ -419,7 +423,34 @@ async fn pack_and_return(observed: Option<&str>, restart: bool) {
         )
         .await;
         let mut owner = core.owner().await;
-        wait_recovery(&mut owner, &pair.project, &started, "recovered").await;
+        let recovered = wait_recovery(&mut owner, &pair.project, &started, "recovered").await;
+        let old_generation = json!({"id":terminal["id"],"generation":2});
+        let old = adapter(&core, &old_generation).unwrap();
+        let current = adapter(&core, &terminal).unwrap();
+        let (history, more) = store(&core)
+            .lock()
+            .unwrap()
+            .recovery_history(started["role"]["id"].as_str().unwrap(), 0, 32)
+            .unwrap();
+        eprintln!(
+            "ADE744 resumed choice={} mode={} state={} input_bytes={} marker={} old_ended_in={}",
+            current["continuation"],
+            current["binding"]["session_mode"],
+            current["binding"]["state"],
+            resumed.input_bytes.load(Ordering::Acquire),
+            pending_failback(&core, &started),
+            old["ended_in"]
+        );
+        eprintln!("ADE744 recovery outcome={recovered} history_more={more} history={history:?}");
+        eprintln!(
+            "ADE744 fixture rollout before generation 3 acts:\n{}",
+            fs::read_to_string(&rollout).unwrap()
+        );
+        eprintln!(
+            "ADE744 current turn proof={}",
+            codex_wait(&mut owner, &terminal, json!(["turn_ended"])).await
+        );
+        assert_eq!(first_message(&resumed), Some(line.as_str()));
         wait("the resumed Codex at rest", || {
             (adapter(&core, &terminal)?["binding"]["state"] == "waiting_input").then_some(())
         })
