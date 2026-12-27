@@ -9,6 +9,7 @@ import {
   controlRequests,
   publishTerminal,
   teamId,
+  terminals,
   waitingCore,
   workerTerminal,
 } from "./support/control-core";
@@ -19,6 +20,7 @@ import {
   newQuestion,
   oldQuestion,
   readyTask,
+  nothingWaits,
 } from "./support/waiting-core";
 import type { Common_Sprint } from "../src/ipc/wire.generated";
 
@@ -746,3 +748,64 @@ test("the notice of a finished turn opens its tab, and Back returns, 390", async
   await expect(row(page, newQuestion)).toBeVisible();
   expect(page.url()).toBe(before.url);
 });
+
+for (const width of [390, 1200] as const)
+  for (const language of ["ru", "en"] as const)
+    test(`ADE-996 undated limit row, tab and notice at ${width} ${language}`, async ({
+      page,
+    }, info) => {
+      const source = terminals.find(
+        (terminal) => terminal.id === workerTerminal,
+      )!;
+      const agent = source.agent!;
+      const since = new Date().toISOString();
+      const pending = {
+        ...source,
+        unread_mail: true,
+        unread_mail_count: 1,
+        agent: { ...agent, state: "at_limit" as const, state_since: since },
+        waits: { id: "limit_dispatch:1:1000", reason: "limit" as const, since },
+      };
+      const handedOff = {
+        ...pending,
+        waits: { ...pending.waits, id: "limit_undated:1:1000" },
+      };
+      const setup = nothingWaits();
+      setup.waiting.terminals = [pending];
+      await open(page, setup, "/?section=overview", undefined, {
+        width,
+        language,
+      });
+      await expect(row(page, workerTerminal)).toHaveCount(0);
+
+      const tabLine =
+        language === "ru"
+          ? "Когда сбросится лимит Claude Code, неизвестно. Письма ждут."
+          : "It is unknown when the Claude Code limit resets. Letters are waiting.";
+      const rowLine =
+        language === "ru"
+          ? "Лимит Claude Code исчерпан, время сброса неизвестно. Письма ждут, adehq проверяет сам. Можно запустить агента и раньше."
+          : "The Claude Code limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also start the agent earlier.";
+      const address = `?project=${teamId}&tab=worktree&terminal=${workerTerminal}`;
+      await pressAddress(page, address);
+      await expect(page.getByText(tabLine, { exact: true })).toBeVisible();
+      const frame = (kind: string) =>
+        shot(page, {
+          path: info.outputPath(`ade-996-${kind}-${language}-${width}.png`),
+          animations: "disabled",
+        });
+      await frame("tab");
+
+      await page.goBack();
+      await publishTerminal(page, handedOff);
+      await expect(
+        row(page, workerTerminal).getByText(rowLine, { exact: true }),
+      ).toBeVisible();
+      await frame("row");
+      await pressAddress(page, address);
+      await expect(
+        page.locator('.terminal-tab[aria-selected="true"]'),
+      ).toHaveAttribute("data-terminal", workerTerminal);
+      await expect(page.getByText(tabLine, { exact: true })).toBeVisible();
+      await frame("notice-target");
+    });

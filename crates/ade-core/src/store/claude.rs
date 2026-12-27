@@ -1783,6 +1783,151 @@ mod tests {
     const ROLE: &str = "role-1";
     const SESSION: &str = "7f3c1f6e-8c1d-4f0e-9a52-2f2f4f0b8f11";
 
+    #[test]
+    fn unknown_billing_keeps_an_undated_stop_until_a_key_is_known() {
+        use crate::{
+            pty::synthetic_account,
+            store::Change,
+            wire::accounts::{AccountKind, Payer, SignInState},
+        };
+
+        let mut fixture = fixture();
+        let client = AccountClient::ClaudeCode;
+        let home = fixture._platform.paths.home().join(client.plain_home());
+        fs::create_dir_all(&home).unwrap();
+        let mut account =
+            synthetic_account(fixture._platform.paths.as_ref(), "claude", &home, client, 0);
+        account.account.sign_in.state = SignInState::Unknown;
+        account.account.sign_in.method = None;
+        assert_eq!(account.account.payer(), Payer::Untold);
+        fixture
+            .store
+            .apply(&[Change::PutAccount(&account)])
+            .unwrap();
+
+        let mut state = generation();
+        state.binding.session.verification = AdapterVerification::Verified;
+        state.binding.state = AdapterState::AtLimit;
+        state.binding.state_since = timestamp(2_000);
+        let binding = state.binding.session.clone();
+        let launch = serde_json::json!({
+            "account_id": &account.account.id, "client": client, "resolved_by": "explicit",
+            "adapter_version": client.definition().adapter.version(), "adapter": state,
+        });
+        fixture
+            .store
+            .connection
+            .execute(
+                "UPDATE generations SET launch = ?1 WHERE terminal_id = ?2 AND n = 1",
+                params![launch.to_string(), TERMINAL],
+            )
+            .unwrap();
+        let carried = |store: &Store| {
+            store
+                .limit_left_by_session(TERMINAL, 2, &binding, Some("claude"))
+                .unwrap()
+        };
+        assert_eq!(carried(&fixture.store).unwrap().resets_at, None);
+
+        account.account.sign_in.method = Some("api_key".into());
+        assert_eq!(account.account.payer(), Payer::Key);
+        fixture
+            .store
+            .apply(&[Change::PutAccount(&account)])
+            .unwrap();
+        assert!(carried(&fixture.store).is_none());
+
+        account.account.sign_in.method = None;
+        account.account.kind = AccountKind::ApiKey;
+        fixture
+            .store
+            .apply(&[Change::PutAccount(&account)])
+            .unwrap();
+        assert!(carried(&fixture.store).is_none());
+    }
+
+    #[test]
+    fn antigravity_keeps_the_date_from_a_full_reading_asked_before_the_stop() {
+        use crate::{
+            accounts::limits::Policy,
+            pty::synthetic_account,
+            store::Change,
+            wire::accounts::{AccountLimitWindow, LimitSource},
+        };
+
+        let mut fixture = fixture();
+        let client = AccountClient::Antigravity;
+        let home = fixture._platform.paths.home().join(client.plain_home());
+        fs::create_dir_all(&home).unwrap();
+        let mut account =
+            synthetic_account(fixture._platform.paths.as_ref(), "agy", &home, client, 0);
+        fixture
+            .store
+            .apply(&[Change::PutAccount(&account)])
+            .unwrap();
+
+        let mut state = generation();
+        state.binding.client = client;
+        state.binding.session.client = client;
+        state.binding.session.verification = AdapterVerification::Verified;
+        state.binding.state = AdapterState::AtLimit;
+        state.binding.state_since = timestamp(2_000);
+        let launch = serde_json::json!({
+            "account_id": &account.account.id, "client": client, "resolved_by": "explicit",
+            "adapter_version": client.definition().adapter.version(), "adapter": state,
+        });
+        fixture
+            .store
+            .connection
+            .execute(
+                "UPDATE generations SET launch = ?1 WHERE terminal_id = ?2 AND n = 1",
+                params![launch.to_string(), TERMINAL],
+            )
+            .unwrap();
+        let binding = serde_json::from_value::<Generation>(launch["adapter"].clone())
+            .unwrap()
+            .binding
+            .session;
+        let reading = |used, sampled| {
+            Policy::default().reading(
+                LimitSource::AgyUsage,
+                vec![AccountLimitWindow {
+                    name: "primary".into(),
+                    model: None,
+                    used_percent: Some(serde_json::Number::from(used)),
+                    resets_at: Some(timestamp(60_000)),
+                    window_minutes: None,
+                    reached: used == 100_u32,
+                }],
+                true,
+                sampled,
+            )
+        };
+        let limit = |store: &Store| {
+            store
+                .limit_left_by_session(TERMINAL, 2, &binding, Some("agy"))
+                .unwrap()
+        };
+        assert_eq!(limit(&fixture.store).unwrap().resets_at, None);
+        fixture
+            .store
+            .save_limit_answer(&mut account, reading(100, 2_100), None, 1_900, 2_100)
+            .unwrap();
+        assert_eq!(limit(&fixture.store).unwrap().resets_at, Some(60_000));
+
+        // A different, newer question was still asked before the stop and shows no full window.
+        fixture
+            .store
+            .save_limit_answer(&mut account, reading(20, 2_200), None, 1_950, 2_200)
+            .unwrap();
+        assert_eq!(limit(&fixture.store).unwrap().resets_at, None);
+        fixture
+            .store
+            .save_limit_answer(&mut account, reading(20, 2_300), None, 2_250, 2_300)
+            .unwrap();
+        assert!(limit(&fixture.store).is_none());
+    }
+
     struct Fixture {
         root: TempDir,
         _platform: Platform,

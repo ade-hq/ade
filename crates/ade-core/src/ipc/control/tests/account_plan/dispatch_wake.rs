@@ -961,6 +961,13 @@ async fn codex_does_not_keep_mail_unread_for_a_limit_from_an_older_rollout_turn(
     let (account, worker, first) = team.codex(&core, &launches).await;
     codex_reaches_limit(&core, &account, &worker, &first).await;
 
+    // End the real stop before testing whether its old rollout can create another one.
+    let after_stop = now();
+    wait("room is sampled after the real stop", || {
+        (now() > after_stop).then_some(())
+    })
+    .await;
+    account.reading(&core, 20, now() + 60 * 60_000);
     let (newer, resumed) = team.resume(&worker, &launches).await;
     assert_eq!(resumed.session, first.session);
     assert!(adapter(&core, &newer["terminal"]).unwrap()["carried_limit"].is_null());
@@ -982,6 +989,556 @@ async fn codex_does_not_keep_mail_unread_for_a_limit_from_an_older_rollout_turn(
         launch.args
     );
     assert!(continued["unread_dispatch_after_reset"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_resume_at_its_limit_with_a_late_account_answer() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let service = core.service();
+    service.pty.test_queue_turn_gates();
+    let armed = Arc::new(AtomicBool::new(false));
+    let hold_once = armed.clone();
+    let (asked, first_question) = mpsc::channel();
+    let (release, held_answer) = mpsc::channel();
+    let held_answer = Mutex::new(held_answer);
+    let launches = fake_codex_with_requests(&core, move |_, method| {
+        if method == "account/rateLimits/read" && hold_once.swap(false, Ordering::SeqCst) {
+            asked.send(now()).unwrap();
+            held_answer.lock().unwrap().recv_timeout(BOUND).unwrap();
+        }
+    });
+    let mut team = Team::start(&core).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    wait("the fixture account can be read again", {
+        let at = now();
+        move || (now() > at).then_some(())
+    })
+    .await;
+    armed.store(true, Ordering::SeqCst);
+    let reader = service.clone();
+    let id = account.id.clone();
+    let reading = std::thread::spawn(move || reader.read_account_limits(&id).unwrap());
+    let question = first_question.recv_timeout(BOUND).unwrap();
+    wait("the question predates the limit", || {
+        (now() > question).then_some(())
+    })
+    .await;
+
+    codex_reaches_limit(&core, &account, &worker, &first).await;
+    let stopped = adapter(&core, &worker["terminal"]).unwrap();
+    let stop = parse_limit_timestamp(stopped["binding"]["state_since"].as_str().unwrap()).unwrap();
+    assert!(question < stop, "the held question must precede the stop");
+    let reset = now() + 60 * 60_000;
+    let full_at = now();
+    let shared = service.store_handle().unwrap();
+    {
+        let store = shared.lock().unwrap();
+        account.reading_at(&core, 100, reset, full_at);
+        let full = store
+            .account(&account.id)
+            .unwrap()
+            .unwrap()
+            .account
+            .limits
+            .unwrap();
+        assert_eq!(
+            full.windows[0]
+                .used_percent
+                .as_ref()
+                .and_then(|value| value.as_u64()),
+            Some(100)
+        );
+    }
+    wait("the full reading predates the released answer", || {
+        (now() > full_at).then_some(())
+    })
+    .await;
+    release.send(()).unwrap();
+    let answered = reading.join().unwrap().reading.unwrap();
+    fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
+    {
+        let store = shared.lock().unwrap();
+        let saved_at = store.limits_stored_at(&account.id).unwrap().unwrap();
+        let asked_at = store.limits_asked_at(&account.id).unwrap().unwrap();
+        let window = &answered.windows[0];
+        println!(
+            "ADE996 forced order question={question} stop={stop} full_at={full_at} saved_at={saved_at} asked_at={asked_at} read_at={} used_percent={:?} reached={}",
+            answered.read_at, window.used_percent, window.reached
+        );
+    }
+
+    let args = team
+        .assignment(&worker, "Dispatch to Codex at its limit")
+        .await;
+    let given = dispatch(&mut team.owner, args).await;
+    assert!(ok(&given)["assignment_id"].is_string(), "{given}");
+    assert!(launches.try_recv().is_err());
+
+    let (_, launch) = team.resume(&worker, &launches).await;
+    assert_eq!(launch.session, first.session);
+    assert_eq!(
+        launch.args.last(),
+        Some(&first.session),
+        "Codex must receive no first prompt at its limit: {:?}",
+        launch.args
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_keeps_mail_unread_at_an_undated_stop_until_a_new_answer_shows_room() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    core.service().pty.test_queue_turn_gates();
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
+    codex_reaches_limit(&core, &account, &worker, &first).await;
+    let stop = adapter(&core, &worker["terminal"]).unwrap();
+    let since = parse_limit_timestamp(stop["binding"]["state_since"].as_str().unwrap()).unwrap();
+    let shared = core.service().store_handle().unwrap();
+    {
+        let _store = shared.lock().unwrap();
+        core.db()
+            .execute(
+                "DELETE FROM account_readings WHERE account_id = ?1",
+                [&account.id],
+            )
+            .unwrap();
+    }
+    let args = team.assignment(&worker, "Deliver after the limit").await;
+    assert!(ok(&dispatch(&mut team.owner, args).await)["assignment_id"].is_string());
+
+    let (waiting, launch) = team.resume(&worker, &launches).await;
+    assert_eq!(
+        launch.args.last(),
+        Some(&first.session),
+        "the undated stop keeps the first mail prompt queued"
+    );
+    assert!(waiting["unread_dispatch_after_reset"].is_object());
+    assert_eq!(waiting["unread_dispatch_after_reset"]["at"], Value::Null);
+    assert!(
+        waiting["terminal"]["waits"]["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("limit_dispatch:"))
+    );
+    assert_one_letter(&core, &waiting);
+
+    fs::remove_file(account.home.join(TELLS_NO_LIMITS)).unwrap();
+    let at = now().max(since);
+    wait("the new quota question follows the stop", || {
+        (now() > at).then_some(())
+    })
+    .await;
+    let room = core
+        .service()
+        .read_account_limits(&account.id)
+        .unwrap()
+        .reading
+        .unwrap();
+    assert_eq!(room.verdict, crate::wire::accounts::LimitVerdict::Room);
+    assert!(
+        shared
+            .lock()
+            .unwrap()
+            .limits_asked_at(&account.id)
+            .unwrap()
+            .unwrap()
+            > since
+    );
+    let (_, launch) = team.resume(&waiting, &launches).await;
+    assert_eq!(launch.session, first.session);
+    assert!(launch.args.last().unwrap().contains("ade mail inbox"));
+}
+
+async fn claude_stops_without_a_date(core: &Core, team: &mut Team) -> (Account, Value, Client) {
+    let account = Account::register(
+        core,
+        &mut team.owner,
+        "claude-stopped",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    fs::write(account.home.join("remote-settings.json"), "{}").unwrap();
+    let (worker, launch) = core
+        .launch(
+            &mut team.owner,
+            &team.project,
+            &account.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let terminal = &worker["terminal"];
+    let mut peer = verified_claude(core, terminal, &launch, false).await;
+    hook(
+        &mut peer,
+        terminal,
+        "UserPromptSubmit",
+        json!({"hook_event_name":"UserPromptSubmit", "session_id":launch.session, "prompt":"Work"}),
+    )
+    .await;
+    hook(
+        &mut peer,
+        terminal,
+        "StopFailure",
+        json!({"hook_event_name":"StopFailure", "session_id":launch.session, "error":"rate_limit"}),
+    )
+    .await;
+    wait("Claude stops without a date", || {
+        let stored = adapter(core, terminal)?;
+        (stored["binding"]["state"] == "at_limit"
+            && stored["binding"]["limit"]["resets_at"].is_null())
+        .then_some(())
+    })
+    .await;
+    (account, worker, peer)
+}
+
+async fn set_claude_key_account(team: &mut Team, account: &Account) {
+    ok(&team
+        .owner
+        .req(
+            "account.update",
+            json!({"account_id":account.id,"kind":"api_key","overage":"unknown"}),
+        )
+        .await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_undated_stop_on_a_key_account_resumes_with_its_letter() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::start(&core).await;
+    let (account, worker, _peer) = claude_stops_without_a_date(&core, &mut team).await;
+    set_claude_key_account(&mut team, &account).await;
+    let args = team.assignment(&worker, "Work on the key account").await;
+    ok(&dispatch(&mut team.owner, args).await);
+    let (launched, resume) = team.resume(&worker, &core.launches).await;
+    assert!(
+        resume.args.last().unwrap().contains("ade mail inbox"),
+        "the key account receives the letter with its first prompt"
+    );
+    assert!(launched["unread_dispatch_after_reset"].is_null());
+    assert!(adapter(&core, &launched["terminal"]).unwrap()["carried_limit"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_undated_stop_on_a_key_account_does_not_begin_a_quota_recovery() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 50\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut team = Team::start(&core).await;
+    let (account, worker, peer) = claude_stops_without_a_date(&core, &mut team).await;
+    let project = team.project.clone();
+    ok(&team
+        .owner
+        .req(
+            "role.recovery.set",
+            json!({
+                "role_id":worker["role"]["id"], "on_reboot":true, "on_crash":false, "on_reset":true,
+                "authority":"ade", "expect_revision":0,
+            }),
+        )
+        .await);
+    set_claude_key_account(&mut team, &account).await;
+    let terminal = &worker["terminal"];
+    let service = core.service();
+    let shared = service.store_handle().unwrap();
+    assert!(
+        shared
+            .lock()
+            .unwrap()
+            .undated_limit(
+                terminal["id"].as_str().unwrap(),
+                terminal["generation"].as_u64().unwrap(),
+            )
+            .unwrap()
+            .is_none(),
+        "a key account has no undated recovery wait"
+    );
+    drop(shared);
+    drop(service);
+    drop(peer);
+    drop(team);
+    core.restart();
+    let mut owner = core.owner().await;
+    let result = wait_recovery(&mut owner, &project, &worker, "failed").await;
+    assert_eq!(result["reason"], "billing_route", "{result}");
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_resumes_readerless_claude_with_its_queued_letter() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::start(&core).await;
+    let (_, worker, _peer) = claude_stops_without_a_date(&core, &mut team).await;
+    let args = team.assignment(&worker, "Work after a manual resume").await;
+    ok(&dispatch(&mut team.owner, args).await);
+    let (launched, resume) = team.resume(&worker, &core.launches).await;
+    assert!(
+        resume.args.last().unwrap().contains("ade mail inbox"),
+        "a person's start releases the letter when the account cannot be asked"
+    );
+    assert!(launched["unread_dispatch_after_reset"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manual_codex_resume_asks_for_room_at_the_press() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    core.service().pty.test_queue_turn_gates();
+    let questions = Arc::new(AtomicUsize::new(0));
+    let asked = questions.clone();
+    let launches = fake_codex_with_requests(&core, move |_, method| {
+        if method == "account/rateLimits/read" {
+            asked.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let mut team = Team::start(&core).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    codex_reaches_limit(&core, &account, &worker, &first).await;
+    let args = team
+        .assignment(&worker, "Start after the question at the press")
+        .await;
+    ok(&dispatch(&mut team.owner, args).await);
+    let before = questions.load(Ordering::SeqCst);
+    let (launched, resume) = team.resume(&worker, &launches).await;
+    assert!(
+        resume.args.last().unwrap().contains("ade mail inbox"),
+        "the answer asked at the press releases the queued letter"
+    );
+    assert!(launched["unread_dispatch_after_reset"].is_null());
+    assert_eq!(questions.load(Ordering::SeqCst), before + 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manual_codex_resume_starts_without_mail_if_the_reply_is_full() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 30000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    core.service().pty.test_queue_turn_gates();
+    let questions = Arc::new(AtomicUsize::new(0));
+    let used = Arc::new(AtomicUsize::new(20));
+    let asked = questions.clone();
+    let answer = used.clone();
+    let launches = fake_codex_with_limit(
+        &core,
+        move |_, method| {
+            if method == "account/rateLimits/read" {
+                asked.fetch_add(1, Ordering::SeqCst);
+            }
+        },
+        |_, _| {},
+        move || answer.load(Ordering::SeqCst),
+    );
+    let mut team = Team::start(&core).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    codex_reaches_limit(&core, &account, &worker, &first).await;
+    core.db()
+        .execute(
+            "DELETE FROM account_readings WHERE account_id = ?1",
+            [&account.id],
+        )
+        .unwrap();
+    used.store(100, Ordering::SeqCst);
+    let args = team.assignment(&worker, "Hold after the full answer").await;
+    ok(&dispatch(&mut team.owner, args).await);
+    let before = questions.load(Ordering::SeqCst);
+    let (waiting, launched) = team.resume(&worker, &launches).await;
+    assert_eq!(
+        launched.args.last(),
+        Some(&first.session),
+        "a full answer keeps the letter queued"
+    );
+    assert!(waiting["unread_dispatch_after_reset"]["at"].is_string());
+    assert_one_letter(&core, &waiting);
+    assert_eq!(questions.load(Ordering::SeqCst), before + 1);
+    let (waiting_again, launched_again) = team.resume(&waiting, &launches).await;
+    assert_eq!(launched_again.args.last(), Some(&first.session));
+    assert!(waiting_again["unread_dispatch_after_reset"]["at"].is_string());
+    assert_eq!(questions.load(Ordering::SeqCst), before + 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_does_not_hold_mail_after_a_later_successful_turn() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    core.service().pty.test_queue_turn_gates();
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
+    codex_reaches_limit(&core, &account, &worker, &first).await;
+    let (waiting, resume) = team.resume(&worker, &launches).await;
+    assert_eq!(resume.args.last(), Some(&first.session));
+    assert_eq!(
+        adapter(&core, &waiting["terminal"]).unwrap()["binding"]["state"],
+        "at_limit"
+    );
+    prove_codex(&core, &waiting["terminal"], &resume, true).await;
+    let proved_at = now();
+    wait("the next turn follows the binding", || {
+        (now() > proved_at).then_some(())
+    })
+    .await;
+    codex_turn(&core, &account, &waiting, &resume, "task_started").await;
+    let rollout = account.home.join("sessions/2026/12/18").join(format!(
+        "rollout-2026-12-18T00-00-00-{}.jsonl",
+        resume.session
+    ));
+    let mut file = fs::OpenOptions::new().append(true).open(rollout).unwrap();
+    let aborted = json!({"type":"event_msg","timestamp":timestamp(now()),
+        "payload":{"type":"turn_aborted","turn_id":"fixture-turn"}});
+    writeln!(file, "{aborted}").unwrap();
+    drop(file);
+    wait("the interrupted turn leaves the old stop standing", || {
+        (adapter(&core, &waiting["terminal"])?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
+    assert!(adapter(&core, &waiting["terminal"]).unwrap()["carried_limit"].is_object());
+    codex_turn(&core, &account, &waiting, &resume, "task_started").await;
+    codex_turn(&core, &account, &waiting, &resume, "task_complete").await;
+    assert!(adapter(&core, &waiting["terminal"]).unwrap()["carried_limit"].is_null());
+
+    let args = team
+        .assignment(&waiting, "Deliver after the successful turn")
+        .await;
+    assert!(ok(&dispatch(&mut team.owner, args).await)["assignment_id"].is_string());
+    let (resumed, launch) = team.resume(&waiting, &launches).await;
+    assert!(launch.args.last().unwrap().contains("ade mail inbox"));
+    assert!(resumed["unread_dispatch_after_reset"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_undated_codex_account_is_asked_once_per_half_hour_across_a_restart() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let service = core.service();
+    service.pty.test_queue_turn_gates();
+    fs::write(
+        service.platform.paths.dirs().state.join("ui-settings.json"),
+        r#"{"language":"en"}"#,
+    )
+    .unwrap();
+    service.notifications.test_capture(&service);
+    let questions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = questions.clone();
+    let launches = fake_codex_with_requests(&core, move |_, method| {
+        if method == "account/rateLimits/read" {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let mut team = Team::start(&core).await;
+    let (account, first, first_launch) = team.codex(&core, &launches).await;
+    let second = start_codex(&mut team.owner, &team.project, &account, "second").await;
+    let second_launch = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&account, &second_launch);
+    prove_codex(&core, &second["terminal"], &second_launch, false).await;
+    fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
+    for (role, launch) in [(&first, &first_launch), (&second, &second_launch)] {
+        codex_reaches_limit(&core, &account, role, launch).await;
+        let args = team.assignment(role, "Keep this letter unread").await;
+        assert!(ok(&dispatch(&mut team.owner, args).await)["assignment_id"].is_string());
+        ok(&team
+            .owner
+            .mutation("agent.stop", stop(role), Uuid::now_v7())
+            .await);
+        assert_one_letter(&core, role);
+    }
+    let limits = || {
+        let service = core.service();
+        let shared = service.store_handle().unwrap();
+        let store = shared.lock().unwrap();
+        store.undated_limit_waits().unwrap()
+    };
+    let waits = limits();
+    assert_eq!(waits.len(), 2);
+    assert!(waits.iter().all(|wait| wait.account == account.id));
+    let half_hour = 30 * 60_000;
+    let first_due = waits[0].since + half_hour;
+    let before = questions.load(Ordering::SeqCst);
+    service
+        .pty
+        .test_look_at_undated_limits(&service, first_due - 1);
+    assert_eq!(questions.load(Ordering::SeqCst), before);
+    service.pty.test_look_at_undated_limits(&service, first_due);
+    assert_eq!(questions.load(Ordering::SeqCst), before + 1);
+    assert_eq!(
+        service.notifications.test_shown(),
+        [
+            "The Codex limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also start the agent earlier."
+        ],
+    );
+    assert!(launches.try_recv().is_err());
+    drop(service);
+    drop(team);
+
+    core.restart();
+    let service = core.service();
+    service.notifications.test_capture(&service);
+    let shared = service.store_handle().unwrap();
+    let due = shared
+        .lock()
+        .unwrap()
+        .undated_limit_due(&account.id)
+        .unwrap();
+    assert_eq!(
+        due,
+        Some(first_due + half_hour),
+        "the next half-hour claim survives the restart"
+    );
+    service
+        .pty
+        .test_look_at_undated_limits(&service, first_due + half_hour - 1);
+    assert_eq!(questions.load(Ordering::SeqCst), before + 1);
+    fs::remove_file(account.home.join(TELLS_NO_LIMITS)).unwrap();
+    service
+        .pty
+        .test_look_at_undated_limits(&service, first_due + half_hour);
+    assert_eq!(questions.load(Ordering::SeqCst), before + 2);
+    assert!(service.notifications.test_shown().is_empty());
+    assert!(
+        shared
+            .lock()
+            .unwrap()
+            .undated_limit_waits()
+            .unwrap()
+            .is_empty()
+    );
+    service
+        .pty
+        .test_look_at_undated_limits(&service, first_due + 2 * half_hour);
+    assert_eq!(
+        shared
+            .lock()
+            .unwrap()
+            .undated_limit_due(&account.id)
+            .unwrap(),
+        None
+    );
+    assert_eq!(questions.load(Ordering::SeqCst), before + 2);
+    assert!(launches.try_recv().is_err());
 }
 
 async fn codex_reaches_limit(core: &Core, account: &Account, worker: &Value, launch: &Launch) {
