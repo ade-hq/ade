@@ -686,13 +686,14 @@ impl Service {
         if let Some(said @ (Said::Nobody | Said::Refused)) = answer.said {
             self.forget_claude_models(id);
             let sign_in = ended(&current.account.sign_in, said == Said::Refused, at);
+            let limit_billing = crate::tasks::ended::limit_billing(&current);
             store
                 .save_account_sign_in(&mut current, sign_in, at)
                 .map_err(store_error)?;
             store
                 .save_account_limits(&mut current, None, at)
                 .map_err(store_error)?;
-            self.publish_account(current, false);
+            self.publish_account_with_limit_answer(&store, current, limit_billing);
             return Ok(());
         }
         let answer = if answer

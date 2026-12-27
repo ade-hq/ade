@@ -2453,6 +2453,14 @@ impl Manager {
                 .map_err(store_failure)?
                 .is_none()
         {
+            let stopped = role.terminal_id.as_deref().and_then(|id| {
+                let row = store.terminal(id).ok().flatten()?;
+                let before = self
+                    .stopped_limit_view(service, &store, &row)
+                    .ok()
+                    .flatten()?;
+                Some((row, before.limit_goes_on))
+            });
             let cancelled = episode.as_ref().filter(|_| cancel.is_some());
             let write = Change::PutRecovery(RecoveryWrite {
                 policy: Some(&next),
@@ -2475,6 +2483,20 @@ impl Manager {
                 SubscriptionData::RoleUpdated { role: role.clone() },
                 Some(project),
             );
+            if let Some((row, before)) = stopped {
+                let send = || -> Result<()> {
+                    if self
+                        .stopped_limit_view(service, &store, &row)?
+                        .is_some_and(|view| view.limit_goes_on != before)
+                    {
+                        self.publish_updated(service, &store, row)?;
+                    }
+                    Ok(())
+                };
+                if send().is_err() {
+                    service.trace("recovery.limit_notice_follow_failed");
+                }
+            }
         } else {
             self.live_role_view(&store, &mut role);
         }

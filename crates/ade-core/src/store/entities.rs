@@ -250,6 +250,22 @@ impl Store {
         )
     }
 
+    pub(crate) fn stopped_terminals_on_account(
+        &self,
+        account: &str,
+    ) -> Result<Vec<TerminalRecord>, StoreError> {
+        read_many(
+            &self.connection,
+            "SELECT t.* FROM terminals t JOIN generations g
+             ON g.terminal_id = t.id AND g.n = t.generation
+             WHERE t.closed_at IS NULL AND t.state IN ('exited', 'lost')
+               AND json_extract(g.launch, '$.account_id') = ?1
+             ORDER BY t.id",
+            [account],
+            terminal,
+        )
+    }
+
     /// Read one generation (§4.5.10).
     pub fn generation(
         &self,

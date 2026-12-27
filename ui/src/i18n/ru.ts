@@ -7274,6 +7274,9 @@ export const ru: typeof en = {
         reset
           ? `Лимит подписки исчерпан, сброс ${at(reset)}`
           : "Лимит подписки исчерпан",
+      startAfterReset: "adehq сам не продолжит: запустите агента после сброса.",
+      startWhenLimitFree:
+        "adehq сам не продолжит: запустите агента, когда лимит освободится.",
       /** ADE-710: the stop waits for a command that the agent left running. */
       waitsForCommand: (until: string) =>
         `Агент ждёт свою фоновую команду, ${appName} остановит его не позже ${moment(until)}.`,

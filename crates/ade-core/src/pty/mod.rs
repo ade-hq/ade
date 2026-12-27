@@ -1253,6 +1253,23 @@ impl Manager {
             terminal.accounts = store
                 .claude_account(&terminal.id, terminal.generation)?
                 .map(|binding| vec![binding]);
+            if matches!(terminal.state, State::Exited | State::Lost)
+                && binding.gate_stop.as_ref().is_some_and(|stop| {
+                    stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
+                })
+            {
+                let account = terminal
+                    .accounts
+                    .as_deref()
+                    .and_then(|accounts| accounts.first());
+                terminal.limit_goes_on = crate::tasks::ended::limit_goes_on(
+                    store,
+                    &binding.role_id,
+                    &terminal.id,
+                    terminal.account_move_blocked.as_ref(),
+                    account.map(|account| account.account_id.as_str()),
+                )?;
+            }
             let model_change = adapter
                 .session_model
                 .as_ref()
@@ -1781,6 +1798,73 @@ impl Manager {
         let generations = store.generations(Some(&row.id)).map_err(store_failure)?;
         self.view(service, store, row, &generations)
             .map_err(store_failure)
+    }
+
+    fn stopped_limit_view(
+        &self,
+        service: &Service,
+        store: &Store,
+        row: &TerminalRecord,
+    ) -> Result<Option<Terminal>> {
+        if row.closed_at.is_some() || !matches!(row.state, State::Exited | State::Lost) {
+            return Ok(None);
+        }
+        let view = self.load_view(service, store, row.clone())?;
+        let vendor_limit =
+            view.agent.as_ref().is_some_and(|agent| {
+                agent.binding.gate_stop.as_ref().is_some_and(|stop| {
+                    stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
+                })
+            });
+        Ok(vendor_limit.then_some(view))
+    }
+
+    pub(crate) fn follow_limit_billing(
+        &self,
+        service: &Service,
+        store: &Store,
+        account: &str,
+        before: Option<bool>,
+        after: Option<bool>,
+    ) {
+        if before == after {
+            return;
+        }
+        let changed = || -> Result<()> {
+            for row in store
+                .stopped_terminals_on_account(account)
+                .map_err(store_failure)?
+            {
+                let Some(agent) = store
+                    .claude_generation(&row.id, row.generation)
+                    .map_err(store_failure)?
+                else {
+                    continue;
+                };
+                if !agent.binding.gate_stop.as_ref().is_some_and(|stop| {
+                    stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
+                }) {
+                    continue;
+                }
+                let block = store.active_move_block(&row.id).map_err(store_failure)?;
+                if crate::tasks::ended::limit_billing_changes_answer(
+                    store,
+                    &agent.binding.role_id,
+                    &row.id,
+                    block.as_ref(),
+                    before,
+                    after,
+                )
+                .map_err(store_failure)?
+                {
+                    self.publish_updated(service, store, row)?;
+                }
+            }
+            Ok(())
+        };
+        if changed().is_err() {
+            service.trace("account.limit_notice_follow_failed");
+        }
     }
 
     pub(crate) fn publish_role_mail(&self, service: &Service, store: &Store, role: &str) {

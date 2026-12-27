@@ -36,7 +36,9 @@ pub(crate) use own::{
     untold,
 };
 use way_on::WayOn;
-pub(crate) use way_on::account_follows;
+pub(crate) use way_on::{
+    account_follows, limit_billing, limit_billing_changes_answer, limit_goes_on,
+};
 
 /// A person at the tab may answer, sign in or write; then nobody else has to hear of it.
 const PERSON_BOUND: Millis = 60_000;

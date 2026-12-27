@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     supervisor::{duty, now},
-    wire::accounts::MoveSkipReason,
+    wire::accounts::{MoveSkipReason, Payer, SignInState},
 };
 
 /// The wait of a recovery whose end the tab's block follows, since a hold can be lifted.
@@ -22,6 +22,10 @@ pub(super) struct WayOn {
     pub(super) wait_over: bool,
     /// Another account is left out since this client did not say who is signed in there.
     pub(super) unanswered: Option<AccountClient>,
+    /// A known successor retry is independent of who pays for the stopped account.
+    tries_move: bool,
+    /// A first move has no answer yet, or an eligible recovery may still look for a successor.
+    move_unanswered: bool,
 }
 
 impl WayOn {
@@ -85,6 +89,7 @@ impl WayOn {
                 .iter()
                 .any(|skip| skip.client_version.is_some())
         });
+        let tries_move = tries && (next.is_some() || another_version);
         let (until, goes_on) = if recovers {
             let wait = open
                 .filter(|_| ended.is_some())
@@ -135,12 +140,68 @@ impl WayOn {
             wait_over: over && until.is_none() && !goes_on,
             until,
             goes_on,
+            tries_move,
+            move_unanswered: (tries && block.is_none()) || (moves && recovers),
             overloaded: names(MoveSkipReason::ModelOverloaded)
                 && !names(MoveSkipReason::AccountHeld)
                 && !names(MoveSkipReason::Slowed)
                 && kept.is_none(),
         })
     }
+
+    fn limit_answer(&self, billing: Option<bool>) -> Option<bool> {
+        if self.tries_move {
+            Some(true)
+        } else if !self.goes_on || billing == Some(false) {
+            (!self.move_unanswered).then_some(false)
+        } else {
+            billing
+        }
+    }
+}
+
+/// The same recovery decision, for a tab even if its agent has no assigned task. The tab can
+/// say the agent stays stopped only when neither recovery nor a successor can take it.
+pub(crate) fn limit_goes_on(
+    store: &Store,
+    role: &str,
+    terminal: &str,
+    block: Option<&AccountMoveBlocked>,
+    account: Option<&str>,
+) -> Result<Option<bool>, StoreError> {
+    let way = WayOn::of(store, role, terminal, block)?;
+    if way.tries_move || !way.goes_on {
+        return Ok(way.limit_answer(None));
+    }
+    let Some(account) = account.map(|id| store.account(id)).transpose()?.flatten() else {
+        return Ok(None);
+    };
+    Ok(way.limit_answer(limit_billing(&account)))
+}
+
+pub(crate) fn limit_billing(account: &crate::store::AccountRecord) -> Option<bool> {
+    // An unattended restart is refused for metered accounts and for clients that
+    // cannot show who pays (accounts/billing_route.rs).
+    if crate::accounts::moves::metered_refusal(account).is_some()
+        || !account.account.client.definition().capabilities.payer_shown
+    {
+        return Some(false);
+    }
+    let account = &account.account;
+    (account.payer() != Payer::Untold && account.sign_in.state == SignInState::SignedIn)
+        .then_some(true)
+}
+
+pub(crate) fn limit_billing_changes_answer(
+    store: &Store,
+    role: &str,
+    terminal: &str,
+    block: Option<&AccountMoveBlocked>,
+    before: Option<bool>,
+    after: Option<bool>,
+) -> Result<bool, StoreError> {
+    let way = WayOn::of(store, role, terminal, block)?;
+    Ok(way.limit_answer(before) != way.limit_answer(after))
 }
 
 fn own_reset(adapter: &Generation) -> Option<Timestamp> {
