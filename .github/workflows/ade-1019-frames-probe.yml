@@ -1,4 +1,4 @@
-name: ADE-1019 PM quota frames
+name: ADE-1019 Claude quota frame
 
 on:
   push:
@@ -35,67 +35,67 @@ jobs:
           bun install --frozen-lockfile
           bun run build
           bash scripts/browser-e2e.sh --pull-image
-      - name: Open each account list at its final viewport before capture
+      - name: Add the fictional Claude account to the capture fixture
         run: |
-          node --input-type=module <<'JS'
-          import { readFileSync, writeFileSync } from "node:fs";
-          const path = "ui/e2e/start-account.spec.ts";
-          let source = readFileSync(path, "utf8");
-          function replaceOnce(before, after) {
-            if (source.split(before).length !== 2)
-              throw new Error("Expected one frame case anchor");
-            source = source.replace(before, after);
-          }
-          replaceOnce(
-            '  const languages = process.env.ADE_1019_FRAMES\n    ? (["ru", "en"] as const)\n    : (["en"] as const);\n  for (const language of languages)',
-            '  const frames = (["ru", "en"] as const).flatMap((language) =>\n    [390, 1200].map((width) => ({ language, width })),\n  );\n  for (const { language, width } of frames)',
-          );
-          replaceOnce(
-            'Opening the account list reads stored quota without a request, ${language} @webkit',
-            'Opening the account list reads stored quota without a request, ${language} at ${width} @webkit',
-          );
-          replaceOnce(
-            'const view = await open(page, language, 390, scene, "agents");',
-            'const view = await open(page, language, width, scene, "agents");',
-          );
-          replaceOnce(
-            'const before = await sentToAccounts(page);\n        await field.click();',
-            'if (width === 1200)\n          await field.evaluate((button) => button.scrollIntoView({ block: "center" }));\n        const before = await sentToAccounts(page);\n        await field.click();',
-          );
-          const start = source.indexOf("        for (const width of process.env.ADE_1019_FRAMES");
-          const end = source.indexOf('        await list.getByRole("option", { name: "Willow"', start);
-          if (start < 0 || end < 0) throw new Error("Expected the open frame capture");
-          source = source.slice(0, start) + [
-            '        for (const hint of await list.locator(".dropdown-option-hint").all())',
-            '          await expect(hint).toBeInViewport({ ratio: 1 });',
-            '        await shot(page, {',
-            '          path: info.outputPath(`ade-1019-pm-open-${language}-${width}.png`),',
-            '        });',
-            '',
-            '',
-          ].join("\n") + source.slice(end);
-          replaceOnce('ade-1019-chosen-${language}.png', 'ade-1019-pm-chosen-${language}-${width}.png');
-          writeFileSync(path, source);
-          JS
-      - name: Capture and count the four WebKit cases
+          cat >> ui/e2e/start-account.spec.ts <<'TS'
+
+          test("Claude quota shows both windows at 390 @webkit", async ({ page }, info) => {
+            await page.clock.setFixedTime(new Date("2026-12-27T14:07:00.000Z"));
+            const also: Common_Account = {
+              ...claude,
+              id: account("Lilac", 7).id,
+              label: "Lilac",
+              kind: "subscription",
+              limits: {
+                source: "claude_usage_control",
+                read_at: "2026-12-27T14:07:00.000Z",
+                verdict: "room",
+                windows: [
+                  {
+                    name: "five_hour",
+                    used_percent: 99,
+                    resets_at: "2026-12-27T14:45:00.000Z",
+                    reached: false,
+                    window_minutes: 300,
+                  },
+                  {
+                    name: "seven_day",
+                    used_percent: 10,
+                    resets_at: "2026-12-31T08:00:00.000Z",
+                    reached: false,
+                    window_minutes: 10_080,
+                  },
+                ],
+              },
+            };
+            const form = await openPlanForm(page, "new role", "ru", {
+              previews: byPlan,
+              byClient: { claude_code: claudeByPlan },
+              also,
+            });
+            await form.pick(form.client, "Claude Code");
+            await form.account.click();
+            const option = page.getByRole("option", { name: "Lilac", exact: true });
+            await expect(option).toHaveAccessibleDescription(
+              /Осталось: неделя 90\s%, 5 часов 1\s%.*сброс/,
+            );
+            await expect(option).toBeInViewport({ ratio: 1 });
+            await shot(page, { path: info.outputPath("ade-1019-claude-both-ru-390.png") });
+          });
+          TS
+      - name: Capture the Russian Claude quota list in WebKit
         run: |
           mkdir -p artifacts/probe
           bash scripts/browser-e2e.sh --project=webkit --workers=1 --retries=0 \
             --reporter=json --trace=retain-on-failure \
-            --grep 'Opening the account list reads stored quota without a request' \
+            --grep 'Claude quota shows both windows at 390' \
             ui/e2e/start-account.spec.ts > artifacts/probe/results.json
-          jq -e '.stats | .expected == 4 and .unexpected == 0 and .flaky == 0 and .skipped == 0' artifacts/probe/results.json
-          for language in ru en; do
-            for width in 390 1200; do
-              for view in open chosen; do
-                test -n "$(find artifacts/browser -type f -name "ade-1019-pm-${view}-${language}-${width}.png" -size +0c -print -quit)"
-              done
-            done
-          done
+          jq -e '.stats | .expected == 1 and .unexpected == 0 and .flaky == 0 and .skipped == 0' artifacts/probe/results.json
+          test -n "$(find artifacts/browser -type f -name 'ade-1019-claude-both-ru-390.png' -size +0c -print -quit)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ always() }}
         with:
-          name: ade-1019-pm-frames
+          name: ade-1019-claude-frame
           path: |
             artifacts/browser
             artifacts/probe
