@@ -129,24 +129,53 @@ export function pressChargeAccount(
 export function createChargeProgress(
   busy: () => boolean,
   track: (active: () => boolean) => void,
+  accounts?: () => AccountActions | null,
 ) {
-  const [checking, setChecking] = createSignal(false);
+  const [checking, setChecking] = createSignal<
+    true | { accountId: string; checkedAt: number }
+  >();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const clear = () => {
     clearTimeout(timer);
-    setChecking(false);
+    setChecking(undefined);
   };
   createEffect(busy, (working) => {
     if (!working) clear();
   });
+  createEffect(
+    () => {
+      const press = checking();
+      if (!press || press === true) return false;
+      const account = accounts?.()
+        ?.list()
+        .find(({ id }) => id === press.accountId);
+      const answer = account?.extra_charges?.last_known;
+      return (
+        account?.overage === "none" &&
+        answer?.overage === "none" &&
+        !answer.check_failed &&
+        checkedAt(account) > press.checkedAt
+      );
+    },
+    (confirmed) => {
+      if (confirmed) clear();
+    },
+  );
   onCleanup(clear);
-  const active = () => busy() && checking();
+  const active = () => busy() && Boolean(checking());
   return {
     active,
-    begin(needed: boolean) {
+    begin(needed: boolean, account?: Common_Account) {
       clear();
       if (!needed) return;
-      setChecking(true);
+      setChecking(
+        account
+          ? {
+              accountId: account.id,
+              checkedAt: checkedAt(account) || -Infinity,
+            }
+          : true,
+      );
       track(active);
       timer = setTimeout(clear, PRESS_WAIT_MS);
     },

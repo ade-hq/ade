@@ -6470,7 +6470,8 @@ export const ru: typeof en = {
       startOn: (account: string) => `Запустить на «${account}»`,
       check: "Проверить",
       title: "Возможна ли доплата после лимита?",
-      lead: "Загляните в настройки каждого аккаунта.",
+      lead: "Проверить не удалось, ответьте сами. Загляните в настройки каждого аккаунта.",
+      noAutoMove: "Сам adehq сюда не перейдёт.",
       /** Not for a program that never shows who pays. */
       promise:
         "Если доплаты нет, adehq сможет сам запускать на нём агентов. Если есть или вы не уверены, будет запускать только по вашей просьбе.",
@@ -6490,6 +6491,7 @@ export const ru: typeof en = {
       save: "Сохранить ответы",
       saving: "Сохраняю…",
       later: "Не сейчас",
+      close: "Закрыть",
     },
     /** ADE-946: which accounts a project works on. */
     choice: {
