@@ -587,10 +587,9 @@ for (const language of ["en", "ru"] as const) {
       language === "ru"
         ? `Агент пока на запасном аккаунте: свежих данных о свободном лимите на «${next.label}» ещё нет.`
         : `Still on the spare account: no fresh reading of free limit on “${next.label}” yet.`;
-    const switched = catalogs[language].accounts.plan.switchedShare(
+    const switched = catalogs[language].accounts.plan.switched(
       active.label,
       next.label,
-      30,
     );
     const line = page.locator(".role-tab-notice").filter({ hasText: expected });
     await expect(page.locator(".account-plan-status:visible")).toBeVisible();

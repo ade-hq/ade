@@ -37,6 +37,8 @@ impl Store {
             pending_cursors: Default::default(),
             profile_paths: self.profile_paths.clone(),
             usage_sink: None,
+            // An answer about extra charges is as old here as in the store itself.
+            account_reading_fresh_ms: self.account_reading_fresh_ms,
             _instance: self._instance.clone(),
         })
     }
@@ -79,8 +81,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
         let guard = platform.lifetime.acquire_instance().unwrap();
-        let store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        let mut store = Store::open(platform.paths.as_ref(), &guard).unwrap();
+        store.account_reading_fresh_ms = 7;
         let reader = store.reader().unwrap();
+        assert_eq!(reader.account_reading_fresh_ms, 7);
         adds(&store, "one").unwrap();
         assert_eq!(projects(&reader), 1);
 
