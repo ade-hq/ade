@@ -79,6 +79,22 @@ setups() {
         (case.core.db().query_row(stored, params![own.id], |row| row.get(0))).unwrap();
     println!(\"B: a stored reading, {reading:?}\");
 "
+  change $n "    println!(\"named, with room: {started}\");
+    case.started_on(&started, &own);
+    assert!(case.numbered(&own));
+" "    println!(\"named, with room: {started}\");
+    case.started_on(&started, &own);
+    assert!(case.numbered(&own));
+
+    let told = \"UPDATE account_readings SET reading = json_set(reading, '\$.source', 'claude_statusline')
+                WHERE account_id = ?1\";
+    assert_eq!(case.core.db().execute(told, params![own.id]).unwrap(), 1);
+    let reading: Option<String> =
+        (case.core.db().query_row(stored, params![own.id], |row| row.get(0))).unwrap();
+    let started = names(&mut pm, &case.project, \"by-a-session\", &own).await;
+    println!(\"B: told by the status line of a session, stored {reading:?}, answer {started}\");
+    case.started_on(&started, &own);
+"
 }
 case $PART in
 compile)
