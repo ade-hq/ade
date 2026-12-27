@@ -49,6 +49,97 @@ fn with(name: &str) -> String {
 }
 
 #[test]
+fn owned_key_launches_strip_shell_routes_and_record_the_remaining_names() {
+    use crate::{
+        claude::{LaunchAccount, LaunchPlan, LaunchRequest},
+        wire::accounts::{AccountKind, ResolvedBy},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    for (client, mut names) in [
+        (
+            AccountClient::ClaudeCode,
+            claude_names().collect::<Vec<_>>(),
+        ),
+        (AccountClient::Codex, CODEX_ROUTE.to_vec()),
+    ] {
+        if client == AccountClient::Codex {
+            names.push("OPENAI_API_KEY");
+        }
+        let account = LaunchAccount {
+            account_id: "fixture".into(),
+            resolved_by: ResolvedBy::Explicit,
+            kind: AccountKind::ApiKey,
+            program: root.join(client.storage_name()),
+            home: Some(root.to_path_buf()),
+            client_version: Some(
+                if client == AccountClient::ClaudeCode {
+                    "2.1.341"
+                } else {
+                    "0.180.0"
+                }
+                .into(),
+            ),
+        };
+        let forwarder = root.join("ade-core");
+        let request = LaunchRequest {
+            terminal_id: "terminal",
+            role_id: "role",
+            generation: 1,
+            cwd: root,
+            owner_home: root,
+            account: &account,
+            resume: None,
+            model: None,
+            effort: None,
+            prompt: None,
+            title: "Agent",
+            forwarder: &forwarder,
+            generation_dir: root,
+        };
+        let mut env = Environment::new();
+        env.set("ADE_TEST_UNRELATED", VALUE);
+        let mut plan = match client {
+            AccountClient::ClaudeCode => LaunchPlan::build(request, env, 1_797_000_000_000),
+            _ => LaunchPlan::build_codex(request, env, 1_797_000_000_000),
+        }
+        .unwrap();
+        for name in &names {
+            plan.spec.env.set(*name, VALUE);
+        }
+        // The record must follow the environment actually passed to the process.
+        plan.recorded["env_names"] = json!(
+            plan.spec
+                .env
+                .names()
+                .map(OsStr::to_string_lossy)
+                .collect::<Vec<_>>()
+        );
+        match client {
+            AccountClient::ClaudeCode => plan.install_account_key_helper(&forwarder),
+            _ => plan.install_codex_account_key_helper(&forwarder),
+        }
+        .unwrap();
+        for name in names {
+            assert!(plan.spec.env.get(OsStr::new(name)).is_none(), "{name}");
+            assert!(
+                !plan.recorded["env_names"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(name))
+            );
+        }
+        assert!(
+            plan.spec
+                .env
+                .get(OsStr::new("ADE_TEST_UNRELATED"))
+                .is_some()
+        );
+    }
+}
+
+#[test]
 fn a_settings_file_is_named_with_what_pays_there() {
     let files = Files::new();
     for (name, kind) in [

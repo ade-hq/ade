@@ -244,6 +244,23 @@ pub(crate) fn subscription_environment(client: AccountClient, env: &mut Environm
     }
 }
 
+/// Remove shell settings that could change the vendor or the payer of an owned key.
+pub(crate) fn owned_key_environment(client: AccountClient, env: &mut Environment) {
+    match client {
+        AccountClient::ClaudeCode => {
+            for name in claude_names() {
+                env.remove(OsStr::new(name));
+            }
+        }
+        AccountClient::Codex => {
+            for name in CODEX_ROUTE.iter().copied().chain(["OPENAI_API_KEY"]) {
+                env.remove(OsStr::new(name));
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The provider and command for a Codex account backed by the system key store.
 pub(crate) fn owned_codex_provider(forwarder: &Path) -> io::Result<[String; 2]> {
     let command = forwarder

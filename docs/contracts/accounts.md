@@ -219,6 +219,8 @@ Each account selects one entry in the system secret store under service `ADE`. A
 
 `account.key_check` reads the selected entry and asks for its vendor models. `account.key_replace` checks the submitted key before staging it. `account.key_remove` keeps the registry entry with `key.state: missing`. A backup carries this account record without the key. When the selected entry is absent from the restored computer's secret store, the account reports a missing key. Startup uses the recorded operation to clean up an unselected staged entry. Entries from newer operations absent from the restored backup are preserved.
 
+A repeated add or replacement may reuse a saved result only if the submitted key matches the entry that operation selected and the account still selects it. The core compares the keys in memory. Neither key nor a hash of it is written to the receipt.
+
 The core releases the database lock before asking the system key store. The window asks the person to unlock the store in the system window and offers a retry if the store remains locked. No start or move switches to another payer while the store is locked. An unattended start never opens an unlock window. A start on an account whose key is being deleted is refused until the deletion finishes.
 
 An agent that works on a key can read it.

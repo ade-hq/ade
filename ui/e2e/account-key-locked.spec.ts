@@ -1,7 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 import { accounts, addControlCore, keyAccount } from "./support/control-core";
 
-type KeyOperation = "account.key_add" | "account.key_remove";
+type KeyOperation =
+  | "account.key_add"
+  | "account.key_check"
+  | "account.key_remove"
+  | "account.remove";
 
 type Refusal = { code: "key_unusable" | "account_unusable"; details: object };
 
@@ -168,6 +172,61 @@ test("closing a rejected key form clears the submitted value", async ({
   await expect(field).toHaveValue("");
 });
 
+test("putting the page in the background clears an unsubmitted key", async ({
+  page,
+}) => {
+  const client = await openAccounts(page, "account.key_add");
+  const add = client.getByRole("button", { name: "Add API key", exact: true });
+  if (!(await add.isVisible())) {
+    await client.getByRole("button", { name: "Add a Codex account" }).click();
+  }
+  await add.click();
+  const field = client.getByLabel("Key", { exact: true });
+  await expect(field).toHaveAttribute("autocomplete", "new-password");
+  await field.evaluate((element) => {
+    const field = element as HTMLInputElement;
+    field.value = crypto.randomUUID();
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const check = client.getByRole("button", { name: "Check", exact: true });
+  await expect(check).toBeEnabled();
+  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  await expect(field).toHaveValue("");
+  await expect(check).toBeDisabled();
+});
+
+test("a held Enter cannot submit the key after the first press", async ({
+  page,
+}) => {
+  const client = await openAccounts(page, "account.key_add");
+  const add = client.getByRole("button", { name: "Add API key", exact: true });
+  if (!(await add.isVisible())) {
+    await client.getByRole("button", { name: "Add a Codex account" }).click();
+  }
+  await add.click();
+  const field = client.getByLabel("Key", { exact: true });
+  await field.evaluate((element) => {
+    const field = element as HTMLInputElement;
+    field.value = crypto.randomUUID();
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await field.press("Enter");
+  await expect(client.getByRole("alert")).toContainText(
+    "The key was not saved",
+  );
+  const accepted = await field.evaluate((element) =>
+    element.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        repeat: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  expect(accepted).toBe(false);
+});
+
 test("a rejected key deletion keeps the account and shows retry", async ({
   page,
 }) => {
@@ -209,3 +268,75 @@ test("the delete refusal names who is using the key", async ({ page }) => {
     "Planner, Studio is working on this key, along with 1 more. Stop the agents or close the terminals and try again.",
   );
 });
+
+test("removing a key account explains what is deleted and opens on Cancel", async ({
+  page,
+}) => {
+  const client = await openAccounts(page, "account.key_remove");
+  const removeName = `Remove from adehq: ${label}`;
+  const remove = client.getByRole("button", { name: removeName });
+  if (!(await remove.isVisible())) {
+    await client.getByRole("button", { name: `Actions: ${label}` }).click();
+  }
+  await remove.click();
+  const confirmation = client.getByRole("group", { name: removeName });
+  await expect(confirmation).toContainText(
+    "Remove the account and its key from adehq? The history stays, but adehq cannot bring the key back. With the vendor the key goes on working until you delete it in the OpenAI console.",
+  );
+  await expect(confirmation.getByRole("link")).toHaveAttribute(
+    "href",
+    "https://platform.openai.com/api-keys",
+  );
+  await expect(
+    confirmation.getByRole("button", { name: "Cancel" }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(confirmation).toHaveCount(0);
+  await expect(
+    client.getByRole("button", { name: `Details: ${label}` }),
+  ).toBeVisible();
+});
+
+test("a silent vendor is described at the saved key's check", async ({
+  page,
+}) => {
+  const client = await openAccounts(page, "account.key_check", {
+    code: "key_unusable",
+    details: { reason: "vendor_silent" },
+  });
+  await client.getByRole("button", { name: `Details: ${label}` }).click();
+  const key = client.getByRole("region", { name: "Key", exact: true });
+  await key.getByRole("button", { name: "Check", exact: true }).click();
+  await expect(key.getByRole("alert")).toHaveText(
+    "OpenAI did not respond. Check the key again.",
+  );
+});
+
+for (const [platform, remedy] of [
+  ["Linux x86_64", " (for example, KWallet or GNOME Keyring)"],
+  ["MacIntel", ""],
+  ["Win32", ""],
+]) {
+  test(`removing a key account with an unavailable store explains what to do on ${platform}`, async ({
+    page,
+  }) => {
+    await page.addInitScript((value) => {
+      Object.defineProperty(navigator, "platform", { value });
+    }, platform);
+    const client = await openAccounts(page, "account.remove", {
+      code: "key_unusable",
+      details: { reason: "store_unavailable" },
+    });
+    await client.getByRole("button", { name: `Actions: ${label}` }).click();
+    await client
+      .getByRole("button", { name: `Remove from adehq: ${label}` })
+      .click();
+    await client.getByRole("button", { name: "Remove account" }).click();
+    await expect(client.getByRole("alert")).toHaveText(
+      `The key was not deleted: the key store is unavailable. Check that it is running on your system${remedy}.`,
+    );
+    await expect(
+      client.getByRole("button", { name: `Details: ${label}` }),
+    ).toBeVisible();
+  });
+}

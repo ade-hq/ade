@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -243,6 +243,129 @@ impl SecretStore for HoldDeletion {
     }
 }
 
+struct PromptedDeletion {
+    store: Arc<dyn SecretStore>,
+    previous: Mutex<Option<SecretKey>>,
+    accept: AtomicBool,
+    prompts: AtomicUsize,
+}
+
+impl SecretStore for PromptedDeletion {
+    fn status(&self) -> SecretStoreState {
+        self.store.status()
+    }
+
+    fn get(
+        &self,
+        key: &SecretKey,
+        interaction: Interaction,
+    ) -> Result<Option<SecretValue>, PlatformError> {
+        self.store.get(key, interaction)
+    }
+
+    fn set(
+        &self,
+        key: &SecretKey,
+        label: &str,
+        value: &SecretValue,
+        interaction: Interaction,
+    ) -> Result<(), PlatformError> {
+        self.store.set(key, label, value, interaction)
+    }
+
+    fn delete(&self, key: &SecretKey, interaction: Interaction) -> Result<bool, PlatformError> {
+        if self.previous.lock().unwrap().as_ref() != Some(key) {
+            return self.store.delete(key, interaction);
+        }
+        if interaction == Interaction::Allowed {
+            self.prompts.fetch_add(1, Ordering::Relaxed);
+            if self.accept.load(Ordering::Relaxed) {
+                return self.store.delete(key, interaction);
+            }
+        }
+        Err(PlatformError::SecretStore {
+            state: SecretStoreState::Locked,
+        })
+    }
+
+    fn list(&self, interaction: Interaction) -> Result<SecretList, PlatformError> {
+        self.store.list(interaction)
+    }
+}
+
+fn replacement_with_retirement_prompt(dismiss_first: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let old = synthetic_key();
+    let replacement = synthetic_key();
+    let vendor = Vendor::start(vec![(&old, 200), (&replacement, 200)]);
+    let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+    let store = Arc::new(PromptedDeletion {
+        store: platform.secrets.clone(),
+        previous: Mutex::new(None),
+        accept: AtomicBool::new(!dismiss_first),
+        prompts: AtomicUsize::new(0),
+    });
+    platform.secrets = store.clone();
+    let (mut core, _, mut stream) = serve(platform, machine, &vendor);
+    let (added, id) = add(&core, &mut *stream, &old);
+    let previous = SecretKey {
+        account: format!("account-key:{}:{added}", id.as_str().unwrap()),
+    };
+    *store.previous.lock().unwrap() = Some(previous.clone());
+    let op_id = Uuid::now_v7();
+    let args = json!({"account_id": id, "key": replacement});
+    let first = write(
+        &core,
+        &mut *stream,
+        "account.key_replace",
+        op_id,
+        args.clone(),
+    );
+    let done = if dismiss_first {
+        assert_eq!(first["error"]["details"]["reason"], "store_locked");
+        let receipt = core.request(&mut *stream, 3, "operation.get", json!({"op_id": op_id}));
+        let operation = &receipt["result"]["operation"];
+        assert_eq!(operation["state"], "running");
+        assert_eq!(operation["phase"], "retiring_previous_key_store_locked");
+        assert!(
+            store
+                .get(&previous, Interaction::NotAllowed)
+                .unwrap()
+                .is_some()
+        );
+        store.accept.store(true, Ordering::Relaxed);
+        write(&core, &mut *stream, "account.key_replace", op_id, args)
+    } else {
+        first
+    };
+    assert_eq!(
+        done["ok"], true,
+        "owner replacement must be able to prompt for retirement"
+    );
+    assert_eq!(
+        store.prompts.load(Ordering::Relaxed),
+        if dismiss_first { 2 } else { 1 }
+    );
+    assert!(
+        store
+            .get(&previous, Interaction::NotAllowed)
+            .unwrap()
+            .is_none()
+    );
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn replacement_allows_the_system_to_prompt_for_retirement() {
+    replacement_with_retirement_prompt(false);
+}
+
+#[test]
+fn repeating_a_replacement_can_finish_the_declined_retirement() {
+    replacement_with_retirement_prompt(true);
+}
+
 #[test]
 fn replacement_does_not_succeed_until_the_previous_entry_is_deleted() {
     let root = tempfile::tempdir().unwrap();
@@ -376,6 +499,84 @@ impl Write for WireLog {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+#[test]
+fn adding_a_key_rejects_a_label_containing_a_key_fragment() {
+    let root = tempfile::tempdir().unwrap();
+    let stand_in = format!("{}{}{}", synthetic_key(), synthetic_key(), synthetic_key());
+    let vendor = Vendor::start(vec![]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+    let labels = [
+        stand_in[..80].to_owned(),
+        format!("Work {}", &stand_in[..8]),
+        stand_in[16..36].to_owned(),
+    ];
+    for label in &labels {
+        let denied = write(
+            &core,
+            &mut *stream,
+            "account.key_add",
+            Uuid::now_v7(),
+            json!({"client": "claude_code", "label": label, "key": stand_in}),
+        );
+        assert_eq!(denied["error"]["details"]["reason"], "key_in_label");
+        assert!(
+            !denied.to_string().contains(label),
+            "the refusal must omit the label"
+        );
+    }
+    let list = core.request(
+        &mut *stream,
+        3,
+        "account.list",
+        json!({"client": "claude_code"}),
+    );
+    assert!(list["result"]["accounts"].as_array().unwrap().is_empty());
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn a_declined_key_check_recovers_on_restart_without_changing_the_last_vendor_reading() {
+    let root = tempfile::tempdir().unwrap();
+    let stand_in = synthetic_key();
+    let vendor = Vendor::openai(vec![(&stand_in, 200)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let added = write(
+        &core,
+        &mut *stream,
+        "account.key_add",
+        Uuid::now_v7(),
+        json!({"client": "codex", "key": stand_in}),
+    );
+    let original = &added["result"]["account"];
+    assert_eq!(original["payer_ref"], "a2d8");
+    let id = &original["id"];
+    machine.set_faults(|faults| faults.secrets.prompt = PromptAnswer::Dismiss);
+    machine.lock_secrets(true);
+    let refused = core.request(
+        &mut *stream,
+        3,
+        "account.key_check",
+        json!({"account_id": id}),
+    );
+    assert_eq!(refused["error"]["details"]["reason"], "store_locked");
+    let locked = core.request(&mut *stream, 4, "account.list", json!({"client": "codex"}));
+    assert_eq!(locked["result"]["accounts"][0]["key"]["state"], "locked");
+    core.stop(&mut *stream);
+    drop(core);
+    machine.lock_secrets(false);
+    let (mut core, _, mut stream) = serve(machine.another_instance(), machine, &vendor);
+    let listed = core.request(&mut *stream, 3, "account.list", json!({"client": "codex"}));
+    let recovered = &listed["result"]["accounts"][0];
+    assert_eq!(
+        recovered["key"], original["key"],
+        "unlocking must recover the saved vendor reading"
+    );
+    assert_eq!(recovered["payer_ref"], original["payer_ref"]);
+    core.stop(&mut *stream);
+    vendor.finish();
 }
 
 #[test]
@@ -887,6 +1088,78 @@ fn an_openai_key_shows_its_organization_and_cannot_start_without_a_limit() {
     );
     assert_eq!(refused["error"]["code"], "account_unusable");
     assert_eq!(refused["error"]["details"]["reason"], "key_spending_off");
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn replay_of_a_saved_operation_requires_the_same_key() {
+    let root = tempfile::tempdir().unwrap();
+    let first = synthetic_key();
+    let second = synthetic_key();
+    let vendor = Vendor::openai(vec![(&first, 200), (&second, 200)]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+
+    let add = Uuid::now_v7();
+    let added = write(
+        &core,
+        &mut *stream,
+        "account.key_add",
+        add,
+        json!({"client": "codex", "key": first}),
+    );
+    assert_eq!(added["ok"], true);
+    let id = &added["result"]["account"]["id"];
+    let replace = Uuid::now_v7();
+    for (op, operation, saved_args, other_args) in [
+        (
+            "account.key_add",
+            add,
+            json!({"client": "codex", "key": first}),
+            json!({"client": "codex", "key": second}),
+        ),
+        (
+            "account.key_replace",
+            replace,
+            json!({"account_id": id, "key": second}),
+            json!({"account_id": id, "key": first}),
+        ),
+    ] {
+        let saved = write(&core, &mut *stream, op, operation, saved_args.clone());
+        assert_eq!(saved["result"]["account"]["id"], *id);
+        let refused = write(&core, &mut *stream, op, operation, other_args);
+        assert_eq!(refused["error"]["code"], "op_id_conflict");
+        assert_eq!(refused["error"]["details"]["reason"], "key_replay_changed");
+        let reply = refused.to_string();
+        assert!(!reply.contains(&first) && !reply.contains(&second));
+        let same = write(&core, &mut *stream, op, operation, saved_args);
+        assert_eq!(same["result"], saved["result"]);
+    }
+    let listed = core.request(&mut *stream, 3, "account.list", json!({"client": "codex"}));
+    assert_eq!(listed["result"]["accounts"].as_array().unwrap().len(), 1);
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn adding_the_first_key_account_does_not_make_it_the_default() {
+    let root = tempfile::tempdir().unwrap();
+    let key = synthetic_key();
+    let vendor = Vendor::openai(vec![(&key, 200)]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+    let added = write(
+        &core,
+        &mut *stream,
+        "account.key_add",
+        Uuid::now_v7(),
+        json!({"client": "codex", "key": key}),
+    );
+    assert_eq!(added["result"]["account"]["is_default"], false);
+    let listed = core.request(&mut *stream, 3, "account.list", json!({"client": "codex"}));
+    let accounts = listed["result"]["accounts"].as_array().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0]["id"], added["result"]["account"]["id"]);
+    assert_eq!(accounts[0]["is_default"], false);
     core.stop(&mut *stream);
     vendor.finish();
 }

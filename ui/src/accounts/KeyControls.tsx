@@ -1,4 +1,5 @@
 import { Show, createEffect, createSignal } from "solid-js";
+import { dropRepeatedEnter } from "../actions/keys";
 import { ErrorMessage, Progress, createAction } from "../core/parts";
 import type { CoreActions } from "../data/projects-source";
 import { CoreError, prepareOperation } from "../ipc/client";
@@ -6,7 +7,7 @@ import type { Result } from "../ipc/wire";
 import type { Common_Account } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { AddKey, KeyFacts, keyVendorInfo, type KeyClient } from "./AddKey";
-import { accountErrorText } from "./errors";
+import { accountErrorText, keyErrorText } from "./errors";
 
 const text = strings.accounts.keys;
 
@@ -104,7 +105,11 @@ export function KeyControls(props: {
   return (
     <Show when={props.account.key}>
       {(key) => (
-        <section class="account-key-controls" aria-label={text.key}>
+        <section
+          class="account-key-controls"
+          aria-label={text.key}
+          onKeyDown={dropRepeatedEnter}
+        >
           <p>{text.state[key().state]}</p>
           <Show when={key().state === "stored"}>
             <KeyFacts
@@ -158,6 +163,7 @@ export function KeyControls(props: {
               core={props.core}
               client={props.client}
               accountId={props.account.id}
+              checkedAt={key().checked_at}
               storeLocked={key().state === "locked" || retry()}
               onChanged={props.onChanged}
               onClose={() => setReplace(false)}
@@ -213,22 +219,15 @@ export function KeyControls(props: {
               <ErrorMessage
                 error={error()}
                 lineOnly
-                texts={(code, details) => {
-                  if (code !== "key_unusable")
-                    return accountErrorText(code, details);
-                  switch (details.reason) {
-                    case "rejected":
-                      return text.rejected(vendor.name);
-                    case "no_permission":
-                      return text.noPermission;
-                    case "store_locked":
-                      return removing() ? text.notDeleted : text.notRead;
-                    case "store_unavailable":
-                      return text.unavailable;
-                    default:
-                      return undefined;
-                  }
-                }}
+                texts={(code, details) =>
+                  code === "key_unusable"
+                    ? keyErrorText(
+                        details.reason,
+                        removing() ? "remove" : "check",
+                        vendor.name,
+                      )
+                    : accountErrorText(code, details)
+                }
               />
             )}
           </Show>

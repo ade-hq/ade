@@ -7,10 +7,13 @@ import {
   createSignal,
   onCleanup,
 } from "solid-js";
+import { dropRepeatedEnter } from "../actions/keys";
 import type { CoreActions } from "../data/projects-source";
-import { CoreError, RequestLost, newOpId } from "../ipc/client";
+import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import { strings } from "../strings";
+import { keyErrorText } from "./errors";
+import { createKeySubmission } from "./key-submission";
 
 const text = strings.accounts.keys;
 export const keyVendorInfo = {
@@ -88,6 +91,7 @@ export function AddKey(props: {
   core: CoreActions;
   client: KeyClient;
   accountId?: string;
+  checkedAt?: string;
   storeLocked?: boolean;
   onChanged: () => void;
   onClose: () => void;
@@ -99,14 +103,22 @@ export function AddKey(props: {
   const [lastStoreLocked, setLastStoreLocked] = createSignal(false);
   const [answer, setAnswer] = createSignal<Answer>();
   const [pending, setPending] = createSignal(false);
+  const [recovering, setRecovering] = createSignal(false);
   const [settled, setSettled] = createSignal(false);
+  const submission = createKeySubmission();
+  const previousCheck = props.checkedAt;
   let input: HTMLInputElement | undefined;
-  let opId: string | undefined;
   let closed = false;
 
+  const clearInput = () => {
+    if (input) input.value = "";
+    setReady(false);
+  };
+  window.addEventListener("pagehide", clearInput);
   onCleanup(() => {
     closed = true;
-    if (input) input.value = "";
+    window.removeEventListener("pagehide", clearInput);
+    clearInput();
     input = undefined;
   });
 
@@ -114,10 +126,7 @@ export function AddKey(props: {
     props.core.terminalClient()?.welcome.principal.via === "phone-session";
 
   createEffect(insecure, (localNetwork) => {
-    if (localNetwork && input) {
-      input.value = "";
-      setReady(false);
-    }
+    if (localNetwork) clearInput();
   });
 
   async function check() {
@@ -129,36 +138,38 @@ export function AddKey(props: {
     }
     setChecking(true);
     setFailure(undefined);
-    opId ??= newOpId();
     try {
-      const result = props.accountId
-        ? await connected.submitAccountKey(
-            "account.key_replace",
-            { account_id: props.accountId, key: input.value },
-            opId,
-          )
-        : await connected.submitAccountKey(
-            "account.key_add",
-            { client: props.client, key: input.value },
-            opId,
-          );
-      if (input) input.value = "";
+      const result = await submission.send(
+        connected,
+        props.accountId
+          ? { account_id: props.accountId }
+          : { client: props.client },
+        input.value,
+      );
       if (closed) return;
-      setAnswer(result);
-      props.onChanged();
+      clearInput();
+      if (result.state === "pending") {
+        setPending(true);
+        setRecovering(result.reason === "interrupted");
+        setLastStoreLocked(result.reason === "store_locked");
+        if (typeof result.reason === "string") setFailure(result.reason);
+      } else {
+        setAnswer(result.answer);
+        props.onChanged();
+      }
     } catch (cause) {
       if (closed) return;
-      if (cause instanceof CoreError && cause.code === "op_in_progress") {
-        if (input) input.value = "";
-        setReady(false);
-        setPending(true);
-      } else if (cause instanceof CoreError) {
-        opId = undefined;
+      if (cause instanceof CoreError) {
         const reason = cause.payload.details.reason;
+        if (reason === "key_replay_changed") {
+          clearInput();
+          props.onChanged();
+          setFailure("interrupted");
+          return;
+        }
         setLastStoreLocked(reason === "store_locked");
         setFailure(typeof reason === "string" ? reason : "interrupted");
       } else {
-        if (!(cause instanceof RequestLost)) opId = undefined;
         setFailure("interrupted");
       }
     } finally {
@@ -168,49 +179,77 @@ export function AddKey(props: {
 
   async function checkReceipt() {
     const connected = props.core.terminalClient();
-    if (!connected || !opId || checking()) return;
+    if (!connected || checking()) return;
     setChecking(true);
     setFailure(undefined);
     try {
-      const { operation } = await connected.request("operation.get", {
-        op_id: opId,
-      });
+      let operation = await submission.receipt(connected);
       if (closed) return;
-      if (operation.state === "succeeded") {
+      if (
+        operation?.state === "running" &&
+        props.accountId &&
+        (operation.phase === "retiring_previous_key" ||
+          operation.phase === "retiring_previous_key_store_locked")
+      ) {
+        setRecovering(false);
+        // Retry the retirement through Check without sending the replacement key again.
+        await connected.request("account.key_check", {
+          account_id: props.accountId,
+        });
+        if (closed) return;
+        operation = await submission.receipt(connected);
+        if (closed) return;
+      }
+      if (!operation) {
+        const { accounts } = await connected.request("account.list", {
+          client: props.client,
+        });
+        if (closed) return;
+        props.onChanged();
+        const account = accounts.find(({ id }) => id === props.accountId);
+        if (
+          props.accountId &&
+          (!account?.key || account.key.checked_at !== previousCheck)
+        ) {
+          // The account changed while we were away. Send nothing from this form.
+          setFailure("interrupted");
+          return;
+        }
+        setPending(false);
+        setFailure("interrupted");
+      } else if (operation.state === "succeeded") {
         setPending(false);
         setSettled(true);
         props.onChanged();
       } else if (operation.state === "failed") {
         const reason = operation.error?.details.reason;
-        opId = undefined;
         setPending(false);
         setLastStoreLocked(reason === "store_locked");
         setFailure(typeof reason === "string" ? reason : "interrupted");
+      } else if (operation.phase === "retiring_previous_key_store_locked") {
+        setLastStoreLocked(true);
+        setFailure("store_locked");
       }
-    } catch {
-      if (!closed) setFailure("interrupted");
+    } catch (cause) {
+      if (!closed) {
+        const reason =
+          cause instanceof CoreError ? cause.payload.details.reason : undefined;
+        setLastStoreLocked(reason === "store_locked");
+        setFailure(typeof reason === "string" ? reason : "interrupted");
+      }
     } finally {
       if (!closed) setChecking(false);
     }
   }
 
   function failureText() {
-    switch (failure()) {
-      case "rejected":
-        return text.rejected(vendor.name);
-      case "no_permission":
-        return text.noPermission;
-      case "vendor_silent":
-        return text.silent(vendor.name);
-      case "store_locked":
-        return text.notSaved;
-      case "store_unavailable":
-        return text.unavailable;
-      case "insecure_channel":
-        return text.insecure;
-      default:
-        return text.interrupted;
-    }
+    return failure() === "interrupted"
+      ? text.interrupted
+      : keyErrorText(
+          failure(),
+          pending() && props.accountId ? "remove" : "save",
+          vendor.name,
+        );
   }
 
   return (
@@ -245,16 +284,21 @@ export function AddKey(props: {
         )}
       </Match>
       <Match when={pending() || settled()}>
-        <div class="accounts-note">
+        <div class="accounts-note" onKeyDown={dropRepeatedEnter}>
           <p role="status">
             {settled()
               ? text.saved
-              : props.accountId
-                ? text.pendingReplacement
-                : text.pendingAdd}
+              : recovering()
+                ? text.recovering
+                : props.accountId
+                  ? text.pendingReplacement
+                  : text.pendingAdd}
           </p>
           <Show when={failure()}>
             <p role="alert">{failureText()}</p>
+          </Show>
+          <Show when={checking() && lastStoreLocked()}>
+            <p>{text.unlockPrompt}</p>
           </Show>
           <div class="core-form-actions">
             <Show when={pending()}>
@@ -263,7 +307,7 @@ export function AddKey(props: {
                 disabled={checking() || !props.core.terminalClient()}
                 onClick={() => void checkReceipt()}
               >
-                {text.checkStatus}
+                {lastStoreLocked() ? text.retry : text.checkStatus}
               </button>
             </Show>
             <button type="button" onClick={props.onClose}>
@@ -275,6 +319,8 @@ export function AddKey(props: {
       <Match when={true}>
         <form
           class="core-form accounts-form"
+          autocomplete="off"
+          onKeyDown={dropRepeatedEnter}
           onSubmit={(event) => {
             event.preventDefault();
             void check();
@@ -288,7 +334,11 @@ export function AddKey(props: {
             <input
               ref={input}
               type="password"
-              autocomplete="off"
+              autocomplete="new-password"
+              data-1p-ignore
+              data-lpignore="true"
+              data-bwignore
+              data-form-type="other"
               autocapitalize="none"
               spellcheck={false}
               required
@@ -296,7 +346,6 @@ export function AddKey(props: {
               pattern="[!-~]+"
               readonly={checking()}
               onInput={(event) => {
-                opId = undefined;
                 setFailure(undefined);
                 setReady(event.currentTarget.value.length > 0);
               }}
@@ -314,7 +363,9 @@ export function AddKey(props: {
           </Show>
           <Show when={!checking() && !failure()}>
             <p class="muted">
-              {text.consoleHint(vendor.name)}{" "}
+              {props.accountId
+                ? text.replaceHint(vendor.name)
+                : text.consoleHint(vendor.name)}{" "}
               <a href={vendor.keys} target="_blank" rel="noreferrer">
                 {text.openKeys}
               </a>

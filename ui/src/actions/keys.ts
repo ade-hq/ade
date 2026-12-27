@@ -48,6 +48,13 @@ export interface KeyLike {
   getModifierState?(key: string): boolean;
 }
 
+/** Treat a held Enter as one press, even if the action has already finished. */
+export function dropRepeatedEnter(event: KeyboardEvent) {
+  if (event.key !== "Enter" || !event.repeat) return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
 interface PlatformFacts {
   userAgentData?: { platform?: string };
   platform?: string;

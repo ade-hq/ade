@@ -5,6 +5,7 @@ use std::{collections::HashMap, sync::Mutex};
 use ade_platform::{Interaction, SecretValue};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use super::{
@@ -33,6 +34,7 @@ use crate::{
 };
 
 const RETIRING_KEY: &str = "retiring_previous_key";
+const RETIRING_KEY_LOCKED: &str = "retiring_previous_key_store_locked";
 
 pub(super) fn require_idle_key(store: &Store, id: &str) -> Result<()> {
     let terminals = store.account_live_terminals(id).map_err(store_error)?;
@@ -123,7 +125,7 @@ impl Service {
                 .seen
                 .get(&row.account.id)
             && key.slot == Some(*slot)
-            && *state != AccountKeyState::Stored
+            && (*state != AccountKeyState::Stored || key.state == AccountKeyState::Locked)
         {
             key.state = *state;
         }
@@ -285,20 +287,17 @@ impl Service {
             .lock()
             .expect("key mutation lock");
         let handle = self.store_handle().ok_or_else(internal)?;
-        if let Some(replayed) = receipt.check(&*handle.lock().expect("store poisoned"))? {
-            return Ok(replayed);
-        }
         let secret = args.key.value();
+        let replay = receipt.check(&*handle.lock().expect("store poisoned"))?;
+        if let Some(result) = replay {
+            return self.replay_key_result(&handle, receipt, result, secret);
+        }
         let label = args.label.clone().unwrap_or_else(|| match args.client {
             AccountClient::ClaudeCode => "Anthropic API".into(),
             _ => "OpenAI API".into(),
         });
         key_store::validate(secret).map_err(store_failure)?;
-        if label
-            .as_bytes()
-            .windows(secret.len())
-            .any(|part| part == secret.expose())
-        {
+        if key_in_label(&label, secret) {
             return Err(invalid("/args/label", "key_in_label"));
         }
         let CheckedModels { payer_ref, models } =
@@ -307,16 +306,17 @@ impl Service {
         let id = Uuid::now_v7().to_string();
         let receipt = scoped(receipt, &id);
         let progress = progress();
-        {
+        let replay = {
             let mut store = handle.lock().expect("store poisoned");
             let _pass = self
                 .lan
                 .fence
                 .pass(principal)
                 .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
-            if let Some(replayed) = receipt.admit(&mut store, &progress, &[])? {
-                return Ok(replayed);
-            }
+            receipt.admit(&mut store, &progress, &[])?
+        };
+        if let Some(result) = replay {
+            return self.replay_key_result(&handle, &receipt, result, secret);
         }
 
         let dir = self
@@ -350,13 +350,6 @@ impl Service {
         row.account.payer_ref = payer_ref;
         let mut store = handle.lock().expect("store poisoned");
         let saved = (|| {
-            row.account.is_default = !store
-                .registered_accounts()
-                .map_err(|cause| {
-                    self.fail_account_write(&mut store, &receipt, &progress, store_error(cause))
-                })?
-                .iter()
-                .any(|other| other.account.client == args.client);
             let result = object(KeyAdded {
                 account: row.account.clone(),
                 payer: Payer::Key,
@@ -407,10 +400,18 @@ impl Service {
                 Err(failure) => return Err(vendor_failure(failure)),
             },
             Ok(None) => (Err(unusable(id, "key_missing")), AccountKeyState::Missing),
-            Err(KeyStoreError::Locked) => (
-                Err(store_failure(KeyStoreError::Locked)),
-                AccountKeyState::Locked,
-            ),
+            Err(failure @ KeyStoreError::Locked) => {
+                let _pass = self
+                    .lan
+                    .fence
+                    .pass(principal)
+                    .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
+                if let Some(slot) = key_metadata(&row)?.slot {
+                    self.remember_key_access(id, slot, AccountKeyState::Locked);
+                }
+                self.publish_account(row, false);
+                return Err(store_failure(failure));
+            }
             Err(KeyStoreError::Rejected) => (
                 Err(store_failure(KeyStoreError::Rejected)),
                 AccountKeyState::Rejected,
@@ -441,8 +442,6 @@ impl Service {
         if let Some(slot) = key.slot {
             self.remember_key_access(id, slot, state);
         }
-        // Checking may have unlocked the collection since a retirement was deferred.
-        let pending = store.operations_for_recovery().unwrap_or_default();
         if let Ok(checked) = &checked {
             self.remember_key_models(&row, checked.models.clone());
         } else {
@@ -451,17 +450,8 @@ impl Service {
         self.publish_account(row, false);
         drop(store);
         drop(pass);
-        for operation in pending {
-            if is_key_retirement(&operation)
-                && operation
-                    .request
-                    .target
-                    .as_ref()
-                    .is_some_and(|target| target.id == id)
-            {
-                let _ = self.finish_key_retirement(&handle, &operation);
-            }
-        }
+        // The new key's check has its own result. A held retirement remains in its receipt.
+        let _ = self.retire_previous_keys(&handle, id);
         checked.map(|checked| KeyChecked {
             payer: Payer::Key,
             models: checked.models,
@@ -484,10 +474,14 @@ impl Service {
         let handle = self.store_handle().ok_or_else(internal)?;
         let id = &args.account_id;
         let receipt = scoped(receipt, id);
+        let secret = args.key.value();
         let row = {
             let store = handle.lock().expect("store poisoned");
             match receipt.check(&*store) {
-                Ok(Some(replayed)) => return Ok(replayed),
+                Ok(Some(result)) => {
+                    drop(store);
+                    return self.replay_key_result(&handle, &receipt, result, secret);
+                }
                 Ok(None) => {}
                 Err(failure) if failure.code == ErrorCode::OpInProgress => {
                     let pending = store
@@ -495,7 +489,8 @@ impl Service {
                         .map_err(store_error)?;
                     if let Some(pending) = pending.filter(is_key_retirement) {
                         drop(store);
-                        return self.finish_key_retirement(&handle, &pending);
+                        self.verify_key_replay(&handle, &receipt, id, secret)?;
+                        return self.finish_key_retirement(&handle, &pending, Interaction::Allowed);
                     }
                     return Err(failure);
                 }
@@ -503,7 +498,23 @@ impl Service {
             }
             get_key_account(&store, id)?
         };
-        let secret = args.key.value();
+        self.retire_previous_keys(&handle, id).map_err(|failure| {
+            if failure.code != ErrorCode::OpInProgress {
+                return failure;
+            }
+            store_failure(
+                if failure
+                    .details
+                    .get("reason")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("store_locked")
+                {
+                    KeyStoreError::Locked
+                } else {
+                    KeyStoreError::Unavailable
+                },
+            )
+        })?;
         let CheckedModels { payer_ref, models } =
             self.check_submitted_models(row.account.client, secret)?;
         // The old entry stays selected until the account row and receipt commit together.
@@ -511,16 +522,17 @@ impl Service {
         let slot_id = receipt.request.op_id;
         let slot = self.account_key_slot(id, slot_id);
         let progress = progress();
-        {
+        let replay = {
             let mut store = handle.lock().expect("store poisoned");
             let _pass = self
                 .lan
                 .fence
                 .pass(principal)
                 .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
-            if let Some(replayed) = receipt.admit(&mut store, &progress, &[])? {
-                return Ok(replayed);
-            }
+            receipt.admit(&mut store, &progress, &[])?
+        };
+        if let Some(result) = replay {
+            return self.replay_key_result(&handle, &receipt, result, secret);
         }
         if let Err(failure) = slot.write(&row.account.label, secret, Interaction::Allowed) {
             let mut store = handle.lock().expect("store poisoned");
@@ -570,11 +582,66 @@ impl Service {
             .map_err(store_error)?
             .ok_or_else(internal)?;
         drop(store);
-        let result = self.finish_key_retirement(&handle, &pending);
+        let result = self.finish_key_retirement(&handle, &pending, Interaction::Allowed);
         if result.is_err() {
             self.retry_key_retirement(receipt.request.op_id);
         }
         result
+    }
+
+    fn replay_key_result(
+        &self,
+        handle: &Mutex<Store>,
+        receipt: &Receipt,
+        result: JsonObject,
+        submitted: &SecretValue,
+    ) -> Result<JsonObject> {
+        let id = result
+            .get("account")
+            .and_then(|account| account.get("id"))
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(internal)?;
+        self.verify_key_replay(handle, receipt, id, submitted)?;
+        Ok(result)
+    }
+
+    fn verify_key_replay(
+        &self,
+        handle: &Mutex<Store>,
+        receipt: &Receipt,
+        id: &str,
+        submitted: &SecretValue,
+    ) -> Result<()> {
+        let conflict = || {
+            error(
+                ErrorCode::OpIdConflict,
+                "The submitted key does not match the key saved by this operation",
+                false,
+                json!({"op": receipt.request.op, "reason": "key_replay_changed"}),
+            )
+        };
+        let row = handle
+            .lock()
+            .expect("store poisoned")
+            .account(id)
+            .map_err(store_error)?;
+        let slot = receipt.request.op_id;
+        if row.and_then(|row| row.account.key).and_then(|key| key.slot) != Some(slot) {
+            return Err(conflict());
+        }
+        let saved = self
+            .account_key_slot(id, slot)
+            .read(Interaction::Allowed)
+            .map_err(store_failure)?;
+        let _pass = self
+            .lan
+            .fence
+            .pass(&receipt.request.principal)
+            .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
+        if !saved.is_some_and(|saved| bool::from(saved.expose().ct_eq(submitted.expose()))) {
+            return Err(conflict());
+        }
+        Ok(())
     }
 
     pub(crate) fn account_key_remove(
@@ -677,24 +744,36 @@ impl Service {
         &self,
         store: &Mutex<Store>,
         operation: &OperationRecord,
+        interaction: Interaction,
     ) -> Result<JsonObject> {
         let target = operation.request.target.as_ref().ok_or_else(internal)?;
         let plan = operation.progress.plan.as_ref().ok_or_else(internal)?;
         let replacement: KeyReplacement =
             serde_json::from_value(serde_json::Value::Object(plan.clone()))
                 .map_err(|_| internal())?;
-        if let Some(previous) = replacement.previous_slot
-            && self
-                .account_key_slot(&target.id, previous)
-                .delete(Interaction::NotAllowed)
-                .is_err()
-        {
-            self.trace("account.key_cleanup_pending");
-            return Err(key_retirement_pending());
-        }
         let receipt = Receipt {
             request: operation.request.clone(),
         };
+        if let Some(previous) = replacement.previous_slot
+            && let Err(failure) = self
+                .account_key_slot(&target.id, previous)
+                .delete(interaction)
+        {
+            self.trace("account.key_cleanup_pending");
+            let locked = matches!(failure, KeyStoreError::Locked);
+            if locked && operation.progress.phase.as_deref() != Some(RETIRING_KEY_LOCKED) {
+                let mut store = store.lock().expect("store poisoned");
+                let mut progress = operation.progress.clone();
+                progress.phase = Some(RETIRING_KEY_LOCKED.into());
+                if store
+                    .update_operation(receipt.request.op_id, &progress, None, now(), &[])
+                    .is_ok()
+                {
+                    self.publish_account_receipt(&store, &receipt);
+                }
+            }
+            return Err(key_retirement_pending(locked));
+        }
         let mut store = store.lock().expect("store poisoned");
         let pending = store
             .operation_row(receipt.request.op_id)
@@ -711,9 +790,28 @@ impl Service {
                 now(),
                 &[],
             )
-            .map_err(|_| key_retirement_pending())?;
+            .map_err(|_| key_retirement_pending(false))?;
         self.publish_account_receipt(&store, &receipt);
         Ok(replacement.result)
+    }
+
+    fn retire_previous_keys(&self, store: &Mutex<Store>, id: &str) -> Result<()> {
+        let pending = store
+            .lock()
+            .expect("store poisoned")
+            .operations_for_recovery()
+            .map_err(store_error)?;
+        for operation in pending.iter().filter(|operation| {
+            is_key_retirement(operation)
+                && operation
+                    .request
+                    .target
+                    .as_ref()
+                    .is_some_and(|target| target.id == id)
+        }) {
+            self.finish_key_retirement(store, operation, Interaction::Allowed)?;
+        }
+        Ok(())
     }
 
     fn retry_key_retirement(&self, id: Uuid) {
@@ -739,7 +837,10 @@ impl Service {
                     let pending = store.lock().expect("store poisoned").operation_row(id);
                     match pending {
                         Ok(Some(row)) if is_key_retirement(&row) => {
-                            if service.finish_key_retirement(&store, &row).is_ok() {
+                            if service
+                                .finish_key_retirement(&store, &row, Interaction::NotAllowed)
+                                .is_ok()
+                            {
                                 return;
                             }
                         }
@@ -758,7 +859,10 @@ impl Service {
         if !is_key_retirement(operation) {
             return false;
         }
-        if self.finish_key_retirement(store, operation).is_err() {
+        if self
+            .finish_key_retirement(store, operation, Interaction::NotAllowed)
+            .is_err()
+        {
             self.retry_key_retirement(operation.request.op_id);
         }
         true
@@ -848,15 +952,22 @@ impl Service {
 fn is_key_retirement(operation: &OperationRecord) -> bool {
     operation.finished.is_none()
         && operation.request.op == REPLACE
-        && operation.progress.phase.as_deref() == Some(RETIRING_KEY)
+        && matches!(
+            operation.progress.phase.as_deref(),
+            Some(RETIRING_KEY | RETIRING_KEY_LOCKED)
+        )
 }
 
-fn key_retirement_pending() -> Error<ErrorCode> {
+fn key_retirement_pending(locked: bool) -> Error<ErrorCode> {
     let mut failure = error(
         ErrorCode::OpInProgress,
         "The previous key still needs to be removed",
         true,
-        json!({}),
+        if locked {
+            json!({"reason": "store_locked"})
+        } else {
+            json!({})
+        },
     );
     failure.admitted = true;
     failure
@@ -873,6 +984,16 @@ fn key_metadata(row: &AccountRecord) -> Result<&AccountKey> {
         .key
         .as_ref()
         .ok_or_else(|| invalid("/args/account_id", "not_a_key_account"))
+}
+
+fn key_in_label(label: &str, secret: &SecretValue) -> bool {
+    let label = label.as_bytes();
+    let key = secret.expose();
+    let prefix = 8.min(key.len());
+    label.windows(prefix).any(|part| key.starts_with(part))
+        || label
+            .get(..8)
+            .is_some_and(|start| key.windows(8).any(|part| part == start))
 }
 
 fn secure_channel(principal: &Principal) -> Result<()> {

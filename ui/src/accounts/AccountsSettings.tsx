@@ -15,6 +15,7 @@ import {
 } from "solid-js";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import type { AccountActions, CoreActions } from "../data/projects-source";
+import { dropRepeatedEnter } from "../actions/keys";
 import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import type {
@@ -34,6 +35,7 @@ import { strings } from "../strings";
 import { settingText } from "../core/settings-registry";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { createAddAccount } from "./AddAccount";
+import { keyVendorInfo } from "./AddKey";
 import { AccountPlanEditor } from "./AccountPlanEditor";
 import { accountSettingsId } from "./AccountPlanStatus";
 import { createRemovalImpact } from "./removal-impact";
@@ -59,7 +61,12 @@ import {
   inHome,
   reportedKind,
 } from "./clients";
-import { accountErrorText, homeMissing, installFix } from "./errors";
+import {
+  accountErrorText,
+  homeMissing,
+  installFix,
+  keyErrorText,
+} from "./errors";
 import { ceilingText } from "./gates";
 import { refusedHome } from "./home-state";
 import { userHome } from "./homePath";
@@ -570,6 +577,10 @@ function AccountItem(props: {
     action.running,
   );
   const [confirming, setConfirming] = createSignal(false);
+  const removalVendor = () => {
+    const client = keyClient();
+    return client ? keyVendorInfo[client] : undefined;
+  };
   const removalImpact = createRemovalImpact(
     props.core,
     props.actions,
@@ -869,6 +880,7 @@ function AccountItem(props: {
   };
 
   async function remove() {
+    if (action.running()) return;
     setUnlockForRemoval(account().key?.state === "locked" || !!lockedRemoval());
     setConfirming(false);
     answer.pressed();
@@ -974,15 +986,25 @@ function AccountItem(props: {
         <>
           <ErrorMessage
             error={error()}
-            texts={(code, details) =>
-              lockedRemoval()
-                ? text.keys.notDeleted
-                : accountErrorText(code, details)
-            }
+            lineOnly={activity() === "removing" && !!removalVendor()}
+            texts={(code, details) => {
+              const vendor = removalVendor();
+              if (
+                activity() === "removing" &&
+                vendor &&
+                code === "key_unusable"
+              )
+                return keyErrorText(details.reason, "remove", vendor.name);
+              return accountErrorText(code, details);
+            }}
             place={answer.place}
           />
           <Show when={lockedRemoval()}>
-            <button type="button" onClick={() => void remove()}>
+            <button
+              type="button"
+              disabled={action.running()}
+              onClick={() => void remove()}
+            >
               {text.keys.retry}
             </button>
           </Show>
@@ -1419,8 +1441,23 @@ function AccountItem(props: {
           class="core-confirm account-remove-confirm"
           role="group"
           aria-label={text.removeLabel(account().label)}
+          onKeyDown={dropRepeatedEnter}
         >
-          <p>{text.confirmRemove(account().label, account().home.path)}</p>
+          <Show
+            when={removalVendor()}
+            fallback={
+              <p>{text.confirmRemove(account().label, account().home.path)}</p>
+            }
+          >
+            {(vendor) => (
+              <>
+                <p>{text.keys.removeAccountNote(vendor().name)}</p>
+                <a href={vendor().keys} target="_blank" rel="noreferrer">
+                  {text.keys.openKeys}
+                </a>
+              </>
+            )}
+          </Show>
           <Show when={removalImpact().phase === "checking"}>
             <p role="status">{text.removeImpact.checking}</p>
           </Show>
@@ -1451,14 +1488,23 @@ function AccountItem(props: {
             type="button"
             onClick={() => void remove()}
             hidden={checkingRemoval()}
-            disabled={checkingRemoval()}
+            disabled={checkingRemoval() || action.running()}
           >
-            {text.confirmRemoveButton}
+            {removalVendor()
+              ? text.keys.removeAccount
+              : text.confirmRemoveButton}
           </button>
           <button
+            ref={(element) => {
+              if (removalVendor()) {
+                queueMicrotask(() => {
+                  if (element.isConnected) element.focus();
+                });
+              }
+            }}
             type="button"
             class="quiet"
-            hidden={checkingRemoval()}
+            hidden={!removalVendor() && checkingRemoval()}
             onClick={() => setConfirming(false)}
           >
             {text.cancel}
