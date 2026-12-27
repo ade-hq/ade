@@ -1,0 +1,79 @@
+name: ADE-1015 Git after task close
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1015-close-git"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  CASE: tasks::tests::review_verifies_failed_ci_on_a_covered_rebase_and_keeps_closed_acceptance
+jobs:
+  close:
+    if: github.repository == 'ade-hq/ade'
+    name: Close with a selected CI poll (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: Linux, runner: ubuntu-24.04 }
+          - { system: Windows, runner: windows-2025 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - run: mkdir -p ui/dist out
+      - name: Trace natural order and force the selected poll ten times
+        run: |
+          export RUST_BACKTRACE=1
+          set +e
+          ADE_1015_PROBE=trace cargo test --locked -p ade-core --features test-loopback --lib "$CASE" -- --exact --nocapture 2>&1 | tee out/trace.log
+          trace_status=${PIPESTATUS[0]}
+          set -e
+          grep -qF 'ADE-1015 close committed' out/trace.log
+          echo "Natural order exit: $trace_status"
+          reproduced=0
+          for round in $(seq 1 10); do
+            echo "ADE-1015 forced round $round"
+            log="out/forced-$round.log"
+            set +e
+            ADE_1015_PROBE=force cargo test --locked -p ade-core --features test-loopback --lib "$CASE" -- --exact --nocapture 2>&1 | tee "$log"
+            status=${PIPESTATUS[0]}
+            set -e
+            if [ "$status" -eq 0 ] ||
+               ! grep -qF 'ADE-1015 poll selected open head' "$log" ||
+               ! grep -qF 'ADE-1015 git start' "$log" ||
+               ! grep -qF 'ADE-1015 git end' "$log" ||
+               ! grep -qF "test $CASE ... FAILED" "$log"; then
+              continue
+            fi
+            if [ "$RUNNER_OS" = Windows ]; then
+              grep -qF 'ADE-1015 real git live pid=' "$log" && grep -Eq 'code: 32|os error 32' "$log" || continue
+            else
+              grep -Eq 'left:[[:space:]]+30' "$log" && grep -Eq 'right:[[:space:]]+29' "$log" || continue
+            fi
+            reproduced=$((reproduced + 1))
+          done
+          echo "ADE-1015 reproduced the original failure in $reproduced of 10 rounds."
+          if [ "$reproduced" -eq 10 ]; then
+            exit 1
+          fi
+          echo '::error::The forced order did not reproduce the original assertion in every round.'
+          exit 2

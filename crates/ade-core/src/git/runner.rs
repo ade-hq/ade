@@ -219,6 +219,8 @@ impl GitRunner {
     {
         let write = record.is_some();
         let deadline = Instant::now() + timeout;
+        #[cfg(test)]
+        let _probe = crate::tasks::close_git_probe::GitCall::start(cwd, args);
         let started = self.spawn(cwd, args, &tag, write, mode);
         let (mut child, deadline) = match started {
             Ok(child) => (child, deadline),
