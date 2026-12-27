@@ -1,4 +1,4 @@
-name: probe ADE-1024 late or never
+name: probe ADE-1024 the slow line
 on:
   push:
     branches: ["DXVSI/probe-ade-1024"]
@@ -9,8 +9,8 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
 jobs:
-  win1:
-    name: the steps of a start beside the machine, Windows 1
+  slow:
+    name: the slow store line, Windows
     if: github.repository == 'ade-hq/ade'
     runs-on: windows-2025
     timeout-minutes: 75
@@ -25,11 +25,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/f_1024b.patch .github/f_1024beat.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_1024b.patch"
+          cp .github/f_1024slow.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 684e51bc7e6b0245ca805a175c4c63badaae5283
+          git apply "$RUNNER_TEMP/f_1024slow.patch"
           git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 650ff8d731720c463b93bc4b065969024e605251 ]
+          [ "$(git write-tree)" = 896437669ec3c450516c1756cb8fd9e4907b1441 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -42,206 +42,15 @@ jobs:
       - run: bun run build
       - if: runner.os == 'Linux'
         run: bash scripts/ci/tests-in-memory.sh
-      - name: The marks and the beat, 4 rounds
+      - name: The slow line and what stands on the store, two rounds
         run: |
-          git apply "$RUNNER_TEMP/f_1024beat.patch"
-          echo "processors $(nproc)"
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA9 '^error' build.log | head -80; exit 1; }
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --test logging --no-run > build.log 2>&1 || { grep -aA9 '^error' build.log | head -80; exit 1; }
           red=0
-          for i in $(seq 1 4); do
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::" --nocapture > r.log 2>&1 || red=1
+          for i in 1 2; do
             echo "##### round $i"
-            { grep -aE '^(MOVE|STALL|BEAT|STORE|NO START|LATE|NEVER) |^(LATE|NEVER),|^  [+-][0-9]+ ms |^  a (wait|reading) since|^test result|^error|panicked at|FAILED$|was not ready' r.log || true; } | grep -av 'core.status' | cut -c1-1200 | head -700
-            grep -aqE '^test result: ' r.log || { red=1; tail -80 r.log; }
-            grep -aqE '^MOVE ' r.log || { red=1; echo "no move was measured"; }
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- store:: tasks:: hook_status_is_quiet > r.log 2>&1 || red=1
+            grep -aE '^test store::slow|^test result|FAILED|panicked at' r.log | head -60
+            [ "$(grep -acE '^test store::slow.* ok$' r.log)" = 4 ] || { red=1; tail -60 r.log; }
           done
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test logging 2>&1 | grep -aE '^test |panicked at' || red=1
           [ "$red" = 0 ]
-  win2:
-    name: the steps of a start beside the machine, Windows 2
-    if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
-    timeout-minutes: 75
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_1024b.patch .github/f_1024beat.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_1024b.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 650ff8d731720c463b93bc4b065969024e605251 ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: The marks and the beat, 4 rounds
-        run: |
-          git apply "$RUNNER_TEMP/f_1024beat.patch"
-          echo "processors $(nproc)"
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA9 '^error' build.log | head -80; exit 1; }
-          red=0
-          for i in $(seq 1 4); do
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::" --nocapture > r.log 2>&1 || red=1
-            echo "##### round $i"
-            { grep -aE '^(MOVE|STALL|BEAT|STORE|NO START|LATE|NEVER) |^(LATE|NEVER),|^  [+-][0-9]+ ms |^  a (wait|reading) since|^test result|^error|panicked at|FAILED$|was not ready' r.log || true; } | grep -av 'core.status' | cut -c1-1200 | head -700
-            grep -aqE '^test result: ' r.log || { red=1; tail -80 r.log; }
-            grep -aqE '^MOVE ' r.log || { red=1; echo "no move was measured"; }
-          done
-          [ "$red" = 0 ]
-  win3:
-    name: the steps of a start beside the machine, Windows 3
-    if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
-    timeout-minutes: 75
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_1024b.patch .github/f_1024beat.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_1024b.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 650ff8d731720c463b93bc4b065969024e605251 ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: The marks and the beat, 4 rounds
-        run: |
-          git apply "$RUNNER_TEMP/f_1024beat.patch"
-          echo "processors $(nproc)"
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA9 '^error' build.log | head -80; exit 1; }
-          red=0
-          for i in $(seq 1 4); do
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::" --nocapture > r.log 2>&1 || red=1
-            echo "##### round $i"
-            { grep -aE '^(MOVE|STALL|BEAT|STORE|NO START|LATE|NEVER) |^(LATE|NEVER),|^  [+-][0-9]+ ms |^  a (wait|reading) since|^test result|^error|panicked at|FAILED$|was not ready' r.log || true; } | grep -av 'core.status' | cut -c1-1200 | head -700
-            grep -aqE '^test result: ' r.log || { red=1; tail -80 r.log; }
-            grep -aqE '^MOVE ' r.log || { red=1; echo "no move was measured"; }
-          done
-          [ "$red" = 0 ]
-  win4:
-    name: the steps of a start beside the machine, Windows 4
-    if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
-    timeout-minutes: 75
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_1024b.patch .github/f_1024beat.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_1024b.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 650ff8d731720c463b93bc4b065969024e605251 ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: The marks and the beat, 4 rounds
-        run: |
-          git apply "$RUNNER_TEMP/f_1024beat.patch"
-          echo "processors $(nproc)"
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA9 '^error' build.log | head -80; exit 1; }
-          red=0
-          for i in $(seq 1 4); do
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::" --nocapture > r.log 2>&1 || red=1
-            echo "##### round $i"
-            { grep -aE '^(MOVE|STALL|BEAT|STORE|NO START|LATE|NEVER) |^(LATE|NEVER),|^  [+-][0-9]+ ms |^  a (wait|reading) since|^test result|^error|panicked at|FAILED$|was not ready' r.log || true; } | grep -av 'core.status' | cut -c1-1200 | head -700
-            grep -aqE '^test result: ' r.log || { red=1; tail -80 r.log; }
-            grep -aqE '^MOVE ' r.log || { red=1; echo "no move was measured"; }
-          done
-          [ "$red" = 0 ]
-  lin:
-    name: the steps of a start beside the machine, Linux
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 75
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_1024b.patch .github/f_1024beat.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_1024b.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 650ff8d731720c463b93bc4b065969024e605251 ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: The marks and the beat, 4 rounds
-        run: |
-          git apply "$RUNNER_TEMP/f_1024beat.patch"
-          echo "processors $(nproc)"
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA9 '^error' build.log | head -80; exit 1; }
-          red=0
-          for i in $(seq 1 4); do
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::" --nocapture > r.log 2>&1 || red=1
-            echo "##### round $i"
-            { grep -aE '^(MOVE|STALL|BEAT|STORE|NO START|LATE|NEVER) |^(LATE|NEVER),|^  [+-][0-9]+ ms |^  a (wait|reading) since|^test result|^error|panicked at|FAILED$|was not ready' r.log || true; } | grep -av 'core.status' | cut -c1-1200 | head -700
-            grep -aqE '^test result: ' r.log || { red=1; tail -80 r.log; }
-            grep -aqE '^MOVE ' r.log || { red=1; echo "no move was measured"; }
-          done
-          [ "$red" = 0 ]
-
