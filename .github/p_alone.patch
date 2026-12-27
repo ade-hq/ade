@@ -1,5 +1,5 @@
 diff --git a/contracts/core-ipc/common.schema.json b/contracts/core-ipc/common.schema.json
-index 2d926ea18..3cb863cb1 100644
+index 14651d368..e59f7b80b 100644
 --- a/contracts/core-ipc/common.schema.json
 +++ b/contracts/core-ipc/common.schema.json
 @@ -2183,6 +2183,10 @@
@@ -13,6 +13,123 @@ index 2d926ea18..3cb863cb1 100644
          "unsent_line": {
            "description": "true while an unsent line may stand in the input of a running Claude Code generation (control.md 7.1). Omitted otherwise and from a core older than the field. The core does not see text deleted by hand.",
            "type": "boolean"
+diff --git a/crates/ade-core/src/accounts/extra_usage.rs b/crates/ade-core/src/accounts/extra_usage.rs
+index 721dfbabc..b689a9548 100644
+--- a/crates/ade-core/src/accounts/extra_usage.rs
++++ b/crates/ade-core/src/accounts/extra_usage.rs
+@@ -1,4 +1,5 @@
+ use std::{
++    cell::Cell,
+     sync::{Weak, mpsc},
+     time::{Duration, Instant},
+ };
+@@ -16,7 +17,31 @@ use crate::{
+ };
+ 
+ pub(crate) const DEFAULT_FRESH_MS: i64 = 300_000;
+-pub(crate) const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
++const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
++
++/// The seconds that one press of a person may still spend on questions about limits and extra
++/// charges, however many accounts it asks and however often it chooses. Only the waiting counts.
++pub(crate) struct PressedWait(Cell<Duration>);
++
++impl Default for PressedWait {
++    fn default() -> Self {
++        Self(Cell::new(PRESSED_CHARGE_WAIT))
++    }
++}
++
++impl PressedWait {
++    pub(crate) fn is_spent(&self) -> bool {
++        self.0.get().is_zero()
++    }
++
++    /// The time of the reading that this question brought, if one came in what is left.
++    pub(crate) fn ask(&self, service: &Service, account: String) -> Option<String> {
++        let (left, began) = (self.0.get(), Instant::now());
++        let fresh = service.wait_for_pressed_charge_reading(account, began + left);
++        self.0.set(left.saturating_sub(began.elapsed()));
++        fresh
++    }
++}
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+ #[serde(rename_all = "snake_case")]
+@@ -269,18 +294,21 @@ impl Answers {
+ }
+ 
+ impl Service {
+-    pub(super) fn read_limits_for_press(&self, id: &str, until: Option<Instant>) -> Option<String> {
+-        let until = until.unwrap_or_else(|| Instant::now() + PRESSED_CHARGE_WAIT);
+-        self.wait_for_pressed_charge_reading(id.into(), until)
++    /// `wait`: what is left of the press. Without one, this question is the press's only one.
++    pub(super) fn read_limits_for_press(
++        &self,
++        id: &str,
++        wait: Option<&PressedWait>,
++    ) -> Option<String> {
++        match wait {
++            Some(wait) => wait.ask(self, id.into()),
++            None => PressedWait::default().ask(self, id.into()),
++        }
+     }
+ 
+     /// The pressed start can stop waiting without cancelling the account's ordinary quota probe.
+     /// That probe owns the same per-account interval and locks as an explicit account check.
+-    pub(crate) fn wait_for_pressed_charge_reading(
+-        &self,
+-        id: String,
+-        until: Instant,
+-    ) -> Option<String> {
++    fn wait_for_pressed_charge_reading(&self, id: String, until: Instant) -> Option<String> {
+         let service = self.self_weak.get().and_then(Weak::upgrade)?;
+         let runtime = self.runtime_handle.get()?;
+         let (done, replied) = mpsc::sync_channel(1);
+diff --git a/crates/ade-core/src/accounts/gate.rs b/crates/ade-core/src/accounts/gate.rs
+index 459087ba5..7d9db6322 100644
+--- a/crates/ade-core/src/accounts/gate.rs
++++ b/crates/ade-core/src/accounts/gate.rs
+@@ -71,7 +71,7 @@ pub(crate) struct FullLimitPress {
+ pub(crate) struct StartLimitCheck<'a> {
+     pub(crate) account: Option<&'a str>,
+     pub(crate) fresh: Option<&'a str>,
+-    pub(crate) until: Option<std::time::Instant>,
++    pub(crate) wait: Option<&'a super::extra_usage::PressedWait>,
+ }
+ 
+ impl Gates {
+@@ -1229,7 +1229,7 @@ impl Service {
+         let mut fresh_read_at = prior.fresh.filter(|_| asked).map(str::to_owned);
+         let ask = || match gates {
+             Gates::Pressed | Gates::PressedWithoutFull | Gates::PressedAtFull(_) => {
+-                self.read_limits_for_press(id, prior.until)
++                self.read_limits_for_press(id, prior.wait)
+             }
+             _ => self.read_limits_for_start(id).ok().flatten(),
+         };
+@@ -1304,7 +1304,7 @@ impl Service {
+         };
+         let asks = refresh && !already_asked;
+         if asks {
+-            self.read_limits_for_press(id, prior.until);
++            self.read_limits_for_press(id, prior.wait);
+         }
+         let store = handle.lock().expect("store poisoned");
+         let row = get(&store, id)?;
+diff --git a/crates/ade-core/src/accounts/mod.rs b/crates/ade-core/src/accounts/mod.rs
+index f7d61a702..a6d68821b 100644
+--- a/crates/ade-core/src/accounts/mod.rs
++++ b/crates/ade-core/src/accounts/mod.rs
+@@ -540,7 +540,7 @@ impl Service {
+                     if asked.is_none() && gate::refresh_full_before_press(self, row, at) {
+                         let id = row.account.id.clone();
+                         drop(store);
+-                        let read_at = self.read_limits_for_press(&id, prior_read.until);
++                        let read_at = self.read_limits_for_press(&id, prior_read.wait);
+                         asked = Some((id, read_at));
+                         continue;
+                     }
 diff --git a/crates/ade-core/src/agents/claude/managed_package.rs b/crates/ade-core/src/agents/claude/managed_package.rs
 index f6a3b0c8e..4eed7ff9c 100644
 --- a/crates/ade-core/src/agents/claude/managed_package.rs
@@ -30,10 +147,10 @@ index f6a3b0c8e..4eed7ff9c 100644
  pub(crate) fn is_missing(refused: &Error<ErrorCode>) -> bool {
      let failure = refused.details.get("failure");
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs b/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs
-index c5046efd1..2872b7d53 100644
+index c5046efd1..c291e4615 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/review.rs
-@@ -671,6 +671,144 @@ async fn two_stale_accounts_share_the_five_second_wait_of_one_press() {
+@@ -671,6 +671,223 @@ async fn two_stale_accounts_share_the_five_second_wait_of_one_press() {
      assert_eq!(vendor.launches.load(Ordering::SeqCst), 0);
  }
  
@@ -170,6 +287,85 @@ index c5046efd1..2872b7d53 100644
 +        let answer = answer.unwrap_or_else(|_| panic!("{op}: five seconds more for the press"));
 +        let answer = answer.unwrap();
 +        assert_eq!(answer["error"]["code"], "no_account", "{op}: {answer}");
++        assert_eq!(vendor.reads.load(Ordering::SeqCst), before + 2, "{op}");
++        assert_eq!(vendor.launches.load(Ordering::SeqCst), 1, "{op}");
++    }
++}
++
++/// Event: a person starts an agent on the account they chose, which by its old numbers is used up.
++/// It is asked, and meanwhile the agent gets another title and another chosen account, used up by
++/// old numbers too. That one stays silent.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_chosen_account_is_asked_within_the_same_five_seconds() {
++    use super::super::choice::choose;
++
++    if !claude_usage_is_supported() {
++        return;
++    }
++    for op in ["agent.start", "agent.relaunch"] {
++        let core = core();
++        let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
++        let mut owner = core.owner().await;
++        let project = core.project("team");
++        let client = AccountClient::ClaudeCode;
++        let first = register(&core, &mut owner, client, "unknown").await;
++        let second = register_with_home(&core, &mut owner, client, "unknown", "second").await;
++        let both = [(&first, None), (&second, None)];
++        plan(&core, &project, &both, &[], false);
++        for account in [&first, &second] {
++            read(&mut owner, account).await;
++        }
++        let started = worker_at_rest(&mut owner, &vendor, &project).await;
++        let role = started["role"]["id"].clone();
++        let old = now() - HOUR_MS / 10;
++        for account in [&first, &second] {
++            account.reading_at(&core, 100, now() + HOUR_MS, old);
++        }
++        choose(&core, &role, &first);
++        let [release_first, release_second] = [(); 2].map(|()| Arc::new(AtomicBool::new(false)));
++        *vendor.reply.lock().unwrap() = ClaudeReply::Held {
++            release: release_first.clone(),
++            enabled: false,
++        };
++        let before = vendor.reads.load(Ordering::SeqCst);
++        let gate = core.service().pty.park_choice();
++        let args = json!({"role_id": role, "expect_generation": 1, "grace_ms": 0,
++            "session": "new"});
++        let press = tokio::spawn(async move {
++            if op == "agent.start" {
++                start(&mut owner, &project, "worker").await
++            } else {
++                owner.mutation(op, args, Uuid::now_v7()).await
++            }
++        });
++        wait("the question to the first chosen account", || {
++            (vendor.reads.load(Ordering::SeqCst) > before).then_some(())
++        })
++        .await;
++        let title = "UPDATE roles SET title = 'renamed' WHERE id = ?1";
++        assert_eq!(core.db().execute(title, [role.as_str()]).unwrap(), 1);
++        tokio::time::sleep(Duration::from_secs(3)).await;
++        *vendor.reply.lock().unwrap() = ClaudeReply::Held {
++            release: release_second.clone(),
++            enabled: false,
++        };
++        release_first.store(true, Ordering::SeqCst);
++        assert!(gate.parks_within(BOUND), "{op}: it does not choose again");
++        choose(&core, &role, &second);
++        gate.open();
++
++        let answer = tokio::time::timeout(Duration::from_secs(4), press).await;
++        release_second.store(true, Ordering::SeqCst);
++        let answer =
++            answer.unwrap_or_else(|_| panic!("{op}: five seconds more for the chosen account"));
++        let answer = answer.unwrap();
++        let details = &answer["error"]["details"];
++        assert_eq!(details["account_id"], second.id, "{op}: {answer}");
++        assert_eq!(
++            details["confirm_full_limit"]["read_at"],
++            timestamp(old),
++            "{op}: {answer}"
++        );
 +        assert_eq!(vendor.reads.load(Ordering::SeqCst), before + 2, "{op}");
 +        assert_eq!(vendor.launches.load(Ordering::SeqCst), 1, "{op}");
 +    }
@@ -738,7 +934,7 @@ index 000000000..eab84f29d
 +    }
 +}
 diff --git a/crates/ade-core/src/pty/lifecycle.rs b/crates/ade-core/src/pty/lifecycle.rs
-index f0fa43089..0cb73147d 100644
+index 7aa6d64dd..2dc3a8b87 100644
 --- a/crates/ade-core/src/pty/lifecycle.rs
 +++ b/crates/ade-core/src/pty/lifecycle.rs
 @@ -17,6 +17,7 @@ mod worktree_sandbox;
@@ -750,10 +946,10 @@ index f0fa43089..0cb73147d 100644
  pub(crate) use roles::window_close;
  
 diff --git a/crates/ade-core/src/pty/lifecycle/handovers.rs b/crates/ade-core/src/pty/lifecycle/handovers.rs
-index 6cdff818b..6294f069f 100644
+index 3703ed51c..f89fcdcb5 100644
 --- a/crates/ade-core/src/pty/lifecycle/handovers.rs
 +++ b/crates/ade-core/src/pty/lifecycle/handovers.rs
-@@ -710,7 +710,10 @@ impl Manager {
+@@ -714,7 +714,10 @@ impl Manager {
                      None
                  }
              };
@@ -765,65 +961,138 @@ index 6cdff818b..6294f069f 100644
              let picked = route.as_ref().and_then(|route| route.pick.clone());
              let target = AdapterHandoverTarget {
                  local: args.local.clone(),
+@@ -842,16 +845,8 @@ impl Manager {
+             let generation = terminal.generation;
+             #[cfg(test)]
+             self.pass_gate(&row.terminal_id);
+-            let mut limit_check =
+-                route
+-                    .as_ref()
+-                    .map_or_else(gate::StartLimitCheck::default, |route| {
+-                        gate::StartLimitCheck {
+-                            account: route.charge_read.then_some(route.account_id.as_str()),
+-                            fresh: None,
+-                            until: route.charge_until,
+-                        }
+-                    });
++            let asked = route.as_ref().filter(|route| route.charge_read);
++            let mut limit_check = pressed.check(asked.map(|route| route.account_id.as_str()));
+             if let Some(id) = row.request.to.account_id.as_deref()
+                 && service.check_full_limit_without_confirmation(id, limit_check)?
+             {
 diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan.rs b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
-index bae8ea88c..177f959fa 100644
+index 8050424fd..969fb2287 100644
 --- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
 +++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
-@@ -224,32 +224,41 @@ fn charge_check_value(account_id: &str) -> serde_json::Value {
+@@ -6,7 +6,7 @@ use std::{
+     time::Instant,
+ };
+ 
+-use crate::accounts::{billing_route::CodexBilling, moves::BillingCheck};
++use crate::accounts::{billing_route::CodexBilling, extra_usage::PressedWait, moves::BillingCheck};
+ use crate::{
+     accounts::{claude_usage, gate},
+     pick::{
+@@ -297,19 +297,16 @@ fn charge_check_value(account_id: &str) -> serde_json::Value {
      json!({ "account_id": account_id })
  }
  
 -/// The one charge-check budget for a person's start, including any fallback after a refusal.
--#[derive(Default)]
-+/// The one charge-check budget for a person's start, including any fallback after a refusal and every
-+/// time the start chooses again. Only the seconds spent on these questions count.
++/// What a person's press has asked about limits and extra charges, and the one budget for all of it,
++/// including any fallback after a refusal and every time the press chooses again.
+ #[derive(Default)]
  pub(super) struct PressedCharges {
 -    until: Option<Instant>,
-+    left: Duration,
++    wait: PressedWait,
      seen: BTreeSet<String>,
-     read: BTreeSet<String>,
+     read: BTreeMap<String, Option<String>>,
  }
  
-+impl Default for PressedCharges {
-+    fn default() -> Self {
-+        Self {
-+            left: PRESSED_CHARGE_WAIT,
-+            seen: BTreeSet::new(),
-+            read: BTreeSet::new(),
+ impl PressedCharges {
+-    pub(super) fn until(&self) -> Option<Instant> {
+-        self.until
+-    }
+-
+     pub(super) fn read(&self, account: &str) -> bool {
+         self.read.contains_key(account)
+     }
+@@ -318,21 +315,29 @@ impl PressedCharges {
+         self.read.get(account).and_then(Option::as_deref)
+     }
+ 
++    /// For the gates of a start. `account`: the one that this press has already asked.
++    pub(super) fn check<'a>(&'a self, account: Option<&'a str>) -> gate::StartLimitCheck<'a> {
++        gate::StartLimitCheck {
++            account,
++            fresh: None,
++            wait: Some(&self.wait),
 +        }
 +    }
-+}
 +
- impl PressedCharges {
-     pub(super) fn read(&self, account: &str) -> bool {
-         self.read.contains(account)
+     pub(super) fn gate_read<'a>(&'a self, account: &'a str) -> gate::StartLimitCheck<'a> {
+         gate::StartLimitCheck {
+-            account: self.read(account).then_some(account),
+             fresh: self.fresh(account),
+-            until: self.until,
++            ..self.check(self.read(account).then_some(account))
+         }
+     }
+ 
+-    fn note_gate_read(&mut self, account: &str) {
++    pub(super) fn note_gate_read(&mut self, account: &str) {
+         self.seen.insert(account.into());
+         self.read.entry(account.into()).or_default();
      }
  
      fn may_ask(&self, account: &str) -> bool {
 -        !self.seen.contains(account) && self.until.is_none_or(|until| Instant::now() < until)
-+        !self.seen.contains(account) && !self.left.is_zero()
++        !self.seen.contains(account) && !self.wait.is_spent()
      }
  
      pub(super) fn ask(&mut self, service: &Service, row: AccountRecord, cwd: &Path) -> Result<()> {
-         let id = row.account.id.clone();
-         self.seen.insert(id.clone());
-         if charge_route_verified(service, row, cwd)? {
--            let until = *self
--                .until
--                .get_or_insert_with(|| Instant::now() + PRESSED_CHARGE_WAIT);
-             self.read.insert(id.clone());
--            service.wait_for_pressed_charge_reading(id, until);
-+            let began = Instant::now();
-+            service.wait_for_pressed_charge_reading(id, began + self.left);
-+            self.left = self.left.saturating_sub(began.elapsed());
-         }
+@@ -344,16 +349,9 @@ impl PressedCharges {
          Ok(())
      }
+ 
+-    fn deadline(&mut self) -> Instant {
+-        *self.until.get_or_insert_with(|| {
+-            Instant::now() + crate::accounts::extra_usage::PRESSED_CHARGE_WAIT
+-        })
+-    }
+-
+     fn read_limits(&mut self, service: &Service, account: String) {
+-        let until = self.deadline();
+         self.seen.insert(account.clone());
+-        let fresh = service.wait_for_pressed_charge_reading(account.clone(), until);
++        let fresh = self.wait.ask(service, account.clone());
+         self.read.insert(account, fresh);
+     }
+ 
 diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan/route.rs b/crates/ade-core/src/pty/lifecycle/managed_plan/route.rs
-index f8f86b493..473c6073f 100644
+index 69e6cea63..8e1d16d84 100644
 --- a/crates/ade-core/src/pty/lifecycle/managed_plan/route.rs
 +++ b/crates/ade-core/src/pty/lifecycle/managed_plan/route.rs
-@@ -571,7 +571,13 @@ impl Press {
+@@ -84,7 +84,6 @@ pub(in crate::pty::lifecycle) struct Route {
+     pub asked: bool,
+     /// This press already asked for the selected account's charge and limit reading.
+     pub charge_read: bool,
+-    pub charge_until: Option<std::time::Instant>,
+     /// Nobody chose it, and the plan does not take it by itself either (`unchecked_account`).
+     pub open: bool,
+ }
+@@ -308,8 +307,10 @@ pub(in crate::pty::lifecycle) fn check_choice(
+     (project, role): (&str, &str),
+     (client, account): (AccountClient, &str),
+     gates: Gates,
++    prior_read: StartLimitCheck<'_>,
+ ) -> Result<bool> {
+-    startable(service, db, project, (client, account), (false, gates)).map_err(|cause| {
++    let (to, how) = ((client, account), (false, gates));
++    startable_with_read(service, db, project, to, how, prior_read).map_err(|cause| {
+         if stands_in_the_way(&cause) {
+             refused_choice(cause, role, account)
+         } else {
+@@ -577,14 +578,20 @@ impl Press {
      }
  
      /// The account this press starts on, or why it starts on none.
@@ -835,19 +1104,115 @@ index f8f86b493..473c6073f 100644
 +        db: &SharedStore,
 +        pressed: &mut PressedCharges,
 +    ) -> Result<Route> {
-         if let Some(source) = self.source.as_ref().filter(|_| self.stays) {
-             let unchecked = self.unchecked(service, db)?.is_some();
-             // The caller weighs it with the wait that this restart answers (`check_go_on`).
-@@ -604,7 +610,7 @@ impl Press {
+         let confirmed = self
+             .source
+             .as_ref()
+             .filter(|source| self.confirmed_account.as_ref() == Some(&source.account_id));
+         if let Some(source) = confirmed
+             && let Some(chosen) = self
+-                .chosen(service, db, true)?
++                .chosen(service, db, true, pressed)?
+                 .filter(|choice| choice.applies)
+         {
+             shown(Some(&source.account_id), Some(&chosen.account_id))?;
+@@ -599,13 +606,11 @@ impl Press {
+                 non_metered: !unchecked,
+                 asked: false,
+                 charge_read: false,
+-                charge_until: None,
                  open: false,
              });
+         }
+         if let Some(source) = confirmed {
+-            let mut pressed = PressedCharges::default();
+-            self.own_account_by_plan(service, db, source, false, &mut pressed)?;
++            self.own_account_by_plan(service, db, source, false, pressed)?;
+             return Ok(Route {
+                 account_id: source.account_id.clone(),
+                 client: source.client,
+@@ -613,11 +618,10 @@ impl Press {
+                 non_metered: true,
+                 asked: false,
+                 charge_read: pressed.read(&source.account_id),
+-                charge_until: pressed.until(),
+                 open: false,
+             });
+         }
+-        if let Some(chosen) = self.chosen(service, db, false)?
++        if let Some(chosen) = self.chosen(service, db, false, pressed)?
+             && chosen.applies
+         {
+             if let Some(cause) = chosen.refusal {
+@@ -633,17 +637,22 @@ impl Press {
+                 non_metered: false,
+                 asked: moves,
+                 charge_read: chosen.charge_read,
+-                charge_until: None,
+                 open: false,
+             });
+         }
+         if matches!(self.gates, Gates::PressedAtFull(_)) {
+             return Err(super::super::invalid("/args/confirm_full_limit"));
          }
 -        self.by_plan(service, db, false)
 +        self.by_plan(service, db, false, pressed)
      }
  
-     fn chosen(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Option<Chosen>> {
-@@ -914,8 +920,13 @@ impl Press {
+-    fn chosen(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Option<Chosen>> {
++    fn chosen(
++        &self,
++        service: &Service,
++        db: &SharedStore,
++        preview: bool,
++        pressed: &mut PressedCharges,
++    ) -> Result<Option<Chosen>> {
+         let Some((client, account_id)) = self.choice.clone() else {
+             return Ok(None);
+         };
+@@ -651,14 +660,16 @@ impl Press {
+         let (applies, checked) = match &self.source {
+             None if self.client.is_some_and(|wanted| wanted != client) => (false, Ok(false)),
+             None => {
+-                let how = (preview, self.gates);
+-                let checked = startable(service, db, project, (client, &account_id), how);
++                let (to, how) = ((client, account_id.as_str()), (preview, self.gates));
++                let prior_read = pressed.gate_read(&account_id);
++                let checked = startable_with_read(service, db, project, to, how, prior_read);
++                (true, checked)
++            }
++            Some(source) if source.account_id == account_id => {
++                let prior_read = pressed.gate_read(&account_id);
++                let checked = self.own_account(service, db, source, preview, prior_read);
+                 (true, checked)
+             }
+-            Some(source) if source.account_id == account_id => (
+-                true,
+-                self.own_account(service, db, source, preview, StartLimitCheck::default()),
+-            ),
+             Some(source)
+                 if source.client != client || !self.carries(service, db, &account_id)? =>
+             {
+@@ -681,6 +692,9 @@ impl Press {
+             Err(cause) if stands_in_the_way(&cause) => (false, Some(cause)),
+             Err(cause) => return Err(cause),
+         };
++        if charge_read {
++            pressed.note_gate_read(&account_id);
++        }
+         Ok(Some(Chosen {
+             client,
+             account_id,
+@@ -795,9 +809,6 @@ impl Press {
+             let _ = service.read_limits_for_start(id);
+             asked_by_agent = true;
+         }
+-        if self.asker == Asker::Person && !preview {
+-            pressed.deadline();
+-        }
+         let mut prior_read = pressed.gate_read(id);
+         if asked_by_agent {
+             prior_read.account = Some(id);
+@@ -1018,8 +1029,13 @@ impl Press {
  
      /// The account without the person's choice: the session's own one while it has room, then the
      /// plan's pick. The pick stands from here on, whatever other account gets better meanwhile.
@@ -863,8 +1228,16 @@ index f8f86b493..473c6073f 100644
          let unchecked = loop {
              let unchecked = self.unchecked(service, db)?;
              if preview || self.asker != Asker::Person {
-@@ -961,7 +972,7 @@ impl Press {
-         let mut own = None;
+@@ -1064,7 +1080,6 @@ impl Press {
+             };
+             return Ok(Route {
+                 charge_read,
+-                charge_until: pressed.until(),
+                 account_id,
+                 client,
+                 pick: None,
+@@ -1079,11 +1094,10 @@ impl Press {
+         let mut own_confirmation = None;
          let mut own_charge_check = None;
          if let Some(source) = &self.source {
 -            match self.own_account_by_plan(service, db, source, preview, &mut pressed) {
@@ -872,7 +1245,11 @@ index f8f86b493..473c6073f 100644
                  Ok(()) => {
                      return Ok(Route {
                          charge_read: pressed.read(&source.account_id),
-@@ -1030,7 +1041,7 @@ impl Press {
+-                        charge_until: pressed.until(),
+                         account_id: source.account_id.clone(),
+                         client: source.client,
+                         pick: None,
+@@ -1155,7 +1169,7 @@ impl Press {
                          new_project: false,
                      },
                      self.asked.clone(),
@@ -881,18 +1258,36 @@ index f8f86b493..473c6073f 100644
                  ),
              ) {
                  Ok(pick) => pick,
-@@ -1260,7 +1271,8 @@ pub(super) fn preview_launch(
+@@ -1212,7 +1226,6 @@ impl Press {
+             }
+             return Ok(Route {
+                 charge_read: pick.charge_read,
+-                charge_until: pressed.until(),
+                 account_id: id,
+                 client: pick.selected.tuple.client,
+                 pick: Some(Arc::new(pick.only())),
+@@ -1380,7 +1393,9 @@ pub(super) fn preview_launch(
+         press.effort.clone_from(&args.effort);
+         press
+     };
+-    let choice = press.chosen(service, db, true)?.map(|chosen| {
++    let mut unasked = PressedCharges::default();
++    let choice = press.chosen(service, db, true, &mut unasked)?;
++    let choice = choice.map(|chosen| {
+         let details = chosen.refusal.as_ref().map(|cause| &cause.details);
+         json!({
+             "account_id": chosen.account_id,
+@@ -1392,7 +1407,7 @@ pub(super) fn preview_launch(
      });
      let (mut overloaded, mut slowed, mut skipped) = (None, None, Vec::new());
      let mut charge_check = None;
 -    let (next, reason, retry_at) = match press.by_plan(service, db, true) {
-+    let mut unasked = PressedCharges::default();
 +    let (next, reason, retry_at) = match press.by_plan(service, db, true, &mut unasked) {
          Ok(route) => {
              // Only a model that the person named starts anyway, and then they have to know.
              if press.source.is_none()
 diff --git a/crates/ade-core/src/pty/lifecycle/queued_dispatch.rs b/crates/ade-core/src/pty/lifecycle/queued_dispatch.rs
-index d6496db6c..e5d99dc2c 100644
+index 4a7057bb0..edc130f92 100644
 --- a/crates/ade-core/src/pty/lifecycle/queued_dispatch.rs
 +++ b/crates/ade-core/src/pty/lifecycle/queued_dispatch.rs
 @@ -120,6 +120,8 @@ impl Manager {
@@ -1015,7 +1410,7 @@ index d6496db6c..e5d99dc2c 100644
          if entry.idle_input.is_some() {
              {
 diff --git a/crates/ade-core/src/pty/lifecycle/roles.rs b/crates/ade-core/src/pty/lifecycle/roles.rs
-index e3b753cc1..7c67aa331 100644
+index af9ba9fee..bc37b0439 100644
 --- a/crates/ade-core/src/pty/lifecycle/roles.rs
 +++ b/crates/ade-core/src/pty/lifecycle/roles.rs
 @@ -7,6 +7,7 @@ mod introduction_tests;
@@ -1035,7 +1430,7 @@ index e3b753cc1..7c67aa331 100644
  use roles_approval::{LaunchApproval, resume_source};
  
  use crate::{
-@@ -700,6 +703,24 @@ fn start_kind(
+@@ -730,6 +733,24 @@ fn start_kind(
      Ok(super::managed_plan::task_kind(task.summary.kind))
  }
  
@@ -1060,7 +1455,7 @@ index e3b753cc1..7c67aa331 100644
  impl Manager {
      pub(crate) fn set_role_sandbox(
          &self,
-@@ -1072,18 +1093,35 @@ impl Manager {
+@@ -1105,18 +1126,35 @@ impl Manager {
          approval_id: Option<&str>,
          choice: Choice,
      ) -> Result<JsonObject> {
@@ -1101,7 +1496,7 @@ index e3b753cc1..7c67aa331 100644
                  result => return result,
              }
          }
-@@ -1099,6 +1137,8 @@ impl Manager {
+@@ -1132,6 +1170,8 @@ impl Manager {
          args: &StartArgs,
          approval_id: Option<&str>,
          choice: Choice,
@@ -1110,15 +1505,15 @@ index e3b753cc1..7c67aa331 100644
      ) -> Result<JsonObject> {
          // A saved wizard role can be started by key, including on a project with a plan. A role that
          // has run already, or a start that names a client, a model or an account, is taken as asked.
-@@ -1165,7 +1205,6 @@ impl Manager {
-         let gates = Gates::of(&receipt.request.principal);
+@@ -1203,7 +1243,6 @@ impl Manager {
+         )?;
          let mut held_client = None;
          let mut unchecked = None;
 -        let mut pressed_charges = super::managed_plan::PressedCharges::default();
          let (managed_plan, chosen) = {
              let shared = store;
              let store = shared.lock().expect("store poisoned");
-@@ -1186,6 +1225,12 @@ impl Manager {
+@@ -1224,6 +1263,12 @@ impl Manager {
                      .map_err(store_failure)?
                      .into_iter()
                      .find(|role| role.key == args.role.key);
@@ -1131,7 +1526,7 @@ index e3b753cc1..7c67aa331 100644
                  let had = role.as_ref().map(super::managed_plan::kind);
                  let usual = role.as_ref().map(|role| role.client);
                  // A person's start says itself whether they choose a client. Every other one that
-@@ -1355,28 +1400,41 @@ impl Manager {
+@@ -1411,28 +1456,41 @@ impl Manager {
                      return Ok(result);
                  }
                  let project = role_project_record(&store, &args.project_id)?;
@@ -1181,10 +1576,10 @@ index e3b753cc1..7c67aa331 100644
          let turn = repository_turn(service, store, &args.project_id)?;
          let past = args
              .resume_past
-@@ -1391,22 +1449,23 @@ impl Manager {
-                 )
-             })
-             .transpose()?;
+@@ -1455,22 +1513,23 @@ impl Manager {
+         } else {
+             gates
+         };
 -        let scan = args.resume_from_session.as_ref().map(|request| {
 -            adoption::Scan::read(
 -                self,
@@ -1216,7 +1611,7 @@ index e3b753cc1..7c67aa331 100644
                  past::project_mode(&store, &args.project_id)?
              } else {
                  store
-@@ -1547,7 +1606,7 @@ impl Manager {
+@@ -1611,7 +1670,7 @@ impl Manager {
                      .map_or_else(|| project_cwd(&args.project_id), role_cwd),
              };
              let cwd = adoption.as_ref().map_or(&cwd, |source| &source.cwd);
@@ -1225,7 +1620,7 @@ index e3b753cc1..7c67aa331 100644
              let location = role_location(service, &store, &args.project_id, cwd)?;
              let at = now();
              let registered_role = existing.is_some();
-@@ -1558,7 +1617,7 @@ impl Manager {
+@@ -1622,7 +1681,7 @@ impl Manager {
                  Some(role)
                      if role.first_prompt_set == Some(true)
                          && role.state == AdapterRoleState::NeverStarted
@@ -1234,7 +1629,7 @@ index e3b753cc1..7c67aa331 100644
                          && args.prompt.is_none() =>
                  {
                      store
-@@ -1632,7 +1691,9 @@ impl Manager {
+@@ -1696,7 +1755,9 @@ impl Manager {
                      at,
                  )?,
              };
@@ -1245,7 +1640,7 @@ index e3b753cc1..7c67aa331 100644
                  role,
                  row,
                  location,
-@@ -1640,8 +1701,24 @@ impl Manager {
+@@ -1704,8 +1765,24 @@ impl Manager {
                  project,
                  stored_prompt,
                  adoption,
@@ -1271,16 +1666,46 @@ index e3b753cc1..7c67aa331 100644
          let was_local = role.local.is_some();
          role.local = args
              .local
-@@ -1750,7 +1827,7 @@ impl Manager {
-                     asker.clone(),
+@@ -1815,7 +1892,7 @@ impl Manager {
                      excluded.clone(),
                      asked.clone(),
+                     !args.by_plan,
 -                    &mut pressed_charges,
 +                    &mut *pressed_charges,
                  );
                  let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
                  let pick = match super::managed_plan::choose_asked(
-@@ -2026,6 +2103,19 @@ impl Manager {
+@@ -1985,19 +2062,20 @@ impl Manager {
+                 |prompt| format!("{}\n{prompt}", task.prompt),
+             )
+         });
+-        let mut limit_check = account_id
+-            .as_deref()
+-            .map(|id| pressed_charges.gate_read(id))
+-            .unwrap_or(gate::StartLimitCheck {
+-                until: pressed_charges.until(),
+-                ..gate::StartLimitCheck::default()
+-            });
+         if let Some((client, account)) = &chosen {
+             let role = (project.id.as_str(), role.id.as_str());
+-            if route::check_choice(service, store, role, (*client, account), gates)? {
+-                limit_check.account = Some(account);
++            let (to, prior_read) = (
++                (*client, account.as_str()),
++                pressed_charges.gate_read(account),
++            );
++            if route::check_choice(service, store, role, to, gates, prior_read)? {
++                pressed_charges.note_gate_read(account);
+             }
+         }
++        let limit_check = match account_id.as_deref() {
++            Some(id) => pressed_charges.gate_read(id),
++            None => pressed_charges.check(None),
++        };
+         // Check an agent's authority before contacting the chosen server or reading its key.
+         if role.local.is_some() && !is_person(&receipt.request.principal) {
+             let approval = LaunchApproval {
+@@ -2102,6 +2180,19 @@ impl Manager {
                  payer,
              ),
          );
@@ -1300,7 +1725,7 @@ index e3b753cc1..7c67aa331 100644
          let session = self.session(&launch.row)?;
          let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
          let result = if let Some(source) = adoption {
-@@ -2052,9 +2142,37 @@ impl Manager {
+@@ -2128,9 +2219,37 @@ impl Manager {
          args: &RelaunchArgs,
          approval_id: Option<&str>,
      ) -> Result<JsonObject> {
@@ -1339,25 +1764,25 @@ index e3b753cc1..7c67aa331 100644
      fn relaunch_role_with(
          &self,
          service: &Arc<Service>,
-@@ -2063,6 +2181,8 @@ impl Manager {
+@@ -2139,6 +2258,8 @@ impl Manager {
          args: &RelaunchArgs,
          approval_id: Option<&str>,
          promotion: Option<promotion::Promotion<'_>>,
 +        first: &mut First,
 +        pressed: &mut super::managed_plan::PressedCharges,
      ) -> Result<JsonObject> {
-         // recovery.md: an integrated duty's recovery request goes through the
-         // recovery admission of the role's open episode, never this relaunch.
-@@ -2092,7 +2212,7 @@ impl Manager {
+         let gates = direct_launch_gates(
+             receipt,
+@@ -2178,7 +2299,7 @@ impl Manager {
+         }
          // Nobody pressed: the core restarts a role that stands after its limit has reset.
          let core = by_core(&receipt.request.principal);
-         let gates = Gates::of(&receipt.request.principal);
 -        let (project, prepare) = {
 +        let (project, key, prepare) = {
              let store = store.lock().expect("store poisoned");
              if let Some(result) = receipt.check(&*store)? {
                  return Ok(result);
-@@ -2136,17 +2256,39 @@ impl Manager {
+@@ -2222,17 +2343,39 @@ impl Manager {
                  )?;
                  let row = role_terminal(&store, &role)?;
                  expect_generation(row.generation, Some(args.expect_generation))?;
@@ -1401,7 +1826,7 @@ index e3b753cc1..7c67aa331 100644
          let store_handle = store;
          let press = {
              let store = store.lock().expect("store poisoned");
-@@ -2155,8 +2297,9 @@ impl Manager {
+@@ -2241,8 +2384,9 @@ impl Manager {
              }
              if promotion.is_none() && route::concerns(&store, args)? {
                  // The route asks vendors, so what no account changes is refused before it.
@@ -1412,8 +1837,8 @@ index e3b753cc1..7c67aa331 100644
                  let session = self.session(&row)?;
                  super::moves::refuse_moving(&session)?;
                  if pristine.is_some() {
-@@ -2173,7 +2316,14 @@ impl Manager {
-         let named = args.account_id.is_some();
+@@ -2259,7 +2403,14 @@ impl Manager {
+         let named = args.account_id.is_some() && args.confirm_full_limit.is_none();
          let named_client = args.client.is_some();
          let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
 -        let route = press.map(|press| press.route(service, store)).transpose()?;
@@ -1428,7 +1853,7 @@ index e3b753cc1..7c67aa331 100644
          let routed;
          let args = if let Some(route) = &route {
              route::shown(args.expect_account_id.as_deref(), Some(&route.account_id))?;
-@@ -2202,6 +2352,11 @@ impl Manager {
+@@ -2289,6 +2440,11 @@ impl Manager {
              if promotion.is_some() {
                  promotion::check_target(&store, &role, &row, self.session(&row)?.as_ref())?;
              }
@@ -1440,7 +1865,7 @@ index e3b753cc1..7c67aa331 100644
              let resume = if role.local.is_some() {
                  binding
              } else if let Some(binding) = &binding {
-@@ -2239,7 +2394,7 @@ impl Manager {
+@@ -2329,7 +2485,7 @@ impl Manager {
                                  choice,
                                  saves: route.is_none(),
                              },
@@ -1449,7 +1874,7 @@ index e3b753cc1..7c67aa331 100644
                          );
                      }
                      let (target, _) = crate::accounts::select(
-@@ -2285,6 +2440,7 @@ impl Manager {
+@@ -2384,6 +2540,7 @@ impl Manager {
              let project_record = role_project_record(&store, &project)?;
              (role, row, location, resume, project_record, pristine)
          };
@@ -1457,7 +1882,7 @@ index e3b753cc1..7c67aa331 100644
          let client = args
              .client
              .or_else(|| resume.as_ref().map(|binding| binding.client))
-@@ -2321,7 +2477,7 @@ impl Manager {
+@@ -2420,7 +2577,7 @@ impl Manager {
                  mode = None;
              }
              if role.client == AccountClient::ClaudeCode
@@ -1466,7 +1891,25 @@ index e3b753cc1..7c67aa331 100644
                  && mode != Some(false)
                  && (mode == Some(true)
                      || inherited_managed(&store.lock().expect("store poisoned"), &role)?)
-@@ -2568,6 +2724,21 @@ impl Manager {
+@@ -2501,15 +2658,8 @@ impl Manager {
+                 .check(service, &db, &approval.request, terms)?;
+         }
+         let relaunch_account = args.account_id.as_ref().or(pristine_account.as_ref());
+-        let mut limit_check = route
+-            .as_ref()
+-            .map_or_else(gate::StartLimitCheck::default, |route| {
+-                gate::StartLimitCheck {
+-                    account: route.charge_read.then_some(route.account_id.as_str()),
+-                    fresh: None,
+-                    until: route.charge_until,
+-                }
+-            });
++        let asked = route.as_ref().filter(|route| route.charge_read);
++        let mut limit_check = pressed.check(asked.map(|route| route.account_id.as_str()));
+         if gates == Gates::Pressed
+             && let Some(target) = &moved_to
+             && service.check_full_limit_without_confirmation(target, limit_check)?
+@@ -2686,6 +2836,21 @@ impl Manager {
                  check_waiting_resume(service, store, Some((launch, expected)))
              }
          };
@@ -1488,7 +1931,7 @@ index e3b753cc1..7c67aa331 100644
          let progress = progress("relaunching");
          {
              let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-@@ -2852,6 +3023,8 @@ impl Manager {
+@@ -2970,6 +3135,8 @@ impl Manager {
              if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
                  return Ok(result);
              }
@@ -1672,10 +2115,10 @@ index 000000000..6590cf5b4
 +    }
 +}
 diff --git a/crates/ade-core/src/pty/lifecycle/roles/promotion.rs b/crates/ade-core/src/pty/lifecycle/roles/promotion.rs
-index c4b6a1e9a..e7eb4f40b 100644
+index cd6641463..809b64fcb 100644
 --- a/crates/ade-core/src/pty/lifecycle/roles/promotion.rs
 +++ b/crates/ade-core/src/pty/lifecycle/roles/promotion.rs
-@@ -98,6 +98,8 @@ impl Manager {
+@@ -99,6 +99,8 @@ impl Manager {
                  caller,
                  task: args.task.as_ref(),
              }),
@@ -1685,7 +2128,7 @@ index c4b6a1e9a..e7eb4f40b 100644
      }
  }
 diff --git a/crates/ade-core/src/pty/managed.rs b/crates/ade-core/src/pty/managed.rs
-index d2902870c..404a0f42b 100644
+index 0840ae913..f50477479 100644
 --- a/crates/ade-core/src/pty/managed.rs
 +++ b/crates/ade-core/src/pty/managed.rs
 @@ -2,7 +2,7 @@
@@ -1754,7 +2197,7 @@ index d2902870c..404a0f42b 100644
  pub(super) enum Package {
      /// It is there, or the agent needs none.
 diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
-index 7688a92fa..bf7b45e03 100644
+index 81763eff1..d6bd45c3a 100644
 --- a/crates/ade-core/src/pty/mod.rs
 +++ b/crates/ade-core/src/pty/mod.rs
 @@ -115,6 +115,8 @@ pub(crate) struct Manager {
@@ -1788,7 +2231,7 @@ index 7688a92fa..bf7b45e03 100644
      /// The id of the move that owns the tab now.
      fn moving(&self) -> Option<String> {
          self.moving.lock().expect("PTY move poisoned").clone()
-@@ -848,6 +858,7 @@ impl Manager {
+@@ -869,6 +879,7 @@ impl Manager {
              histories: Mutex::default(),
              standing: Default::default(),
              unanswered: Mutex::default(),
@@ -1796,7 +2239,7 @@ index 7688a92fa..bf7b45e03 100644
              kept_off: Mutex::default(),
          }
      }
-@@ -1021,6 +1032,8 @@ impl Manager {
+@@ -1053,6 +1064,8 @@ impl Manager {
              moving: Mutex::new(None),
              move_cancelled: AtomicBool::new(false),
              pending_stops: Default::default(),
@@ -1805,7 +2248,7 @@ index 7688a92fa..bf7b45e03 100644
              replaced: Mutex::default(),
              wait_changed: self.wait_changed.clone(),
          })
-@@ -1112,6 +1125,7 @@ impl Manager {
+@@ -1144,6 +1157,7 @@ impl Manager {
              terminal.seq_head = 0;
          }
          if let Some(session) = self.get(&terminal.id) {
@@ -1814,10 +2257,10 @@ index 7688a92fa..bf7b45e03 100644
                  .running()
                  .filter(|running| running.generation == terminal.generation)
 diff --git a/crates/ade-core/src/pty/standing.rs b/crates/ade-core/src/pty/standing.rs
-index 514b6cf0c..d2d6ddc7b 100644
+index ab7b882a9..96883967a 100644
 --- a/crates/ade-core/src/pty/standing.rs
 +++ b/crates/ade-core/src/pty/standing.rs
-@@ -1141,6 +1141,15 @@ impl Manager {
+@@ -1154,6 +1154,15 @@ impl Manager {
          self.park(&format!("{terminal}/tries"))
      }
  
@@ -1830,9 +2273,9 @@ index 514b6cf0c..d2d6ddc7b 100644
 +        self.pass_gate("a choice");
 +    }
 +
-     fn park(&self, id: &str) -> Arc<Gate> {
-         let gate = Arc::new(Gate::default());
-         let mut parked = self.standing.parked.lock().expect("gates poisoned");
+     /// Holds a move between its copy of the conversation and its start.
+     pub(crate) fn park_carried_of(&self, terminal: &str) -> Arc<Gate> {
+         self.park(&format!("{terminal}/carried"))
 diff --git a/crates/ade-core/src/runtime_packages/tests.rs b/crates/ade-core/src/runtime_packages/tests.rs
 index f4fc14c78..303c37a56 100644
 --- a/crates/ade-core/src/runtime_packages/tests.rs
@@ -1882,10 +2325,10 @@ index f4fc14c78..303c37a56 100644
      let (registry, server) = npm_registry(pin, bundle_for(pin.executable, pin.version), true).await;
      let store = Store::new(platform);
 diff --git a/crates/ade-core/src/supervisor/views.rs b/crates/ade-core/src/supervisor/views.rs
-index 451608025..eb09b7549 100644
+index 5ff71d843..9cc3eb193 100644
 --- a/crates/ade-core/src/supervisor/views.rs
 +++ b/crates/ade-core/src/supervisor/views.rs
-@@ -302,6 +302,7 @@ pub(crate) fn terminal(
+@@ -303,6 +303,7 @@ pub(crate) fn terminal(
          waits: None,
          restore_limit: None,
          return_stop_pending: false,
@@ -1894,10 +2337,10 @@ index 451608025..eb09b7549 100644
          unread_mail: false,
          unread_mail_count: None,
 diff --git a/crates/ade-core/src/wire/terminals.rs b/crates/ade-core/src/wire/terminals.rs
-index 30fdb1b84..de2c5182d 100644
+index a60fbd36f..cbe44b3bb 100644
 --- a/crates/ade-core/src/wire/terminals.rs
 +++ b/crates/ade-core/src/wire/terminals.rs
-@@ -182,6 +182,9 @@ pub struct Terminal {
+@@ -207,6 +207,9 @@ pub struct Terminal {
      pub restore_limit: Option<RestoreLimit>,
      #[serde(default, skip_serializing_if = "std::ops::Not::not")]
      pub return_stop_pending: bool,
@@ -1907,7 +2350,7 @@ index 30fdb1b84..de2c5182d 100644
      /// An unsent line may stand in Claude Code's input (control.md 7.1).
      #[serde(default, skip_serializing_if = "std::ops::Not::not")]
      pub unsent_line: bool,
-@@ -271,6 +274,7 @@ impl Terminal {
+@@ -296,6 +299,7 @@ impl Terminal {
              self.hand_session = None;
              self.waits = None;
              self.return_stop_pending = false;
@@ -1916,7 +2359,7 @@ index 30fdb1b84..de2c5182d 100644
              self.unread_mail = false;
              self.unread_mail_count = None;
 diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
-index 3dbfc41e6..26a986020 100644
+index 00d75a5b1..630fc741f 100644
 --- a/docs/contracts/accounts.md
 +++ b/docs/contracts/accounts.md
 @@ -452,6 +452,14 @@ Schema v41 adds `project_account_settings.all_accounts`. A managed plan with `ac
@@ -1948,7 +2391,7 @@ index 6910d8379..ad665725b 100644
  | OS and architecture | Platform dependency | Executable in the archive |
  | --- | --- | --- |
 diff --git a/ui/e2e/managed-dialogue.spec.ts b/ui/e2e/managed-dialogue.spec.ts
-index c51b63da0..0ecd1c30c 100644
+index ae775131e..15d9ab42e 100644
 --- a/ui/e2e/managed-dialogue.spec.ts
 +++ b/ui/e2e/managed-dialogue.spec.ts
 @@ -1,4 +1,5 @@
@@ -1957,7 +2400,7 @@ index c51b63da0..0ecd1c30c 100644
  import type { Args, Result } from "../src/ipc/wire";
  import type {
    Common_AdapterNote,
-@@ -151,6 +152,17 @@ function bridge({
+@@ -154,6 +155,17 @@ function bridge({
        );
        managedReply = undefined;
      },
@@ -1975,7 +2418,7 @@ index c51b63da0..0ecd1c30c 100644
      ADE_MANAGED_EXIT(notes: Common_AdapterNote[] = []) {
        if (!terminal.agent) throw new Error("Missing Claude tab fixture");
        updateTerminal({
-@@ -796,70 +808,87 @@ for (const locale of ["ru", "en"] as const) {
+@@ -802,70 +814,87 @@ for (const locale of ["ru", "en"] as const) {
    });
  }
  
@@ -2123,9 +2566,9 @@ index c51b63da0..0ecd1c30c 100644
 +    },
 +  );
  
- test("a draft survives mail, a permission decision and a lost send reply", async ({
-   page,
-@@ -1378,3 +1407,152 @@ for (const theme of ["dark", "light"] as const)
+ for (const label of ["Retry", "Run in terminal"]) {
+   test(
+@@ -1460,3 +1489,152 @@ for (const theme of ["dark", "light"] as const)
          await expect(field).toHaveValue(words.draft);
        });
      }
@@ -2279,7 +2722,7 @@ index c51b63da0..0ecd1c30c 100644
 +  );
 +}
 diff --git a/ui/e2e/roster-start.spec.ts b/ui/e2e/roster-start.spec.ts
-index b6b2b89ef..88533e1db 100644
+index b6b2b89ef..3a6f6ab0b 100644
 --- a/ui/e2e/roster-start.spec.ts
 +++ b/ui/e2e/roster-start.spec.ts
 @@ -20,6 +20,7 @@ import {
@@ -2290,7 +2733,15 @@ index b6b2b89ef..88533e1db 100644
    teamId,
    terminals,
    updateAccount,
-@@ -1905,3 +1906,170 @@ test("@chromium @nightly-webkit a stopped tab names the charge check only when t
+@@ -144,6 +145,7 @@ async function open(
+     | "accountMove"
+     | "handoverFiles"
+     | "holdRelaunch"
++    | "fullLimit"
+   > & {
+     localRole?: string;
+     roleModels?: Record<string, string | null>;
+@@ -1905,3 +1907,248 @@ test("@chromium @nightly-webkit a stopped tab names the charge check only when t
      await page.close();
    }
  });
@@ -2346,7 +2797,11 @@ index b6b2b89ef..88533e1db 100644
 +  await page.clock.runFor(2_100);
 +  await expect(button).toHaveText(checking);
 +  await expect(line, "a late line beside the button").toHaveCount(0);
-+  await expect(list.getByText(ru.terminal.role.busy)).toHaveCount(0);
++  await expect(
++    list.locator(".role-action-reason"),
++    "a reason drawn beside the button",
++  ).toHaveCount(0);
++  await expect(button).toHaveAccessibleDescription(ru.terminal.role.busy);
 +  await expect(
 +    list.getByText(ru.core.launchAccount.byPlanChargeCheck),
 +  ).toHaveCount(0);
@@ -2377,6 +2832,80 @@ index b6b2b89ef..88533e1db 100644
 +  await shot(page, { path: info.outputPath("all-projects-late-390.png") });
 +  expect(await heldRelaunches(page, true)).toBe(1);
 +  expect(await starts(page)).toHaveLength(1);
++});
++
++test("@chromium @nightly-webkit ADE-1008 nothing is checked and nothing is late while a start asks the person", async ({
++  page,
++}, info) => {
++  await page.setViewportSize({ width: 390, height: 844 });
++  await page.clock.install();
++  const tab = {
++    ...stopped(1, "Проверяющий доплату"),
++    state: "lost" as const,
++  };
++  const account: Common_Account = { ...includedAccount, overage: "unknown" };
++  const readAt = "2026-12-27T07:00:00.000Z";
++  await open(
++    page,
++    [tab],
++    {
++      accounts: [account, ...accounts.slice(1)],
++      planPreviews: {
++        [tab.agent.role_id]: {
++          ...planned,
++          next: null,
++          reason: "metered",
++          skipped: [{ account_id: account.id, reason: "metered" }],
++          charge_check: { account_id: account.id },
++        },
++      },
++      launches: ["started"],
++      holdRelaunch: true,
++      fullLimit: { account: account.id, readAt, mayChargeExtra: true },
++    },
++    "common list",
++  );
++  const list = page.locator(".global-roster");
++  const button = list
++    .locator(".roster-item")
++    .filter({ has: page.getByText(tab.title, { exact: true }) })
++    .locator(".global-roster-relaunch")
++    .getByRole("button");
++  const line = list.locator(".core-progress");
++  const checking = ru.core.launchAccount.checkingCharges;
++  const question = page.locator(".full-limit-dialog[open]");
++  await expect(button).toHaveText(ru.terminal.role.newSession);
++  await expect(button).toBeEnabled();
++  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
++  await button.dispatchEvent("click");
++  await expect.poll(() => heldRelaunches(page)).toBe(1);
++  await expect(button).toHaveText(checking);
++  await page.clock.runFor(1_000);
++
++  expect(await heldRelaunches(page, true)).toBe(1);
++  await expect(question).toBeVisible();
++  await expect(button, "the check goes on under the question").not.toHaveText(
++    checking,
++  );
++  await page.clock.runFor(2_100);
++  await expect(line, "a line under the question").toHaveCount(0);
++  await shot(page, { path: info.outputPath("question-charges-390.png") });
++
++  await question
++    .getByRole("button", { name: ru.core.launchAccount.fullLimit.start })
++    .click();
++  await expect.poll(() => heldRelaunches(page)).toBe(1);
++  await expect(question).toHaveCount(0);
++  await expect(button, "the old check comes back").not.toHaveText(checking);
++  await expect(line, "late at once after the answer").toHaveText(
++    ru.terminal.startingRole,
++  );
++  await page.clock.runFor(2_100);
++  await expect(line).toContainText(ru.terminal.startLate);
++  expect(await heldRelaunches(page, true)).toBe(1);
++  expect((await starts(page))[1]).toMatchObject({
++    confirm_full_limit: { read_at: readAt, confirm_extra_charge: true },
++  });
 +});
 +
 +for (const width of [390, 1200])
@@ -2462,10 +2991,19 @@ index b6b2b89ef..88533e1db 100644
 +  },
 +);
 diff --git a/ui/src/core/CoreRoleForm.tsx b/ui/src/core/CoreRoleForm.tsx
-index b7a0315f5..9aaaf85cf 100644
+index 9d3205750..c7a3bb69b 100644
 --- a/ui/src/core/CoreRoleForm.tsx
 +++ b/ui/src/core/CoreRoleForm.tsx
-@@ -1093,6 +1093,7 @@ export function CoreRoleForm(props: {
+@@ -249,7 +249,7 @@ export function CoreRoleForm(props: {
+   const [confirmed, setConfirmed] = createSignal(false);
+   const busy = () => props.controls.busy();
+   const chargeProgress = createChargeProgress(
+-    busy,
++    props.controls.awaitsCore,
+     props.controls.trackChargeCheck,
+   );
+   // ADE-485: a new role of a project with a plan starts on the plan's account, named here.
+@@ -1096,6 +1096,7 @@ export function CoreRoleForm(props: {
            <Progress
              action={props.controls.action}
              what={strings.team.roster.live.starting}
@@ -2474,10 +3012,10 @@ index b7a0315f5..9aaaf85cf 100644
          </Show>
          <Show when={!lacking() && props.controls.operationError()}>
 diff --git a/ui/src/core/CoreRoster.tsx b/ui/src/core/CoreRoster.tsx
-index 01214fa26..9e42ceb06 100644
+index 449b29340..c68e523a1 100644
 --- a/ui/src/core/CoreRoster.tsx
 +++ b/ui/src/core/CoreRoster.tsx
-@@ -475,6 +475,7 @@ function RoleRow(props: {
+@@ -482,6 +482,7 @@ function RoleRow(props: {
              <Progress
                action={controls.action}
                what={strings.terminal[controls.activity()]}
@@ -2486,10 +3024,10 @@ index 01214fa26..9e42ceb06 100644
            </Show>
            <Show when={!managed() && refusal()}>
 diff --git a/ui/src/core/ProjectTerminals.tsx b/ui/src/core/ProjectTerminals.tsx
-index 7c7e13f5a..5aec3f14f 100644
+index a61e2f4f6..e97294c80 100644
 --- a/ui/src/core/ProjectTerminals.tsx
 +++ b/ui/src/core/ProjectTerminals.tsx
-@@ -93,6 +93,8 @@ const TerminalTranscript = lazy(async () => ({
+@@ -100,6 +100,8 @@ const TerminalTranscript = lazy(async () => ({
    default: (await import("../terminal/Transcript")).TerminalTranscript,
  }));
  const text = strings.terminal;
@@ -2498,9 +3036,18 @@ index 7c7e13f5a..5aec3f14f 100644
  
  function stoppedRoleLabel(terminal: Common_Terminal) {
    const exit = terminal.exit;
-@@ -400,15 +402,16 @@ export function createProjectTerminals(
-       return;
+@@ -398,6 +400,8 @@ export function createProjectTerminals(
+    */
+   const elsewhere = () => takesOver(core.connection()) !== null;
+   const busy = () => !client() || elsewhere() || action.running();
++  /** A question to the person means that the core has answered, its charge check included. */
++  const awaitsCore = () => busy() && !awaitingFullLimit();
+   const roleTab = () => terminals().find((item) => item.agent);
+   const roleAvailable = () =>
+     client()?.welcome.features.includes("agents") ?? false;
+@@ -432,15 +436,16 @@ export function createProjectTerminals(
      }
+     if (awaitingFullLimit()) return;
      const refusal = managedRefusal();
 +    // One start at a time: until this one has its answer «Запустить» is off, as for any other start.
      if (action.running()) {
@@ -2521,7 +3068,7 @@ index 7c7e13f5a..5aec3f14f 100644
        } as const;
      }
      if (!refusal) return;
-@@ -454,11 +457,11 @@ export function createProjectTerminals(
+@@ -486,11 +491,11 @@ export function createProjectTerminals(
      } as const;
    }
  
@@ -2538,15 +3085,17 @@ index 7c7e13f5a..5aec3f14f 100644
    // first, the role runs with the Dialogue and this launch's refusal is
    // dropped too. Called while the managed run is busy, so it does not go
    // through mutateRole's guard.
-@@ -517,6 +520,18 @@ export function createProjectTerminals(
-   }
+@@ -558,6 +563,20 @@ export function createProjectTerminals(
  
-   const managedPreparing = () => Boolean(managedLaunch()) && action.running();
+   const managedPreparing = () =>
+     Boolean(managedLaunch()) && action.running() && !awaitingFullLimit();
 +  // ADE-1008: a client that is asked who pays can stay silent for a while, and the start then goes on
-+  // by itself. Said only when it takes long: most start at once.
++  // by itself. Said only when it takes long: most start at once. While the person has a question to
++  // answer nothing is late, and their answer sends the start anew.
 +  const [startLate, setStartLate] = createSignal(false);
 +  createEffect(
-+    () => (action.running() ? attemptedLaunch() : undefined),
++    () =>
++      action.running() && !awaitingFullLimit() ? attemptedLaunch() : undefined,
 +    (launch) => {
 +      setStartLate(false);
 +      if (!launch) return;
@@ -2557,18 +3106,26 @@ index 7c7e13f5a..5aec3f14f 100644
    /** The same error object: any later operation's end takes its place. */
    const goOnRefusal = (roleId?: string) => {
      const refused = goOnRefused();
-@@ -953,6 +968,9 @@ export function createProjectTerminals(
+@@ -1096,6 +1115,9 @@ export function createProjectTerminals(
          : undefined;
      },
      activity,
 +    /** What the page adds once a start takes long. */
 +    startLate: () =>
 +      startLate() && action.running() ? strings.terminal.startLate : undefined,
+     awaitingFullLimit,
      attemptedAgent,
      attemptedLaunch,
-     launchResolutionRetry,
-@@ -1563,7 +1581,11 @@ export function ProjectTerminals(props: {
-           !props.controls.checkingCharges()
+@@ -1129,6 +1151,7 @@ export function createProjectTerminals(
+       setAccountAsked(roleId);
+     },
+     busy,
++    awaitsCore,
+     elsewhere,
+     client,
+     terminal,
+@@ -1708,7 +1731,11 @@ export function ProjectTerminals(props: {
+           !props.controls.awaitingFullLimit()
          }
        >
 -        <Progress action={action} what={text[props.controls.activity()]} />
@@ -2581,10 +3138,10 @@ index 7c7e13f5a..5aec3f14f 100644
        <Show when={!stoppedRefusal()}>{operationError(barAnswer.place)}</Show>
      </>
 diff --git a/ui/src/core/RoleTabHeader.tsx b/ui/src/core/RoleTabHeader.tsx
-index 628e642b0..db9b529e4 100644
+index 0b9b8ef1a..51f273e5e 100644
 --- a/ui/src/core/RoleTabHeader.tsx
 +++ b/ui/src/core/RoleTabHeader.tsx
-@@ -318,14 +318,30 @@ export function ManagedLaunchNotice(props: {
+@@ -328,14 +328,30 @@ export function ManagedLaunchNotice(props: {
            const current = launch();
            return current.state === "preparing" ? undefined : current;
          };
@@ -2616,7 +3173,16 @@ index 628e642b0..db9b529e4 100644
                </Show>
              }
            >
-@@ -1796,11 +1812,14 @@ export function RoleTabHeader(props: {
+@@ -580,7 +596,7 @@ export function RoleTabHeader(props: {
+   }>();
+   const [confirmedCharge, setConfirmedCharge] = createSignal(false);
+   const chargeProgress = createChargeProgress(
+-    props.controls.busy,
++    props.controls.awaitsCore,
+     props.controls.trackChargeCheck,
+     props.controls.accounts,
+   );
+@@ -1847,11 +1863,14 @@ export function RoleTabHeader(props: {
        ),
      );
    };
@@ -2634,7 +3200,7 @@ index 628e642b0..db9b529e4 100644
    const managedNoteId = createUniqueId();
    /** The account «Запустить» of a stopped agent starts on. */
    const startAccount = () =>
-@@ -1845,8 +1864,13 @@ export function RoleTabHeader(props: {
+@@ -1897,8 +1916,13 @@ export function RoleTabHeader(props: {
        launch.args.role_id === agent().role_id
      );
    };
@@ -2648,7 +3214,7 @@ index 628e642b0..db9b529e4 100644
      (props.startRefused && !resolutions[startSession()].retrying())
        ? undefined
        : startAccount();
-@@ -1873,7 +1897,7 @@ export function RoleTabHeader(props: {
+@@ -1925,7 +1949,7 @@ export function RoleTabHeader(props: {
    const startAction = () => (
      <RoleAction
        label={
@@ -2657,7 +3223,7 @@ index 628e642b0..db9b529e4 100644
            ? strings.core.launchAccount.checkingCharges
            : props.startOnly && !props.rosterStart
              ? startsResume()
-@@ -1886,7 +1910,9 @@ export function RoleTabHeader(props: {
+@@ -1939,7 +1963,9 @@ export function RoleTabHeader(props: {
        hint={props.startOnly ? startHint() : undefined}
        hintNote={props.startOnly ? startCost() : undefined}
        reason={managedFallback() ? undefined : startReason()}
@@ -2668,7 +3234,7 @@ index 628e642b0..db9b529e4 100644
        keepFocus={Boolean(props.rosterStart) && busyWith() === "busy"}
        describedBy={
          props.startOnly
-@@ -2282,8 +2308,8 @@ export function RoleTabHeader(props: {
+@@ -2337,8 +2363,8 @@ export function RoleTabHeader(props: {
                kind: "unavailable",
                reason: strings.actions.reasons.running,
              };
@@ -2679,11 +3245,24 @@ index 628e642b0..db9b529e4 100644
            if (managedFallback()) return answer(undefined);
            return answer(startReason());
          case "role.stop":
+diff --git a/ui/src/core/SavedRoleStart.tsx b/ui/src/core/SavedRoleStart.tsx
+index d4cbe1803..4b12dff30 100644
+--- a/ui/src/core/SavedRoleStart.tsx
++++ b/ui/src/core/SavedRoleStart.tsx
+@@ -88,7 +88,7 @@ export function SavedRoleStart(props: {
+   const [defaultOffer, setDefaultOffer] = createSignal(false);
+   const [accountChoice, chooseAccount] = createSignal("");
+   const chargeProgress = createChargeProgress(
+-    controls.busy,
++    controls.awaitsCore,
+     controls.trackChargeCheck,
+   );
+   createEarlyChargeCheck(controls.accounts, () => {
 diff --git a/ui/src/core/SingleAgent.tsx b/ui/src/core/SingleAgent.tsx
-index 9c22af5cf..ac8da2b52 100644
+index 35f404f42..085b6ad1f 100644
 --- a/ui/src/core/SingleAgent.tsx
 +++ b/ui/src/core/SingleAgent.tsx
-@@ -333,6 +333,7 @@ export function SingleAgent(props: {
+@@ -335,6 +335,7 @@ export function SingleAgent(props: {
              <Progress
                action={action}
                what={strings.terminal[props.controls.activity()]}
@@ -2691,6 +3270,15 @@ index 9c22af5cf..ac8da2b52 100644
              />
            </Show>
            <Show when={refusal()}>
+@@ -1468,7 +1469,7 @@ export function StartForm(props: {
+   };
+   const busy = () => props.controls.busy();
+   const chargeProgress = createChargeProgress(
+-    busy,
++    props.controls.awaitsCore,
+     props.controls.trackChargeCheck,
+   );
+   const chargeHint = () =>
 diff --git a/ui/src/core/core.css b/ui/src/core/core.css
 index db6c762de..85f6a357b 100644
 --- a/ui/src/core/core.css
@@ -2735,10 +3323,10 @@ index f557956d6..6ec504a40 100644
      </Show>
    );
 diff --git a/ui/src/i18n/en.ts b/ui/src/i18n/en.ts
-index e34309f56..1018585c7 100644
+index 37c986fed..d6d3d2f76 100644
 --- a/ui/src/i18n/en.ts
 +++ b/ui/src/i18n/en.ts
-@@ -1881,6 +1881,8 @@ export const en = {
+@@ -1953,6 +1953,8 @@ export const en = {
    terminal: {
      changingRole: "Updating the agent session…",
      startingRole: "Starting the agent…",
@@ -2747,7 +3335,7 @@ index e34309f56..1018585c7 100644
      role: {
        title: "Agent",
        resume: "Resume",
-@@ -2400,6 +2402,8 @@ export const en = {
+@@ -2499,6 +2501,8 @@ export const en = {
          versionMismatch:
            "This Claude Code version has not been verified for Dialogue yet. For now, you can write to the agent in the terminal.",
          preparing: "Preparing Claude Code for Dialogue…",
@@ -2757,10 +3345,10 @@ index e34309f56..1018585c7 100644
            "adehq could not download or verify its copy of Claude Code.",
          runInTerminal: "Run in terminal",
 diff --git a/ui/src/i18n/ru.ts b/ui/src/i18n/ru.ts
-index 6eedcb229..9100399eb 100644
+index 2343cfe5d..aa18682a8 100644
 --- a/ui/src/i18n/ru.ts
 +++ b/ui/src/i18n/ru.ts
-@@ -1878,6 +1878,8 @@ export const ru: typeof en = {
+@@ -1952,6 +1952,8 @@ export const ru: typeof en = {
    terminal: {
      changingRole: "Меняем сессию агента…",
      startingRole: "Запускаем агента…",
@@ -2769,7 +3357,7 @@ index 6eedcb229..9100399eb 100644
      role: {
        title: "Агент",
        resume: "Продолжить",
-@@ -2404,6 +2406,8 @@ export const ru: typeof en = {
+@@ -2504,6 +2506,8 @@ export const ru: typeof en = {
          versionMismatch:
            "Эта версия Claude Code ещё не проверена для диалога. Пока пишите агенту в терминале.",
          preparing: "Готовим Claude Code для диалога…",
@@ -2779,7 +3367,7 @@ index 6eedcb229..9100399eb 100644
            "adehq не удалось загрузить или проверить свою копию Claude Code.",
          runInTerminal: "Запустить в терминале",
 diff --git a/ui/src/ipc/wire.generated.ts b/ui/src/ipc/wire.generated.ts
-index eb185dd4f..7a550fd08 100644
+index b9e9defbe..2ff22c639 100644
 --- a/ui/src/ipc/wire.generated.ts
 +++ b/ui/src/ipc/wire.generated.ts
 @@ -1918,6 +1918,7 @@ export type Common_Terminal = {
@@ -2791,20 +3379,17 @@ index eb185dd4f..7a550fd08 100644
    unread_mail?: boolean;
    unread_mail_count?: number;
 diff --git a/ui/src/team/GlobalRosterActions.tsx b/ui/src/team/GlobalRosterActions.tsx
-index 6a65691af..108fca92e 100644
+index bacee2e0d..5214aaff7 100644
 --- a/ui/src/team/GlobalRosterActions.tsx
 +++ b/ui/src/team/GlobalRosterActions.tsx
-@@ -85,10 +85,16 @@ export function RosterOperation(props: { controls: ProjectTerminalActions }) {
-   return (
-     <>
-       <ManagedLaunchNotice controls={props.controls} answer={answer} />
--      <Show when={!props.controls.managedPreparing()}>
-+      <Show
-+        when={
-+          !props.controls.managedPreparing() &&
-+          !props.controls.checkingCharges()
-+        }
-+      >
+@@ -88,12 +88,14 @@ export function RosterOperation(props: { controls: ProjectTerminalActions }) {
+       <Show
+         when={
+           !props.controls.managedPreparing() &&
++          !props.controls.checkingCharges() &&
+           !props.controls.awaitingFullLimit()
+         }
+       >
          <Progress
            action={props.controls.action}
            what={strings.terminal[props.controls.activity()]}
