@@ -113,7 +113,7 @@ describe("why an account is slowed down", () => {
     expect(said).toBe(
       words.no_room(
         classes.week,
-        strings.percentOf(98),
+        strings.quota.left(2),
         words.until(at),
         words.here,
       ),

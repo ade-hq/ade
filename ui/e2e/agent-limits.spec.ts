@@ -155,7 +155,7 @@ for (const [language, width] of [
       );
       await expect(short!.locator(".ov-limit-note")).toHaveText(text.reset);
       await expect(short!).not.toContainText("64");
-      await expect(week!.locator(".ov-limit-value")).toContainText("41");
+      await expect(week!.locator(".ov-limit-value")).toContainText("59");
       await expect(card.locator(".ov-agent-read")).toHaveText(text.read);
       await frame(
         page,
@@ -176,8 +176,8 @@ for (const [language, width] of [
       await expect(card).not.toContainText("83");
       const windows = card.locator(".ov-agent-window");
       for (const [n, percent] of [
-        [2, "41"],
-        [3, "12"],
+        [2, "59"],
+        [3, "88"],
       ] as const)
         await expect(windows.nth(n).locator(".ov-limit-value")).toContainText(
           percent,

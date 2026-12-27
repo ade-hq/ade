@@ -611,8 +611,8 @@ for (const locale of locales)
               "Если число меняли на время, оставьте своё.",
             ],
             [
-              "Сейчас в adehq: 0 %",
-              "В роутере: 6 %",
+              "Сейчас в adehq: без запаса",
+              "В роутере: запас 6 %",
               "Когда свободно 6 % или меньше, новая работа не начинается, начатая продолжается.",
             ],
             [
@@ -638,8 +638,8 @@ for (const locale of locales)
               "If the number was changed for a while, keep yours.",
             ],
             [
-              "In adehq now: 0%",
-              "In the router: 6%",
+              "In adehq now: no reserve",
+              "In the router: 6% reserved",
               "With 6% or less left, no new work starts and started work goes on.",
             ],
             [

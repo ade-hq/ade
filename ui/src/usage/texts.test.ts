@@ -229,9 +229,9 @@ describe("a ceiling and a share", () => {
   const qwen = account("qwen_code", reading([window({ name: "quota" })]));
 
   test("name the percent only when it was observed or reached", () => {
-    const now = strings.percentOf(34);
+    const used = strings.quota.used(34);
     expect(shareText("share", share({}, { percent: 34 }), codex)).toBe(
-      limits.share(strings.percentOf(50), limits.counted(now)),
+      limits.share(strings.percentOf(50), used),
     );
     expect(
       shareText(
@@ -242,7 +242,7 @@ describe("a ceiling and a share", () => {
     ).toBeNull();
     expect(
       shareText("share", share({ basis: "reached" }, { percent: 34 }), codex),
-    ).toBe(limits.share(strings.percentOf(50), limits.counted(now)));
+    ).toBe(limits.share(strings.percentOf(50), used));
   });
 
   test("a project's limit is used up at the limit, not with the account's window", () => {
@@ -254,10 +254,7 @@ describe("a ceiling and a share", () => {
           codex,
         ),
       ).toBe(
-        limits.shareReached(
-          strings.percentOf(50),
-          limits.counted(strings.percentOf(60)),
-        ),
+        limits.shareReached(strings.percentOf(50), strings.quota.used(60)),
       );
   });
 
@@ -280,9 +277,7 @@ describe("a ceiling and a share", () => {
     ).toContain(limits.notLater(at));
     expect(
       shareText("ceiling", share({}, { ...gate, resets_at: null }), codex),
-    ).toBe(
-      limits.ceiling(strings.percentOf(50), limits.now(strings.percentOf(60))),
-    );
+    ).toBe(limits.ceiling(strings.percentOf(50), strings.quota.used(60)));
   });
 
   test("zero and Qwen Code's quota have their own words", () => {

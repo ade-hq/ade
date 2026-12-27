@@ -397,9 +397,9 @@ const readings: {
       "процент не сообщается",
       "Источник: строка состояния Claude Code",
       /Прочитано \S/,
-      /Потолок adehq 80\s%: сейчас 62\s%/,
+      /Потолок adehq 80\s%: израсходовано 62\s%/,
       "в списке проекта, работает сейчас, расход за 30 д",
-      /Предел проекта 50\s%: засчитано 34\s%/,
+      /Предел проекта 50\s%: израсходовано 34\s%/,
       // No limit, so no share: the relations are the last words of the project.
       /Гранит\s*расход за 30 д\s*Расход аккаунта делится между проектами/,
       "Лимит считает всё, что потратил аккаунт, в том числе вне adehq.",
@@ -469,7 +469,7 @@ const readings: {
     detail: [
       /лимит сброшен не позже .+, новых данных нет/,
       /Потолок adehq 90\s%: лимит исчерпан, до /,
-      /Предел проекта 30\s% исчерпан: засчитано 41\s%/,
+      /Предел проекта 30\s% исчерпан: израсходовано 41\s%/,
     ],
     bars: "some",
   },
@@ -1722,7 +1722,7 @@ for (const viewport of [...sizes, { width: 1980, height: 788 }]) {
         .locator("[data-account]")
         .filter({ hasText: "Codex 2" });
       await expect(claude.locator(".ov-limit-window")).toHaveCount(1);
-      await expect(claude).toContainText(/Неделя.*0\s%.*сброс/);
+      await expect(claude).toContainText(/Неделя.*исчерпан.*сброс/);
       await expect(codex.locator(".ov-limit-window")).toHaveCount(2);
       await expect(codex).toContainText(/5 ч.*58\s%.*сброс/);
       await expect(codex).toContainText(/Неделя.*25\s%.*сброс/);
@@ -3298,16 +3298,16 @@ const paceWords = {
       [paceLong]: {
         rooms: ["Новым агентам места нет", "Новым агентам осталось < 1 %"],
         reasons: [
-          "5 ч: занято 99 %. Новые агенты здесь не запускаются до 16:10.",
-          `Неделя: занято 98 %. Важные задачи здесь не начинаются до ${day(parityWeekEnd)}: лимита может не хватить, чтобы их закончить.`,
-          `Неделя: занято 98 %. Если на другом аккаунте Claude занято меньше 50 %, новые агенты до ${day(parityWeekEnd)} сначала берут его.`,
+          "5 ч: осталось 1 %. Новые агенты здесь не запускаются до 16:10.",
+          `Неделя: осталось 2 %. Важные задачи здесь не начинаются до ${day(parityWeekEnd)}: лимита может не хватить, чтобы их закончить.`,
+          `Неделя: осталось 2 %. Если на другом аккаунте Claude осталось больше 50 %, новые агенты до ${day(parityWeekEnd)} сначала берут его.`,
         ],
       },
       [paceKept]: {
         rooms: ["Новым агентам места нет", "Новым агентам места нет"],
         reasons: [
-          "5 ч: занято 82 %, остаток оставлен начатой работе. Новые агенты здесь не запускаются до 16:10.",
-          `Неделя: занято 85 %, остальное вы оставили в запас. Новые агенты здесь не запускаются до ${day(parityWeekEnd)}.`,
+          "5 ч: осталось 18 %, остаток оставлен начатой работе. Новые агенты здесь не запускаются до 16:10.",
+          `Неделя: осталось 15 %, вы оставили этот остаток в запасе. Новые агенты здесь не запускаются до ${day(parityWeekEnd)}.`,
         ],
       },
       [paceFree]: {
@@ -3323,14 +3323,14 @@ const paceWords = {
       [paceUnknown]: {
         rooms: ["Новым агентам места нет"],
         reasons: [
-          "Неделя: занято 98 %. Новые агенты здесь не запускаются до сброса лимита.",
+          "Неделя: осталось 2 %. Новые агенты здесь не запускаются до сброса лимита.",
         ],
       },
       [paceOlder]: { rooms: [], reasons: [] },
       [paceGroup]: {
         rooms: ["Новым агентам места нет", "Новым агентам осталось 78 %"],
         reasons: [
-          `Неделя (Gemini): занято 99 %. Новые агенты на этих моделях не запускаются до ${day(parityWeekEnd)}.`,
+          `Неделя (Gemini): осталось 1 %. Новые агенты на этих моделях не запускаются до ${day(parityWeekEnd)}.`,
         ],
       },
     },
@@ -3342,16 +3342,16 @@ const paceWords = {
       [paceLong]: {
         rooms: ["No room for new agents", "< 1% left for new agents"],
         reasons: [
-          "5h: 99% used. New agents do not start here until 16:10.",
-          `Week: 98% used. Important tasks do not start here until ${day(parityWeekEnd)}: the limit may not be enough to finish them.`,
-          `Week: 98% used. If another Claude account has used less than 50%, new agents take that one first until ${day(parityWeekEnd)}.`,
+          "5h: 1% left. New agents do not start here until 16:10.",
+          `Week: 2% left. Important tasks do not start here until ${day(parityWeekEnd)}: the limit may not be enough to finish them.`,
+          `Week: 2% left. If another Claude account has more than 50% left, new agents take that one first until ${day(parityWeekEnd)}.`,
         ],
       },
       [paceKept]: {
         rooms: ["No room for new agents", "No room for new agents"],
         reasons: [
-          "5h: 82% used, and the rest is kept for work already started. New agents do not start here until 16:10.",
-          `Week: 85% used, and you keep the rest in reserve. New agents do not start here until ${day(parityWeekEnd)}.`,
+          "5h: 18% left, and it is kept for work already started. New agents do not start here until 16:10.",
+          `Week: 15% left, and you keep it in reserve. New agents do not start here until ${day(parityWeekEnd)}.`,
         ],
       },
       [paceFree]: {
@@ -3367,14 +3367,14 @@ const paceWords = {
       [paceUnknown]: {
         rooms: ["No room for new agents"],
         reasons: [
-          "Week: 98% used. New agents do not start here until the limit resets.",
+          "Week: 2% left. New agents do not start here until the limit resets.",
         ],
       },
       [paceOlder]: { rooms: [], reasons: [] },
       [paceGroup]: {
         rooms: ["No room for new agents", "78% left for new agents"],
         reasons: [
-          `Week (Gemini): 99% used. New agents do not start on these models until ${day(parityWeekEnd)}.`,
+          `Week (Gemini): 1% left. New agents do not start on these models until ${day(parityWeekEnd)}.`,
         ],
       },
     },
@@ -4690,8 +4690,9 @@ test.describe("ADE-938 limit reads", () => {
       const meter = page.locator(
         `[data-account="${codexId}"] [data-window="seven_day"] .usage-window-value`,
       );
-      await expect(meter.locator(".usage-percent")).toHaveText(/^75\s%$/);
-      await expect(meter.getByText("занято", { exact: true })).toBeVisible();
+      const left = meter.locator(".usage-percent");
+      await expect(left).toHaveText(/^осталось 25\s%$/);
+      await expect(left).toBeVisible();
     },
   );
 
@@ -4822,9 +4823,9 @@ for (const preferred of [false, true]) {
       );
       await expect(last.locator(".ov-limit-ring")).toHaveCount(0);
       await expect(
-        last.getByText(/Проект потратил.*лимита/),
-        "a signed-out account never shows the share of its last known reading",
-      ).toHaveCount(0);
+        last,
+        "a signed-out account never shows a percentage from its last known reading",
+      ).not.toContainText(/\d\s*%/);
     },
   );
 }

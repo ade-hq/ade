@@ -19,6 +19,7 @@ import { teamClientIcon } from "../clients/marks";
 import { Bar, usageTone } from "../overview/parts";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
+import { quotaRemaining } from "../i18n/quota";
 import {
   emptyDraft,
   forecast,
@@ -105,17 +106,12 @@ export function AccountChoices(props: {
                 <span class="choice-detail">
                   {text.usage(account.fiveHour, week())}
                 </span>{" "}
-                <Show
-                  when={isExhausted(account)}
-                  fallback={
-                    <span class="choice-detail">{text.left(week())}</span>
-                  }
-                >
+                <Show when={isExhausted(account) && account.reset}>
                   <span class="choice-warning">
                     {text.spent(account.reset ?? null)}
                   </span>
                 </Show>
-                <Bar value={week()} tone={usageTone(week())} />
+                <Bar value={quotaRemaining(week())} tone={usageTone(week())} />
               </span>
             </label>
           );
@@ -695,7 +691,7 @@ function PlannedRoleForm(props: PlannedRoleFormProps) {
                       </Show>
                     </p>
                     <Bar
-                      value={outlook().after ?? 0}
+                      value={quotaRemaining(outlook().after ?? 100)}
                       tone={usageTone(outlook().after ?? 0)}
                     />
                   </Show>

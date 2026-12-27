@@ -26,12 +26,14 @@ import type {
   Common_Account,
   Common_AccountClient,
   Common_AccountPlan as Plan,
+  Common_AccountLimitWindow,
   Common_AccountPlanGate as Gate,
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import { createPacer, LIMITS_MS } from "../usage/refresh";
+import { windowLength } from "../usage/texts";
 import { modelLine, switchLine } from "./switch-line";
 import { notCounted } from "./unmeasured";
 import "./account-plan.css";
@@ -307,7 +309,19 @@ export function AccountPlanStatus(props: {
                             gate.kind === "overflow_maximum",
                         )}
                       >
-                        {(gate) => <PlanGate value={gate} />}
+                        {(gate) => (
+                          <PlanGate
+                            value={gate}
+                            windows={
+                              props.preview
+                                .accounts()
+                                .find(
+                                  (account) =>
+                                    account.id === active().account_id,
+                                )?.limits?.windows
+                            }
+                          />
+                        )}
                       </For>
                     </Show>
                   </div>
@@ -386,27 +400,46 @@ export function AccountPlanStatus(props: {
   );
 }
 
-export function PlanGate(props: { value: Gate }) {
+export function PlanGate(props: {
+  value: Gate;
+  windows?: readonly Common_AccountLimitWindow[] | undefined;
+}) {
   const gate = () => props.value.gate;
   const amount = () => gate().percent;
-  const windowName = () =>
-    props.value.kind === "five_hour_share" ? text.shortWindow : text.weekWindow;
+  const windowName = () => {
+    const name = gate().window;
+    if (props.value.kind === "five_hour_share" || name === "five_hour")
+      return text.shortWindow;
+    if (props.value.kind === "project_share" || name === "seven_day")
+      return text.weekWindow;
+    const minutes = props.windows?.find(
+      (window) => window.name === name,
+    )?.window_minutes;
+    if (minutes === 300) return text.shortWindow;
+    if (minutes === 10_080) return text.weekWindow;
+    return minutes ? windowLength(minutes) : strings.usage.limits.names.other;
+  };
+  const accountLine = () => {
+    const measured = amount();
+    if (measured === null) return null;
+    const cap = props.value.limit_percent;
+    const window = windowName();
+    if (props.value.kind !== "overflow_maximum")
+      return text.use(window, measured, cap);
+    return cap === null
+      ? text.total(measured, window)
+      : strings.quota.overflowUsed(measured, cap, window);
+  };
   return (
     <div class="account-plan-usage">
-      <Show when={amount() !== null}>
-        <span>
-          {props.value.kind === "overflow_maximum"
-            ? text.total(amount() ?? 0)
-            : text.use(windowName(), amount() ?? 0, props.value.limit_percent)}
-        </span>
-      </Show>
+      <Show when={accountLine()}>{(line) => <span>{line()}</span>}</Show>
       <Show
         when={
           props.value.kind !== "overflow_maximum" &&
           props.value.vendor_percent !== null
         }
       >
-        <span>{text.total(props.value.vendor_percent ?? 0)}</span>
+        <span>{text.total(props.value.vendor_percent ?? 0, windowName())}</span>
       </Show>
       <Show
         when={

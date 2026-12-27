@@ -280,18 +280,7 @@
 .usage-percent {
   font-variant-numeric: tabular-nums;
   font-weight: 600;
-  white-space: nowrap;
-}
-
-.usage-percent-pair {
-  display: grid;
-  justify-items: end;
-}
-
-.usage-used-label {
-  color: var(--text-muted);
-  font-size: var(--text-xs);
-  white-space: nowrap;
+  text-align: end;
 }
 
 .usage-limit-text {
@@ -861,7 +850,6 @@
     white-space: nowrap;
   }
 
-  .usage-summary-windows .usage-used-label,
   .usage-summary-read,
   .usage-forecast[data-summary] .usage-forecast-context,
   .usage-forecast[data-summary]:has(.usage-forecast-short)

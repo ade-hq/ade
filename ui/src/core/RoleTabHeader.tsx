@@ -81,6 +81,7 @@ import {
   problemText,
 } from "./HookStatusLine";
 import { strings } from "../strings";
+import { quotaRemaining } from "../i18n/quota";
 import {
   payerUnknown,
   refusedAgain,
@@ -238,13 +239,14 @@ export function accountLimitLabel(
   account: Common_Account | undefined,
   now: number,
 ) {
-  const windows = account?.limits?.windows ?? [];
-  const usage = windows.flatMap((window) =>
-    !window.resets_at || Date.parse(window.resets_at) > now
-      ? (window.used_percent ?? [])
-      : [],
+  const current = (account?.limits?.windows ?? []).filter(
+    (window) => !window.resets_at || Date.parse(window.resets_at) > now,
   );
-  return usage.length ? strings.percentOf(Math.max(...usage)) : undefined;
+  if (current.some((window) => window.reached)) return text.limitReached;
+  const usage = current.flatMap((window) => window.used_percent ?? []);
+  if (usage.length === 0) return undefined;
+  const remaining = quotaRemaining(Math.max(...usage));
+  return remaining > 0 ? strings.quota.left(remaining) : text.limitReached;
 }
 
 export function TerminalDialogueButton(props: {

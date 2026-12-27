@@ -1114,9 +1114,9 @@ for (const width of [390, 1024, 1200, 1440]) {
           await expect(header.locator(".role-tab-facts dd").first()).toHaveText(
             subscription.label,
           );
-          await expect(
-            header.locator(".role-tab-facts dd").last(),
-          ).toContainText("36");
+          await expect(header.locator(".role-tab-facts dd").last()).toHaveText(
+            ru ? /^осталось 64\s*%$/ : "64% left",
+          );
           if (hasStandaloneDialogue) {
             await actionRow
               .getByRole("button", { name: dialogue, exact: true })
@@ -3211,7 +3211,9 @@ test.describe("limit gates", () => {
         block.getByText("Предел проекта 50 % исчерпан, сброс в 14:00"),
       ).toBeVisible();
       await expect(
-        block.getByText("12 % из 50 %", { exact: true }),
+        block.getByText("Израсходовано 12 % при пределе проекта 50 %", {
+          exact: true,
+        }),
       ).toBeVisible();
       await expect(shares).toHaveCount(2);
       await expect(

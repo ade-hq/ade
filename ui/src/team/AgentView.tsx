@@ -224,9 +224,10 @@ function AgentPanel(props: {
             value: account.name,
             label: account.name,
             detail: confirm.account.usage(account.fiveHour, account.week),
-            warning: isExhausted(account)
-              ? confirm.account.exhausted(account.reset ?? null)
-              : null,
+            warning:
+              isExhausted(account) && account.reset
+                ? confirm.account.exhausted(account.reset)
+                : null,
             current: account.name === agent.account,
           }));
       default:

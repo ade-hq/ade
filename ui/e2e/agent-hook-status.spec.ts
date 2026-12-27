@@ -364,9 +364,8 @@ for (const language of languages) {
           ? "Лимит неизвестен: adehq не смог подключить к Claude Code свою строку состояния, а данные о лимите приходят через неё."
           : "The limit is unknown: adehq could not connect its status line to Claude Code, and limit readings come through it.",
       );
-      await expect(header.locator(".role-tab-facts")).not.toContainText("62");
       await expect(header.locator(".role-tab-facts")).not.toContainText(
-        /0\s?%/,
+        /\d\s*%/,
       );
       await frame(page, info, `header-limit-${language}-${width}`);
     });
@@ -401,7 +400,7 @@ for (const [name, notes, window, shown] of [
     "a reading is shown where the session sends one",
     [],
     { used_percent: 62 },
-    /62/,
+    /осталось 38\s*%/,
   ],
   [
     "a reached limit stands until the reset it names",

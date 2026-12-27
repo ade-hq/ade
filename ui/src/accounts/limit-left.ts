@@ -1,3 +1,4 @@
+import { quotaRemaining } from "../i18n/quota";
 import type {
   Common_Account,
   Common_AccountLimitWindow,
@@ -88,7 +89,7 @@ function duration(window: Common_AccountLimitWindow): number {
 }
 
 const remainingPercent = (window: Common_AccountLimitWindow) =>
-  window.reached ? 0 : Math.max(0, 100 - (window.used_percent ?? 100));
+  quotaRemaining(window.used_percent ?? 100, window.reached);
 
 function windowLabel(window: Common_AccountLimitWindow): string {
   const name = period(window);
@@ -148,10 +149,7 @@ function limitLeft(
       previewWeek = lowReset ? `${line}, ${lowReset}` : line;
       continue;
     }
-    const value =
-      displayedRemaining < 1
-        ? text.lessThanOne
-        : strings.percentOf(displayedRemaining);
+    const value = strings.quota.amount(remaining, "floor");
     const line = `${windowLabel(window)} ${value}`;
     left.push(lowReset ? `${line} (${lowReset})` : line);
   }

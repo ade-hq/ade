@@ -1191,7 +1191,7 @@
     gap: 0.25rem 0.5rem;
   }
 
-  .ov-limit-ring > .ov-limit-window-name {
+  .ov-limit-ring > .ov-limit-window-caption {
     align-self: center;
   }
 }
@@ -1227,6 +1227,10 @@
   stroke-linecap: round;
 }
 
+.ov-limit-window[data-reached] .ov-limit-track {
+  stroke: var(--danger);
+}
+
 .ov-limit-window[data-level="warn"] .ov-limit-fill {
   stroke: var(--warn);
 }
@@ -1258,7 +1262,7 @@
   color: var(--danger);
 }
 
-.ov-limit-window-name {
+.ov-limit-window-caption {
   grid-area: name;
   align-self: end;
   font-size: var(--text-sm);

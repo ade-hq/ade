@@ -19,6 +19,7 @@ import {
   type CoreActions,
   type Project,
 } from "../data/projects-source";
+import { quotaRemaining } from "../i18n/quota";
 import type { CoreClient } from "../ipc/client";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { shownAccounts } from "../overview/limit-rings";
@@ -275,9 +276,12 @@ function LimitCell(props: {
     const { reached, used_percent } = limit.window;
     if (reached || used_percent === null) return text.reached;
     const left = percentLeft(used_percent);
-    return text.left(
-      left === null ? `< ${strings.percentOf(1)}` : strings.percentOf(left),
+    if (left === 0) return text.reached;
+    const amount = strings.quota.amount(
+      left ?? quotaRemaining(used_percent),
+      "short",
     );
+    return amount === null ? text.reached : text.left(amount);
   };
   /** Beside the value: a phone shows no more than that of the reading. */
   const stale = () =>
@@ -288,7 +292,12 @@ function LimitCell(props: {
     if (!limit || !account()) return null;
     const name = windowName(limit.window);
     const { end } = windowView(limit.window);
-    return limit.window.reached && end ? strings.usage.list([name, end]) : name;
+    return (limit.window.reached ||
+      (limit.window.used_percent !== null &&
+        limit.window.used_percent >= 100)) &&
+      end
+      ? strings.usage.list([name, end])
+      : name;
   };
   const others = () => {
     const limit = now();

@@ -147,7 +147,7 @@ function accountHint(account: Common_Account): string | undefined {
     return strings.core.unusable.signed_out;
   return account.limit_ceiling_percent == null
     ? undefined
-    : ceilingText(account);
+    : ceilingText(account, true);
 }
 
 /** The longest introduction of a single agent the core takes (projects.md 1.2). */

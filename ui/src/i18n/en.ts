@@ -124,9 +124,21 @@ const projectUsed = (
     ? `This project used ${percentOf(value)} of the account's weekly limit`
     : `This project used ${percentOf(value)} of the account's limit${scope}`;
 };
+const accountQuotaLeft = (remaining: number, period: string) =>
+  remaining > 0
+    ? `Account has ${quota.left(remaining)} (${period.toLowerCase()})`
+    : `Account limit reached (${period.toLowerCase()})`;
 const weeklyQuotaLeft = (week: number, period = "weekly quota") => {
   const amount = quota.amount(quotaRemaining(week));
   return amount === null ? "Limit reached" : `${amount} of ${period} left`;
+};
+
+const roleQuotaUsage = (fiveHour: number, week: number) => {
+  const short = quota.amount(quotaRemaining(fiveHour));
+  const weekly = quota.amount(quotaRemaining(week));
+  if (short !== null && weekly !== null)
+    return `Left: 5h ${short}, week ${weekly}`;
+  return `5h: ${quota.left(quotaRemaining(fiveHour))} · week: ${quota.left(quotaRemaining(week))}`;
 };
 
 /** The same of a `moment` that is ready. */
@@ -268,6 +280,9 @@ export const en = {
   quota: {
     ...quota,
     projectUsed,
+    overflowUsed: (value: number, cap: number, period: string) =>
+      `Overflow account (${period.toLowerCase()}): ${quota.used(value)} against a ${percentOf(cap)} maximum`,
+    ceiling: (limit: number) => `${percentOf(limit)} ceiling`,
   },
   money,
   moneyShort,
@@ -1135,7 +1150,6 @@ export const en = {
       day: "day",
       month: "month",
       left: (windows: string) => `Left: ${windows}`,
-      lessThanOne: `less than ${percentOf(1)}`,
       reached: "Limit reached",
       reachedWindow: (window: string) => `Limit reached (${window})`,
       reset: (iso: string, now: number) => {
@@ -4275,8 +4289,7 @@ export const en = {
         title: (name: string) => `Account for ${name}`,
         text: "The agent will restart with this account in the same tab.",
         choice: "Account",
-        usage: (fiveHour: number, week: number) =>
-          `5h: ${percentOf(fiveHour)} · week: ${percentOf(week)}`,
+        usage: roleQuotaUsage,
         none: "There are no accounts for this agent’s program.",
         exhausted: (reset: string | null) =>
           reset ? `limit reached, resets ${atReady(reset)}` : "limit reached",
@@ -4366,9 +4379,7 @@ export const en = {
       accountHint: "Usage matches the Limits page.",
       accountHintPlanned:
         "Usage matches Limits and includes the roles already planned for this project.",
-      usage: (fiveHour: number, week: number) =>
-        `5h: ${percentOf(fiveHour)} · week: ${percentOf(week)}`,
-      left: weeklyQuotaLeft,
+      usage: roleQuotaUsage,
       spent: (reset: string | null) =>
         reset ? `limit reached, resets ${atReady(reset)}` : "limit reached",
       noAccounts: (program: string) =>
@@ -4402,8 +4413,11 @@ export const en = {
       withProject:
         "This role starts with the project when you select Yes, create.",
       cost: "Estimated cost",
-      week: (account: string, before: number, after: number) =>
-        `${account}: ${percentOf(before)} of weekly quota used, about ${percentOf(after)} with this role`,
+      week: (account: string, before: number, after: number) => {
+        const now = quotaRemaining(before);
+        const next = quota.amount(quotaRemaining(after));
+        return `${account}: ${now > 0 ? weeklyQuotaLeft(before) : "weekly limit reached"}, ${next === null ? "this role is expected to use it up" : `about ${next} left with this role`}`;
+      },
       weekUnknown: (account: string) =>
         `${account}: no weekly usage estimate for this role yet`,
       reset: (time: string) => `resets ${atReady(time)}`,
@@ -5179,9 +5193,6 @@ export const en = {
       otherAccounts: "Other accounts",
       working: (names: string, _count: number) => `Working: ${names}`,
       leftLabel: "left",
-      left: (percent: string) => `${percent} left`,
-      projectUsed: (percent: string, window: string) =>
-        `This project used ${percent} of the allowance (${window}).`,
       noProjectUsage: "This project has not worked on it in the last 30 days",
       noGroupUsage:
         "This project has not worked on these accounts in the last 30 days",
@@ -5904,7 +5915,6 @@ export const en = {
       readLabel: (account: string) => `Refresh limits: ${account}`,
       agyOpenForRefresh:
         "No limits. Check that agy is installed and signed in. Open the account, then select Refresh.",
-      usedLabel: "used",
       readFailed: "Could not read this account's limits.",
       qwenOpen: "Open Qwen window",
       qwenTitle: (account: string) => `Qwen: ${account}`,
@@ -6058,8 +6068,6 @@ export const en = {
       /** Under the projects, where one of them has a limit. */
       shareNote:
         "The account's use is divided between projects by what adehq recorded. If nothing was recorded in this period, each project is counted all of it.",
-      now: (value: string) => `now ${value}`,
-      counted: (value: string) => `${value} counted`,
       windowReached: "limit used up",
       quotaReachedCeiling: "quota used up, reset time unknown",
       noCurrentWindow: "limits have reset, no new data",
@@ -6074,31 +6082,31 @@ export const en = {
         onTheseModels: "on these models",
         until: (time: string | null) =>
           time ? `until ${moment(time)}` : "until the limit resets",
-        no_room: (window: string, used: string, until: string, place: string) =>
-          `${window}: ${used} used. New agents do not start ${place} ${until}.`,
+        no_room: (window: string, left: string, until: string, place: string) =>
+          `${window}: ${left}. New agents do not start ${place} ${until}.`,
         reserve_reached: (
           window: string,
-          used: string,
+          left: string,
           until: string,
           place: string,
         ) =>
-          `${window}: ${used} used, and you keep the rest in reserve. New agents do not start ${place} ${until}.`,
+          `${window}: ${left}, and you keep it in reserve. New agents do not start ${place} ${until}.`,
         new_worker_room: (
           window: string,
-          used: string,
+          left: string,
           until: string,
           place: string,
         ) =>
-          `${window}: ${used} used, and the rest is kept for work already started. New agents do not start ${place} ${until}.`,
+          `${window}: ${left}, and it is kept for work already started. New agents do not start ${place} ${until}.`,
         high_risk_margin: (
           window: string,
-          used: string,
+          left: string,
           until: string,
           place: string,
         ) =>
-          `${window}: ${used} used. Important tasks do not start ${place} ${until}: the limit may not be enough to finish them.`,
-        claude_week_spare: (used: string, until: string) =>
-          `Week: ${used} used. If another Claude account has used less than ${percentOf(50)}, new agents take that one first ${until}.`,
+          `${window}: ${left}. Important tasks do not start ${place} ${until}: the limit may not be enough to finish them.`,
+        claude_week_spare: (left: string, until: string) =>
+          `Week: ${left}. If another Claude account has more than ${percentOf(50)} left, new agents take that one first ${until}.`,
         weekly_pace: (end: string, reset: string) =>
           `At this rate the weekly limit runs out at about ${moment(end)}, before its reset ${at(reset)}. New agents take another suitable model first if there is one.`,
       },
@@ -6648,9 +6656,10 @@ export const en = {
           : "The session continues if the agent program verifies the move",
       fresh: "Starts a new session with handover",
       start: "Starts a new session",
-      total: (value: number) => `Account total ${percentOf(value)}`,
+      total: (value: number, period = "week") =>
+        accountQuotaLeft(quotaRemaining(value), period),
       use: (name: string, value: number, cap: number | null) =>
-        `This project (${name.toLowerCase()}): ${percentOf(value)}${cap === null ? "" : ` of ${percentOf(cap)}`}`,
+        projectUsed(value, cap, name || null, true),
       reset: (when: string) => `Reset: ${when}`,
       blocked: (role: string, why: string) => `${role}: ${why}`,
       worker: (number: string) => `Worker ${number}`,
@@ -6786,6 +6795,8 @@ export const en = {
         burstHelp: "If the number was changed for a while, keep yours.",
         burstNone: `The router has 0, no new sessions. The lowest value in ${appName} is 1, so the rule is not imported.`,
         accountReserve: (account: string) => `Reserve of “${account}”`,
+        reserveAmount: (percent: number) =>
+          percent === 0 ? "no reserve" : `${percentOf(percent)} reserved`,
         accountReserveHelp: (percent: number) =>
           `With ${percentOf(percent)} or less left, no new work starts and started work goes on.`,
         project: (project: string) => `Project “${project}”`,
@@ -7276,7 +7287,9 @@ export const en = {
       ceilingUnknown: (limit: number) =>
         `${percentOf(limit)} ceiling: use unknown, no new sessions start`,
       ceilingUsed: (limit: number, used: number) =>
-        `${percentOf(limit)} ceiling, ${percentOf(used)} used`,
+        `${percentOf(limit)} ceiling, ${quota.used(used)}`,
+      ceilingUnread: (limit: number) =>
+        `${percentOf(limit)} ceiling, use unknown`,
       shareReached: (limit: number, reset: string | null) =>
         reset
           ? `Project limit ${percentOf(limit)} used up, resets ${at(reset)}`
@@ -7299,9 +7312,7 @@ export const en = {
       waitsForCommand: (until: string) =>
         `The agent is waiting for its background command; ${appName} will stop it by ${moment(until)}.`,
       used: (percent: number, limit: number | null) =>
-        limit == null
-          ? `${percentOf(percent)} of the account's limits`
-          : `${percentOf(percent)} of ${percentOf(limit)}`,
+        projectUsed(percent, limit, null),
       unknown: "use unknown",
     },
     project: {

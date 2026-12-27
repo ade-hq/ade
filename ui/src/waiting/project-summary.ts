@@ -20,6 +20,7 @@ import {
   worstWindow,
   type AgentsOf,
 } from "../overview/limit-rings";
+import { quotaRemaining } from "../i18n/quota";
 import type { LimitWindow } from "../usage/texts";
 import type { LimitsAccount } from "../usage/usage-source";
 import type { Read } from "./reader";
@@ -235,10 +236,12 @@ export function limitNow(
 }
 
 /**
- * The percent left where the rings show the percent used: the two make 100.
- * Null while less than one percent is left and the window is not spent.
+ * The summary's rounded percent left. Null while less than one percent
+ * is left and the window is not spent.
  */
 export function percentLeft(used: number): number | null {
-  const left = Math.max(0, 100 - Math.round(used));
-  return left === 0 && used < 100 ? null : left;
+  const remaining = quotaRemaining(used);
+  return remaining > 0 && remaining < 1
+    ? null
+    : 100 - Math.round(100 - remaining);
 }

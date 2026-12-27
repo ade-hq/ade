@@ -17,6 +17,7 @@ import { teamClientIcon } from "../clients/marks";
 import { Bar, usageTone } from "../overview/parts";
 import { PlusIcon } from "../shell/icons";
 import { strings } from "../strings";
+import { quotaRemaining } from "../i18n/quota";
 import { ChevronRight, PlayIcon, StopIcon } from "./icons";
 import { AgentMark, AgentRowName, AgentState } from "./parts";
 import { AccountChoices } from "./RoleForm";
@@ -348,7 +349,7 @@ function RoleConfirm(props: {
                       )}
                     </p>
                     <Bar
-                      value={seen().after ?? 0}
+                      value={quotaRemaining(seen().after ?? 100)}
                       tone={usageTone(seen().after ?? 0)}
                     />
                   </Show>

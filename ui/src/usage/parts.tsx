@@ -11,6 +11,7 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { quotaRemaining } from "../i18n/quota";
 import { Bar, usageTone } from "../overview/parts";
 import { ChevronDown } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
@@ -336,16 +337,6 @@ export function Legend(props: { text: string }) {
   );
 }
 
-/** One window: a bar only with the vendor's percent, else what is known. */
-export function UsedPercent(props: { percent: number }) {
-  return (
-    <span class="usage-percent-pair">
-      <span class="usage-percent">{strings.percentOf(props.percent)}</span>
-      <small class="usage-used-label">{text.limits.usedLabel}</small>
-    </span>
-  );
-}
-
 export function WindowValue(props: {
   window: LimitWindow;
   muted?: boolean;
@@ -357,6 +348,10 @@ export function WindowValue(props: {
   room?: string | null;
 }) {
   const view = () => windowView(props.window);
+  const remaining = () => {
+    const value = view().percent;
+    return value === null ? null : quotaRemaining(value, props.window.reached);
+  };
   const forecast = () =>
     (props.summary || props.detail) && !props.paced
       ? props.window.forecast
@@ -367,19 +362,21 @@ export function WindowValue(props: {
     props.window.state === "current" &&
     !props.window.reached;
   const said = () =>
-    [unreportedPercent() ? null : view().note, view().end].filter(
-      (part) => part !== null,
-    );
+    [
+      unreportedPercent()
+        ? null
+        : (view().note ?? (remaining() === 0 ? text.limits.reached : null)),
+      view().end,
+    ].filter((part) => part !== null);
   return (
     <span class="usage-window" data-muted={props.muted ? "" : undefined}>
-      <Show when={view().percent !== null}>
-        <span class="usage-window-value">
-          <Bar
-            value={view().percent ?? 0}
-            tone={usageTone(view().percent ?? 0)}
-          />
-          <UsedPercent percent={view().percent ?? 0} />
-        </span>
+      <Show when={remaining()}>
+        {(value) => (
+          <span class="usage-window-value">
+            <Bar value={value()} tone={usageTone(100 - value())} />
+            <span class="usage-percent">{strings.quota.left(value())}</span>
+          </span>
+        )}
       </Show>
       <Show when={said().length > 0}>
         <span class="usage-window-text">{text.list(said())}</span>
