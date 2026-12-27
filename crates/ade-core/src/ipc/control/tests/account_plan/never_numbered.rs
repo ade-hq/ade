@@ -5,7 +5,7 @@ use super::{
     choice::Working,
     *,
 };
-use crate::wire::usage::UsageNoneWhy;
+use crate::{store::account_plan::AccountPlanAccounts, wire::usage::UsageNoneWhy};
 
 const HOUR: i64 = 60 * 60 * 1000;
 
@@ -21,6 +21,9 @@ enum Says {
 /// In the account's folder: the used percentage that Claude Code names there, whatever it says of
 /// the others.
 const USED_HERE: &str = "used-here";
+
+/// In the account's folder: one byte for each question about the limits.
+const QUESTIONS: &str = "questions";
 
 struct Case {
     core: Core,
@@ -102,6 +105,11 @@ impl Case {
         fs::write(account.home.join(USED_HERE), percent.to_string()).unwrap();
     }
 
+    /// How often Claude Code has been asked for the limits in the account's folder.
+    fn questions(&self, account: &Account) -> u64 {
+        fs::metadata(account.home.join(QUESTIONS)).map_or(0, |file| file.len())
+    }
+
     /// An agent on the account that may start others.
     async fn pm(&mut self, account: &Account) -> Client {
         let (_, process) = (self.core)
@@ -156,7 +164,11 @@ fn claude_that(core: &Core, says: Arc<Mutex<Says>>) -> mpsc::Receiver<Launch> {
                         seven_day: None,
                     };
                     let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
-                    let here = fs::read_to_string(Path::new(home.unwrap()).join(USED_HERE));
+                    let home = Path::new(home.unwrap());
+                    let mut questions = fs::read(home.join(QUESTIONS)).unwrap_or_default();
+                    questions.push(b'.');
+                    fs::write(home.join(QUESTIONS), questions).unwrap();
+                    let here = fs::read_to_string(home.join(USED_HERE));
                     let here = here.ok().map(|used| Says::Used(used.parse().unwrap()));
                     let says = here.unwrap_or(*says.lock().unwrap());
                     match says {
@@ -269,6 +281,54 @@ async fn a_named_account_that_never_gave_a_number_starts_for_a_person_and_an_age
     ok(&case.owner.req("account.update", ceiling).await);
     let refused = names(&mut case.owner, &case.project, "ceiling", &other).await;
     case.nobody_started(&refused, "ceiling_unknown");
+}
+
+/// Event: a person names an account whose last question about its limits was two minutes ago and
+/// brought no number. The client is asked again before the agent starts, and only once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_client_is_asked_once_between_the_press_and_the_start() {
+    // The time between two questions is the one of the product.
+    let Some(mut case) = Case::with("").await else {
+        return;
+    };
+    let only = case.account("only").await;
+    works_on_all(&case.core, &case.project);
+    {
+        let store = case.core.service().store_handle().unwrap();
+        let _held = store.lock().unwrap();
+        let earlier = "UPDATE account_readings SET read_at = read_at - 120000
+                       WHERE account_id = ?1";
+        assert_eq!(case.core.db().execute(earlier, [&only.id]).unwrap(), 1);
+    }
+    let before = case.questions(&only);
+    assert!(before > 0, "the check of the account asked nothing");
+    let started = names(&mut case.owner, &case.project, "worker", &only).await;
+    case.started_on(&started, &only);
+    assert_eq!(case.questions(&only) - before, 1);
+    assert!(!case.numbered(&only));
+}
+
+/// Event: a person names an account whose client does not say who pays, and it has given no number.
+/// Nobody starts there, though the same account starts once its client names the plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_starts_nobody_by_name_without_a_number_where_no_payer_is_known() {
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let (good, named) = (case.account("good").await, case.account("named").await);
+    works_on_all(&case.core, &case.project);
+    case.signed_in_with(&named, None);
+    let refused = names(&mut case.owner, &case.project, "untold", &named).await;
+    println!("no payer known: {refused}");
+    case.nobody_started(&refused, UNKNOWN);
+    let started = names(&mut case.owner, &case.project, "beside", &good).await;
+    case.started_on(&started, &good);
+
+    case.signed_in_with(&named, Some("claude.ai"));
+    let started = names(&mut case.owner, &case.project, "told", &named).await;
+    println!("the plan named: {started}");
+    case.started_on(&started, &named);
+    assert!(!case.numbered(&named));
 }
 
 /// Event: the account gave numbers some time ago, and the service refuses them now. They say
@@ -727,4 +787,120 @@ async fn an_automatic_move_goes_to_no_account_without_a_number() {
         assert!(blocked(UNKNOWN) && !blocked("source_account"), "{row}");
     }
     assert_no_launch(&case.core);
+}
+
+/// Event: an agent stands at its limit and the person moves it by hand to an account that has given
+/// no number. A move needs known room, also when a person asks for it, so the agent stays. Once the
+/// client gives a number with room, the same press moves it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_by_hand_goes_to_no_account_without_a_number() {
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let (own, other) = (case.account("own").await, case.account("other").await);
+    {
+        // All accounts, and adehq moves nobody by itself.
+        let store = case.core.service().store_handle().unwrap();
+        let mut db = store.lock().unwrap();
+        let revision = db.project_account_plan(&case.project).unwrap().revision;
+        let all = AccountPlan {
+            accounts: Some(AccountPlanAccounts::All),
+            ..AccountPlan::default()
+        };
+        db.replace_account_plan(&case.project, revision, all)
+            .unwrap();
+    }
+    let mut role = {
+        let named = Some(&own);
+        Working::start(&case.core, &mut case.owner, &case.project, named, &own).await
+    };
+    comes_to_its_limit(&case.core, &mut role).await;
+    let terminal = role.terminal().clone();
+    let window = json!({"used_percentage":100, "resets_at":(now() + HOUR) / 1000});
+    let payload = json!({"session_id":role.launch.session, "rate_limits":{"five_hour":window}});
+    let line = json!({"t":"ntf", "op":"adapter.report", "args":{
+        "terminal_id":terminal["id"], "generation":terminal["generation"],
+        "source":"claude_statusline", "event":null, "payload":payload,
+        "truncated":false, "payload_bytes":payload.to_string().len(),
+    }});
+    role.peer.send(&line).await;
+    wait("the full window", || {
+        let limit = adapter(&case.core, &terminal)?["binding"]["limit"].clone();
+        (limit["kind"] == "usage_limit").then_some(())
+    })
+    .await;
+    idle(&case.core, &mut role.peer, &terminal, &role.launch).await;
+
+    let to_the_other = json!({"terminal_id":terminal["id"], "expect_generation":1,
+        "to_account_id":other.id});
+    let refused = (case.owner)
+        .mutation("account.move", to_the_other.clone(), Uuid::now_v7())
+        .await;
+    println!("without a number: {refused}");
+    let error = &refused["error"];
+    assert_eq!(error["code"], "no_move_target", "{refused}");
+    let skipped = json!({"account_id":other.id, "reason":"reading_unknown"});
+    assert_eq!(error["details"]["skipped"], skipped, "{refused}");
+    assert!(!case.numbered(&other));
+    assert!(move_states(&case.core, &terminal).is_empty());
+    assert!(terminal_generation(&case.core, &terminal, 1).is_some());
+    assert_no_launch(&case.core);
+
+    case.used(&other, 20);
+    let moved = (case.owner)
+        .mutation("account.move", to_the_other, Uuid::now_v7())
+        .await;
+    println!("with room: {moved}");
+    assert_eq!(ok(&moved)["move"]["trigger"], "manual", "{moved}");
+    assert_resume(&last_launch(&case.core), &other, &role.launch);
+}
+
+/// Event: the computer restarts while the account of an agent is used up, and the only other one has
+/// given no number. The recovery waits, and goes on there once the client gives a number with room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_goes_to_no_account_without_a_number() {
+    let quick = "reading_min_interval_ms = 1\nrecovery_retry_ms = 10\nrecovery_tick_ms = 50\n";
+    let Some(mut case) = Case::with(quick).await else {
+        return;
+    };
+    let (own, other) = (case.account("own").await, case.account("other").await);
+    works_on_all(&case.core, &case.project);
+    let role = {
+        let named = Some(&own);
+        Working::start(&case.core, &mut case.owner, &case.project, named, &own).await
+    };
+    reboot_policy(&mut case.owner, &role.started).await;
+    case.used(&own, 100);
+    own.reading(&case.core, 100, now() + HOUR);
+    let terminal = role.terminal().clone();
+    let Working {
+        started,
+        launch,
+        peer,
+    } = role;
+    drop(peer);
+    case.core.restart();
+    case.owner = case.core.owner().await;
+    let until = Instant::now() + BOUND;
+    loop {
+        let args = json!({"project_id":case.project});
+        let listed = case.owner.req("role.list", args).await;
+        let roles = ok(&listed)["roles"].as_array().unwrap();
+        let role = (roles.iter())
+            .find(|role| role["id"] == started["role"]["id"])
+            .unwrap();
+        // The other account has been looked at before the recovery says that it waits.
+        if role["recovery"]["waiting"] == "limit" {
+            break;
+        }
+        assert!(Instant::now() < until, "waiting for the recovery: {role}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!case.numbered(&other));
+    assert_no_launch(&case.core);
+    assert!(terminal_generation(&case.core, &terminal, 2).is_none());
+
+    case.used(&other, 20);
+    case.checked(&other).await;
+    assert_resume(&last_launch(&case.core), &other, &launch);
 }
