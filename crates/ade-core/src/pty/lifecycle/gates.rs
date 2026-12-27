@@ -1136,8 +1136,8 @@ impl Manager {
                 reset,
             };
             if let Some(reason) = self.return_input_wait(session, &process, &adapter, input) {
-                show(&db, &checked_return, reason);
                 look!("input or idle check before proof: {reason:?}");
+                show(&db, &checked_return, reason);
                 return Ok(());
             }
             if keeps_task(&db, &role, &checked_return.account)? {
@@ -1202,8 +1202,8 @@ impl Manager {
                 return Ok(());
             };
             if let Some(reason) = self.return_input_wait(session, &process, &adapter, input) {
-                show(&db, &checked_return, reason);
                 look!("input or idle check after proof: {reason:?}");
+                show(&db, &checked_return, reason);
                 return Ok(());
             }
             // Nobody asked for this return, so it waits for a command as a ceiling does.
@@ -1259,8 +1259,8 @@ impl Manager {
                 } else {
                     reason
                 };
-                show(&db, &checked_return, reason);
                 look!("reset proof refused: {reason:?}");
+                show(&db, &checked_return, reason);
                 return Ok(());
             }
             // Consume before ranking or launching. The original reset and
