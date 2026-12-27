@@ -1054,6 +1054,7 @@ export function CoreRoleForm(props: {
           <Progress
             action={props.controls.action}
             what={strings.team.roster.live.starting}
+            late={props.controls.startLate()}
           />
         </Show>
         <Show when={!lacking() && props.controls.operationError()}>

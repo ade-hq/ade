@@ -1708,3 +1708,45 @@ test(
     await expect(tabHint).toContainText(hint);
   },
 );
+
+for (const width of [390, 1200])
+  test(
+    `ADE-1008 a start that takes long says that it goes on by itself, ${width}`,
+    { tag: "@chromium" },
+    async ({ page }, info) => {
+      await page.setViewportSize({ width, height: 844 });
+      await page.clock.install();
+      const tab = stopped(1, "Разработчик");
+      await open(page, [tab], { launches: ["started"], holdRelaunch: true });
+      await expect(start(page, tab)).toBeEnabled();
+      await page.clock.pauseAt(
+        (await page.evaluate(() => Date.now())) + 60_000,
+      );
+      const line = row(page, tab).locator(".core-progress");
+
+      await start(page, tab).click();
+      await expect(line).toHaveText(ru.terminal.startingRole);
+      await page.clock.runFor(1_900);
+      await expect(line).toHaveText(ru.terminal.startingRole);
+      await page.clock.runFor(200);
+      await expect(line).toContainText(ru.terminal.startLate);
+      await expect(line).toBeInViewport({ ratio: 1 });
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth,
+        ),
+        "the line makes the page no wider",
+      ).toBeLessThanOrEqual(0);
+      await shot(page, { path: info.outputPath(`start-late-${width}.png`) });
+
+      await start(page, tab).dispatchEvent("click");
+      await page.clock.resume();
+      expect(
+        await heldRelaunches(page, true),
+        "a press while the start is prepared sends nothing",
+      ).toBe(1);
+      await expect(start(page, tab)).toHaveCount(0);
+      await expect(line).toHaveCount(0);
+      expect(await starts(page)).toHaveLength(1);
+    },
+  );

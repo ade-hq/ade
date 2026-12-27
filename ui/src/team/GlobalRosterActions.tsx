@@ -89,6 +89,7 @@ export function RosterOperation(props: { controls: ProjectTerminalActions }) {
         <Progress
           action={props.controls.action}
           what={strings.terminal[props.controls.activity()]}
+          late={props.controls.startLate()}
         />
       </Show>
       <Show when={!inRow() && props.controls.operationError()}>

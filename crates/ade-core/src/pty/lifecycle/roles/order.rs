@@ -1,4 +1,4 @@
-//! Starts one after another (accounts.md 5.3). A client that is asked can stay silent for a long
+//! Starts one after another (accounts.md 3.4). A client that is asked can stay silent for a long
 //! time, so a start asks it without the project's order and keeps only the turn of its own agent.
 //! With the order again it goes on only if what it had read still stands.
 use super::*;

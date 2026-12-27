@@ -1875,6 +1875,8 @@ export const ru: typeof en = {
   terminal: {
     changingRole: "Меняем сессию агента…",
     startingRole: "Запускаем агента…",
+    startLate:
+      "Запуск ещё готовится и продолжится сам, нажимать снова не нужно.",
     role: {
       title: "Агент",
       resume: "Продолжить",

@@ -1,5 +1,5 @@
 //! The client of one account does not say for long who is signed in, and an agent waits for it. The
-//! other starts of the project do not wait with it (docs/contracts/accounts.md 5.3).
+//! other starts of the project do not wait with it (docs/contracts/accounts.md 3.4).
 use super::*;
 
 /// An agent has asked for a start, and the client of its account is asked and stays silent.

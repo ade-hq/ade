@@ -1879,6 +1879,8 @@ export const en = {
   terminal: {
     changingRole: "Updating the agent session…",
     startingRole: "Starting the agent…",
+    startLate:
+      "The start is still being prepared and goes on by itself. No need to press again.",
     role: {
       title: "Agent",
       resume: "Resume",

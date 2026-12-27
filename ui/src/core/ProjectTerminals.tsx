@@ -93,6 +93,8 @@ const TerminalTranscript = lazy(async () => ({
   default: (await import("../terminal/Transcript")).TerminalTranscript,
 }));
 const text = strings.terminal;
+/** From when a start is said to go on by itself. */
+const START_LATE_MS = 2_000;
 
 function stoppedRoleLabel(terminal: Common_Terminal) {
   const exit = terminal.exit;
@@ -515,6 +517,18 @@ export function createProjectTerminals(
   }
 
   const managedPreparing = () => Boolean(managedLaunch()) && action.running();
+  // ADE-1008: a client that is asked who pays can stay silent for a while, and the start then goes on
+  // by itself. Said only when it takes long: most start at once.
+  const [startLate, setStartLate] = createSignal(false);
+  createEffect(
+    () => (action.running() ? attemptedLaunch() : undefined),
+    (launch) => {
+      setStartLate(false);
+      if (!launch) return;
+      const timer = setTimeout(() => setStartLate(true), START_LATE_MS);
+      return () => clearTimeout(timer);
+    },
+  );
   /** The same error object: any later operation's end takes its place. */
   const goOnRefusal = (roleId?: string) => {
     const refused = goOnRefused();
@@ -949,6 +963,9 @@ export function createProjectTerminals(
         : undefined;
     },
     activity,
+    /** What the page adds once a start takes long. */
+    startLate: () =>
+      startLate() && action.running() ? strings.terminal.startLate : undefined,
     attemptedAgent,
     attemptedLaunch,
     launchResolutionRetry,
@@ -1554,7 +1571,11 @@ export function ProjectTerminals(props: {
     <>
       <ManagedLaunchNotice controls={props.controls} answer={barAnswer} />
       <Show when={!props.controls.managedPreparing()}>
-        <Progress action={action} what={text[props.controls.activity()]} />
+        <Progress
+          action={action}
+          what={text[props.controls.activity()]}
+          late={props.controls.startLate()}
+        />
       </Show>
       <Show when={!stoppedRefusal()}>{operationError(barAnswer.place)}</Show>
     </>

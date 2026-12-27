@@ -321,6 +321,7 @@ export function SingleAgent(props: {
             <Progress
               action={action}
               what={strings.terminal[props.controls.activity()]}
+              late={props.controls.startLate()}
             />
           </Show>
           <Show when={refusal()}>

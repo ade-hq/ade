@@ -446,6 +446,14 @@ Schema v41 adds `project_account_settings.all_accounts`. A managed plan with `ac
 
 An implicit managed role start uses the per-kind model, effort and account selected by [the native picker](pick.md). A model or an effort that the start names stays as named ([pick.md](pick.md#a-start-that-names-a-model)), and so does a client that somebody chose ([pick.md](pick.md#a-start-on-a-chosen-client)). It ranks all primary tuples before overflow and uses saved account order to break ties within a tuple. The running account belongs to the generation. Managed selection leaves the saved per-client preferences available to legacy starts.
 
+**Starts one after another (ADE-1008).** The starts and restarts of a project go one after another, but none of them waits for the client of another's account. A client that is asked who is signed in, or for its limits, can stay silent for a minute and more. Meanwhile the start keeps only the turn of its own agent, so a second press for the same agent waits and starts nobody more. After the answer the core reads the agent once more:
+
+- it was stopped meanwhile: the start ends with `interrupted`; it was removed: with `not_found`;
+- what the start had read of it has changed (its account, client, model, effort, permission, folder, title, place or session): the core chooses and asks again. In the task queue the next pass does so, and a promotion is refused with `conflict`, which can be tried again;
+- its use, its mail and the state of its session change all the time and do not count.
+
+The check of the billing right before the process starts stays as it is. The page says after 2 s that the start goes on by itself.
+
 #### Which account a role starts on in a project with a plan
 
 A start, a relaunch and a replacement that someone asks for take the first of these:
