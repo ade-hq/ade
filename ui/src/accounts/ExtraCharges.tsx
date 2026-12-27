@@ -57,8 +57,6 @@ export function ExtraChargesDialog(props: {
       (account) => !props.accountId || account.id === props.accountId,
     );
   const manual = () => accounts().filter(manualChargeQuestion);
-  const topUp = () =>
-    accounts().filter((account) => account.extra_charges?.ask_codex_top_up);
   const of = (client: (typeof chargedClients)[number]) =>
     manual().filter((account) => account.client === client);
   /** Until the person answers here, the saved answer stands, also one from another window. */
@@ -126,55 +124,52 @@ export function ExtraChargesDialog(props: {
       </Show>
       <Show when={!reading()}>
         <For each={accounts()}>
-          {(account) => (
-            <Show
-              when={
-                programChargeLine(account) ??
-                (account.extra_charges?.codex_top_up === "dont_know"
-                  ? text.unchecked
-                  : null)
-              }
-            >
-              {(line) => (
+          {(account) => {
+            const line = () =>
+              programChargeLine(account) ??
+              (account.extra_charges?.codex_top_up === "dont_know"
+                ? text.unchecked
+                : null);
+            const asksTopUp = () => account.extra_charges?.ask_codex_top_up;
+            return (
+              <Show when={line() || asksTopUp()}>
                 <section>
                   <h3 translate="no">{account.label}</h3>
-                  <p>{line()}</p>
+                  <Show when={line()}>{(reading) => <p>{reading()}</p>}</Show>
                   <Show when={creditBalance(account)}>
                     {(balance) => <p>{balance()}</p>}
                   </Show>
+                  <Show when={asksTopUp()}>
+                    <fieldset class="extra-charges-top-up" disabled={saving()}>
+                      <legend>{text.automaticTopUp(account.label)}</legend>
+                      <p class="muted">
+                        <a
+                          href={chargePages.codex.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          {chargePages.codex.label}
+                        </a>
+                        {" · "}
+                        {text.topUpWhere}
+                      </p>
+                      <For each={topUpAnswers}>
+                        {(value) => (
+                          <button
+                            type="button"
+                            class="ov-button"
+                            onClick={() => void saveTopUp(account, value)}
+                          >
+                            {text.topUp[value]}
+                          </button>
+                        )}
+                      </For>
+                    </fieldset>
+                  </Show>
                 </section>
-              )}
-            </Show>
-          )}
-        </For>
-        <For each={topUp()}>
-          {(account) => (
-            <fieldset disabled={saving()}>
-              <legend>{text.automaticTopUp(account.label)}</legend>
-              <p class="muted">
-                <a
-                  href={chargePages.codex.href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {chargePages.codex.label}
-                </a>
-                {" · "}
-                {text.topUpWhere}
-              </p>
-              <For each={topUpAnswers}>
-                {(value) => (
-                  <button
-                    type="button"
-                    class="ov-button"
-                    onClick={() => void saveTopUp(account, value)}
-                  >
-                    {text.topUp[value]}
-                  </button>
-                )}
-              </For>
-            </fieldset>
-          )}
+              </Show>
+            );
+          }}
         </For>
         <Show when={manual().length > 0}>
           <p class="muted">

@@ -741,7 +741,11 @@ impl Press {
             return Err(unusable(id, "billing_unverified"));
         }
         if accounts::moves::metered_refusal(&row).is_some() {
-            return Err(unusable(id, "metered"));
+            let mut cause = unusable(id, "metered");
+            if preview && self.own_charge_only(service, db, source, &row)? {
+                cause.details.insert(CHARGE_CHECK_ACCOUNT.into(), json!(id));
+            }
+            return Err(cause);
         }
         self.own_account(service, db, source, preview, already_asked)?;
         self.own_room(service, db, source, preview || already_asked)?;
@@ -750,6 +754,27 @@ impl Press {
             self.own_account_pays(service, db, source)?;
         }
         Ok(())
+    }
+
+    fn own_charge_only(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+        source: &Source,
+        row: &AccountRecord,
+    ) -> Result<bool> {
+        if !service.extra_charges_need_reading(row)
+            || service.start_verdict(row) != LimitVerdict::Room
+        {
+            return Ok(false);
+        }
+        let gates = charge_read_gates(
+            service,
+            &db.lock().expect("store poisoned"),
+            row,
+            &self.role.project_id,
+        )?;
+        Ok(gates == Some(false) && self.own_account(service, db, source, true, false).is_ok())
     }
 
     /// A key would pay for the session's own account: it does not go on there by the plan. A client
@@ -917,6 +942,7 @@ impl Press {
         let mut walk = Walk::begins(service, self.unpressed && !preview);
         let mut excluded = BTreeSet::new();
         let mut own = None;
+        let mut own_charge_check = None;
         if let Some(source) = &self.source {
             match self.own_account_by_plan(service, db, source, preview, &mut pressed) {
                 Ok(()) => {
@@ -938,6 +964,7 @@ impl Press {
                     if !carried {
                         return Err(cause);
                     }
+                    own_charge_check = cause.details.get(CHARGE_CHECK_ACCOUNT).cloned();
                     own = no_room_there(&source.account_id, &cause);
                 }
                 Err(cause) => return Err(cause),
@@ -988,7 +1015,12 @@ impl Press {
                 ),
             ) {
                 Ok(pick) => pick,
-                Err(cause) => return Err(forbidden.unwrap_or(cause)),
+                Err(mut cause) => {
+                    if let Some(account) = own_charge_check {
+                        cause.details.insert(CHARGE_CHECK_ACCOUNT.into(), account);
+                    }
+                    return Err(forbidden.unwrap_or(cause));
+                }
             };
             let id = pick.selected.account_id.clone();
             if walk.over() {
@@ -1206,6 +1238,7 @@ pub(super) fn preview_launch(
         })
     });
     let (mut overloaded, mut slowed, mut skipped) = (None, None, Vec::new());
+    let mut charge_check = None;
     let (next, reason, retry_at) = match press.by_plan(service, db, true) {
         Ok(route) => {
             // Only a model that the person named starts anyway, and then they have to know.
@@ -1234,6 +1267,7 @@ pub(super) fn preview_launch(
         Err(cause) if cause.code == ErrorCode::NoAccount || stands_in_the_way(&cause) => {
             slowed = cause.details.get(SLOWED_FROM).cloned();
             skipped = passed_over(&cause);
+            charge_check = cause.details.get(CHARGE_CHECK_ACCOUNT).cloned();
             (None, Some(reason_of(&cause)), until_of(&cause.details))
         }
         Err(cause) => return Err(cause),
@@ -1258,6 +1292,9 @@ pub(super) fn preview_launch(
         "choice": choice,
     }));
     answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));
+    if !paused && let Some(account) = charge_check {
+        answer.insert(CHARGE_CHECK_ACCOUNT.into(), account);
+    }
     Ok(answer)
 }
 

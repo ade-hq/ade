@@ -215,6 +215,7 @@ export function planItem(
   if (!preview) return strings.accounts.plan.title;
   const next = preview.next;
   if (next) return text.byPlan(name(next.account_id));
+  if (chargeCheckHint(preview)) return strings.accounts.plan.title;
   // A sentence is no value of a list: it stands under the field (`chargedHint`).
   return preview.left && !isPaused(preview) && !isOverloaded(preview)
     ? strings.wizard.core.pickAccount
@@ -223,8 +224,21 @@ export function planItem(
 
 /** Under a field that asks for an account: whose it is to start, and why adehq does not choose. */
 export const chargedHint = (preview: LaunchPreview | undefined) =>
-  preview?.left && !preview.next && !isPaused(preview) && !isOverloaded(preview)
+  preview?.left &&
+  !chargeCheckHint(preview) &&
+  !preview.next &&
+  !isPaused(preview) &&
+  !isOverloaded(preview)
     ? `${leftReason(preview.left)}.`
+    : undefined;
+
+export const chargeCheckHint = (preview: LaunchPreview | undefined) =>
+  preview?.charge_check_account_id &&
+  !preview.next &&
+  !preview.choice?.applies &&
+  !isPaused(preview) &&
+  !isOverloaded(preview)
+    ? text.byPlanChargeCheck
     : undefined;
 
 function noAccount(
@@ -540,7 +554,8 @@ export function launchLine(
   const line = accountLine(preview, session, current, name);
   if (isPaused(preview))
     return line === undefined ? noPlan : paused.starts(line);
-  if (line === undefined) return noAccountLine(preview);
+  if (line === undefined)
+    return chargeCheckHint(preview) ?? noAccountLine(preview);
   const starts = !(preview.choice?.applies && preview.choice.reason);
   const overloaded = starts ? overloadedLine(preview) : undefined;
   return overloaded ? `${overloaded} ${line}` : line;
