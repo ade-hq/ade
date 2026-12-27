@@ -19,7 +19,9 @@ func main() {
 	}
 	renderer := uv.NewTerminalRenderer(os.Stdout, []string{"TERM=xterm-256color", "COLORTERM=truecolor"})
 	renderer.SetTabStops(cols)
-	renderer.SetFullscreen(true)
+	renderer.SetBackspace(true)
+	renderer.SetFullscreen(false)
+	renderer.SetRelativeCursor(true)
 	renderer.Resize(cols, rows)
 
 	// Stream more than one screen of linked output, then paint the visible table.
@@ -41,11 +43,11 @@ func main() {
 	renderer.Render(buf)
 	flush(renderer)
 
-	// The library chooses the move from five cells after a stop. At these
-	// high column numbers CBT is shorter than both absolute and relative moves.
+	// Start at the right edge and edit cells from right to left. The renderer
+	// picks each relative move itself, with hard tabs and backspace available.
 	row := rows / 2
-	for col := ((cols - 8) / 8) * 8; col > 8; col -= 24 {
-		renderer.MoveTo(col+5, row)
+	for col := ((cols - 4) / 8) * 8; col > 8; col -= 24 {
+		renderer.MoveTo(min(col+5, cols-1), row)
 		renderer.MoveTo(col, row)
 		put(buf, col, row, "edit", fmt.Sprintf("https://example.org/edit/%d", col))
 		renderer.Render(buf)

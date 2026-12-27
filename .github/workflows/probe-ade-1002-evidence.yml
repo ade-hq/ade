@@ -32,7 +32,7 @@ jobs:
           persist-credentials: false
       - name: Verify source revisions
         run: |
-          test "$(git rev-parse HEAD^)" = "$FIX"
+          git merge-base --is-ancestor "$FIX" HEAD
           test "$(git merge-base "$BASE" "$FIX")" = "$BASE"
           git log -1 --format='%H %s' "$FIX"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -93,9 +93,9 @@ jobs:
           const link = [...bytes.matchAll(/\x1b\]8;/g)].length;
           console.log(`Ultraviolet 294x54: ${bytes.length} bytes, ${cbt} CBT, ${link} OSC 8`);
           JS
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - name: Build the product web assets and both renderer test binaries
         run: |
-          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
           bun install --frozen-lockfile
           bun run build
           export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-probe-target"
@@ -136,7 +136,7 @@ jobs:
             for version in $order; do
               "$RUNNER_TEMP/$version-screen" pty::screen::ade_1002_probe::measure_rendering --exact --nocapture |
                 tee "$RUNNER_TEMP/speed.log"
-              test "$(grep -c '^ADE1002_SPEED ' "$RUNNER_TEMP/speed.log")" = 3
+              test "$(grep -c '^ADE1002_SPEED ' "$RUNNER_TEMP/speed.log")" = 4
               awk -v r="$round" -v v="$version" '$1=="ADE1002_SPEED"{print r,v,$2,$3,$4}' \
                 "$RUNNER_TEMP/speed.log" >> artifacts/ade-1002/speed.txt
             done

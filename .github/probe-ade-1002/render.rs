@@ -75,12 +75,14 @@ fn measure_rendering() {
         cols: 294,
         rows: 54,
     };
-    let plain =
-        b"\x1b[32mcompleted\x1b[0m assembling a build for the release branch\r\n".repeat(4096);
+    let plain = b"completed assembling a build for the release branch\r\n".repeat(4096);
+    let tabbed_line = format!("{}\r\n", "x\t".repeat(36));
+    let tabs = tabbed_line.repeat(54).into_bytes();
     let capture = fs::read(path.join("antigravity.bin")).unwrap();
     let linked = fs::read(path.join("ultraviolet.bin")).unwrap();
     for (id, data) in [
         ("plain", plain),
+        ("tabs", tabs),
         ("capture", capture),
         ("ultraviolet", linked),
     ] {
