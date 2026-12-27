@@ -61,10 +61,12 @@ for (const locale of locales) {
         ...fixture,
         decisions: [],
       });
-      await page.addInitScript(
-        (language) => localStorage.setItem("ade.ui.language.v1", language),
-        locale,
-      );
+      await page.addInitScript((language) => {
+        Object.assign(window, {
+          __ADE_DESKTOP__: { locale: language, ownFrame: false },
+        });
+        localStorage.setItem("ade.ui.language.v1", language);
+      }, locale);
       await page.setViewportSize(viewport);
 
       const prefix = `${locale}-${viewport.width}`;
