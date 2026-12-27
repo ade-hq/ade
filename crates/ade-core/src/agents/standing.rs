@@ -190,8 +190,7 @@ impl Awaited {
             let reset = window.resets_at.as_deref().and_then(parse_limit_timestamp);
             self.windows.is_empty() && reset.is_some_and(|reset| reset <= read_at)
         };
-        let can_prove = !self.windows.is_empty()
-            || (reading.source != LimitSource::ClaudeStatusline && evidence_at >= self.resets_at);
+        let can_prove = !self.windows.is_empty() || evidence_at >= self.resets_at;
         can_prove
             && reading.verdict != LimitVerdict::Unknown
             && reading
@@ -352,19 +351,13 @@ impl Standing {
     pub(crate) fn observe(
         &mut self,
         reading: Option<&AccountLimitReading>,
-        answer_at: Option<i64>,
+        evidence_at: Option<i64>,
         at: i64,
     ) -> bool {
         let known = reading
             .and_then(|reading| {
                 let sample = parse_limit_timestamp(&reading.read_at)?;
-                // A status line can show that a named window changed. It is not a probe answer.
-                let evidence = if reading.source == LimitSource::ClaudeStatusline {
-                    sample
-                } else {
-                    answer_at?
-                };
-                Some((reading, sample, evidence))
+                Some((reading, sample, evidence_at?))
             })
             .filter(|(_, _, evidence)| *evidence >= self.since);
         // A status line has no windows of single models, and an idle session paints it again with
@@ -723,7 +716,7 @@ mod tests {
             at,
             vec![window("seven_day", 20, Some(WEEK))],
         );
-        standing.observe(Some(&line), None, at);
+        standing.observe(Some(&line), Some(at), at);
         assert!(
             !standing.proved(),
             "the old status line must not end the wait"
@@ -1093,13 +1086,31 @@ mod tests {
     fn only_a_question_since_a_named_reset_can_prove_it() {
         let sample = RESET + 1000;
         let reply = five_hour(sample, 0, Some(RESET + HOUR));
+        let carried = CarriedLimit {
+            generation: 1,
+            since: LIMIT,
+            resets_at: RESET,
+            by_person: false,
+        };
         for asked_at in [None, Some(RESET - 1), Some(RESET), Some(RESET + 1)] {
-            let mut one = standing();
-            // An earlier attempt used the automatic restart, so this reset is named.
+            let mut one = Standing::carried(2, &carried);
             one.spent = true;
             let proved = asked_at.is_some_and(|when| when >= RESET);
-            assert_eq!(one.observe(Some(&reply), asked_at, sample), !proved);
+            assert_eq!(
+                one.observe(Some(&reply), asked_at, sample),
+                !proved,
+                "{asked_at:?}"
+            );
             assert_eq!(one.over(sample + GOES_ON_BOUND), proved.then_some(RESET));
+            assert!(!one.by_room());
         }
+
+        // A full reading since the stop establishes a new window. The account's own room
+        // can end that limit before the named reset, even after an earlier attempt to go on.
+        let mut known_full = standing();
+        known_full.spent = true;
+        assert!(!known_full.observe(Some(&reply), Some(RESET - 1), sample));
+        assert!(known_full.by_room());
+        assert_eq!(known_full.over(sample + GOES_ON_BOUND), Some(RESET - 1));
     }
 }

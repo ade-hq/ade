@@ -1778,7 +1778,7 @@ fn read_since(
         return Ok(None);
     };
     if store
-        .limit_answer_at(account, reading)?
+        .limit_evidence_at(account, reading)?
         .is_none_or(|at| at < since)
     {
         return Ok(None);

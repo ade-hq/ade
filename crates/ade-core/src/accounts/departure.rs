@@ -61,7 +61,7 @@ impl Service {
         let Some((reading, verdict)) = self.own_answer(reading) else {
             return Ok(None);
         };
-        let Some(answer_at) = store.limit_answer_at(account, reading)? else {
+        let Some(answer_at) = store.limit_evidence_at(account, reading)? else {
             return Ok(None);
         };
         let left = store.left_at(role_key, account)?;
@@ -92,7 +92,7 @@ impl Service {
             && verdict == LimitVerdict::Full
             && !reading.incomplete
             && store
-                .limit_answer_at(account, reading)?
+                .limit_evidence_at(account, reading)?
                 .is_some_and(|at| at >= since))
     }
 

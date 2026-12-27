@@ -767,7 +767,7 @@ impl Manager {
         session: &Session,
         origin: Option<&TurnOrigin>,
     ) -> Result<()> {
-        use crate::wire::accounts::{LimitSource, LimitVerdict, MoveState, parse_limit_timestamp};
+        use crate::wire::accounts::{LimitVerdict, MoveState, parse_limit_timestamp};
         let account = checked.account.as_str();
         let Some(process) = session.running().filter(|process| {
             process.generation == checked.generation && session.moving().is_none()
@@ -788,12 +788,9 @@ impl Manager {
             else {
                 return Ok(false);
             };
-            let proof_at = if reading.source == LimitSource::ClaudeStatusline {
-                parse_limit_timestamp(&reading.read_at)
-            } else {
-                db.limit_answer_at(source, &reading)
-                    .map_err(store_failure)?
-            };
+            let proof_at = db
+                .limit_evidence_at(source, &reading)
+                .map_err(store_failure)?;
             Ok(
                 reading.verdict_at(at, Some(service.accounts.limits.fresh_ms))
                     == LimitVerdict::Room

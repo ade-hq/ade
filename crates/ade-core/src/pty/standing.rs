@@ -236,7 +236,7 @@ impl Manager {
                 .and_then(|account| account.account.limits);
             let answer_at = match &reading {
                 Some(reading) => store
-                    .limit_answer_at(&role.account, reading)
+                    .limit_evidence_at(&role.account, reading)
                     .map_err(store_failure)?,
                 None => None,
             };
@@ -715,7 +715,7 @@ impl Manager {
                 .and_then(|account| account.account.limits);
             let answer_at = match &reading {
                 Some(reading) => guard
-                    .limit_answer_at(&role.account, reading)
+                    .limit_evidence_at(&role.account, reading)
                     .map_err(store_failure)?,
                 None => None,
             };

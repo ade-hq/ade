@@ -267,16 +267,20 @@ impl Store {
         .flatten())
     }
 
-    /// A reply knows only what was true when asked, and a cached sample can be older still.
-    pub(crate) fn limit_answer_at(
+    /// A status line or quota error is an observation by the session. A reply to a question
+    /// can only prove what was true when asked, and a cached sample can be older still.
+    pub(crate) fn limit_evidence_at(
         &self,
         id: &str,
         reading: &AccountLimitReading,
     ) -> Result<Option<Millis>, StoreError> {
-        if reading.source == LimitSource::ClaudeStatusline {
-            return Ok(None);
-        }
         let sample = parse_limit_timestamp(&reading.read_at);
+        if matches!(
+            reading.source,
+            LimitSource::ClaudeStatusline | LimitSource::QwenQuotaError
+        ) {
+            return Ok(sample);
+        }
         Ok(sample
             .zip(self.limits_asked_at(id)?)
             .map(|(sample, asked)| sample.min(asked)))

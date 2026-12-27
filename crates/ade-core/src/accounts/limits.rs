@@ -860,6 +860,28 @@ mod qwen_tests {
         assert!(!fx.apply(Effect::TurnSucceeded));
     }
 
+    #[test]
+    fn a_qwen_quota_event_leaves_no_quota_to_ask_for() {
+        use crate::agents::standing::Standing;
+
+        let mut fx = fixture();
+        assert!(fx.apply(Effect::QuotaExhausted));
+        let account = fx
+            .store
+            .account(&fx.row.account.id)
+            .unwrap()
+            .unwrap()
+            .account;
+        let reading = account.limits.unwrap();
+        let evidence = fx.store.limit_evidence_at(&account.id, &reading).unwrap();
+        let mut standing = Standing::new(1, AT);
+        assert!(
+            !standing.observe(Some(&reading), evidence, AT + 1_000),
+            "Qwen's full quota event leaves no answer to ask for"
+        );
+        assert!(standing.over(AT + 1_000).is_none());
+    }
+
     /// ADE-95 review B2: a role that left the account on its undated quota stop may return after
     /// a successful subscription turn on it, and not before.
     #[test]

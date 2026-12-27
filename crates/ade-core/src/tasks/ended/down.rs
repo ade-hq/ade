@@ -39,7 +39,7 @@ impl Down {
                     .account(&bound.account_id)?
                     .and_then(|account| account.account.limits);
                 let answer_at = match &reading {
-                    Some(reading) => store.limit_answer_at(&bound.account_id, reading)?,
+                    Some(reading) => store.limit_evidence_at(&bound.account_id, reading)?,
                     None => None,
                 };
                 (reading, answer_at)
