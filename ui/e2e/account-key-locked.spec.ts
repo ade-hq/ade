@@ -1,5 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
-import { accounts, addControlCore, keyAccount } from "./support/control-core";
+import {
+  accounts,
+  addControlCore,
+  controlRequests,
+  keyAccount,
+  updateAccount,
+} from "./support/control-core";
+import { shot } from "./support/core-build";
 
 type KeyOperation =
   | "account.key_add"
@@ -85,6 +92,7 @@ async function refuseKeyOperation(
 
 const fixture = accounts.find(({ id }) => id === keyAccount)!;
 const label = "Work OpenAI API";
+const cleanupOp = "019c0000-0000-7000-8000-000000000002";
 
 async function openAccounts(
   page: Page,
@@ -130,6 +138,121 @@ async function openAccounts(
   await page.goto("/?section=settings&settings=accounts");
   return page.locator('[data-client="codex"]');
 }
+
+test("pending replacement survives closing and reloading and stands beside a successful check", async ({
+  page,
+}, testInfo) => {
+  const frame = testInfo.project.name === "webkit";
+  const language = frame ? "ru" : "en";
+  if (frame) await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(
+    (locale) => localStorage.setItem("ade.ui.language.v1", locale),
+    language,
+  );
+  const savedKey = {
+    state: "stored",
+    added_at: fixture.updated_at,
+    checked_at: fixture.updated_at,
+  } as const;
+  const pendingKey = {
+    ...savedKey,
+    cleanup_pending: true,
+    cleanup_op_id: cleanupOp,
+  } as const;
+  const account = { ...fixture, label, key: pendingKey };
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [account],
+    keyCheck: { key: pendingKey, payer: "key", models: [] },
+  });
+  await page.goto("/?section=settings&settings=accounts");
+  const details = page.getByRole("button", {
+    name: language === "ru" ? `Подробнее: ${label}` : `Details: ${label}`,
+  });
+  const previous = page.getByText(
+    language === "ru"
+      ? "Прежний ключ удалить не удалось, он ещё хранится на этом компьютере. adehq попробует снова."
+      : "The previous key could not be deleted and is still stored on this computer. adehq will try again.",
+    { exact: true },
+  );
+  await details.click();
+  await expect(previous).toBeVisible();
+  await details.click();
+  await expect(previous).toHaveCount(0);
+  await page.reload();
+  await details.click();
+  await expect(previous).toBeVisible();
+  const controls = page.getByRole("region", {
+    name: language === "ru" ? "Ключ" : "Key",
+    exact: true,
+  });
+  await controls
+    .getByRole("button", {
+      name: language === "ru" ? "Проверить" : "Check",
+      exact: true,
+    })
+    .click();
+  await expect(
+    controls.getByText(language === "ru" ? "Ключ работает" : "The key works", {
+      exact: false,
+    }),
+  ).toBeVisible();
+  await expect(previous).toBeVisible();
+  await expect(
+    controls.getByRole("link", {
+      name:
+        language === "ru"
+          ? "Отозвать ключ у OpenAI"
+          : "Revoke the key at OpenAI",
+    }),
+  ).toHaveAttribute("href", "https://platform.openai.com/api-keys");
+  if (frame) {
+    await previous.scrollIntoViewIfNeeded();
+    await shot(page, { path: testInfo.outputPath("cleanup-ru-390.png") });
+  }
+  await updateAccount(page, { ...account, key: savedKey });
+  await expect(previous).toHaveCount(0);
+  await expect(
+    controls.getByRole("button", {
+      name: language === "ru" ? "Повторить" : "Try again",
+    }),
+  ).toHaveCount(0);
+});
+
+test("an interrupted add with an unknown vendor can be removed by its operation ID", async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    localStorage.setItem("ade.ui.language.v1", "en"),
+  );
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [],
+    pendingKeyAdds: [{ op_id: cleanupOp }],
+  });
+  await page.goto("/?section=settings&settings=accounts");
+  const copy = page.getByText(
+    "A key that was not added could not be deleted and is still stored on this computer. adehq will try again.",
+    { exact: true },
+  );
+  await expect(copy).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: /^Revoke the key at / }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Try again", exact: true }).click();
+  await expect(copy).toHaveCount(0);
+  expect(
+    (await controlRequests(page)).filter(
+      ({ op }) => op === "account.key_cleanup",
+    ),
+  ).toEqual([{ op: "account.key_cleanup", args: { op_id: cleanupOp } }]);
+});
 
 test("closing a rejected key form clears the submitted value", async ({
   page,

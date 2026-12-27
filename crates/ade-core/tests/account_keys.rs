@@ -161,9 +161,18 @@ fn serve(
     machine: FakeHandle,
     vendor: &Vendor,
 ) -> (Core, FakeHandle, Box<dyn IpcStream>) {
+    serve_with_cleanup_delays(platform, machine, vendor, None)
+}
+
+fn serve_with_cleanup_delays(
+    platform: Platform,
+    machine: FakeHandle,
+    vendor: &Vendor,
+    delays: Option<[Duration; 4]>,
+) -> (Core, FakeHandle, Box<dyn IpcStream>) {
     let address = vendor.origin.clone();
     let core = Core::start_with(platform, machine.another_instance(), |platform| {
-        run_with_account_key_vendor(platform, address)
+        run_with_account_key_vendor(platform, address, delays)
     });
     let mut stream = core.connect();
     let mut hello = hello();
@@ -266,6 +275,8 @@ struct PromptedDeletion {
     previous: Mutex<Option<SecretKey>>,
     accept: AtomicBool,
     prompts: AtomicUsize,
+    passive: AtomicUsize,
+    unlocked: AtomicBool,
 }
 
 impl SecretStore for PromptedDeletion {
@@ -300,6 +311,11 @@ impl SecretStore for PromptedDeletion {
             if self.accept.load(Ordering::Relaxed) {
                 return self.store.delete(key, interaction);
             }
+        } else {
+            self.passive.fetch_add(1, Ordering::Relaxed);
+            if self.unlocked.load(Ordering::Relaxed) {
+                return self.store.delete(key, interaction);
+            }
         }
         Err(PlatformError::SecretStore {
             state: SecretStoreState::Locked,
@@ -311,7 +327,7 @@ impl SecretStore for PromptedDeletion {
     }
 }
 
-fn replacement_with_retirement_prompt(dismiss_first: bool) {
+fn replacement_with_retirement_prompt(dismiss_first: bool, cleanup_by_id: bool) {
     let root = tempfile::tempdir().unwrap();
     let old = synthetic_key();
     let replacement = synthetic_key();
@@ -322,6 +338,8 @@ fn replacement_with_retirement_prompt(dismiss_first: bool) {
         previous: Mutex::new(None),
         accept: AtomicBool::new(!dismiss_first),
         prompts: AtomicUsize::new(0),
+        passive: AtomicUsize::new(0),
+        unlocked: AtomicBool::new(false),
     });
     platform.secrets = store.clone();
     let (mut core, _, mut stream) = serve(platform, machine, &vendor);
@@ -352,7 +370,28 @@ fn replacement_with_retirement_prompt(dismiss_first: bool) {
                 .is_some()
         );
         store.accept.store(true, Ordering::Relaxed);
-        write(&core, &mut *stream, "account.key_replace", op_id, args)
+        if cleanup_by_id {
+            let result = core.request(
+                &mut *stream,
+                4,
+                "account.key_cleanup",
+                json!({"op_id": op_id}),
+            );
+            let receipt = core.request(&mut *stream, 5, "operation.get", json!({"op_id": op_id}));
+            assert_eq!(receipt["result"]["operation"]["state"], "succeeded");
+            let selected = SecretKey {
+                account: format!("account-key:{}:{op_id}", id.as_str().unwrap()),
+            };
+            assert!(
+                store
+                    .get(&selected, Interaction::NotAllowed)
+                    .unwrap()
+                    .is_some()
+            );
+            result
+        } else {
+            write(&core, &mut *stream, "account.key_replace", op_id, args)
+        }
     } else {
         first
     };
@@ -376,12 +415,17 @@ fn replacement_with_retirement_prompt(dismiss_first: bool) {
 
 #[test]
 fn replacement_allows_the_system_to_prompt_for_retirement() {
-    replacement_with_retirement_prompt(false);
+    replacement_with_retirement_prompt(false, false);
 }
 
 #[test]
 fn repeating_a_replacement_can_finish_the_declined_retirement() {
-    replacement_with_retirement_prompt(true);
+    replacement_with_retirement_prompt(true, false);
+}
+
+#[test]
+fn a_pressed_cleanup_retires_the_old_key_using_only_the_operation_id() {
+    replacement_with_retirement_prompt(true, true);
 }
 
 #[test]
@@ -523,6 +567,104 @@ fn startup_finishes_a_pending_key_retirement() {
 }
 
 #[test]
+fn cleanup_keeps_retrying_after_the_first_three_delays_without_an_unlock_prompt() {
+    let root = tempfile::tempdir().unwrap();
+    let old = synthetic_key();
+    let replacement = synthetic_key();
+    let vendor = Vendor::start(vec![(&old, 200), (&replacement, 200), (&replacement, 200)]);
+    let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+    let held = Arc::new(PromptedDeletion {
+        store: platform.secrets.clone(),
+        previous: Mutex::new(None),
+        accept: AtomicBool::new(false),
+        prompts: AtomicUsize::new(0),
+        passive: AtomicUsize::new(0),
+        unlocked: AtomicBool::new(false),
+    });
+    platform.secrets = held.clone();
+    let (mut core, machine, mut stream) = serve(platform, machine, &vendor);
+    let (first, id) = add(&core, &mut *stream, &old);
+    let previous = SecretKey {
+        account: format!("account-key:{}:{first}", id.as_str().unwrap()),
+    };
+    *held.previous.lock().unwrap() = Some(previous.clone());
+    let op = Uuid::now_v7();
+    let pending = write(
+        &core,
+        &mut *stream,
+        "account.key_replace",
+        op,
+        json!({"account_id": id, "key": replacement}),
+    );
+    assert_eq!(pending["error"]["code"], "op_in_progress");
+    core.stop(&mut *stream);
+    drop(core);
+
+    let mut platform = machine.another_instance();
+    platform.secrets = held.clone();
+    let first_prompt_count = held.prompts.load(Ordering::Relaxed);
+    let previous_passive_count = held.passive.load(Ordering::Relaxed);
+    let delays = [80, 80, 80, 150].map(Duration::from_millis);
+    let (mut core, _, mut stream) =
+        serve_with_cleanup_delays(platform, machine, &vendor, Some(delays));
+    let list = core.request(&mut *stream, 3, "account.list", json!({}));
+    let key = &list["result"]["accounts"][0]["key"];
+    assert_eq!(
+        key["cleanup_pending"], true,
+        "account list must show pending key cleanup"
+    );
+    assert_eq!(key["cleanup_op_id"], json!(op));
+    let check = core.request(
+        &mut *stream,
+        4,
+        "account.key_check",
+        json!({"account_id": id}),
+    );
+    assert_eq!(check["result"]["payer"], "key");
+    assert_eq!(check["result"]["key"]["cleanup_pending"], true);
+    let after_check_prompts = held.prompts.load(Ordering::Relaxed);
+    assert_eq!(after_check_prompts, first_prompt_count + 1);
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while held.passive.load(Ordering::Relaxed) < previous_passive_count + 4 {
+        assert!(
+            Instant::now() < deadline,
+            "the initial passive retries did not run"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    held.unlocked.store(true, Ordering::Relaxed);
+    loop {
+        let listed = core.request(&mut *stream, 5, "account.list", json!({}));
+        let key = &listed["result"]["accounts"][0]["key"];
+        if key["cleanup_pending"].is_null() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the later passive retry never removed the old key"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(after_check_prompts, held.prompts.load(Ordering::Relaxed));
+    assert!(
+        held.get(&previous, Interaction::NotAllowed)
+            .unwrap()
+            .is_none()
+    );
+    let selected = SecretKey {
+        account: format!("account-key:{}:{op}", id.as_str().unwrap()),
+    };
+    assert!(
+        held.get(&selected, Interaction::NotAllowed)
+            .unwrap()
+            .is_some()
+    );
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
 fn startup_removes_a_stage_written_before_the_replacement_commit() {
     let root = tempfile::tempdir().unwrap();
     let old = synthetic_key();
@@ -603,6 +745,15 @@ fn startup_removes_a_stage_written_before_the_replacement_commit() {
 
 #[test]
 fn startup_removes_the_slot_and_home_of_an_interrupted_key_add() {
+    interrupted_key_add(false);
+}
+
+#[test]
+fn the_owner_can_clean_up_an_interrupted_add_from_its_operation_id() {
+    interrupted_key_add(true);
+}
+
+fn interrupted_key_add(press: bool) {
     let root = tempfile::tempdir().unwrap();
     let original = synthetic_key();
     let vendor = Vendor::start(vec![(&original, 200)]);
@@ -647,7 +798,31 @@ fn startup_removes_the_slot_and_home_of_an_interrupted_key_add() {
         )
         .unwrap();
 
-    let (mut restarted, _, mut stream) = serve(machine.another_instance(), machine, &vendor);
+    if press {
+        machine.set_faults(|faults| faults.secrets.prompt = PromptAnswer::Dismiss);
+        machine.lock_secrets(true);
+    }
+    let (mut restarted, machine, mut stream) = serve(machine.another_instance(), machine, &vendor);
+    if press {
+        let listed = restarted.request(&mut *stream, 3, "account.list", json!({}));
+        assert_eq!(listed["result"]["accounts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            listed["result"]["pending_key_adds"],
+            json!([{"op_id": op, "vendor": "anthropic"}])
+        );
+        assert!(!listed.to_string().contains(&id));
+        assert_eq!(machine.prompts_shown(), 0);
+        let locked =
+            restarted.request(&mut *stream, 4, "account.key_cleanup", json!({"op_id": op}));
+        assert_eq!(locked["error"]["details"]["reason"], "store_locked");
+        assert_eq!(machine.prompts_shown(), 1);
+        machine.lock_secrets(false);
+        let cleaned =
+            restarted.request(&mut *stream, 5, "account.key_cleanup", json!({"op_id": op}));
+        assert_eq!(cleaned["ok"], true);
+        let listed = restarted.request(&mut *stream, 6, "account.list", json!({}));
+        assert!(listed["result"]["pending_key_adds"].is_null());
+    }
     let receipt = restarted.request(&mut *stream, 3, "operation.get", json!({"op_id": op}));
     assert_eq!(receipt["result"]["operation"]["state"], "failed");
     assert_eq!(

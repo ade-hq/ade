@@ -158,6 +158,7 @@ impl Call {
                 | Request::AccountKeyCheck(_)
                 | Request::AccountKeyReplace(_)
                 | Request::AccountKeyRemove(_)
+                | Request::AccountKeyCleanup(_)
                 | Request::AccountRemove(_)
                 | Request::AccountProfileReview(_)
                 | Request::AccountProfileConfirm(_)
@@ -2081,6 +2082,10 @@ fn dispatch_module(
             principal,
             &call.args.account_id,
         ),
+        Request::AccountKeyCleanup(call) => {
+            let id = Uuid::parse_str(&call.args.op_id).map_err(|_| internal())?;
+            service.account_key_cleanup(principal, id)
+        }
         Request::AccountGeneratorGet(call) => {
             service.generator_options(store, &call.args).map(object)
         }

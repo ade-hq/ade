@@ -35,7 +35,7 @@ import { strings } from "../strings";
 import { settingText } from "../core/settings-registry";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { createAddAccount } from "./AddAccount";
-import { keyVendorInfo } from "./AddKey";
+import { KeyCleanupNotice, keyVendorInfo } from "./AddKey";
 import { AccountPlanEditor } from "./AccountPlanEditor";
 import { accountSettingsId } from "./AccountPlanStatus";
 import { createRemovalImpact } from "./removal-impact";
@@ -159,6 +159,9 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
   const [failure, setFailure] = createSignal<{ cause: unknown } | null>(null);
   // The person asked to look again: their own folder is read again too.
   const [looks, setLooks] = createSignal(0);
+  const [pendingAdds, setPendingAdds] =
+    createSignal<Result<"account.list">["pending_key_adds"]>();
+  const [cleanupRefresh, setCleanupRefresh] = createSignal(0);
   let again = false;
   let forced = false;
 
@@ -198,6 +201,42 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
     },
   );
 
+  createEffect(
+    () => props.core.terminalClient(),
+    (client) => {
+      setPendingAdds(undefined);
+      return client?.onEvent((event) => {
+        if (
+          event.name === "events.lagged" ||
+          (event.name === "operation.updated" &&
+            event.data.operation.op === "account.key_add")
+        ) {
+          setCleanupRefresh((count) => count + 1);
+        }
+      });
+    },
+  );
+
+  createEffect(
+    () => ({ client: props.core.terminalClient(), refresh: cleanupRefresh() }),
+    ({ client }) => {
+      if (!client) return;
+      const read = new AbortController();
+      void client
+        .request("account.list", {}, undefined, {
+          background: true,
+          signal: read.signal,
+        })
+        .then(
+          ({ pending_key_adds }) => {
+            if (!read.signal.aborted) setPendingAdds(pending_key_adds);
+          },
+          () => {},
+        );
+      return () => read.abort();
+    },
+  );
+
   return (
     <section class="accounts" aria-labelledby={heading}>
       <div class="accounts-heading">
@@ -234,6 +273,23 @@ function Accounts(props: { core: CoreActions; actions: AccountActions }) {
         </p>
       </div>
       <p class="muted">{text.lead}</p>
+      <For each={pendingAdds()}>
+        {(pending) => (
+          <KeyCleanupNotice
+            core={props.core}
+            client={
+              pending.vendor === "anthropic"
+                ? "claude_code"
+                : pending.vendor === "openai"
+                  ? "codex"
+                  : undefined
+            }
+            opId={pending.op_id}
+            adding
+            onChanged={() => setCleanupRefresh((count) => count + 1)}
+          />
+        )}
+      </For>
       <Show when={props.actions.planAvailable()}>
         <AccountPlanEditor core={props.core} actions={props.actions} />
       </Show>

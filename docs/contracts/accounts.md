@@ -219,6 +219,8 @@ Each account selects one entry in the system secret store under service `ADE`. A
 
 `account.key_check` reads the selected entry and asks for its vendor models. `account.key_replace` checks the submitted key before staging it. `account.key_remove` keeps the registry entry with `key.state: missing`. A backup carries this account record without the key. When the selected entry is absent from the restored computer's secret store, the account reports a missing key. Startup uses the recorded operation to clean up an unselected staged entry. Entries from newer operations absent from the restored backup are preserved.
 
+When a previous or staged key still needs to be deleted, the account reports `key.cleanup_pending: true` and `key.cleanup_op_id`. A successful check of the selected key leaves this warning in place until cleanup succeeds. `account.list` reports an unfinished add with a key left in the store under `pending_key_adds`, with its `op_id` and the vendor when known. These fields are derived from unfinished operations. The core retries cleanup at startup, after delays of one, five and thirty seconds, then every ten minutes, and during key actions for the account. Background retries keep the system unlock window closed. A person can press Retry to call `account.key_cleanup` with the original operation ID and allow the system unlock window. Cleanup only deletes the unused entry and finishes the original operation.
+
 A repeated add or replacement may reuse a saved result only if the submitted key matches the entry that operation selected and the account still selects it. The core compares the keys in memory. Neither key nor a hash of it is written to the receipt.
 
 The core releases the database lock before asking the system key store. The window asks the person to unlock the store in the system window and offers a retry if the store remains locked. No start or move switches to another payer while the store is locked. An unattended start never opens an unlock window. A start on an account whose key is being deleted is refused until the deletion finishes.
@@ -943,6 +945,7 @@ Conventions are core-ipc 4.1's (class, target, idempotency). Op names follow cor
 | `account.key_replace` | write | account | `op_id` | 1.9 |
 | `account.key_check` | write (stores the check) | account | by value | 1.9 |
 | `account.key_remove` | write | account | `op_id` | 1.9 |
+| `account.key_cleanup` | write | original key operation | none | 1.9 |
 | `account.check_sign_in` | write (stores the result; with `same_account` also the folder) | account | by value | 1.3, 1.5 |
 | `account.sign_in` | write | account | `op_id` | 1.8 |
 | `account.read_limits` | write (stores the reading) | account | by value | 4.3 |

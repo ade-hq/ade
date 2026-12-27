@@ -950,6 +950,13 @@ export type Wire = {
       result: Common_account_create_result;
       idempotent: true;
     };
+    "account.key_cleanup": {
+      args: {
+        op_id: Common_Uuid7;
+      };
+      result: Record<string, never>;
+      idempotent: false;
+    };
     "account.update": {
       args: Common_account_update_args;
       result: Common_account_update_result;
@@ -2909,6 +2916,10 @@ export type Common_account_list_args = {
 
 export type Common_account_list_result = {
   accounts: Common_Account[];
+  pending_key_adds?: {
+    op_id: Common_Uuid7;
+    vendor?: "anthropic" | "openai";
+  }[];
 };
 
 export type Common_account_register_args = {
@@ -2956,6 +2967,8 @@ export type Common_AccountKey = {
   state: "stored" | "missing" | "locked" | "rejected";
   added_at: Common_Timestamp;
   checked_at: Common_Timestamp;
+  cleanup_pending?: true;
+  cleanup_op_id?: Common_Uuid7;
 };
 
 export type Accounts_key_models = Common_AccountModelOption[];

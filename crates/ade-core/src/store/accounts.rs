@@ -1068,7 +1068,11 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
         .as_ref()
         .map(|key| {
             to_json(&StoredAccountKey {
-                key: key.clone(),
+                key: AccountKey {
+                    cleanup_pending: false,
+                    cleanup_op_id: None,
+                    ..key.clone()
+                },
                 payer_ref: account.payer_ref.clone(),
                 slot: key.slot,
             })

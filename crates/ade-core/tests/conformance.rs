@@ -330,7 +330,8 @@ fn response(example: &Example) -> Value {
         "accounts.schema.json#/$defs/import_confirm_response" => {
             round_trip::<Success<accounts::ImportReceipt>>(example)
         }
-        "accounts.schema.json#/$defs/import_cancel_response" => {
+        "accounts.schema.json#/$defs/import_cancel_response"
+        | "accounts.schema.json#/$defs/key_cleanup_response" => {
             round_trip::<Success<EmptyArgs>>(example)
         }
         "accounts.schema.json#/$defs/own_skills_get_response" => {

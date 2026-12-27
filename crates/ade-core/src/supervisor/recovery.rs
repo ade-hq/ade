@@ -87,10 +87,7 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
         .operations_for_recovery()?;
     for operation in operations {
         if operation.finished.is_none() {
-            if service.recover_key_retirement(store, &operation) {
-                continue;
-            }
-            if !service.recover_pending_key(store, &operation)? {
+            if service.recover_key_cleanup(store, &operation) {
                 continue;
             }
             let mut store = store.lock().expect("store poisoned");
@@ -450,7 +447,7 @@ fn settle_terminal_close(
     )
 }
 
-fn interrupted(phase: &str) -> Completion {
+pub(crate) fn interrupted(phase: &str) -> Completion {
     Completion::Failed(Error {
         code: "interrupted".into(),
         message: "The operation was interrupted by a core restart".into(),

@@ -716,6 +716,8 @@ export type ControlSetup = {
   createProject?: boolean;
   /** The accounts of this core, in place of the shared ones. */
   accounts?: Common_Account[];
+  pendingKeyAdds?: Result<"account.list">["pending_key_adds"];
+  keyCheck?: Result<"account.key_check">;
   /**
    * What `account.detect` says of the clients; without it the bridge refuses
    * the read. `window.ADE_CONTROL_DETECTIONS` counts the answers.
@@ -1717,7 +1719,20 @@ function controlBridge(setup: BridgeSetup) {
       case "worktree.list":
         return reply(id, { worktrees: mainFolders(args.project_id) });
       case "account.list":
-        return reply(id, { accounts: setup.accounts });
+        return reply(id, {
+          accounts: setup.accounts,
+          pending_key_adds: setup.pendingKeyAdds,
+        });
+      case "account.key_check":
+        if (setup.keyCheck) return reply(id, setup.keyCheck);
+        break;
+      case "account.key_cleanup":
+        if (!setup.pendingKeyAdds) break;
+        requests.push({ op, args });
+        setup.pendingKeyAdds = setup.pendingKeyAdds.filter(
+          (key) => key.op_id !== args.op_id,
+        );
+        return reply(id, {});
       case "account.move.preview":
         if (!setup.accountMove) break;
         return reply(id, { billing_route_verified: true });

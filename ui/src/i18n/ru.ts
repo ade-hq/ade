@@ -6451,7 +6451,12 @@ export const ru: typeof en = {
       checkAgain: "Проверить ещё раз",
       checkStatus: "Проверить состояние",
       pendingAdd: "Ключ ещё сохраняется.",
-      pendingReplacement: "Прежний ключ ещё удаляется.",
+      pendingReplacement:
+        "Прежний ключ удалить не удалось, он ещё хранится на этом компьютере. adehq попробует снова.",
+      pendingAddCleanup:
+        "Недобавленный ключ удалить не удалось, он ещё хранится на этом компьютере. adehq попробует снова.",
+      revokeKey: (vendor: string) => `Отозвать ключ у ${vendor}`,
+      retryCleanup: "Повторить",
       recovering: "Прежде чем повторить, проверьте, сохранился ли ключ.",
       saved: "Ключ сохранён",
       chip: {
