@@ -1,0 +1,85 @@
+name: ADE-1027 round 8 old cases
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1027-r8-old-cases"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  verify:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Clippy
+        id: clippy
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Run the fifteen old regressions by exact name
+        run: |
+          run_case() {
+            local target=$1 case_name=$2
+            shift 2
+            local log status=0
+            log=$(mktemp)
+            echo "Exact old case: $case_name"
+            cargo test --locked -p ade-core --features test-loopback,sandbox "$target" "$@" "$case_name" -- --exact --nocapture 2>&1 | tee "$log" || status=$?
+            if ! grep -qE '^running 1 test[[:space:]]*$' "$log"; then
+              printf 'The exact case did not run: %s\n' "$case_name" >&2
+              status=1
+            fi
+            rm "$log"
+            return "$status"
+          }
+          status=0
+          while IFS= read -r case_name; do
+            run_case --lib "$case_name" || status=1
+          done <<'CASES'
+          ipc::control::tests::account_plan::standing::goes_on::a_late_client_answer_during_an_orderly_stop_leaves_the_episode_open
+          ipc::control::tests::account_plan::standing::goes_on::an_agent_whose_account_would_now_pay_does_not_come_back
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::a_key_is_no_way_back_by_the_time
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::a_new_core_starts_no_key_by_the_time
+          ipc::control::tests::account_plan::standing::beside::a_start_by_the_plan_that_needs_the_week_asks_beside_such_a_session_too
+          ipc::control::tests::account_plan::standing::limit_move::another_answer_right_after_the_second_choice_leaves_the_account_to_the_next_try
+          ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::an_old_claude_code_is_told_once_and_a_new_one_brings_the_next_try
+          ipc::control::tests::account_plan::standing::failback::a_return_waits_for_a_silent_client_and_keeps_the_conversation
+          ipc::control::tests::account_plan::room_wakes::a_wait_goes_on_when_another_account_of_its_plan_gets_room
+          accounts::home_settle_tests::a_restored_folder_with_the_same_person_comes_back_by_itself
+          accounts::home_settle_tests::a_check_that_cannot_be_done_leaves_the_account_to_the_press
+          accounts::profile_recovery::tests::single_account_and_durable_replay_keep_the_historical_default
+          store::database::tests::version_18_rebuild_preserves_accounts_roles_and_account_cleanup
+          CASES
+          run_case --test 'role_tabs::role_recovery::an_older_store_migrates_with_every_role_off' claude_adapter || status=1
+          run_case --test 'agents_integration::fresh_and_v2_stores_install_the_agents_schema' conformance || status=1
+          exit "$status"
