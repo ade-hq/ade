@@ -13,6 +13,7 @@ import {
   comesBackLabel,
   comesBackNote,
   comesBackShort,
+  freshRecoveryNote,
   nameAccounts,
   recoveryWaitsFor,
 } from "./comes-back";
@@ -407,4 +408,54 @@ test("recovery settings name the wait for Antigravity subscription proof", () =>
   const expected = words.waiting.antigravity_subscription_unverified!;
   expect(recoveryWaitsFor(own)).toBe(words.waitingFor(expected));
   expect(expected).toContain("Antigravity");
+});
+
+test("fresh recovery explains the verified handover in the tab and settings", async () => {
+  const { language, setLanguage } = await import("../strings");
+  const previous = language();
+  const old = ended("recovered", null);
+  const last = old.last!;
+  const words = (switched_to: "codex" | null, expected: string) => {
+    const replacement = {
+      ...last,
+      replacement_generation: 2,
+      fresh_session: { switched_to },
+    };
+    expect(freshRecoveryNote(replacement)).toBe(expected);
+    expect(recoveryStatus({ ...old, last: replacement })).toBe(expected);
+  };
+  try {
+    setLanguage("en");
+    flush();
+    expect(freshRecoveryNote(last)).toBeUndefined();
+    expect(recoveryStatus(old)).toBe(
+      strings.control.recovery.last(
+        strings.control.recovery.outcomes.recovered,
+        strings.control.recovery.causes.crash,
+        null,
+        last.at,
+      ),
+    );
+    words(
+      null,
+      "The previous conversation could not be continued. A new session was started and given the context. The previous one is kept.",
+    );
+    words(
+      "codex",
+      "The previous conversation was not continued when the agent switched to Codex. A new session was started and given the context. The previous one is kept.",
+    );
+    setLanguage("ru");
+    flush();
+    words(
+      null,
+      "Прежний разговор не удалось продолжить. Начата новая сессия, контекст ей передан. Прежний сохранён.",
+    );
+    words(
+      "codex",
+      "При переходе на Codex прежний разговор не продолжен. Начата новая сессия, контекст ей передан. Прежний сохранён.",
+    );
+  } finally {
+    setLanguage(previous);
+    flush();
+  }
 });

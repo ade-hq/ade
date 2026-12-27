@@ -14,7 +14,7 @@ use super::{
     },
 };
 use crate::{
-    supervisor::timestamp,
+    supervisor::{recovery_reason::RecoveryLaunch, timestamp},
     wire::{
         agents::{
             AccountClient, RecoveryAuthority, RecoveryCause, RecoveryHistoryEntry,
@@ -673,7 +673,10 @@ impl Store {
     ) -> Result<(Vec<RecoveryHistoryEntry>, bool), StoreError> {
         let mut entries = read_many(
             &self.connection,
-            "SELECT * FROM recovery_history WHERE role_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+            "SELECT h.*, e.reason AS launch_reason FROM recovery_history h
+             LEFT JOIN recovery_episodes e ON e.id = h.episode_id
+               AND h.kind = 'recovered' AND e.state = 'recovered'
+             WHERE h.role_id = ?1 AND h.seq > ?2 ORDER BY h.seq LIMIT ?3",
             params![role, sqlite_integer(after)?, i64::from(limit) + 1],
             history_entry,
         )?;
@@ -714,20 +717,26 @@ impl Store {
                 crate::wire::agents::RecoverySuccessorCharges::from_stored_reason(
                     episode.reason.as_deref(),
                 );
-            let replacement_generation =
-                crate::supervisor::recovery_reason::FreshAfterBilling::from_reason(
-                    episode.reason.as_deref(),
-                )
+            let launch = RecoveryLaunch::from_stored_reason(episode.reason.as_deref());
+            let fresh_session = launch.and_then(RecoveryLaunch::fresh_session);
+            let replacement_generation = launch
+                .filter(|launch| !matches!(launch, RecoveryLaunch::Resume))
                 .and(episode.target_generation);
             Some(RecoveryLast {
                 outcome: episode.outcome()?,
                 cause: episode.cause,
                 reason: if successor_charges.is_some() {
                     Some(crate::wire::agents::RecoverySuccessorCharges::display_reason().into())
+                } else if matches!(
+                    launch,
+                    Some(RecoveryLaunch::Resume | RecoveryLaunch::Fresh(_))
+                ) {
+                    None
                 } else {
                     episode.reason
                 },
                 successor_charges,
+                fresh_session,
                 replacement_generation,
                 at: timestamp(episode.closed_at?),
             })
@@ -1061,6 +1070,9 @@ fn episode(row: &Row<'_>) -> Result<Episode, StoreError> {
 }
 
 fn history_entry(row: &Row<'_>) -> Result<RecoveryHistoryEntry, StoreError> {
+    let launch_reason: Option<String> = row.get("launch_reason")?;
+    let fresh_session = RecoveryLaunch::from_stored_reason(launch_reason.as_deref())
+        .and_then(RecoveryLaunch::fresh_session);
     let optional = |column: &str| -> Result<Option<u64>, StoreError> {
         row.get::<_, Option<i64>>(column)?.map(unsigned).transpose()
     };
@@ -1075,6 +1087,7 @@ fn history_entry(row: &Row<'_>) -> Result<RecoveryHistoryEntry, StoreError> {
         to_generation: optional("to_generation")?,
         account_id: row.get("account_id")?,
         reason: row.get("reason")?,
+        fresh_session,
         due_at: row.get::<_, Option<i64>>("due_at")?.map(timestamp),
         op_id: row.get("op_id")?,
     })

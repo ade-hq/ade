@@ -8643,6 +8643,13 @@ export const en = {
             : `extra charges are possible on ${possible}`;
         return `The agent was not restored: it could not be confirmed that a subscription pays for the previous conversation, and ${details}. Start the agent yourself.`;
       },
+      freshSession: {
+        sameProgram: "The previous conversation could not be continued.",
+        switched: (program: string) =>
+          `The previous conversation was not continued when the agent switched to ${program}.`,
+        withContext:
+          "A new session was started and given the context. The previous one is kept.",
+      },
       freshAfterBilling: {
         withContext:
           "The previous conversation was not continued: it could not be confirmed that a subscription pays for it. A new session was started and given the context. The previous one is kept.",

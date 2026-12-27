@@ -26,7 +26,7 @@ use crate::{
 use super::{roles::*, *};
 use crate::pty::input::handover_conflict;
 use crate::pty::standing::by_core;
-use crate::supervisor::recovery_reason::FreshAfterBilling;
+use crate::supervisor::recovery_reason::{FreshAfterBilling, RecoveryLaunch};
 
 const GENERATION_NOTE: &str = "handover-note.md";
 const STATE_NOTE: &str = "note.md";
@@ -1594,7 +1594,9 @@ impl Flow<'_> {
                     .as_ref()
                     .filter(|pick| pick.charge_read)
                     .map(|pick| pick.selected.account_id.as_str()),
-                fresh_after_billing(self.recovery.as_ref()),
+                self.recovery
+                    .as_ref()
+                    .map(roles::recovery::Admission::launch),
             ),
         );
         if let Ok(launch) = &planned {
@@ -1733,7 +1735,7 @@ fn plan_successor(
     location: Location,
     project: &ProjectRecord,
     row: &HandoverRecord,
-    (gates_judged, asked_account, replacement): (bool, Option<&str>, Option<FreshAfterBilling>),
+    (gates_judged, asked_account, replacement): (bool, Option<&str>, Option<RecoveryLaunch>),
 ) -> Result<RoleLaunch> {
     let request = &row.request;
     let to = &request.to;

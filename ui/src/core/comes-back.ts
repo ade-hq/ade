@@ -233,7 +233,14 @@ export function freshRecoveryNote(
   last: RecoveryLast | null | undefined,
 ): string | undefined {
   if (last?.outcome !== "recovered") return undefined;
-  const text = strings.control.recovery.freshAfterBilling;
+  const { freshSession, freshAfterBilling: text } = strings.control.recovery;
+  if (last.fresh_session) {
+    const { switched_to } = last.fresh_session;
+    const first = switched_to
+      ? freshSession.switched(clientNames[switched_to])
+      : freshSession.sameProgram;
+    return `${first} ${freshSession.withContext}`;
+  }
   if (last.reason === "fresh_after_billing_with_context")
     return text.withContext;
   if (last.reason === "fresh_after_billing_without_context")

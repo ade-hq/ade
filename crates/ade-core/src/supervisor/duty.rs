@@ -19,7 +19,7 @@ use super::{
     Service,
     continuation::{self, GoingOn},
     now,
-    recovery_reason::{FreshAfterBilling, RecoveryEndReason},
+    recovery_reason::{FreshAfterBilling, RecoveryEndReason, RecoveryLaunch},
 };
 use crate::{
     accounts::{claude_usage, departure, extra_usage::RecoveryWait, gate, limits},
@@ -2809,11 +2809,27 @@ fn outcome_text(
     }
     Ok(match event {
         TaskNoticeEvent::Recovered => {
-            if let Some(replacement) = FreshAfterBilling::from_reason(episode.reason.as_deref()) {
-                return Ok(format!("{title}: {}", replacement.english()));
+            let launch = RecoveryLaunch::from_stored_reason(episode.reason.as_deref());
+            if let Some(words) = launch.and_then(RecoveryLaunch::fresh_words) {
+                let next_task = if matches!(
+                    launch,
+                    Some(RecoveryLaunch::FreshAfterBilling(
+                        FreshAfterBilling::WithoutContext
+                    ))
+                ) {
+                    " Give the agent its task again."
+                } else {
+                    ""
+                };
+                return Ok(format!("{title}: {words}{next_task}"));
             }
             let cause = english_recovery_cause(episode.cause);
-            format!("{title} was recovered after {cause} and resumed its session.")
+            let resumed = if matches!(launch, Some(RecoveryLaunch::Resume)) {
+                " and resumed its session"
+            } else {
+                ""
+            };
+            format!("{title} was recovered after {cause}{resumed}.")
         }
         // A recovery that still waits has failed only its one try by time.
         _ if episode.state == EpisodeState::Waiting => format!(

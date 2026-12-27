@@ -22,7 +22,7 @@ use crate::{
     },
     supervisor::{
         duty::{self, MAX_ATTEMPTS},
-        recovery_reason::{FreshAfterBilling, RecoveryEndReason},
+        recovery_reason::{FreshAfterBilling, RecoveryEndReason, RecoveryLaunch},
     },
     wire::{
         JsonObject,
@@ -308,7 +308,7 @@ pub(in crate::pty::lifecycle) struct Admission {
     left_silent: bool,
     /// When Claude Code said who is signed in, for a start that needs a live answer.
     asked: Option<i64>,
-    fresh_after_billing: Option<FreshAfterBilling>,
+    launch: RecoveryLaunch,
 }
 
 /// The refusal of a start whose answer about the sign-in has aged.
@@ -630,12 +630,16 @@ impl Admission {
     }
 
     pub(in crate::pty::lifecycle) fn fresh_after_billing(&self) -> Option<FreshAfterBilling> {
-        self.fresh_after_billing
+        self.launch.billing()
+    }
+
+    pub(in crate::pty::lifecycle) fn launch(&self) -> RecoveryLaunch {
+        self.launch
     }
 
     pub(in crate::pty::lifecycle) fn set_handover_context(&mut self, has_context: bool) {
-        if self.fresh_after_billing.is_some() && !has_context {
-            self.fresh_after_billing = Some(FreshAfterBilling::WithoutContext);
+        if self.fresh_after_billing().is_some() && !has_context {
+            self.launch = RecoveryLaunch::FreshAfterBilling(FreshAfterBilling::WithoutContext);
         }
     }
 
@@ -840,9 +844,7 @@ impl Admission {
         episode.target_generation = Some(row.generation);
         episode.account_id = Some(self.account_id.clone());
         episode.wait_reason = None;
-        episode.reason = self
-            .fresh_after_billing
-            .map(|outcome| outcome.code().into());
+        episode.reason = Some(self.launch.stored_reason());
         // While the try runs: whether the reset of an account that a move left was proven as it
         // began (`duty::attempt_failed`).
         episode.wait_due_at = if self.left_silent {
@@ -1735,7 +1737,7 @@ impl Manager {
                 .as_ref()
                 .filter(|_| check != OwnRecoveryRoute::Again)
                 .map(|answer| answer.at),
-            fresh_after_billing: None,
+            launch: RecoveryLaunch::Resume,
         });
         let receipt = duty.map(|(_, receipt)| {
             role_receipt(receipt, &launch.row, &launch.role, launch.task.clone())
@@ -2061,7 +2063,7 @@ impl Manager {
                 by_time: proven,
                 left_silent: timed.left_silent,
                 asked: asked_at,
-                fresh_after_billing: None,
+                launch: RecoveryLaunch::Resume,
             };
             let retry_fresh = matches!(
                 &request.intent,
@@ -2094,6 +2096,8 @@ impl Manager {
                     if managed_plan::start_fresh_on(&mut request, &pick) {
                         continue;
                     }
+                    let switched_to = (pick.selected.tuple.client != exact.binding.client)
+                        .then_some(pick.selected.tuple.client);
                     self.managed_handover(
                         service,
                         store,
@@ -2115,8 +2119,15 @@ impl Manager {
                                 by_time: proven,
                                 left_silent: timed.left_silent,
                                 asked: asked_at,
-                                fresh_after_billing: billing_refused
-                                    .then_some(FreshAfterBilling::WithContext),
+                                launch: if billing_refused {
+                                    RecoveryLaunch::FreshAfterBilling(
+                                        FreshAfterBilling::WithContext,
+                                    )
+                                } else {
+                                    RecoveryLaunch::Fresh(
+                                        crate::wire::agents::RecoveryFreshSession { switched_to },
+                                    )
+                                },
                             }),
                             recovery_receipt: duty.map(|(_, receipt)| receipt),
                             recovery_op_id: Some(op_id),
