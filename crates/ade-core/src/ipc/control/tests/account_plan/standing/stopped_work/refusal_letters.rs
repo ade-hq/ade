@@ -121,7 +121,7 @@ async fn letter(core: &Core, work: &Work, reason: &str) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_stop_letter_names_the_spares_unapproved_hooks() {
     let core = looks_often("");
-    let launches = fake_codex(&core);
+    let launches = fake_codex_at_version(&core, "0.180.0", |_, _| {}, |_, _| {});
     core.service().pty.test_queue_turn_gates();
     let mut owner = core.owner().await;
     let project = core.project("team");
@@ -132,6 +132,16 @@ async fn a_codex_stop_letter_names_the_spares_unapproved_hooks() {
         account.reading(&core, 20, now() + 60 * MINUTE);
     }
     trust_hooks(&core, &account);
+    let spare_record = store(&core)
+        .lock()
+        .unwrap()
+        .account(&spare.id)
+        .unwrap()
+        .unwrap();
+    assert!(
+        core.service().codex_needs_person(&spare_record),
+        "the spare must need a person to approve Codex's hooks"
+    );
     let claude = core.account(&mut owner).await;
     let (seat, launch) = core
         .launch(&mut owner, &project, &claude, "lead", "lead")
