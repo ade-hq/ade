@@ -2698,6 +2698,63 @@ fn the_wizards_first_agent_starts_by_a_template_of_all_accounts() {
     );
 }
 
+/// Event: a new person connects one subscription on its plan's own sign-in and says that it has no
+/// extra charges, and the service has given no number of its limits yet. Nothing stands in the way of
+/// their first project: its plan names the account by itself, and the PM starts there.
+#[test]
+fn the_wizards_first_agent_starts_on_the_only_subscription_without_a_number() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let none = json!({"account_id": account, "overage": "none"});
+    let updated = core.call("account.update", none);
+    assert_eq!(updated["ok"], true, "{updated}");
+    // The fixture gives numbers to the first question alone, which was the check of the account.
+    let writer = Connection::open(core.state.join("ade.sqlite3")).unwrap();
+    writer
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let forget = "DELETE FROM account_readings WHERE account_id = ?1";
+    writer.execute(forget, [&account]).unwrap();
+    drop(writer);
+    let stands = |core: &Core| -> (String, String, i64) {
+        let row = "SELECT overage, json_extract(sign_in, '$.method'),
+                          (SELECT count(*) FROM account_readings
+                           WHERE json_extract(reading, '$.numbered') = 1
+                              OR json_array_length(reading, '$.windows') > 0)
+                   FROM accounts WHERE id = ?1";
+        (core.database())
+            .query_row(row, [&account], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+    };
+    let unread = ("none".to_owned(), "claude.ai".to_owned(), 0);
+    assert_eq!(stands(&core), unread);
+
+    let first = team("unread", None);
+    let (plan, _) = core.plan(&first);
+    println!("the plan of the first project: {plan}");
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    assert_eq!(plan["roles"][0]["account_id"], json!(account), "{plan}");
+
+    let response = core.create(&first);
+    println!("the first project: {response}");
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "done", "{creation}");
+    until_launches(&mut core, 1);
+    let project = response["result"]["project"]["id"].as_str().unwrap();
+    let roles = core.roles(project);
+    let pm = roles.iter().find(|role| role["key"] == "pm").unwrap();
+    assert_eq!(
+        core.role_account(pm["id"].as_str().unwrap()).as_deref(),
+        Some(account.as_str())
+    );
+    assert_eq!(stands(&core), unread);
+}
+
 /// Event: the only subscription is signed in with a token, which adehq takes only when the person
 /// names the account. The plan of the first project says which one that is.
 #[test]
