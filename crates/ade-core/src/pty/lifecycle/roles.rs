@@ -2980,6 +2980,8 @@ impl Manager {
             gates,
             rollback,
             non_metered,
+            // Only the question before the start needs it.
+            open: _,
             mut handover,
             move_preferences,
             recovery,

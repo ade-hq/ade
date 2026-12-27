@@ -149,7 +149,7 @@ jobs:
         include:
           - {name: choice-chromium, engine: chromium, args: 'ui/e2e/account-choice.spec.ts ui/e2e/add-role.spec.ts ui/e2e/limit-room.spec.ts'}
           - {name: plan-chromium, engine: chromium, args: 'ui/e2e/account-plan.spec.ts ui/e2e/account-plan-retry.spec.ts ui/e2e/import-plan.spec.ts'}
-          - {name: page-webkit, engine: webkit, args: 'ui/e2e/account-choice.spec.ts ui/e2e/account-plan.spec.ts ui/e2e/account-plan-retry.spec.ts ui/e2e/add-role.spec.ts'}
+          - {name: plan-webkit, engine: webkit, args: 'ui/e2e/account-plan-retry.spec.ts ui/e2e/account-plan.spec.ts'}
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -167,6 +167,9 @@ jobs:
       - run: >
           bun run e2e:browser --project=${{ matrix.engine }} --workers="$(nproc)" --retries=0
           --reporter=list ${{ matrix.args }}
+      - if: failure()
+        run: |
+          for one in artifacts/browser/*/error-context.md; do echo "##### $one"; head -c 7000 "$one"; done
 
   page:
     name: Page ${{ matrix.part }}
@@ -176,7 +179,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [unit, halves-units, halves-one, halves-two, halves-rule, wide, narrow]
+        part: [halves-wait, halves-rest, wide, narrow]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker

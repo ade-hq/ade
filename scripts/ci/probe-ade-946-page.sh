@@ -9,6 +9,8 @@ X=ui/src/accounts/extra-charges.ts
 P=ui/src/accounts/AccountPlanStatus.tsx
 N=ui/src/accounts/empty-project-plan.ts
 U=ui/src/accounts/account-choice.test.ts
+R=ui/src/accounts/AccountChoiceRow.tsx
+K=ui/src/accounts/account-plan.css
 # change <file> <text that stands there once> <what stands there instead>
 change() {
   python3 -c '
@@ -36,42 +38,27 @@ unithalf() {
   git checkout -q HEAD -- ui
 }
 case $PART in
-unit) bun run test:ui 2>&1 | tail -60; failed=${PIPESTATUS[0]} ;;
-halves-units)
-  change $X '  sign_in.method === "oauth_token";' '  sign_in.method === "no such";'
-  unithalf "token" $U ui/src/accounts/extra-charges.test.ts ui/src/core/launch-account.test.ts ui/src/wizard/creation.test.ts
-  ;;
-halves-one)
-  change $E "    legacy()
-      ? oldList().length > 1 && !!old()?.auto_move
-      : !!saved()?.plan?.auto_move;" "    saved()?.plan?.auto_move ?? false;"
-  half "r16 B1: whether it moves now" --grep="old project that moved" $C
-  change $A "(!choice.all || before.has(account.id) || !named(agent.roleId))" "(before.has(account.id) || !named(agent.roleId))"
-  half "r15 B2: named by hand" --grep="also where a person chose" $C
-  change $E "dirty() && allNamed() ? agents() : []," "dirty() ? agents().filter(({ roleId }) => !roleId || !unsure().includes(roleId) || named()[roleId] !== undefined) : [],"
-  half "r16 B2: said in part" --grep="in part while" $C
-  ;;
-halves-two)
+halves-wait)
+  change $R "        (!window || (gate.gate.window ?? window) === window) &&
+" ""
   change $E "(dirty() ? preview.result()?.limits : saved()?.limits)?.find(" "(dirty() ? (preview.result()?.limits ?? saved()?.limits) : saved()?.limits)?.find("
-  half "r16 B3: the saved limits beside a draft" --grep="shows no older answer" $C
+  half "r16 B3: the saved limits beside a draft, and no look at the window" --grep="shows no older answer" $C
   change $E "    holdRows();
 " ""
   half "r15 B4: the height" --grep="shows no older answer" $C
+  change $K "  align-content: start;
+" ""
+  half "PM, nothing jumps: the lines of a held row" --grep="shows no older answer" $C
+  change $E "known={known(row.id)}" "known={status(row.id)}"
+  half "PM, nothing jumps: the ceiling goes with the older answer" --grep="shows no older answer" $C
+  ;;
+halves-rest)
+  change $E "!preview.result() && !preview.error();" "!preview.result();"
+  half "ADE-944: a refusal is no answer" --grep="a refused changed draft" ui/e2e/account-plan-retry.spec.ts
   change $P "        plan && actions?.list()," "        undefined,"
   half "r15 B4: the accounts of before" --grep="accounts of before" $C
   change $N '...(plan.accounts === "all"' '...(plan.accounts === ("no" as never)'
   half "r15 B5: the overview" --grep="connected later" $C
-  change $X '  sign_in.method === "oauth_token";' '  sign_in.method === "no such";'
-  half "token" --grep="its token, extra|on a token and starts|tells a token from" $C ui/e2e/new-project.spec.ts ui/e2e/add-role.spec.ts
-  ;;
-halves-rule)
-  change $X "  !clientFacts[client].payerShown;" "  !clientFacts[client].payerShown && !client;"; unithalf "unseen payer" $U
-  change $X "  !clientFacts[client].payerShown;" "  !clientFacts[client].payerShown && !client;"
-  half "unseen payer: the line, the row and the dialog" --grep="never shows who pays" $C
-  change ui/src/accounts/AccountChoiceRow.tsx 'if (reportedKind(account().sign_in) === "api_key") return words.signedByKey;' ""
-  half "signed in with a key" --grep="never shows who pays" $C
-  change $E "known={known(row.id)}" "known={status(row.id)}"
-  half "PM, nothing jumps: the ceiling goes with the older answer" --grep="shows no older answer" $C
   ;;
 narrow)
   sed -i 's/await openCore(page, 1200, {/await openCore(page, 390, {/' ui/e2e/new-project.spec.ts

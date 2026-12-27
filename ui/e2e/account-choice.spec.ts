@@ -274,6 +274,22 @@ function bridge(setup: Setup) {
         });
         return result({ account });
       }
+      // The overview takes a refusal as «no numbers», while an empty answer is none of the core's.
+      case "usage.spend":
+      case "usage.models":
+        return send({
+          t: "res",
+          id,
+          ev,
+          ok: false,
+          error: {
+            code: "unsupported",
+            message: "Refused",
+            retryable: false,
+            admitted: false,
+            details: {},
+          },
+        });
       case "account.plan.get":
         if (setup.unread === "silent") return;
         if (setup.unread)
@@ -938,6 +954,10 @@ test("@chromium the choice tells of a program that never shows who pays, and of 
   );
   await line.scrollIntoViewIfNeeded();
   await shot(page, { path: info.outputPath("unseen-payer-line.png") });
+  await block
+    .locator(`li[data-account="${byKey.id}"]`)
+    .scrollIntoViewIfNeeded();
+  await shot(page, { path: info.outputPath("unseen-payer-rows.png") });
 
   const check = line.getByRole("button", {
     name: ru.accounts.extraCharges.check,
@@ -993,6 +1013,9 @@ test("@chromium an old project that moved agents turns the move on with its firs
     oldMoves: true,
   });
   await expect(block).toContainText(words.nowListed([work.label], false));
+  await block
+    .getByRole("button", { name: words.toAll })
+    .scrollIntoViewIfNeeded();
   await shot(page, { path: info.outputPath("old-project-before.png") });
   await block.getByRole("button", { name: words.toAll }).click();
   // With one account there was nowhere to move.
@@ -1062,6 +1085,9 @@ test("@chromium all subscriptions stand in the order in which adehq takes them",
     .poll(() => orderOf(block))
     .toEqual([studio.id, main.id, older.id]);
 });
+
+/** The reset is told by the page's own clock, so it is left out here. */
+const overFiveHours = words.spareOver(60, "5 часов", null).replace(/\.$/, "");
 
 /** A spare account past its week limit, and a draft that counts the five hours there. */
 async function otherWindow(page: Page, size?: Scene["size"]) {
@@ -1176,7 +1202,7 @@ test("@chromium an edited limit shows no older answer, and its row does not jump
   expect(await height()).toBeGreaterThanOrEqual(before);
   expect(await places()).toEqual(stood);
   await event(page, "preview-answers", answer);
-  await expect(spare).toContainText(words.spareOver(60, "5 часов", later(3)));
+  await expect(spare).toContainText(overFiveHours);
 });
 
 test("@chromium an answer about the accounts of before is not shown for those of now", async ({
@@ -1193,8 +1219,11 @@ test("@chromium an answer about the accounts of before is not shown for those of
   }
   await waiting();
   await expect(spare).not.toContainText("израсходовано больше");
-  await event(page, "preview-answers", answer);
-  await expect(spare).toContainText(words.spareOver(60, "5 часов", later(3)));
+  // The saved choice is read again after the change, and the page then asks once more.
+  await expect(async () => {
+    await event(page, "preview-answers", answer);
+    await expect(spare).toContainText(overFiveHours, { timeout: 500 });
+  }).toPass();
 });
 
 test("@chromium a save that was done and answered with an error ends the draft", async ({
