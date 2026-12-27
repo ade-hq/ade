@@ -5,6 +5,10 @@ use super::{
     changed_wait::{at_rest, client_names, queued, still_open, waits},
     *,
 };
+use crate::{
+    store::tasks::{Notice, PlainNotice},
+    wire::tasks::{TaskHolder, TaskNotice, TaskNoticeEvent, TaskNoticeRun, TaskSubjectRef},
+};
 
 /// The window, with what it needs to offer the press.
 async fn window(core: &Core) -> Client {
@@ -237,6 +241,83 @@ async fn an_open_wait_hands_over_all_in_order_after_the_press() {
         (queued(&core, &role) == 0).then_some(())
     })
     .await;
+}
+
+/// What the core tells the agent of its own accord: a return, or the end of a run of CI.
+fn event(core: &Core, pair: &Pair, role: &Role, event: TaskNoticeEvent, run: Option<u64>) {
+    let head = "a".repeat(40);
+    let notice = PlainNotice {
+        project_id: pair.project.clone(),
+        task_id: None,
+        at: now(),
+        notice: Notice {
+            to: Some(TaskHolder::Role {
+                role_id: role.id.as_str().unwrap().into(),
+            }),
+            text: format!("{event:?} {run:?}"),
+            event_index: 0,
+            data: TaskNotice {
+                queued_dispatch_id: None,
+                error: None,
+                subject: Some(TaskSubjectRef::Commit { head }),
+                message_id: None,
+                event,
+                n: None,
+                assignment_id: None,
+                receipt_id: None,
+                result: None,
+                run: run.map(|id| TaskNoticeRun { id, attempt: 1 }),
+            },
+        },
+    };
+    let store = store(core);
+    let notice = Change::PutPlainNotice(&notice);
+    store.lock().unwrap().apply(&[notice]).unwrap();
+}
+
+/// Events: an agent keeps its wait open, a key pays, and three things happen that end such a wait: a
+/// return, a red run of CI and a green one after it. The person lets the agent go on, and the same
+/// wait hands all three over, in their order and each once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn held_events_come_once_and_in_order_after_the_lift() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let role = at_rest(&core, &mut owner, &pair).await;
+    let mut open = waits(&core, &role, 20_000).await;
+    *vendor.method.lock().unwrap() = Some("api_key");
+    later(&core, 2 * MINUTE);
+    event(&core, &pair, &role, TaskNoticeEvent::HandIn, None);
+    event(&core, &pair, &role, TaskNoticeEvent::CiFinal, Some(1));
+    event(&core, &pair, &role, TaskNoticeEvent::CiFinal, Some(2));
+    some_looks().await;
+    assert!(still_open(&core, &role), "the wait handed an event over");
+    assert_eq!(queued(&core, &role), 3, "an event was taken");
+
+    let why = held(&core, &role).await;
+    ok(&press(&core, &role, &why).await);
+    let answer = open.read().await;
+    let came = ok(&answer)["messages"].as_array().unwrap().iter();
+    let came: Vec<_> = came
+        .map(|one| {
+            (
+                one["notice"]["event"].clone(),
+                one["notice"]["run"]["id"].clone(),
+            )
+        })
+        .collect();
+    let due = [
+        (json!("hand_in"), Value::Null),
+        (json!("ci_final"), json!(1)),
+        (json!("ci_final"), json!(2)),
+    ];
+    assert_eq!(came, due, "after the press: {answer}");
+    let given = "SELECT count(*) FROM messages WHERE to_role_id = ?1 AND deliveries = 1";
+    wait("each event to be delivered once", || {
+        let row = (core.db()).query_row(given, [role.id.as_str()], |row| row.get::<_, i64>(0));
+        (row.unwrap() == 3).then_some(())
+    })
+    .await;
+    let again = waits(&core, &role, 1_000).await.read().await;
+    assert_eq!(ok(&again)["state"], "timeout", "a second time: {again}");
 }
 
 /// Events: the client does not say who pays, and the agent waits for the word that a message has come.
