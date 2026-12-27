@@ -2,7 +2,7 @@
 //! pays for its next turn, or nobody can say who does, no letter and no brief of another agent begins
 //! one there until a person writes to the agent or starts it.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, atomic::Ordering};
 
 use super::{Running, lifecycle::paid_elsewhere};
 use crate::{
@@ -76,13 +76,27 @@ pub(super) fn keeps_letters(
     let mut read = process.payer.0.lock().expect("payer poisoned");
     let at = now();
     if at >= read.again_at {
-        read.elsewhere = waits_for_a_person(service, store, terminal, adapter);
+        let found = waits_for_a_person(service, store, terminal, adapter);
+        if read.elsewhere != found {
+            // The row says why.
+            process.adapter_dirty.store(true, Ordering::Release);
+        }
+        read.elsewhere = found;
         read.again_at = at.saturating_add(LOOK_AGAIN_MS);
     }
     read.elsewhere.clone()
 }
 
 impl Running {
+    /// What kept the letters from this session at the last look.
+    pub(super) fn letters_kept(&self) -> Option<PaidElsewhere> {
+        if self.person_wrote() {
+            return None;
+        }
+        let read = self.payer.0.lock().expect("payer poisoned");
+        read.elsewhere.clone()
+    }
+
     /// Whether a person has written to the agent since this generation began: a line sent in the
     /// tab, or a message in the dialogue.
     pub(super) fn person_wrote(&self) -> bool {

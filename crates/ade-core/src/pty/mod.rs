@@ -1181,6 +1181,8 @@ impl Manager {
             terminal.waits = reading
                 .filter(|reading| {
                     reading.wait.reason != WaitReason::Unread
+                        // Only a person ends it where the payer keeps the letters from the agent.
+                        || reading.wait.paid_elsewhere.is_some()
                         || matches!(
                             crate::tasks::mail::unread_recipient(
                                 store,

@@ -41,7 +41,7 @@ import { ProposalCard } from "../team/ProposalCard";
 import { KeyText } from "../team/parts";
 import "../team/owner-pages.css";
 import { moveBlockedText, waitsForTry } from "../core/moves";
-import { restartObstacle, waitTitle } from "./agent-wait";
+import { payerUnknown, restartObstacle, waitTitle } from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
 import type { LostProvider } from "./project-reads";
 import { raisedToOwner, saysHowLong, type UnreadCase } from "./raised";
@@ -389,7 +389,11 @@ export function AgentRow(props: AgentRowProps & { wait: Common_Waits }) {
           whole={props.wait.reason === "unread"}
           where={[
             props.project,
-            restartObstacle(props.wait, props.terminal.agent?.client),
+            // The title of a letter's row says it already.
+            (props.wait.reason === "limit_reset"
+              ? payerUnknown(props.wait)
+              : undefined) ??
+              restartObstacle(props.wait, props.terminal.agent?.client),
           ]}
           at={props.wait.since}
           action={

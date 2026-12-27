@@ -6,12 +6,25 @@ Questions by mail, proposals, approvals of role control, merges and CI are not s
 
 ## 1. The wait
 
-A role's tab has at most one wait: `Waits` `{id, reason, since, obstacle?}` (`wire/terminals.rs`). `agents/waits.rs` derives it at each read from the stored tab, its adapter binding, a refused move, a move that runs and the project's setting for automatic moves. It is stored nowhere.
+A role's tab has at most one wait: `Waits` `{id, reason, since, obstacle?, paid_elsewhere?}` (`wire/terminals.rs`). `agents/waits.rs` derives it at each read from the stored tab, its adapter binding, a refused move, a move that runs and the project's setting for automatic moves. It is stored nowhere.
 
 - `id` stays while this one wait lasts, and no later wait of the tab has it. A notice carries it, and its row in Overview has the mark «Из уведомления» only while the tab's wait has this id. The agent's next request never inherits the mark, also when the row was already open as the notice was pressed. The row of a refused move compares its block's id.
 - `since` is when the state behind the wait began: the request, the start, the limit or the refused move. For `resumed_idle` it is when the core found that the role stands. For `start_unconfirmed` and `limit` it can be earlier than the wait itself, which begins only after the times in section 2.
 
 - `obstacle` comes only with `limit_reset` of a terminal: why adehq did not restart the agent by itself (recovery.md, a terminal: a restart). It can change or pass while the wait lasts. The tab is then published, `id` stays, and no second notice comes. A reader that does not know the value shows the wait without a reason.
+- `paid_elsewhere` comes with `limit_reset` and `unread`: what pays for the work there in place of the plan, or hides who pays, when that is why adehq did not let the agent go on (accounts.md 1.7). It names a file or a variable and never a value from there. In a terminal `obstacle` is `metered` beside it. It changes as `obstacle` does.
+
+Where a key pays, `limit_reset` keeps the words of `metered`. For the rest the row says one of these, whole:
+
+| `paid_elsewhere` | Russian | English |
+| --- | --- | --- |
+| `address` in a file | «В файле настроек {path} указан другой адрес сервиса, поэтому adehq не знает, кто оплачивает работу, и сам агента не запускает. Запустите его сами.» | "The settings file {path} names another service address, so adehq does not know who pays for the work and does not start the agent itself. Start it yourself." |
+| `address` in a variable | «В окружении компьютера ({name}) указан другой адрес сервиса, …» | "The computer's environment ({name}) names another service address, …" |
+| `way` in a file | «В файле настроек {path} указан другой способ оплаты, …» | "The settings file {path} sets another way to pay, …" |
+| `way` in a variable | «В окружении компьютера ({name}) указан другой способ оплаты, …» | "The computer's environment ({name}) sets another way to pay, …" |
+| `unreadable` | «Файл настроек {path} не читается, поэтому adehq не знает, кто оплачивает работу, и сам агента не запускает. Проверьте файл или запустите агента сами.» | "The settings file {path} cannot be read, so adehq does not know who pays for the work and does not start the agent itself. Check the file or start the agent yourself." |
+
+The row of `unread` says «{role}: есть письмо.» / "{role}: there is a letter." and then the same sentence, or, where a key pays, «Работу здесь оплачивает ключ, поэтому агент прочитает письмо, когда вы ему напишете или запустите его.» / "A key pays for the work here, so the agent will read the letter when you write to it or start it." The approval card of `payer_unknown` says the first half alone, up to «кто оплачивает работу» / "who pays for the work", since the person is about to decide there. Where there is no file or variable to name it says «неизвестно, кто оплачивает работу» / "it is not known who pays for the work", and the tag of the closed card is «неизвестно, кто платит» / "payer not known".
 
 ## 2. The reasons
 
@@ -69,7 +82,7 @@ With `limit_reset` two rules join these. A limit in a managed dialogue does not 
 | Row of a waiting list | «{role}: попытка не удалась, запустите агента» | "{role}: the try failed, start the agent" |
 | Project card | «попытка не удалась, запустите агента» | "the try failed, start the agent" |
 
-`unread` is the last reason, so the person sees first what else holds the agent. The letter is one that its role has not taken (`queued`, tasks.md 3.2), from whomever. For a running PM or lead the person sees the wait. For a worker or reviewer its recipient is first the dispatcher of the open assignment, then the project's PM, then the person (tasks.md 3.6). A dispatcher or PM can receive it with a live generation, and a CLI dispatcher can receive it while its mailbox is open. If the one already told becomes unreachable while the letter still lies unread, the person sees the wait on the next look. Duty keeps its existing behavior. A strictness-only letter to a worker or reviewer is excluded. "Nothing will wake it" is known by the client's way to hear of mail (tasks.md 3.3):
+`unread` is the last reason, so the person sees first what else holds the agent. The letter is one that its role has not taken (`queued`, tasks.md 3.2), from whomever. For a running PM or lead the person sees the wait. For a worker or reviewer its recipient is first the dispatcher of the open assignment, then the project's PM, then the person (tasks.md 3.6). A dispatcher or PM can receive it with a live generation, and a CLI dispatcher can receive it while its mailbox is open. If the one already told becomes unreachable while the letter still lies unread, the person sees the wait on the next look. With `paid_elsewhere` the person sees it for every role, since only a person ends it. Duty keeps its existing behavior. A strictness-only letter to a worker or reviewer is excluded. "Nothing will wake it" is known by the client's way to hear of mail (tasks.md 3.3):
 
 | The agent | The wait begins |
 | --- | --- |

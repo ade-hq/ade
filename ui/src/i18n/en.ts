@@ -41,6 +41,7 @@ import type {
   Common_UsageLimitsAccount,
   Common_UsageNoneWhy,
   Common_ControlApprovalReason,
+  Common_PaidElsewhere,
   Common_ControlSet,
   Common_StrictnessStep,
   Common_OwnSkillsVersion,
@@ -194,6 +195,21 @@ const paidWork = {
 /** “A”, “B”, and “C” */
 const quoted = (names: readonly string[]): string =>
   new Intl.ListFormat("en").format(names.map((name) => `“${name}”`));
+
+/** The first half of the sentence, up to who pays. */
+function payerUnknown({ kind, path, variable }: Common_PaidElsewhere): string {
+  const so = "adehq does not know who pays for the work";
+  const place = path
+    ? `The settings file ${path}`
+    : variable && `The computer's environment (${variable})`;
+  if (!place) return so;
+  if (kind === "unreadable") return `${place} cannot be read, so ${so}`;
+  const other =
+    kind === "address"
+      ? "names another service address"
+      : "sets another way to pay";
+  return `${place} ${other}, so ${so}`;
+}
 
 export const en = {
   desktopPickers: {
@@ -2782,6 +2798,19 @@ export const en = {
     tryFailed: (role: string) => `${role}: the try failed, start the agent`,
     idleUnread: (role: string, count: number) =>
       `${role}: unread messages: ${numbers.format(count)}. Write to the agent so that it goes on`,
+    /**
+     * What the settings or the environment name in place of the plan. It
+     * names the file or the variable, never a value from there.
+     */
+    payer: {
+      unknown: (named: Common_PaidElsewhere) => `${payerUnknown(named)}.`,
+      notStarted: (named: Common_PaidElsewhere) =>
+        `${payerUnknown(named)} and does not start the agent itself. ${named.kind === "unreadable" ? "Check the file or start the agent yourself." : "Start it yourself."}`,
+      letterKept: (role: string, why: string) =>
+        `${role}: there is a letter. ${why}`,
+      letterByKey:
+        "A key pays for the work here, so the agent will read the letter when you write to it or start it.",
+    },
     /** Why adehq did not restart the agent by itself (docs/contracts/recovery.md). */
     restartObstacle: {
       off: "restart after a limit reset is off in the role's settings",
@@ -7969,6 +7998,7 @@ export const en = {
       reapList: "Agents to remove",
       reasons: {
         api_account: "account paid per use",
+        payer_unknown: "it is not known who pays for the work",
         overage_account: paidWork.title,
         unmeasured_limit:
           "subscription use cannot be measured, and the project has a limit",
@@ -7983,6 +8013,7 @@ export const en = {
       /** The reasons as the closed row names them, beside who asks. */
       tags: {
         api_account: "paid per use",
+        payer_unknown: "payer not known",
         overage_account: paidWork.title,
         unmeasured_limit: "use not measured",
         standing_role: "standing role",
