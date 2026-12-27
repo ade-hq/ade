@@ -89,7 +89,7 @@ async fn check(
         let env = service.platform.shells.base_environment(false).unwrap().env;
         let billing = BillingCheck {
             env: &env,
-            codex_openai_thread: false,
+            codex_openai_thread: true,
         };
         match road {
             Road::Payer => service.check_payer(&row, &cwd, billing),
