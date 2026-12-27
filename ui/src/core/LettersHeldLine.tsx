@@ -3,7 +3,7 @@ import type { CoreClient } from "../ipc/client";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { heldLine } from "./letters-held";
-import { RoleAction } from "./RoleTabHeader";
+import { RoleAction, dropRepeatedEnter } from "./RoleTabHeader";
 
 const text = strings.terminal.role.lettersHeld;
 
@@ -18,11 +18,21 @@ export function LettersHeldLine(props: {
   /** The `id` of the one that was pressed. The core takes the line away. */
   const [pressed, setPressed] = createSignal<string>();
   const [failed, setFailed] = createSignal<string>();
+  /**
+   * The `id` that was here as a press began. The button stays while the payer changes under it, and
+   * a press answers only for what the person saw when they began it.
+   */
+  let seen: string | undefined;
+  const begins = (event: Event) => {
+    if (!(event instanceof KeyboardEvent && event.repeat)) seen = held()?.id;
+  };
 
   async function goOn() {
     const { client, terminal } = props;
     const id = terminal.letters_held?.id;
-    if (!client || !id || pressed() === id) return;
+    const other = seen !== undefined && seen !== id;
+    seen = undefined;
+    if (!client || !id || other || pressed() === id) return;
     setPressed(id);
     setFailed(undefined);
     try {
@@ -37,7 +47,15 @@ export function LettersHeldLine(props: {
   return (
     <Show when={held()}>
       {(now) => (
-        <div class="role-tab-limit" data-letters-held={now().id}>
+        <div
+          class="role-tab-limit"
+          data-letters-held={now().id}
+          ref={(element) => {
+            element.addEventListener("keydown", dropRepeatedEnter, true);
+            element.addEventListener("keydown", begins, true);
+            element.addEventListener("pointerdown", begins, true);
+          }}
+        >
           <p role="status">
             {heldLine(now(), props.terminal.agent?.client)}
             <Show when={failed() === now().id}> {text.failed}</Show>
@@ -47,6 +65,7 @@ export function LettersHeldLine(props: {
               label={text.goOn}
               reason={pressed() === now().id ? text.going : props.busy}
               run={() => void goOn()}
+              keepFocus={pressed() === now().id}
               compact
             />
           </Show>

@@ -189,7 +189,7 @@ const WARNING_STANDS_MS = 500;
  * A held Enter is one press: its repeats can meet a warning, or a control, that
  * came after the key went down. Taken on the way in, before any control reads it.
  */
-const dropRepeatedEnter = (event: KeyboardEvent) => {
+export const dropRepeatedEnter = (event: KeyboardEvent) => {
   if (event.key !== "Enter" || !event.repeat) return;
   event.preventDefault();
   event.stopPropagation();

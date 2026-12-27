@@ -9,6 +9,7 @@ import {
   addControlCore,
   ago,
   controlRequests,
+  publishTerminal,
   teamId,
   terminals,
   workerTerminal,
@@ -21,6 +22,8 @@ const words = {
     goOn: "Всё равно продолжить",
     stop: "Остановить",
     key: "Claude Code сообщает о ключе API: работа может оплачиваться по нему, а не по подписке. Письма и события для агента ждут.",
+    settings:
+      "В настройках указан ключ API, работа может оплачиваться по нему, а не подпиской. Письма и события для агента ждут.",
     token:
       "Подписка не подтверждена: программа вошла по токену, и adehq не видит, кто за него платит. Письма и события для агента ждут.",
     silent:
@@ -31,6 +34,8 @@ const words = {
     goOn: "Go on anyway",
     stop: "Stop",
     key: "Claude Code reports an API key: work may be billed to it, not to the subscription. Letters and events for the agent are waiting.",
+    settings:
+      "The settings name an API key: work may be billed to it, not to the subscription. Letters and events for the agent are waiting.",
     token:
       "The subscription is not confirmed: the program signed in with a token, and adehq cannot see who pays for it. Letters and events for the agent are waiting.",
     silent:
@@ -41,6 +46,11 @@ const words = {
 
 const held = {
   key: { id: "payer:1:1", since: ago(4), paid_elsewhere: { kind: "key" } },
+  settings: {
+    id: "payer:1:1",
+    since: ago(4),
+    paid_elsewhere: { kind: "key", path: "/home/me/.claude/settings.json" },
+  },
   token: { id: "payer:1:1", since: ago(4), paid_elsewhere: { kind: "way" } },
   silent: { id: "payer_unanswered:1:7", since: ago(4) },
 } as const satisfies Record<string, Common_LettersHeld>;
@@ -54,6 +64,12 @@ async function open(
   await page.setViewportSize({ width, height: 844 });
   const source = terminals.find(({ id }) => id === workerTerminal)!;
   const tab: Common_Terminal = { ...source, letters_held };
+  /** Another payer takes the place of the one that is shown. */
+  const changes = () =>
+    publishTerminal(page, {
+      ...tab,
+      letters_held: { ...held.token, id: "payer:1:2" },
+    });
   const setup = nothingWaits();
   setup.waiting.terminals = [tab];
   await page.addInitScript(
@@ -74,12 +90,14 @@ async function open(
   const line = page.locator("[data-letters-held]");
   const button = (name: string) =>
     line.getByRole("button", { name, exact: true });
-  return { line, button };
+  const lifts = async () =>
+    (await controlRequests(page)).filter(({ op }) => op === "agent.go_on");
+  return { line, button, changes, lifts };
 }
 
 for (const language of ["ru", "en"] as const) {
   const text = words[language];
-  for (const kind of ["key", "token", "silent"] as const) {
+  for (const kind of ["key", "settings", "token", "silent"] as const) {
     test(
       `the line offers to go on and to stop, ${kind} ${language}`,
       {
@@ -142,3 +160,42 @@ test(
     await expect(button(words.ru.goOn)).toBeEnabled();
   },
 );
+
+for (const key of ["Enter", "Space"] as const) {
+  test(
+    `a held ${key} that began at one payer says nothing about the next`,
+    {
+      tag: "@webkit",
+      annotation: {
+        type: "why-both",
+        description: "Enter presses again while it is held, Space at its end",
+      },
+    },
+    async ({ page }) => {
+      const { line, button, changes, lifts } = await open(
+        page,
+        held.key,
+        ["ru", 1280],
+        "refuses",
+      );
+      const goOn = button(words.ru.goOn);
+      await goOn.focus();
+      await page.keyboard.down(key);
+      if (key === "Enter")
+        await expect(line.locator("p")).toContainText(words.ru.failed);
+      await changes();
+      await expect(line).toHaveAttribute("data-letters-held", "payer:1:2");
+      await expect(goOn).toBeFocused();
+      const before = (await lifts()).length;
+      expect(before).toBe(key === "Enter" ? 1 : 0);
+      for (let n = 0; n < 3; n++) await page.keyboard.down(key);
+      await page.keyboard.up(key);
+      expect(await lifts(), "a press for another payer").toHaveLength(before);
+
+      await page.keyboard.press(key);
+      await expect
+        .poll(async () => (await lifts()).at(-1)?.args.id)
+        .toBe("payer:1:2");
+    },
+  );
+}

@@ -1963,7 +1963,9 @@ export const en = {
         program: "The agent's program",
         byKey: (program: string) =>
           `${program} reports an API key: work may be billed to it, not to the subscription.`,
-        byNamedKey: "A key pays for the work here, not the subscription.",
+        // A key in the settings is no proof that it pays.
+        byNamedKey:
+          "The settings name an API key: work may be billed to it, not to the subscription.",
         byToken:
           "The subscription is not confirmed: the program signed in with a token, and adehq cannot see who pays for it.",
         unanswered: (program: string) =>

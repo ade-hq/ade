@@ -1961,7 +1961,9 @@ export const ru: typeof en = {
         program: "Программа агента",
         byKey: (program: string) =>
           `${program} сообщает о ключе API: работа может оплачиваться по нему, а не по подписке.`,
-        byNamedKey: "Работу здесь оплачивает ключ, а не подписка.",
+        // A key in the settings is no proof that it pays.
+        byNamedKey:
+          "В настройках указан ключ API, работа может оплачиваться по нему, а не подпиской.",
         byToken:
           "Подписка не подтверждена: программа вошла по токену, и adehq не видит, кто за него платит.",
         unanswered: (program: string) =>
