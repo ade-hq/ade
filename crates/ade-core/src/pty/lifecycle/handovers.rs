@@ -844,7 +844,7 @@ impl Manager {
                 false,
             )?;
             if let Some(account) = &successor.account {
-                service.check_handover_full_limit(&account.account_id)?;
+                service.check_full_limit_without_confirmation(&account.account_id)?;
             }
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             phase(

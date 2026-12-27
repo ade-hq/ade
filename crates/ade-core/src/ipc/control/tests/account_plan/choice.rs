@@ -1656,7 +1656,11 @@ async fn an_implicit_move_cannot_use_full_consent_from_a_resume() {
         .relaunch(&mut owner, 1, json!({"session":"resume"}))
         .await;
     let details = &first["error"]["details"];
-    assert_eq!(details["reason"], "vendor_limit_reached", "{first}");
+    assert_eq!(
+        details["reason"], "vendor_limit_reached",
+        "the full target must refuse the implicit move before checking its transcript: {first}"
+    );
+    assert_eq!(details["account_id"], pair.second.id, "{first}");
     assert!(
         details["confirm_full_limit"].is_null(),
         "an unconfirmed implicit move must not offer full-limit confirmation: {first}"
