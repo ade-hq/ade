@@ -895,46 +895,46 @@ fn asked_who(account: &Account) -> usize {
     fs::read(account.home.join(ASKED_WHO)).map_or(0, |asked| asked.len())
 }
 
-/// Each start that an agent asks for on such an account, by what the client names there now.
+/// Each start that an agent asks for on such an account, by what the client names there now. All rows
+/// are compared at the end, so that none hides another.
 async fn an_agent_asks(client: AccountClient, roads: &[Road]) {
+    let (by_plan, keys) = methods(client);
+    let (mut came, mut expected) = (Vec::new(), Vec::new());
     for &road in roads {
         for now_stands in [Now::Key, Now::Silent, Now::Plan] {
             let (case, mut lead, role) = chosen(client, road, now_stands).await;
             let account = road.account(&case);
             let before = asked_who(account);
             let answer = asks_for(&case, &mut lead, &role, road).await;
-            let asked = asked_who(account) - before;
-            println!("{client:?}, {road:?}, {now_stands:?}: asked {asked} times, {answer}");
-            if client == AccountClient::ClaudeCode {
-                assert_eq!(
-                    asked, 1,
-                    "{road:?}, {now_stands:?}: one question for one start"
-                );
-            }
-            let (by_plan, keys) = methods(client);
-            let named = match now_stands {
-                Now::Plan => {
-                    assert_account(ok(&answer), account);
-                    let same = case.launched().session == role.launch.session;
-                    assert_eq!(same, road.goes_on(), "{road:?}");
-                    by_plan
-                }
-                Now::Key => {
-                    assert_eq!(reasons(&answer), json!(["api_account"]), "{answer}");
-                    case.nobody_launched();
-                    keys[0]
-                }
-                _ => {
-                    let reason = &answer["error"]["details"]["reason"];
-                    assert_eq!(reason, "sign_in_unanswered", "{answer}");
-                    case.nobody_launched();
-                    by_plan
+            // Only the stand-in for Claude Code counts the questions.
+            let asked = (client == AccountClient::ClaudeCode).then(|| asked_who(account) - before);
+            println!("{client:?}, {road:?}, {now_stands:?}: asked {asked:?}, {answer}");
+            let details = &answer["error"]["details"];
+            let outcome = if answer["error"].is_null() {
+                assert_account(ok(&answer), account);
+                let same = case.launched().session == role.launch.session;
+                json!(if same { "goes on" } else { "a new session" })
+            } else {
+                case.nobody_launched();
+                match &details["reasons"] {
+                    Value::Null => details["reason"].clone(),
+                    reasons => reasons.clone(),
                 }
             };
+            let stored = said(&case.core, account)[3].clone();
+            came.push((road, now_stands, outcome, asked, stored));
             // The account's page and the next start go by what the client has just said.
-            assert_said(&case.core, account, ("subscription", "none", Some(named)));
+            let (outcome, stored) = match now_stands {
+                Now::Key => (json!(["api_account"]), keys[0]),
+                Now::Silent => (json!("sign_in_unanswered"), by_plan),
+                _ if road.goes_on() => (json!("goes on"), by_plan),
+                _ => (json!("a new session"), by_plan),
+            };
+            let asked = (client == AccountClient::ClaudeCode).then_some(1);
+            expected.push((road, now_stands, outcome, asked, Some(stored.to_owned())));
         }
     }
+    assert_eq!(came, expected, "{came:#?}");
 }
 
 /// Event: a person has chosen the account for the agent, and since adehq last heard of it the account
@@ -1053,7 +1053,7 @@ async fn no_session_of_an_agent_goes_to_the_persons_choice_where_a_key_pays_by_n
         let reason = &answer["error"]["details"]["reason"];
         let expected = match now_stands {
             Now::Key => "billing_unverified",
-            _ => "sign_in_unanswered",
+            _ => "reading_unknown",
         };
         assert_eq!(reason, expected, "{answer}");
         case.nobody_launched();

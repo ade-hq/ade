@@ -529,11 +529,7 @@ impl Press {
             && chosen.applies
         {
             if let Some(cause) = chosen.refusal {
-                let (role, account) = (&self.role.id, &chosen.account_id);
-                return Err(match &self.asks {
-                    Some(asks) if asked_by_an_agent(asks) => choice_refusal(cause, role, account),
-                    _ => refused_choice(cause, role, account),
-                });
+                return Err(refused_choice(cause, &self.role.id, &chosen.account_id));
             }
             // A session that goes to another account has just been admitted there by the same question.
             let moves =
