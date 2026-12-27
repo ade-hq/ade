@@ -9,10 +9,13 @@ permissions:
 
 concurrency:
   group: ci-linux-probe-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
-  PLAYWRIGHT_PROJECT: webkit
+  PRODUCT_SHA: db4302ddb0469666a836cb6b715d7583a6f56253
+  WORKLOAD: browser
+  PLAYWRIGHT_PROJECT: chromium
+  PROBE_SHARD: "2/6"
   ADE_PLAYWRIGHT_CONTAINER: "1"
   ADE_CONTAINER_ENGINE: docker
   LIBGL_ALWAYS_SOFTWARE: "1"
@@ -20,7 +23,7 @@ env:
 
 jobs:
   owned-a:
-    name: Owned Linux browser probe (webkit part 3)
+    name: Owned page probe (${{ matrix.cache }})
     if: >-
       github.repository == 'ade-hq/ade' &&
       github.event_name == 'push' &&
@@ -28,33 +31,51 @@ jobs:
     runs-on:
       group: ci-linux
       labels: ci-linux-probe-a
-    timeout-minutes: 10
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        cache: [github, sealed]
     steps:
-      - &checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 3bd91ed75a2824b7a77546f67aa5887feab68560
+          ref: ${{ env.PRODUCT_SHA }}
           persist-credentials: false
-      - &setup-node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - name: Verify checked-out revision
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+          test "$(nproc)" -eq 4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - &bun
-        name: Install pinned Bun
+      - name: Install pinned Bun
         shell: bash
         run: bash scripts/ci/hosted-setup.sh bun
-      - &bun-cache
-        name: Restore the Bun download cache
+      - name: Copy sealed Bun download cache
+        if: matrix.cache == 'sealed'
+        id: seed
+        shell: bash
+        run: |
+          if [[ $(uname -m) == x86_64 && -x /usr/local/bin/bun && -x /usr/local/lib/ci-guest/use-seed.sh ]] &&
+            [[ $(bun --version) == "$(/usr/local/bin/bun --version)" ]]; then
+            /usr/local/lib/ci-guest/use-seed.sh bun
+          else
+            echo 'Bun dependency seed: miss'
+            echo 'hit=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore the Bun download cache
+        if: steps.seed.outputs.hit != 'true'
+        id: github-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-      - &dependencies
-        name: Install locked dependencies
+      - name: Install locked dependencies
         run: bun install --frozen-lockfile
-      - &build
-        name: Build web assets
+      - name: Build web assets
+        if: env.WORKLOAD == 'browser'
         run: bun run build
       - name: Check the pinned Playwright image
         shell: bash
@@ -62,58 +83,32 @@ jobs:
           image=mcr.microsoft.com/playwright@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
           grep -Fx "image=$image" scripts/browser-e2e.sh >/dev/null
           if docker image inspect "$image" >/dev/null 2>&1; then
-            echo "Pinned Playwright image is present."
+            echo 'Pinned Playwright image: present'
           else
-            echo "Pinned Playwright image is missing. Pulling it for this job."
+            echo 'Pinned Playwright image: downloading'
             bash scripts/browser-e2e.sh --pull-image
           fi
-      - &run-browser
-        name: Run browser e2e
-        timeout-minutes: 9
+      - name: Run browser e2e
+        if: env.WORKLOAD == 'browser'
+        timeout-minutes: ${{ env.PLAYWRIGHT_PROJECT == 'chromium' && 9 || 15 }}
         shell: bash
         env:
-          FILES: >-
-            ui/e2e/approvals.spec.ts
-            ui/e2e/global-roster.spec.ts
-            ui/e2e/new-project.spec.ts
-            ui/e2e/opencode-start.spec.ts
-            ui/e2e/phone-layout.spec.ts
-            ui/e2e/role-tab.spec.ts
           ADE_BROWSER_TIMINGS: "1"
+          ADE_BROWSER_NIGHT: "false"
         run: |
-          read -ra spec_files <<< "$FILES"
-          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" "${spec_files[@]}"
-      - name: Upload browser screenshots and timings
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" --shard="$PROBE_SHARD"
+      - name: Build phone wasm and run phone e2e through a local relay
+        if: env.WORKLOAD == 'phone'
+        timeout-minutes: ${{ env.PLAYWRIGHT_PROJECT == 'chromium' && 14 || 18 }}
+        shell: bash
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
+          bun run e2e:phone "$PLAYWRIGHT_PROJECT"
+      - name: Upload page screenshots and timings
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-browser-webkit-3-owned-attempt-${{ github.run_attempt }}
-          path: artifacts/
-          if-no-files-found: ignore
-          retention-days: 7
-  hosted:
-    name: Hosted Linux browser probe (webkit part 3)
-    if: >-
-      github.repository == 'ade-hq/ade' &&
-      github.event_name == 'push' &&
-      github.event.repository.full_name == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - *checkout
-      - *setup-node
-      - *bun
-      - *bun-cache
-      - *dependencies
-      - *build
-      - name: Pull pinned Playwright image
-        run: bash scripts/browser-e2e.sh --pull-image
-      - *run-browser
-      - name: Upload browser screenshots and timings
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ade-browser-webkit-3-hosted-attempt-${{ github.run_attempt }}
+          name: page-${{ env.WORKLOAD }}-${{ env.PLAYWRIGHT_PROJECT }}-${{ matrix.cache }}-attempt-${{ github.run_attempt }}
           path: artifacts/
           if-no-files-found: ignore
           retention-days: 7
