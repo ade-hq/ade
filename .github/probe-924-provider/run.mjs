@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as httpServer } from "node:http";
 import { createServer as socketServer } from "node:net";
 import { join } from "node:path";
@@ -265,6 +265,44 @@ function errorName(error) {
     : "Error";
 }
 
+async function diagnoseHelper(helper, report) {
+  const root = process.env.ADE_TEST_HOOK_ROOT;
+  const socket = root
+    ? await stat(join(root, "run", "core.sock")).catch(() => null)
+    : null;
+  const context = {
+    terminal: Boolean(process.env.ADE_TERMINAL_ID),
+    generation: Boolean(process.env.ADE_GENERATION),
+    testRoot: Boolean(root),
+    testInstance: Boolean(process.env.ADE_TEST_HOOK_INSTANCE),
+    runtimeDir: Boolean(process.env.XDG_RUNTIME_DIR),
+    socketVisible: socket?.isSocket() ?? false,
+  };
+  await writeFile(report, JSON.stringify({ ...context, stage: "entered" }) + "\n", {
+    flag: "a",
+    mode: 0o600,
+  });
+  const child = spawnSync(helper, ["--ade-cli", "account-key"], {
+    stdio: ["ignore", "inherit", "pipe"],
+    encoding: "utf8",
+    timeout: 12000,
+  });
+  const stderr = child.stderr?.trim() ?? "";
+  const refusal = "ade: no API key is available to this launch";
+  await writeFile(
+    report,
+    JSON.stringify({
+      stage: "finished",
+      exit: child.status,
+      signal: child.signal,
+      error: child.error ? errorName(child.error) : null,
+      stderr: stderr === refusal ? refusal : stderr ? "unrecognized output omitted" : "",
+    }) + "\n",
+    { flag: "a", mode: 0o600 },
+  );
+  process.exitCode = child.status ?? 1;
+}
+
 async function runCase(binary, helper, mode, { phase, layer, change }) {
   const label = `${mode} ${phase} ${layer} ${change}`;
   let step = "case-directory";
@@ -272,6 +310,7 @@ async function runCase(binary, helper, mode, { phase, layer, change }) {
   let cli;
   let closed;
   let cliError;
+  let helperReport;
   const listenServers = [];
   try {
     // Keep the Unix socket path below the platform limit even on a long runner path.
@@ -317,6 +356,19 @@ async function runCase(binary, helper, mode, { phase, layer, change }) {
       .map(quote)
       .join(" ");
     const settings = join(root, "settings.json");
+    let helperCommand = `${quote(helper)} --ade-cli account-key`;
+    if (mode === "baseline") {
+      helperReport = join(root, "helper-diagnostic.jsonl");
+      helperCommand = [
+        process.execPath,
+        fileURLToPath(import.meta.url),
+        "diagnose-helper",
+        helper,
+        helperReport,
+      ]
+        .map(quote)
+        .join(" ");
+    }
     const settingsEnv =
       mode === "settings-pin"
         ? {
@@ -329,7 +381,7 @@ async function runCase(binary, helper, mode, { phase, layer, change }) {
     await writeFile(
       settings,
       JSON.stringify({
-        apiKeyHelper: `${quote(helper)} --ade-cli account-key`,
+        apiKeyHelper: helperCommand,
         env: settingsEnv,
         hooks: {
           ConfigChange: [{ hooks: [{ type: "command", command: hook }] }],
@@ -360,6 +412,7 @@ async function runCase(binary, helper, mode, { phase, layer, change }) {
           PATH: "/usr/bin:/bin",
           LANG: "C.UTF-8",
           ADE_TEST_HOOK_ROOT: root,
+          ADE_TEST_HOOK_INSTANCE: "probe924",
           ADE_TERMINAL_ID: terminal,
           ADE_GENERATION: "1",
           ANTHROPIC_BASE_URL: a.url,
@@ -477,6 +530,10 @@ async function runCase(binary, helper, mode, { phase, layer, change }) {
           }),
       ),
     );
+    if (helperReport) {
+      const report = await readFile(helperReport, "utf8").catch(() => "");
+      console.log(`Helper diagnostic: ${report.trim() || "wrapper not entered"}`);
+    }
     if (root) await rm(root, { recursive: true, force: true });
   }
 }
@@ -582,7 +639,9 @@ async function probe(helper, binary, expected, baseline) {
 
 try {
   const [command, ...args] = process.argv.slice(2);
-  if (command === "observe") {
+  if (command === "diagnose-helper") {
+    await diagnoseHelper(...args);
+  } else if (command === "observe") {
     let input = "";
     process.stdin.setEncoding("utf8");
     for await (const chunk of process.stdin) input += chunk;
