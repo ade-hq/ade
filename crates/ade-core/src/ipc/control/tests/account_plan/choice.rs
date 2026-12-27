@@ -1356,6 +1356,7 @@ async fn confirming_a_full_reading_does_not_lift_the_ceiling_share_or_hold() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_handover_target_without_a_plan_is_refused_before_the_stop() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
     let mut role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
