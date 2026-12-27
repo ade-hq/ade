@@ -43,6 +43,8 @@ half-hour)
 half-end)
   change $L/managed_plan/silence.rs "if known.unanswered.is_some() && known.until.is_some()" "if false && known.unanswered.is_some() && known.until.is_some()"
   half "end: the one look does not end the wait by itself" ;;
+rounds)
+  for round in 1 2 3; do echo "### round $round"; run --no-fail-fast --lib -- $O $N --nocapture; done ;;
 windows)
   run --no-fail-fast --lib -- $O $N --nocapture ;;
 esac
