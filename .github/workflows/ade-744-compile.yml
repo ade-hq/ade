@@ -1,0 +1,39 @@
+name: ADE-744 compile probe
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-744-compile-r5]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  compile:
+    name: Types and core Clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Types
+        run: bun run types
+      - name: Build web assets
+        run: bun run build
+      - name: Clippy for the core and its test targets
+        run: cargo clippy --locked -p ade-core --all-targets --features sandbox,test-loopback -- -D warnings
