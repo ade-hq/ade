@@ -8634,6 +8634,151 @@ test(
   },
 );
 
+const googleCloudRestart = {
+  ...antigravitySubscription,
+  label: "Google Cloud account",
+  antigravity_google_cloud: true,
+};
+
+async function runningAntigravity(page: Page, account: Common_Account) {
+  const stopped = legacyStopped(true);
+  const terminal: Common_Terminal = {
+    ...stopped,
+    state: "running",
+    accounts: [resolvedLaunch(account, "role").binding],
+    agent: {
+      ...stopped.agent,
+      client: "antigravity",
+      model: "gemini-4-neon-high",
+      state: "waiting_input",
+      session: { ...stopped.agent.session, client: "antigravity" },
+    },
+  };
+  return open(page, "ru", 800, {
+    terminal,
+    previews: byPlan,
+    unplanned: true,
+    resolves: true,
+    accounts:
+      account.id === googleCloudRestart.id
+        ? [own, account]
+        : [own, account, googleCloudRestart],
+    roles: [
+      {
+        ...savedLegacyRole(terminal),
+        client: "antigravity",
+        model: "gemini-4-neon-high",
+      },
+    ],
+    resolveAntigravity: resolvedLaunch(googleCloudRestart, "role"),
+  });
+}
+
+async function paletteRelaunch(page: Page, session: "new" | "resume") {
+  await page.keyboard.press("Control+K");
+  const palette = page.getByRole("dialog", { name: ru.shell.palette.title });
+  const label =
+    session === "new"
+      ? ru.actions.labels.roleRestart
+      : ru.actions.labels.roleResume;
+  await palette.getByRole("combobox").fill(label);
+  await palette.getByRole("option", { name: label, exact: true }).click();
+  return page.locator(".core-confirm");
+}
+
+for (const session of ["new", "resume"] as const) {
+  test(
+    `ADE-1023 unplanned palette ${session} names the Google Cloud account before stopping`,
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      // A new session chooses a different account. Resuming uses the account already on the tab.
+      const view = await runningAntigravity(
+        page,
+        session === "new"
+          ? {
+              ...antigravitySubscription,
+              id: "12345678-0000-7000-8000-123456789abc",
+            }
+          : googleCloudRestart,
+      );
+      const question = await paletteRelaunch(page, session);
+      await expect(
+        question.getByText(ru.core.antigravityRoute.warning, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        question.getByText(
+          session === "new"
+            ? view.words.startsOn(
+                googleCloudRestart.label,
+                view.words.roleAccount,
+              )
+            : view.words.continuesOn(
+                googleCloudRestart.label,
+                view.words.roleAccount,
+              ),
+          { exact: true },
+        ),
+      ).toBeVisible();
+      expect(await view.relaunches()).toEqual([]);
+      await question
+        .getByRole("button", {
+          name: view.role.confirmYes(
+            session === "new" ? view.role.newSession : view.role.restartSession,
+          ),
+        })
+        .click();
+      await expect
+        .poll(view.relaunches)
+        .toMatchObject([{ session, expect_account_id: googleCloudRestart.id }]);
+    },
+  );
+}
+
+test(
+  "ADE-1023 an unplanned palette restart waits until the account is known",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    await addLateAnswers(page);
+    const view = await runningAntigravity(page, antigravitySubscription);
+    await holdAnswers(page, "account.resolve");
+    const question = await paletteRelaunch(page, "new");
+    const confirm = question.getByRole("button", {
+      name: view.role.confirmYes(view.role.newSession),
+    });
+    await answerIsLate(page);
+    await expect(confirm).toBeDisabled();
+    expect(await view.relaunches()).toEqual([]);
+    await releaseAnswers(page);
+    await expect(
+      question.getByText(ru.core.antigravityRoute.warning, { exact: true }),
+    ).toBeVisible();
+    await expect(confirm).toBeEnabled();
+  },
+);
+
+test(
+  "ADE-1023 unplanned replacement with Codex drops the outgoing Google Cloud warning",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const view = await runningAntigravity(page, googleCloudRestart);
+    await view.openMenu();
+    await view.menu
+      .getByRole("button", { name: view.handover.menu, exact: true })
+      .click();
+    const panel = page.locator(".handover-panel");
+    const warning = panel.getByText(ru.core.antigravityRoute.warning, {
+      exact: true,
+    });
+    await expect(warning).toBeVisible();
+    await panel
+      .getByRole("combobox", { name: view.handover.client, exact: true })
+      .click();
+    await page.getByRole("option", { name: "Codex", exact: true }).click();
+    await expect(warning).toHaveCount(0);
+    expect(await view.relaunches()).toEqual([]);
+  },
+);
+
 test(
   "ADE-1023 a late Google Cloud warning stays above Start without moving it during a press",
   { tag: "@nightly-webkit" },
