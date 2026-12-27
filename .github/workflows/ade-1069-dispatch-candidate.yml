@@ -63,7 +63,8 @@ jobs:
         run: |
           set -euo pipefail
           case_name=ipc::control::tests::account_plan::dispatch_wake::a_queued_dispatch_in_another_project_starts_while_antigravity_is_silent
-          ordered_case=ipc::control::tests::account_plan::dispatch_wake::a_project_dispatches_in_order_and_skips_a_recalled_entry
+          ordered_case=ipc::control::tests::account_plan::dispatch_wake::a_project_dispatches_two_queued_entries_in_order
+          recalled_case=ipc::control::tests::account_plan::dispatch_wake::an_entry_recalled_while_its_project_is_waiting_never_starts
           tests=(cargo test --locked -p ade-core --features test-loopback,sandbox --lib)
           failed=0
           group() {
@@ -80,7 +81,7 @@ jobs:
           group queued-dispatch ipc::control::tests::return_dispatch::
           group dispatch-wake ipc::control::tests::account_plan::dispatch_wake::
           group tasks tasks::tests::
-          for required in "$case_name" "$ordered_case"; do
+          for required in "$case_name" "$ordered_case" "$recalled_case"; do
             if ! grep -Fq "test $required" ade-1069-dispatch-wake.log; then
               echo "::error::Missing required case $required."
               failed=1
