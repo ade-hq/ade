@@ -119,6 +119,12 @@ function commonPlanReason(reason: string, client?: Common_AccountClient) {
       return client
         ? text.clientNotChosen(strings.accounts.clients[client])
         : null;
+    case "antigravity_adc":
+    case "antigravity_settings":
+    case "antigravity_version":
+      return strings.core.unusable[reason] ?? text.billing;
+    case "antigravity_subscription_unverified":
+      return strings.accounts.antigravity.proof.missing;
     case "billing_unverified":
       return text.billing;
     case "account_held":

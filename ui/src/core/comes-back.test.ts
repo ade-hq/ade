@@ -401,3 +401,10 @@ test("a missing agent program tells the person to install it before starting", a
     flush();
   }
 });
+
+test("recovery settings name the wait for Antigravity subscription proof", () => {
+  const own = waits("antigravity_subscription_unverified");
+  const expected = words.waiting.antigravity_subscription_unverified!;
+  expect(recoveryWaitsFor(own)).toBe(words.waitingFor(expected));
+  expect(expected).toContain("Antigravity");
+});

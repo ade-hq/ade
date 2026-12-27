@@ -86,6 +86,7 @@ pub(in crate::pty::lifecycle) struct Route {
     pub charge_read: bool,
     /// Nobody chose it, and the plan does not take it by itself either (`unchecked_account`).
     pub open: bool,
+    pub own_antigravity: Option<AntigravityReading>,
 }
 
 /// The session a relaunch goes on with, and the account it lives on.
@@ -308,8 +309,17 @@ pub(in crate::pty::lifecycle) fn check_choice(
     (project, role): (&str, &str),
     (client, account): (AccountClient, &str),
     gates: Gates,
+    already_asked: bool,
 ) -> Result<()> {
-    startable(service, db, project, (client, account), (false, gates)).map_err(|cause| {
+    startable_with_read(
+        service,
+        db,
+        project,
+        (client, account),
+        (false, gates),
+        already_asked,
+    )
+    .map_err(|cause| {
         if stands_in_the_way(&cause) {
             refused_choice(cause, role, account)
         } else {
@@ -326,18 +336,35 @@ pub(in crate::pty::lifecycle) fn asked_by_an_agent(principal: &Principal) -> boo
 /// That who pays was asked before a start (accounts.md 4.4). An approval cannot be made without it, so
 /// no road to a start goes past the question.
 #[derive(Clone, Copy)]
-pub(in crate::pty::lifecycle) struct PayerAsked {
+pub(in crate::pty::lifecycle) enum PayerAsked {
+    Elsewhere,
     /// The client did not say, and the person decides.
-    unanswered: bool,
+    Unanswered,
+    /// A named Antigravity start needs the person's word where its subscription is unproven.
+    AntigravityUnanswered,
 }
 
 impl PayerAsked {
     /// The plan or the move has just asked, the person or adehq itself starts, or the start has no
     /// account of ours.
-    pub const ELSEWHERE: Self = Self { unanswered: false };
+    pub const ELSEWHERE: Self = Self::Elsewhere;
 
-    pub fn unanswered(self) -> bool {
-        self.unanswered
+    pub fn paid_elsewhere(self, service: &Service) -> Option<crate::wire::accounts::PaidElsewhere> {
+        use crate::wire::accounts::PaidElsewhere;
+
+        match self {
+            Self::Elsewhere => None,
+            Self::Unanswered => Some(PaidElsewhere::unnamed()),
+            Self::AntigravityUnanswered => {
+                let mut payer = PaidElsewhere::unnamed();
+                if crate::agents::antigravity::adc_enabled(service.platform.paths.home())
+                    .unwrap_or(false)
+                {
+                    payer.path = Some("~/.gemini/config/config.json".into());
+                }
+                Some(payer)
+            }
+        }
     }
 }
 
@@ -380,7 +407,7 @@ pub(in crate::pty::lifecycle) fn ask_payer(
         }
     }
     if !planned && silent(&told) {
-        return Ok(PayerAsked { unanswered: true });
+        return Ok(PayerAsked::Unanswered);
     }
     told.map(|()| PayerAsked::ELSEWHERE).map_err(|cause| {
         let cause = unanswered(cause, account);
@@ -571,7 +598,13 @@ impl Press {
     }
 
     /// The account this press starts on, or why it starts on none.
-    pub fn route(&self, service: &Service, db: &SharedStore) -> Result<Route> {
+    pub fn route(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+        (rejected, preflight): (&BTreeSet<String>, Option<&str>),
+        pressed: &mut super::PressedCharges,
+    ) -> Result<Route> {
         if let Some(source) = self.source.as_ref().filter(|_| self.stays) {
             let unchecked = self.unchecked(service, db)?.is_some();
             // The caller weighs it with the wait that this restart answers (`check_go_on`).
@@ -583,9 +616,10 @@ impl Press {
                 asked: false,
                 charge_read: false,
                 open: false,
+                own_antigravity: None,
             });
         }
-        if let Some(chosen) = self.chosen(service, db, false)?
+        if let Some(chosen) = self.chosen(service, db, false, preflight)?
             && chosen.applies
         {
             if let Some(cause) = chosen.refusal {
@@ -602,26 +636,49 @@ impl Press {
                 asked: moves,
                 charge_read: false,
                 open: false,
+                own_antigravity: None,
             });
         }
-        self.by_plan(service, db, false)
+        self.by_plan(service, db, (false, preflight), rejected.clone(), pressed)
     }
 
-    fn chosen(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Option<Chosen>> {
+    /// The saved choice a new session can use, before asking the program about payment.
+    pub fn new_choice(&self) -> Option<(AccountClient, &str)> {
+        let (client, account) = self.choice.as_ref()?;
+        (self.source.is_none() && self.client.is_none_or(|wanted| wanted == *client))
+            .then_some((*client, account.as_str()))
+    }
+
+    fn chosen(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+        preview: bool,
+        preflight: Option<&str>,
+    ) -> Result<Option<Chosen>> {
         let Some((client, account_id)) = self.choice.clone() else {
             return Ok(None);
         };
         let project = self.role.project_id.as_str();
+        let already_asked = preflight == Some(account_id.as_str());
         let (applies, checked) = match &self.source {
-            None if self.client.is_some_and(|wanted| wanted != client) => (false, Ok(())),
+            None if self.new_choice().is_none() => (false, Ok(())),
             None => {
                 let how = (preview, self.gates);
-                let checked = startable(service, db, project, (client, &account_id), how);
+                let checked = startable_with_read(
+                    service,
+                    db,
+                    project,
+                    (client, &account_id),
+                    how,
+                    already_asked,
+                );
                 (true, checked)
             }
-            Some(source) if source.account_id == account_id => {
-                (true, self.own_account(service, db, source, preview, false))
-            }
+            Some(source) if source.account_id == account_id => (
+                true,
+                self.own_account(service, db, source, preview, already_asked),
+            ),
             Some(source)
                 if source.client != client || !self.carries(service, db, &account_id)? =>
             {
@@ -699,7 +756,7 @@ impl Press {
         service: &Service,
         db: &SharedStore,
         source: &Source,
-        preview: bool,
+        (preview, preflight): (bool, bool),
         pressed: &mut PressedCharges,
     ) -> Result<()> {
         let id = source.account_id.as_str();
@@ -722,6 +779,7 @@ impl Press {
             }
             window_close::check_resume_limit(service, &store, &source.row)?;
             let read_due = !preview
+                && !preflight
                 && charge_read_gates(service, &store, &row, project)?.is_some_and(|unknown| {
                     unknown
                         || service.start_verdict(&row) == LimitVerdict::Unknown
@@ -736,7 +794,7 @@ impl Press {
             let _ = service.read_limits_for_start(id);
             true
         } else {
-            pressed.read(id)
+            preflight || pressed.read(id)
         };
         let row = db
             .lock()
@@ -746,6 +804,9 @@ impl Press {
             .ok_or_else(changed)?;
         if key(&row) {
             return Err(unusable(id, "billing_unverified"));
+        }
+        if row.account.client == AccountClient::Antigravity {
+            billing_route::antigravity_settings(service, &row).map_err(|cause| cause.error(id))?;
         }
         if accounts::moves::metered_refusal(&row).is_some() {
             let mut cause = unusable(id, "metered");
@@ -910,8 +971,35 @@ impl Press {
 
     /// The account without the person's choice: the session's own one while it has room, then the
     /// plan's pick. The pick stands from here on, whatever other account gets better meanwhile.
-    fn by_plan(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Route> {
-        let mut pressed = super::PressedCharges::default();
+    fn by_plan(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+        (preview, preflight): (bool, Option<&str>),
+        mut excluded: BTreeSet<String>,
+        pressed: &mut super::PressedCharges,
+    ) -> Result<Route> {
+        if !preview {
+            let bound = self
+                .source
+                .as_ref()
+                .map(|source| source.client)
+                .or(self.client);
+            let mut cold = super::PressedCharges::cold_antigravity(
+                service,
+                &db.lock().expect("store poisoned"),
+                &self.plan.plan,
+                bound,
+            )?;
+            // The original session can resume with its proof alone. A new session still
+            // needs the models before the plan can pick the account.
+            if let Some(source) = &self.source
+                && preflight == Some(source.account_id.as_str())
+            {
+                cold.retain(|row| row.account.id != source.account_id);
+            }
+            pressed.refresh_antigravity(service, &cold);
+        }
         let unchecked = loop {
             let unchecked = self.unchecked(service, db)?;
             if preview || self.asker != Asker::Person {
@@ -930,7 +1018,13 @@ impl Press {
         };
         if let Some((client, account_id)) = unchecked {
             if let Some(source) = &self.source {
-                self.own_account(service, db, source, preview, pressed.read(&account_id))?;
+                self.own_account(
+                    service,
+                    db,
+                    source,
+                    preview,
+                    preflight == Some(account_id.as_str()) || pressed.read(&account_id),
+                )?;
             } else {
                 let to = (client, account_id.as_str());
                 startable_with_read(
@@ -943,21 +1037,27 @@ impl Press {
                 )?;
             }
             return Ok(Route {
-                charge_read: pressed.read(&account_id),
+                charge_read: preflight == Some(account_id.as_str()) || pressed.read(&account_id),
                 account_id,
                 client,
                 pick: None,
                 non_metered: false,
                 asked: false,
                 open: self.source.is_none(),
+                own_antigravity: None,
             });
         }
         let mut walk = Walk::begins(service, self.unpressed && !preview);
-        let mut excluded = BTreeSet::new();
         let mut own = None;
         let mut own_charge_check = None;
         if let Some(source) = &self.source {
-            match self.own_account_by_plan(service, db, source, preview, &mut pressed) {
+            match self.own_account_by_plan(
+                service,
+                db,
+                source,
+                (preview, preflight == Some(source.account_id.as_str())),
+                pressed,
+            ) {
                 Ok(()) => {
                     return Ok(Route {
                         charge_read: pressed.read(&source.account_id),
@@ -967,6 +1067,10 @@ impl Press {
                         non_metered: true,
                         asked: self.unpressed && !preview,
                         open: false,
+                        own_antigravity: (source.client == AccountClient::Antigravity
+                            && self.asker == Asker::Person
+                            && !preview)
+                            .then(|| pressed.antigravity_reading(&source.account_id)),
                     });
                 }
                 Err(cause) if stands_in_the_way(&cause) => {
@@ -1031,7 +1135,7 @@ impl Press {
                     },
                     self.asked.clone(),
                     Beside {
-                        pressed: (!preview).then_some(&mut pressed),
+                        pressed: (!preview).then_some(&mut *pressed),
                         token: asks_token.then_some(&mut token),
                         billing: None,
                     },
@@ -1107,6 +1211,7 @@ impl Press {
                 non_metered: true,
                 asked: self.unpressed && !preview,
                 open: false,
+                own_antigravity: None,
             });
         }
     }
@@ -1290,7 +1395,7 @@ pub(super) fn preview_launch(
         press.effort.clone_from(&args.effort);
         press
     };
-    let choice = press.chosen(service, db, true)?.map(|chosen| {
+    let choice = press.chosen(service, db, true, None)?.map(|chosen| {
         let details = chosen.refusal.as_ref().map(|cause| &cause.details);
         json!({
             "account_id": chosen.account_id,
@@ -1302,7 +1407,13 @@ pub(super) fn preview_launch(
     });
     let (mut overloaded, mut slowed, mut skipped) = (None, None, Vec::new());
     let mut charge_check = None;
-    let (next, reason, retry_at) = match press.by_plan(service, db, true) {
+    let (next, reason, retry_at) = match press.by_plan(
+        service,
+        db,
+        (true, None),
+        BTreeSet::new(),
+        &mut super::PressedCharges::default(),
+    ) {
         Ok(route) => {
             // Only a model that the person named starts anyway, and then they have to know.
             if press.source.is_none()

@@ -285,6 +285,9 @@ pub(super) fn pin_plan_billing_route(
     codex: billing_route::CodexBilling<'_>,
     own: bool,
 ) -> bool {
+    if account.account.client == AccountClient::Antigravity {
+        return billing_route::pin_antigravity_subscription(service, account, plan, None).is_ok();
+    }
     let proven =
         service.prepare_plan_billing(account, &plan.spec.cwd, &mut plan.spec.env, codex, own);
     if proven {

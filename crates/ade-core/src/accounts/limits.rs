@@ -71,7 +71,7 @@ impl Default for Policy {
 }
 
 impl Policy {
-    fn probe_lock(&self, id: &str) -> Arc<Mutex<()>> {
+    pub(super) fn probe_lock(&self, id: &str) -> Arc<Mutex<()>> {
         let mut probes = self.probes.lock().expect("account probes poisoned");
         probes.retain(|_, lock| lock.strong_count() != 0);
         if let Some(lock) = probes.get(id).and_then(Weak::upgrade) {
@@ -309,12 +309,20 @@ impl Service {
             charge_question: Some(Arc::clone(&sent)),
             ..LimitRead::default()
         };
-        let _ = self.read_limits_with(id, Beside::Start, &mut read);
+        let _ = self.read_limits_with(id, Beside::Start, &mut read, None);
         (sent.load(Ordering::Relaxed), read.floor_until)
     }
 
+    pub(super) fn read_pressed_limits(
+        &self,
+        id: &str,
+        proof: &mut Option<super::agy_usage::Proof>,
+    ) -> Result<ReadLimitsResult> {
+        self.read_limits_with(id, Beside::Start, &mut LimitRead::default(), Some(proof))
+    }
+
     fn read_limits(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
-        self.read_limits_with(id, beside, &mut LimitRead::default())
+        self.read_limits_with(id, beside, &mut LimitRead::default(), None)
     }
 
     fn read_limits_with(
@@ -322,6 +330,7 @@ impl Service {
         id: &str,
         beside: Beside,
         read: &mut LimitRead,
+        proof: Option<&mut Option<super::agy_usage::Proof>>,
     ) -> Result<ReadLimitsResult> {
         let handle = self.store_handle().ok_or_else(internal)?;
         {
@@ -352,7 +361,10 @@ impl Service {
                 return Ok(self.limit_result(id, row.account.limits, at));
             };
             self.require_account_home(&row)?;
-            if source == LimitSource::AgyUsage && self.accounts.limits.asked_agy(id, at) {
+            if source == LimitSource::AgyUsage
+                && proof.is_none()
+                && self.accounts.limits.asked_agy(id, at)
+            {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
             // A first check or authentication error stores its time with unknown.
@@ -372,8 +384,11 @@ impl Service {
                     source != LimitSource::OpenCode2Console || !reading.windows.is_empty()
                 })
                 .and_then(|reading| reading.age_ms(at));
+            // A press needs its own proof. The other reads keep the reader's interval.
             let interval = self.accounts.limits.min_interval_ms;
-            if let Some(age) = failure_age.or(reading_age).filter(|age| *age < interval) {
+            if !(source == LimitSource::AgyUsage && proof.is_some())
+                && let Some(age) = failure_age.or(reading_age).filter(|age| *age < interval)
+            {
                 read.floor_until = Some(at.saturating_add(interval.saturating_sub(age)));
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
@@ -386,7 +401,16 @@ impl Service {
         if source == LimitSource::AgyUsage {
             // The one run that checks the sign-in also gives the reading, and both are stored
             // together under the sign-in check's own stale-result rules (accounts.md 1.5, 4.1).
-            let result = self.probe_sign_in(row, None, After::Request)?;
+            let mut inspection = super::agy_usage::LaunchInspection::default();
+            let result = self.probe_sign_in_keeping_agy(
+                row,
+                None,
+                After::Request,
+                proof.is_some().then_some(&mut inspection),
+            )?;
+            if let Some(proof) = proof {
+                *proof = inspection.proof;
+            }
             return Ok(self.limit_result(id, result.account.limits, now()));
         }
         let mut credits = None;
@@ -822,6 +846,7 @@ mod qwen_tests {
                 limit_ceiling_percent: None,
                 overage: AccountOverage::Unknown,
                 extra_charges: None,
+                antigravity_google_cloud: false,
                 home: AccountHome {
                     path: home.to_str().unwrap().into(),
                     canonical_path: Some(canonical.as_str().into()),

@@ -363,6 +363,38 @@ async fn waiting_to_recover() -> (Core, Client, Pair, Worker) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_waits_for_proof_from_its_only_antigravity_successor() {
+    use crate::ipc::control::tests::account_plan::failed_answers::agy;
+
+    let (core, mut owner, pair, worker) = waiting_to_recover().await;
+    let (successor, _, launches) = agy(&core, &mut owner).await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&successor, None)],
+        &[],
+        true,
+    );
+    let overage = json!({"account_id": pair.first.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    let mut window = window_with_limit_answer(&core).await;
+    let tab = tab_after_limit(&mut window, &pair, &worker).await;
+    assert!(
+        tab["limit_goes_on"].is_null(),
+        "the successor still needs proof: {tab}"
+    );
+    assert!(launches.try_recv().is_err());
+
+    let overage = json!({"account_id": successor.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    let tab = tab_after_limit(&mut window, &pair, &worker).await;
+    assert_eq!(
+        tab["limit_goes_on"], false,
+        "the last successor can cost extra: {tab}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_limit_tab_answers_once_when_the_move_finds_no_account() {
     let (core, mut owner, pair, worker) = team().await;
     recovers(&core, &mut owner, &worker, false).await;

@@ -214,6 +214,13 @@ export function comesBackNote(
 ): string | undefined {
   const words = strings.control.recovery;
   const { act, because, press } = words.comesBack;
+  if (
+    (back.kind === "waiting" || back.kind === "held") &&
+    back.reason === "antigravity_subscription_unverified"
+  ) {
+    const proof = strings.accounts.antigravity.proof;
+    return `${proof.missing} ${back.kind === "waiting" ? proof.retry : proof.checkSignIn}`;
+  }
   switch (back.kind) {
     case "starting":
       return undefined;

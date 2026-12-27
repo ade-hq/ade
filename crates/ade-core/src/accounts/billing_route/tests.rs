@@ -251,6 +251,117 @@ fn the_codex_profile_that_is_selected_is_named_where_it_sets_another_payer() {
     }
 }
 
+const AGY_QUOTA_AT: i64 = 1_000_000;
+
+fn antigravity_quota() -> Vec<AccountLimitWindow> {
+    [
+        "Gemini Models.weekly",
+        "Gemini Models.5h",
+        "Claude and GPT models.weekly",
+        "Claude and GPT models.5h",
+    ]
+    .into_iter()
+    .map(|name| AccountLimitWindow {
+        name: name.into(),
+        model: None,
+        used_percent: Some(10.into()),
+        resets_at: Some(crate::supervisor::timestamp(AGY_QUOTA_AT + 60_000)),
+        window_minutes: None,
+        reached: false,
+    })
+    .collect()
+}
+
+#[test]
+fn an_unused_antigravity_window_needs_no_reset_time() {
+    let mut quota = antigravity_quota();
+    quota[0].used_percent = Some(0.into());
+    quota[0].resets_at = None;
+    assert_eq!(antigravity_windows(&quota, None, AGY_QUOTA_AT), Ok(()));
+}
+
+#[test]
+fn a_used_antigravity_window_needs_a_reset_time() {
+    let mut quota = antigravity_quota();
+    quota[0].resets_at = None;
+    assert_eq!(
+        antigravity_windows(&quota, None, AGY_QUOTA_AT),
+        Err(AntigravityRefusal::SubscriptionUnverified)
+    );
+}
+
+#[test]
+fn an_antigravity_window_with_a_past_reset_does_not_prove_the_subscription() {
+    let mut quota = antigravity_quota();
+    quota[0].used_percent = Some(0.into());
+    quota[0].resets_at = Some(crate::supervisor::timestamp(AGY_QUOTA_AT - 1));
+    assert_eq!(
+        antigravity_windows(&quota, None, AGY_QUOTA_AT),
+        Err(AntigravityRefusal::SubscriptionUnverified)
+    );
+}
+
+#[test]
+fn antigravity_path_alias_finds_the_observed_version() {
+    let root = tempfile::tempdir().unwrap();
+    let (platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+    let bin = root.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    fs::create_dir_all(platform.paths.home()).unwrap();
+    let client = AccountClient::Antigravity;
+    let program = bin.join(client.program());
+    fs::write(&program, "fixture Antigravity executable").unwrap();
+    machine.register_program(
+        &program,
+        Arc::new(|ctx, args| {
+            assert_eq!(args, ["--version"]);
+            ctx.write_out(b"1.5.32\n").unwrap();
+        }),
+    );
+    let canonical = platform.paths.canonicalize(&program).unwrap();
+    let alias = root.path().join("path-alias");
+    let search = if ade_platform::fake::fixture_file_symlink(&bin, &alias).unwrap() {
+        alias
+    } else {
+        // On Windows std returns the extended path spelling.
+        bin.canonicalize().unwrap()
+    };
+    let mut env = Environment::new();
+    env.set("PATH", search.as_os_str());
+    assert_ne!(
+        detection::program(&platform, client, &env).unwrap(),
+        canonical.as_path()
+    );
+
+    let guard = platform.lifetime.acquire_instance().unwrap();
+    let projects = platform.paths.canonicalize(root.path()).unwrap();
+    let service = Service::new(
+        platform,
+        guard,
+        projects,
+        crate::ipc::default_limits(),
+        crate::pty::Manager::new(8192, 32, Duration::from_secs(1)),
+    )
+    .unwrap();
+    // The model reader records the version under the canonical executable.
+    assert_eq!(
+        versions::verified_program(
+            &service,
+            client,
+            canonical.as_path().to_owned(),
+            &env,
+            Duration::from_secs(5),
+        )
+        .as_deref(),
+        Some("1.5.32")
+    );
+    assert_eq!(
+        antigravity_version(&service, &env, None),
+        Ok(()),
+        "the PATH spelling should find the version without running the client again"
+    );
+}
+
 /// Somebody writes the settings right after each read of them.
 struct WrittenAfterARead {
     fs: StdFs,

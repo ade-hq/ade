@@ -6,7 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::accounts::{billing_route::CodexBilling, moves::BillingCheck};
+use crate::accounts::{
+    billing_route::{self, AntigravityReading, AntigravityRefusal, CodexBilling},
+    moves::BillingCheck,
+};
 use crate::{
     accounts::{claude_usage, gate},
     pick::{
@@ -17,7 +20,7 @@ use crate::{
         AccountRecord, AccountStay, MoveLetter, MoveSkipBilling, TerminalRecord,
         account_plan::{AccountPlan, AccountPlanSource, EffectiveAccountPlan},
     },
-    supervisor::duty,
+    supervisor::{duty, recovery_reason::RecoveryEndReason},
     wire::{
         accounts::{
             AccountBinding, AccountClient, AccountKind, AccountLimitReading, AccountMoveBlocked,
@@ -199,7 +202,9 @@ pub(super) fn unchecked_account(
         };
         let client = row.account.client;
         let free = crate::accounts::moves::metered_refusal(&row).is_none();
-        let unseen = !client.definition().capabilities.payer_shown && !matches!(asker, Asker::Core);
+        let unseen = !client.definition().capabilities.payer_shown
+            && !(client == AccountClient::Antigravity && service.has_antigravity_models(&row))
+            && !matches!(asker, Asker::Core);
         let taken = match asker {
             _ if unseen => false,
             _ if row.account.plan_may_take() => true,
@@ -235,6 +240,7 @@ pub(super) struct PressedCharges {
     until: Option<Instant>,
     seen: BTreeSet<String>,
     read: BTreeSet<String>,
+    agy: Option<crate::accounts::agy_usage::Proof>,
 }
 
 impl PressedCharges {
@@ -246,17 +252,69 @@ impl PressedCharges {
         !self.seen.contains(account) && self.until.is_none_or(|until| Instant::now() < until)
     }
 
+    fn deadline(&mut self) -> Instant {
+        *self
+            .until
+            .get_or_insert_with(|| Instant::now() + PRESSED_CHARGE_WAIT)
+    }
+
+    pub(super) fn cold_antigravity(
+        service: &Service,
+        store: &Store,
+        plan: &AccountPlan,
+        client: Option<AccountClient>,
+    ) -> Result<Vec<AccountRecord>> {
+        if client.is_some_and(|client| client != AccountClient::Antigravity) {
+            return Ok(Vec::new());
+        }
+        let mut candidates = Vec::new();
+        for (id, _) in gate::managed::entries(plan) {
+            if let Some(row) = store.account(id).map_err(store_failure)?
+                && row.account.client == AccountClient::Antigravity
+                && row.account.kind == AccountKind::Subscription
+                && !service.has_antigravity_models(&row)
+            {
+                candidates.push(row);
+            }
+        }
+        Ok(candidates)
+    }
+
+    pub(super) fn refresh_antigravity(&mut self, service: &Service, candidates: &[AccountRecord]) {
+        for row in candidates {
+            service.refresh_antigravity_for_start(row, self.deadline());
+        }
+    }
+
     pub(super) fn ask(&mut self, service: &Service, row: AccountRecord, cwd: &Path) -> Result<()> {
         let id = row.account.id.clone();
+        let client = row.account.client;
         self.seen.insert(id.clone());
         if charge_route_verified(service, row, cwd)? {
-            let until = *self
-                .until
-                .get_or_insert_with(|| Instant::now() + PRESSED_CHARGE_WAIT);
+            let until = self.deadline();
             self.read.insert(id.clone());
-            service.wait_for_pressed_charge_reading(id, until);
+            let proof = service.wait_for_pressed_charge_reading(id, until);
+            if client == AccountClient::Antigravity {
+                self.agy = proof;
+            }
         }
         Ok(())
+    }
+
+    fn antigravity_reading(&mut self, account: &str) -> AntigravityReading {
+        let until = self.deadline();
+        if self.seen.contains(account) {
+            self.agy
+                .take()
+                .map_or(AntigravityReading::UnansweredPress, |proof| {
+                    AntigravityReading::Proof {
+                        proof: Box::new(proof),
+                        until,
+                    }
+                })
+        } else {
+            AntigravityReading::FreshUntil(until)
+        }
     }
 
     /// The all-accounts fallback already picked its account. Do not try the others in parallel.
@@ -394,7 +452,7 @@ pub(super) fn effort(name: &str) -> Option<Effort> {
 struct AccountModels {
     id: String,
     models: Vec<ModelSupport>,
-    unread: Option<&'static str>,
+    blocker: Option<&'static str>,
     pending_version: bool,
 }
 
@@ -491,6 +549,7 @@ pub(super) struct Pick {
     criteria: Criteria,
     policy: pick::Revision,
     made: Made,
+    agy: Option<std::result::Result<AntigravityReading, AntigravityRefusal>>,
 }
 
 impl Criteria {
@@ -500,7 +559,7 @@ impl Criteria {
             return Some(EXCLUDED);
         }
         let account = self.models.iter().find(|account| account.id == id)?;
-        if let Some(reason) = account.unread {
+        if let Some(reason) = account.blocker {
             return Some(reason);
         }
         let Some(model) = account
@@ -945,6 +1004,16 @@ impl Pick {
         account: &AccountRecord,
         launch: &mut crate::claude::LaunchPlan,
     ) -> Result<()> {
+        if account.account.client == AccountClient::Antigravity {
+            let reading = self
+                .agy
+                .as_ref()
+                .map(std::result::Result::as_ref)
+                .transpose()
+                .map_err(|cause| cause.error(&account.account.id))?;
+            return billing_route::pin_antigravity_subscription(service, account, launch, reading)
+                .map_err(|cause| cause.error(&account.account.id));
+        }
         let previous = launch.generation.previous.clone();
         let codex = self.codex_billing(service, account, previous.as_ref())?;
         if pin_plan_billing_route(service, account, launch, codex, self.on_own_token()) {
@@ -2068,9 +2137,29 @@ fn choose_with(
     let decision = &made.decision;
     match &decision.outcome {
         pick::Outcome::Selected(selected) => {
+            let mut agy = None;
+            let mut recovery_account = None;
+            if selected.tuple.client == AccountClient::Antigravity {
+                agy = pressed
+                    .as_deref_mut()
+                    .map(|pressed| Ok(pressed.antigravity_reading(&selected.account_id)));
+                if scan.refresh && criteria.request.purpose == pick::Purpose::Move {
+                    recovery_account = Some(
+                        store
+                            .account(&selected.account_id)
+                            .map_err(store_failure)?
+                            .ok_or_else(changed)?,
+                    );
+                }
+            }
             drop(store);
             #[cfg(test)]
             pick::after_choice::run(&criteria.request.project_id, &selected.account_id);
+            if let Some(account) = recovery_account {
+                agy = Some(billing_route::read_antigravity_for_recovery(
+                    service, &account,
+                ));
+            }
             Ok(Pick {
                 charge_read: pressed
                     .as_ref()
@@ -2079,6 +2168,7 @@ fn choose_with(
                 policy: decision.policy.clone(),
                 criteria,
                 made,
+                agy,
             })
         }
         pick::Outcome::Refused { .. } => {
@@ -2097,6 +2187,15 @@ fn choose_with(
             let mut failure = no_room(decision, chosen, own.as_ref());
             if let Some(check) = charge_check {
                 failure.details.insert(CHARGE_CHECK.into(), check);
+            }
+            if let Some(account) = criteria
+                .models
+                .iter()
+                .find(|model| model.blocker == Some(crate::pty::ANTIGRAVITY_PROOF))
+            {
+                failure
+                    .details
+                    .insert(crate::pty::ANTIGRAVITY_PROOF.into(), json!(account.id));
             }
             criteria.name_by_hand(service, &store, &asker, &mut failure)?;
             Err(failure)
@@ -2450,9 +2549,31 @@ fn prepare(
             role_id: None,
             project_id: (!scan.new_project).then(|| request.project_id.clone()),
         };
-        let Ok((mut account_models, unread, pending_version)) =
-            model_support(service, &args, &row, cwd, !scan.passive_catalogue)
-        else {
+        let agy_move = client == AccountClient::Antigravity
+            && scan.refresh
+            && request.purpose == pick::Purpose::Move;
+        let mut agy_blocker = None;
+        if agy_move {
+            use crate::accounts::moves::RouteFailure;
+
+            let env = billing_environment(service, client)?;
+            let budget = refresh_until.saturating_duration_since(Instant::now());
+            match service.antigravity_move_route(&row, &env, Some(budget)) {
+                Ok(()) => service.refresh_antigravity_for_start(&row, refresh_until),
+                Err(RouteFailure::Wait(reason)) => agy_blocker = Some(reason),
+                Err(RouteFailure::GiveUp(RecoveryEndReason::Metered)) => {
+                    agy_blocker = Some("metered");
+                }
+                Err(RouteFailure::GiveUp(_)) => {}
+            }
+        }
+        let Ok((mut account_models, unread, pending_version)) = model_support(
+            service,
+            &args,
+            &row,
+            cwd,
+            !scan.passive_catalogue && !agy_move,
+        ) else {
             continue;
         };
         keep_own_models(&request, client, &mut account_models);
@@ -2469,7 +2590,7 @@ fn prepare(
                 profile.efforts.sort_unstable();
                 profile.efforts.dedup();
             } else {
-                let resumable = matches!(
+                let moves_session = matches!(
                     client,
                     AccountClient::ClaudeCode | AccountClient::Codex | AccountClient::QwenCode
                 );
@@ -2477,12 +2598,12 @@ fn prepare(
                     client,
                     model: model.id.clone(),
                     installed,
-                    capabilities: resumable
+                    capabilities: (moves_session || client == AccountClient::Antigravity)
                         .then_some(pick::Need::Resume)
                         .into_iter()
                         .collect(),
                     efforts: model.efforts.clone(),
-                    moves_session: resumable,
+                    moves_session,
                 });
             }
         }
@@ -2494,8 +2615,11 @@ fn prepare(
                 // its saved provider when the exact launch is prepared.
                 codex_openai_thread: client == AccountClient::Codex,
             };
-            let verified = if !scan.refresh && service.accounts.proofs.names_a_key(&row) {
-                // A list goes by what the client has named since. A start asks it again.
+            // A list goes by what the client has named since. A start asks it again.
+            let named_key = !scan.refresh && service.accounts.proofs.names_a_key(&row);
+            // Without a supported model Antigravity cannot reach the attempt's fresh proof.
+            let no_agy_model = client == AccountClient::Antigravity && account_models.is_empty();
+            let verified = if named_key || no_agy_model {
                 false
             } else if request.purpose == pick::Purpose::Start
                 || (client == AccountClient::Codex
@@ -2545,7 +2669,7 @@ fn prepare(
         models.push(AccountModels {
             id: row.account.id,
             models: account_models,
-            unread,
+            blocker: agy_blocker.or(unread),
             pending_version,
         });
     }
@@ -3447,6 +3571,18 @@ fn automatic_rows(
                 None
             }
         };
+        let reason = if account.client == AccountClient::Antigravity
+            && reason == Some("billing_unverified")
+        {
+            Some(
+                billing_route::antigravity_settings(service, &row)
+                    .err()
+                    .unwrap_or(billing_route::AntigravityRefusal::SubscriptionUnverified)
+                    .reason(),
+            )
+        } else {
+            reason
+        };
         let charge_note = automatic_charge_note(account, reason);
         let mut answer = json!({"account_id": id, "reason": reason, "charge_note": charge_note});
         if catalogue_pending {
@@ -3471,7 +3607,8 @@ fn automatic_charge_note(
             Some("token")
         }
         Some("metered" | "billing_unverified" | "project_paused")
-            if !account.client.definition().capabilities.payer_shown =>
+            if account.client != AccountClient::Antigravity
+                && !account.client.definition().capabilities.payer_shown =>
         {
             Some("payer_unseen")
         }

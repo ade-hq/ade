@@ -1018,6 +1018,7 @@ fn account(row: &Row<'_>, fresh_ms: i64) -> Result<AccountRecord, StoreError> {
             limit_ceiling_percent: row.get("limit_ceiling_percent")?,
             overage: person,
             extra_charges: None,
+            antigravity_google_cloud: false,
             home: AccountHome {
                 path: row.get("home_path")?,
                 canonical_path: Some(canonical.as_str().into()),

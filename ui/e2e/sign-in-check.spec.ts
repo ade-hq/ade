@@ -8,6 +8,8 @@ import {
   type Route,
   type TestInfo,
 } from "@playwright/test";
+import { en } from "../src/i18n/en";
+import { ru } from "../src/i18n/ru";
 import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
@@ -70,6 +72,7 @@ interface Bridge {
   installed: boolean;
   /** The time of Claude Code's new answer; without one the core keeps the stored sign-in. */
   answered: string | undefined;
+  register(): void;
   finishSignIn(status: Common_ExitStatus): void;
   reportSignIn(signIn: Partial<Common_Account["sign_in"]>): void;
   refuseHome(): void;
@@ -80,6 +83,7 @@ type Setup = FixtureBuild & {
   account: Common_Account;
   epoch: string;
   acceptTerminalResize?: boolean;
+  beforeRegistration?: boolean;
 };
 
 /** How often the page asked the core for a check. */
@@ -144,11 +148,16 @@ function coreBridge(setup: Setup) {
   }
   let tab: Common_Terminal | undefined;
   let signInCount = 0;
+  let registered = !setup.beforeRegistration;
   const bridge: Bridge = {
     checks: 0,
     detections: 0,
     installed: true,
     answered: undefined,
+    register() {
+      registered = true;
+      emit("accounts", "account.added", { account });
+    },
     finishSignIn(status) {
       if (!tab) throw new Error("No sign-in tab");
       const exit = {
@@ -222,12 +231,12 @@ function coreBridge(setup: Setup) {
             terminals: [],
             operations: [],
             worktrees: [],
-            accounts: [account],
+            accounts: registered ? [account] : [],
           },
         };
       }
       case "account.list":
-        return { accounts: [account] };
+        return { accounts: registered ? [account] : [] };
       case "terminal.list":
         return { terminals: tab ? [tab] : [] };
       case "account.sign_in": {
@@ -296,6 +305,10 @@ function coreBridge(setup: Setup) {
         };
       case "account.client_icons":
         return { icons: [] };
+      case "account.read_limits":
+        if (setup.beforeRegistration)
+          return { account_id: account.id, reading: null };
+        return undefined;
       case "account.check_sign_in":
         return check();
     }
@@ -393,6 +406,49 @@ function coreBridge(setup: Setup) {
     },
   });
 }
+
+test(
+  "an unconfirmed Antigravity subscription explains what to do in Accounts",
+  {
+    tag: ["@chromium", "@nightly-webkit"],
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "ru"),
+    );
+    const antigravity: Common_Account = {
+      ...account,
+      client: "antigravity",
+      label: "Google",
+      home: {
+        ...account.home,
+        path: "/home/user/.gemini/antigravity-cli",
+        canonical_path: "/home/user/.gemini/antigravity-cli",
+      },
+      overage: "unknown",
+      sign_in: {
+        ...account.sign_in,
+        state: "unknown",
+        source: "none",
+        checked_at: null,
+      },
+    };
+    await addCoreBridge(page, coreBridge, { account: antigravity, epoch });
+    await page.goto(
+      `/?section=settings&settings=accounts#account-${antigravity.id}`,
+    );
+    const row = page.locator(`li.account#account-${antigravity.id}`);
+    const note = row.getByText(
+      "Не удалось подтвердить подписку Antigravity. Откройте Antigravity и проверьте вход.",
+      { exact: true },
+    );
+    await expect(note).toBeVisible();
+    await expect(
+      row.getByText("adehq попробует снова сам.", { exact: true }),
+    ).toHaveCount(0);
+  },
+);
 
 for (const language of ["ru", "en"] as const)
   for (const width of [390, 1440]) {
@@ -971,6 +1027,38 @@ test("@chromium an account just signed in to is asked about extra charges, and a
 });
 
 test(
+  "ADE-1023 open account details keep one charge announcement after sign-in",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { row } = await openSignIn(
+      page,
+      "claude_code",
+      { state: "signed_out" },
+      "unknown",
+    );
+    const details = row.getByRole("button", {
+      name: "Подробнее: Рабочий",
+      exact: true,
+    });
+    if ((await details.getAttribute("aria-expanded")) === "false")
+      await details.click();
+    await expect(details).toHaveAttribute("aria-expanded", "true");
+
+    await endSignIn(page, { kind: "unix_code", code: 0 });
+    await reportSignIn(page, { state: "signed_in", identity: "Fixture User" });
+    const words = ru.accounts.extraCharges;
+    const status = row.getByRole("status").filter({ hasText: words.unchecked });
+    await expect(status).toHaveCount(1);
+    await expect(row.getByText(words.unchecked, { exact: true })).toHaveCount(
+      1,
+    );
+    await expect(
+      row.getByRole("button", { name: words.check, exact: true }),
+    ).toHaveCount(1);
+  },
+);
+
+test(
   "a previously signed-out account succeeds when its check confirms sign-in after a nonzero exit",
   { tag: "@webkit" },
   async ({ page }, info) => {
@@ -1319,5 +1407,96 @@ test(
           (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.detections,
       ),
     ).toBe(2);
+  },
+);
+
+test(
+  "ADE-1023 Antigravity and Codex offer the same charges dialog after registration and a sign-in check",
+  { tag: "@nightly-webkit" },
+  async ({ context }) => {
+    for (const [language, words] of [
+      ["ru", ru.accounts],
+      ["en", en.accounts],
+    ] as const) {
+      for (const client of ["codex", "antigravity"] as const) {
+        const page = await context.newPage();
+        const label = "Work subscription";
+        try {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await page.addInitScript(
+            (value) => localStorage.setItem("ade.ui.language.v1", value),
+            language,
+          );
+          await addCoreBridge(page, coreBridge, {
+            account: { ...account, client, label, overage: "unknown" },
+            epoch,
+            beforeRegistration: true,
+          });
+          await page.goto("/?section=settings&settings=accounts");
+          await expect(
+            page.getByRole("region", {
+              name: words.clients[client],
+              exact: true,
+            }),
+          ).toBeVisible();
+          await page.evaluate(() => {
+            const fixture = (window as unknown as { ADE_BRIDGE: Bridge })
+              .ADE_BRIDGE;
+            fixture.register();
+            fixture.answered = "2026-12-25T02:01:00.000Z";
+          });
+          const row = page.locator(`#account-${account.id}`);
+          const details = row.getByRole("button", {
+            name: words.details(label),
+            exact: true,
+          });
+          const check = row.getByRole("button", {
+            name: words.extraCharges.check,
+            exact: true,
+          });
+          const dialog = page.getByRole("dialog", {
+            name: words.extraCharges.title,
+            exact: true,
+          });
+          const unsure = dialog.getByRole("radio", {
+            name: words.extraCharges.answers.unknown,
+            exact: true,
+          });
+          async function question(after: string) {
+            await expect(
+              check,
+              language + " " + client + " " + after,
+            ).toBeVisible();
+            await check.click();
+            await expect(dialog).toBeVisible();
+            await expect(unsure).toBeChecked();
+            await dialog
+              .getByRole("button", {
+                name: words.extraCharges.later,
+                exact: true,
+              })
+              .click();
+            await expect(dialog).toHaveCount(0);
+          }
+          await details.click();
+          await question("after registration");
+          await details.click();
+          await row
+            .getByRole("button", { name: words.more(label), exact: true })
+            .click();
+          await row
+            .getByRole("button", {
+              name: labels[language].check,
+              exact: true,
+            })
+            .click();
+          await expect.poll(() => checksOf(page)).toBe(1);
+          await details.click();
+          await question("after checking sign-in");
+        } finally {
+          await page.close();
+        }
+      }
+    }
   },
 );

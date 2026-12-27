@@ -164,6 +164,7 @@ pub(crate) fn launch(
     });
     Ok(LaunchPlan {
         managed_prompt: None,
+        antigravity_pin: None,
         spec,
         generation,
         settings: None,

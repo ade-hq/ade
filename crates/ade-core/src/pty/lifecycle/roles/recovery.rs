@@ -4,7 +4,9 @@
 
 use crate::{
     accounts::{
-        billing_route::CodexBilling,
+        billing_route::{
+            AntigravityReading, AntigravityRefusal, CodexBilling, read_antigravity_for_recovery,
+        },
         claude_usage::PROOF_MS,
         gate,
         moves::{BillingCheck, OwnRecoveryRoute, RouteFailure},
@@ -79,6 +81,7 @@ pub(crate) enum Attempt {
 /// The client of an account did not say who is signed in: it is asked again.
 pub(crate) const SIGN_IN_CHECK: &str = "sign_in_check";
 pub(crate) const EXTRA_CHARGES_UNANSWERED: &str = "extra_charges_unanswered";
+pub(crate) const ANTIGRAVITY_PROOF: &str = "antigravity_subscription_unverified";
 
 fn unanswered_charges(row: &AccountRecord) -> bool {
     matches!(
@@ -124,7 +127,12 @@ impl Attempt {
     /// one says: a wait for the earlier of the two. A hold keeps its reason whichever that is,
     /// because its lift wakes the wait; a reading wakes its own.
     fn or_overloaded(self, other: Self) -> Self {
-        let Self::Wait { until: free, .. } = &other else {
+        let Self::Wait {
+            until: free,
+            reason: other_reason,
+            ..
+        } = &other
+        else {
             return other;
         };
         match self {
@@ -146,17 +154,9 @@ impl Attempt {
                 evidence: true,
                 account,
                 ..
-            } if matches!(
-                other,
+            } if free.is_none() && matches!(*other_reason, SIGN_IN_CHECK | ANTIGRAVITY_PROOF) => {
                 Self::Wait {
-                    reason: SIGN_IN_CHECK,
-                    until: None,
-                    ..
-                }
-            ) =>
-            {
-                Self::Wait {
-                    reason: SIGN_IN_CHECK,
+                    reason: other_reason,
                     until,
                     evidence: true,
                     account,
@@ -195,7 +195,11 @@ impl Attempt {
             } => {
                 let theirs = !matches!(
                     reason,
-                    "account_held" | "sign_in" | SIGN_IN_CHECK | EXTRA_CHARGES_UNANSWERED
+                    "account_held"
+                        | "sign_in"
+                        | SIGN_IN_CHECK
+                        | EXTRA_CHARGES_UNANSWERED
+                        | ANTIGRAVITY_PROOF
                 );
                 Self::Wait {
                     reason: if theirs { "limit" } else { reason },
@@ -307,6 +311,15 @@ fn refused_start(failure: &Failure, account: Option<&str>) -> Option<Attempt> {
         ) =>
         {
             Attempt::Cancel(RecoveryEndReason::Superseded)
+        }
+        _ if policy == Some(ANTIGRAVITY_PROOF) => wait(ANTIGRAVITY_PROOF),
+        _ if policy == Some("metered") => Attempt::GiveUp(RecoveryEndReason::Metered),
+        _ if matches!(
+            policy,
+            Some("antigravity_adc" | "antigravity_settings" | "antigravity_version" | "paid_key")
+        ) =>
+        {
+            Attempt::GiveUp(RecoveryEndReason::BillingRoute)
         }
         _ if failure.code == ErrorCode::AccountUnusable => wait("gate"),
         // Who pays became known since the look, and the end is the one that the look would give.
@@ -429,6 +442,7 @@ struct RouteAnswer {
     check: OwnRecoveryRoute,
     at: i64,
     told: std::result::Result<(), RouteFailure>,
+    agy: Option<std::result::Result<AntigravityReading, AntigravityRefusal>>,
 }
 
 /// What Claude Code answered to one question, and when.
@@ -480,11 +494,14 @@ impl Heard {
                             question.check,
                         )
                     });
+                let agy = (told.is_ok() && account.account.client == AccountClient::Antigravity)
+                    .then(|| read_antigravity_for_recovery(service, account));
                 self.route = Some(RouteAnswer {
                     route: route_key(&question.account),
                     check: question.check,
                     at: now(),
                     told,
+                    agy,
                 });
             }
         }
@@ -1440,7 +1457,14 @@ impl Manager {
                 Some((LimitVerdict::Full, reset)) => {
                     return replace(wait("limit", reset, reset.is_some()));
                 }
-                _ => return replace(wait("reading", recorded_reset, recorded_reset.is_some())),
+                _ => {
+                    let reason = if account.account.client == AccountClient::Antigravity {
+                        ANTIGRAVITY_PROOF
+                    } else {
+                        "reading"
+                    };
+                    return replace(wait(reason, recorded_reset, recorded_reset.is_some()));
+                }
             }
         }
         // Every blocker counts: the latest known reset among the full
@@ -1585,7 +1609,34 @@ impl Manager {
         // The route the check proved is the one this spawn gets: the billing
         // preparation edits the launch's own environment, as R3 does for its
         // target, before the admission commits.
-        if !super::super::moves::pin_plan_billing_route(
+        if account.account.client == AccountClient::Antigravity {
+            let proof = heard.route.as_ref().and_then(|answer| answer.agy.as_ref());
+            let pinned = match proof {
+                Some(Ok(reading)) => crate::accounts::billing_route::pin_antigravity_subscription(
+                    service,
+                    &account,
+                    &mut launch.plan,
+                    Some(reading),
+                ),
+                Some(Err(cause)) => Err(*cause),
+                None => Err(AntigravityRefusal::SubscriptionUnverified),
+            };
+            if let Err(cause) = pinned {
+                let refused = match cause {
+                    AntigravityRefusal::SubscriptionUnverified => {
+                        wait(ANTIGRAVITY_PROOF, None, false)
+                    }
+                    AntigravityRefusal::Limit | AntigravityRefusal::Ceiling => {
+                        wait("limit", None, false)
+                    }
+                    AntigravityRefusal::ExtraCharges => Attempt::GiveUp(RecoveryEndReason::Metered),
+                    _ => Attempt::GiveUp(RecoveryEndReason::BillingRoute),
+                };
+                drop(_fence);
+                drop(turn);
+                return replace(refused);
+            }
+        } else if !super::super::moves::pin_plan_billing_route(
             service,
             &account,
             &mut launch.plan,
@@ -1659,8 +1710,26 @@ impl Manager {
                 if admitted {
                     return Ok(Attempt::Failed(reason.map_or(code, str::to_owned)));
                 }
-                let refused = refused_start(&failure, Some(source));
-                Ok(refused
+                if account.account.client == AccountClient::Antigravity
+                    && matches!(
+                        failure
+                            .details
+                            .get("reason")
+                            .and_then(|value| value.as_str()),
+                        Some(
+                            ANTIGRAVITY_PROOF
+                                | "metered"
+                                | "antigravity_adc"
+                                | "antigravity_settings"
+                                | "antigravity_version"
+                        )
+                    )
+                    && let Some(refused) = refused_start(&failure, Some(source))
+                {
+                    drop(_fence);
+                    return replace(refused);
+                }
+                Ok(refused_start(&failure, Some(source))
                     .unwrap_or_else(|| Attempt::GiveUp(RecoveryEndReason::from_error_code(&code))))
             }
         }
@@ -1769,12 +1838,18 @@ impl Manager {
                         skipped.clone(),
                     )?;
                     self.recovery_waits_for_hold(service, store, episode, skipped, &billing)?;
-                    if let Some(reason) = unanswered {
+                    let silent = cause
+                        .details
+                        .get(ANTIGRAVITY_PROOF)
+                        .and_then(|value| value.as_str());
+                    if let Some((reason, account)) =
+                        unanswered.or_else(|| silent.map(|id| (ANTIGRAVITY_PROOF, id.to_owned())))
+                    {
                         return Ok(Some(Attempt::Wait {
                             reason,
                             until: None,
                             evidence: false,
-                            account: Some(exact.source.clone()),
+                            account: Some(account),
                         }));
                     }
                     return Ok(free.map(|until| Attempt::overloaded(until, &exact.source)));
@@ -1878,7 +1953,7 @@ impl Manager {
                     }
                     // Another account can take the agent now. With none, all are asked again.
                     Err(RouteFailure::Wait(_)) => {
-                        unanswered = Some(SIGN_IN_CHECK);
+                        unanswered = Some((SIGN_IN_CHECK, exact.source.clone()));
                         excluded.insert(account.account.id);
                         continue;
                     }
@@ -1997,10 +2072,14 @@ impl Manager {
             {
                 return Ok(Some(refused));
             }
-            if crate::accounts::moves::no_answer(&cause) {
-                unanswered = Some(SIGN_IN_CHECK);
+            if cause.details.get("reason").and_then(|value| value.as_str())
+                == Some(ANTIGRAVITY_PROOF)
+            {
+                unanswered = Some((ANTIGRAVITY_PROOF, account.account.id.clone()));
+            } else if crate::accounts::moves::no_answer(&cause) {
+                unanswered = Some((SIGN_IN_CHECK, exact.source.clone()));
             } else if codex_rights::unanswered(&cause) {
-                unanswered = unanswered.or(Some("busy"));
+                unanswered = unanswered.or_else(|| Some(("busy", exact.source.clone())));
             }
             // One held since the choice stays in the plan, so the next choice names its hold.
             if !managed_plan::held_since_choice(&cause) {
@@ -2103,7 +2182,9 @@ impl Manager {
             Ok(launch) => launch,
             Err(cause) => return Ok(Err(cause)),
         };
-        pick.pin(service, &target, &mut launch.plan)?;
+        if let Err(cause) = pick.pin(service, &target, &mut launch.plan) {
+            return Ok(Err(cause));
+        }
         launch.saves_account = false;
         launch.non_metered = true;
         launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;

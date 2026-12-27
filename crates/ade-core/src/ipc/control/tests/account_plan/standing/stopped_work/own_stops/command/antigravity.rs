@@ -184,6 +184,13 @@ async fn a_limit_tab_says_that_antigravity_needs_a_manual_restart() {
     let core = looks_often("");
     let mut owner = core.owner().await;
     let agent = Agy::start(&core, &mut owner).await;
+    // The person allows extra charges after starting on the subscription.
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":agent.account.id, "overage":"possible"}),
+        )
+        .await);
     let binding = adapter(&core, &agent.terminal).unwrap();
     let role = &binding["binding"]["role_id"];
     let policy = json!({
@@ -237,6 +244,72 @@ async fn a_limit_tab_says_that_antigravity_needs_a_manual_restart() {
         .unwrap();
     assert_eq!(tab["agent"]["gate_stop"]["gate"], "vendor_limit", "{tab}");
     assert_eq!(tab["limit_goes_on"], false, "{tab}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_antigravity_limit_tab_does_not_promise_a_restart_before_proof() {
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let agent = Agy::start(&core, &mut owner).await;
+    let transcript =
+        crate::agents::antigravity::transcript_path(&agent.account.home, &agent.session);
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    fs::write(transcript, "").unwrap();
+    agent.reports(&core, "SessionStart", json!({}));
+    wait("the Antigravity session can be resumed", || {
+        (adapter(&core, &agent.terminal)?["binding"]["session"]["resumable"] == true).then_some(())
+    })
+    .await;
+    let binding = adapter(&core, &agent.terminal).unwrap();
+    let policy = json!({"role_id": binding["binding"]["role_id"],
+        "on_reboot": false, "on_reset": true, "on_crash": false,
+        "authority": "ade", "expect_revision": 0});
+    ok(&owner.req("role.recovery.set", policy).await);
+    plan(&core, &agent.project, &[(&agent.account, None)], &[], false);
+
+    let mut exhausted: Value = serde_json::from_slice(&usage()).unwrap();
+    for group in exhausted["command"]["data"]["groups"]
+        .as_array_mut()
+        .unwrap()
+    {
+        for bucket in group["buckets"].as_array_mut().unwrap() {
+            bucket["remaining_fraction"] = json!(0.0);
+        }
+    }
+    let exhausted = exhausted.to_string();
+    core.machine.register_program(
+        core.root.path().join("bin/agy"),
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["usage", "--json"] {
+                ctx.write_out(exhausted.as_bytes()).unwrap();
+            } else if args == ["--version"] {
+                ctx.write_out(b"1.5.32\n").unwrap();
+            }
+        }),
+    );
+    core.service()
+        .check_sign_in(&agent.account.id, None)
+        .unwrap();
+    check_gates(&core, &agent.project);
+    agent.ends(&core, true);
+    stopped(&core, &agent.terminal).await;
+
+    let features: Vec<_> = FEATURES.iter().copied().chain(["limit_goes_on"]).collect();
+    let (mut window, _) = core.hello(core.owner_pid, None, &features).await;
+    let shown = window
+        .req("terminal.list", json!({"project_id": agent.project}))
+        .await;
+    let tab = ok(&shown)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["id"] == agent.terminal["id"])
+        .unwrap();
+    assert_eq!(tab["agent"]["gate_stop"]["gate"], "vendor_limit", "{tab}");
+    assert!(
+        tab["limit_goes_on"].is_null(),
+        "waiting for subscription proof: {tab}"
+    );
 }
 
 /// Escape is seen in the status line alone, and that line can come late, into the next turn.

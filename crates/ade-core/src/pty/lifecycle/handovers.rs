@@ -1,9 +1,10 @@
 //! Durable handovers share role admission, tab stop and process spawn with relaunch.
 
-use std::io::Write;
+use std::{collections::BTreeSet, io::Write};
 
 use crate::{
     accounts::{
+        billing_route::AntigravityPin,
         gate::Gates,
         moves::{BillingCheck, skipped},
     },
@@ -309,6 +310,7 @@ struct Flow<'a> {
     recovery_receipt: Option<Receipt>,
     project: String,
     pick: Option<Arc<managed_plan::Pick>>,
+    antigravity_pin: Option<AntigravityPin>,
     recovery: Option<roles::recovery::Admission>,
     source_stop: Option<crate::wire::accounts::AccountGateStop>,
     _replacing: Option<crate::pty::Replacing>,
@@ -441,9 +443,14 @@ impl Manager {
         let project = role_project(store, args.role_id)?;
         let operations = self.project_role_operations(&project);
         let id = Uuid::now_v7();
-        if args.source.stands() || matches!(args.source, ManagedSource::Gate) {
-            self.check_successor(service, store, &args, (&project, id))?;
-        }
+        let antigravity_pin = if args.source.stands()
+            || matches!(args.source, ManagedSource::Gate)
+            || args.pick.selected.tuple.client == crate::wire::agents::AccountClient::Antigravity
+        {
+            self.check_successor(service, store, &args, (&project, id))?
+        } else {
+            None
+        };
         let mut flow = {
             let _order = operations.lock().expect("role operations poisoned");
             let _turn = repository_turn(service, store, &project)?;
@@ -559,6 +566,7 @@ impl Manager {
                 }),
                 project,
                 pick: Some(args.pick),
+                antigravity_pin,
                 recovery: args.recovery,
                 source_stop,
                 _replacing: None,
@@ -607,7 +615,7 @@ impl Manager {
         store: &SharedStore,
         args: &ManagedHandover<'_>,
         (project, id): (&str, Uuid),
-    ) -> Result<()> {
+    ) -> Result<Option<AntigravityPin>> {
         let (role, terminal, location, record, row) = {
             let operations = self.project_role_operations(project);
             let _order = operations.lock().expect("role operations poisoned");
@@ -655,8 +663,8 @@ impl Manager {
                 account()?;
             }
         }
-        if !args.source.stands() {
-            return Ok(());
+        if !args.source.stands() && client != crate::wire::agents::AccountClient::Antigravity {
+            return Ok(None);
         }
         let judged = by_time(args.recovery.as_ref());
         let mut launch = plan_successor(
@@ -668,7 +676,8 @@ impl Manager {
             &row,
             (judged, None),
         )?;
-        pick.pin(service, &account()?, &mut launch.plan)
+        pick.pin(service, &account()?, &mut launch.plan)?;
+        Ok(launch.plan.antigravity_pin.take())
     }
 
     pub(super) fn relaunch_handover(
@@ -710,7 +719,10 @@ impl Manager {
                     None
                 }
             };
-            let route = press.map(|press| press.route(service, store)).transpose()?;
+            let mut pressed = managed_plan::PressedCharges::default();
+            let route = press
+                .map(|press| press.route(service, store, (&BTreeSet::new(), None), &mut pressed))
+                .transpose()?;
             let picked = route.as_ref().and_then(|route| route.pick.clone());
             let target = AdapterHandoverTarget {
                 local: args.local.clone(),
@@ -838,7 +850,7 @@ impl Manager {
             let generation = terminal.generation;
             #[cfg(test)]
             self.pass_gate(&row.terminal_id);
-            plan_successor(
+            let mut checked = plan_successor(
                 service,
                 role,
                 terminal,
@@ -853,6 +865,14 @@ impl Manager {
                         .map(|route| route.account_id.as_str()),
                 ),
             )?;
+            if let Some(pick) = picked.as_ref().filter(|pick| {
+                pick.selected.tuple.client == crate::wire::agents::AccountClient::Antigravity
+            }) {
+                let account =
+                    pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
+                pick.pin(service, &account, &mut checked.plan)?;
+            }
+            let antigravity_pin = checked.plan.antigravity_pin.take();
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             phase(
                 &mut row,
@@ -875,6 +895,7 @@ impl Manager {
                 recovery_receipt: None,
                 project,
                 pick: picked,
+                antigravity_pin,
                 recovery: None,
                 source_stop: None,
                 _replacing: None,
@@ -986,6 +1007,7 @@ impl Manager {
                 recovery_receipt: None,
                 project,
                 pick: None,
+                antigravity_pin: None,
                 recovery: None,
                 source_stop: None,
                 _replacing: None,
@@ -1366,6 +1388,10 @@ impl Flow<'_> {
             u64::try_from(now().saturating_sub(self.row.phase_started_at)).unwrap_or_default(),
         );
         let deadline = Instant::now() + limit.saturating_sub(elapsed);
+        #[cfg(test)]
+        self.service
+            .pty
+            .pass_gate(&format!("{}/handover-pack", self.row.terminal_id));
         crate::projects::create::fault::point("handover_building");
         if Instant::now() >= deadline {
             return Err(timeout("build", limit));
@@ -1612,7 +1638,13 @@ impl Flow<'_> {
                 &self.store.lock().expect("store poisoned"),
                 None,
             )?;
-            pick.pin(self.service, &account, &mut launch.plan)?;
+            if let Some(proof) = self.antigravity_pin.take() {
+                proof
+                    .carry(self.service, &account, &mut launch.plan)
+                    .map_err(|cause| cause.error(&account.account.id))?;
+            } else {
+                pick.pin(self.service, &account, &mut launch.plan)?;
+            }
             launch.saves_account = false;
             launch.non_metered = true;
             launch.account_pick = Some(pick.clone());
@@ -1724,7 +1756,7 @@ fn plan_successor(
             resume: None,
             gated: true,
             gates_judged,
-            asked_account,
+            asked_account: asked_account.map(crate::claude::LaunchRead::Limits),
             gates: if asked { Gates::Pressed } else { Gates::Strict },
             codex_rights: None,
         },

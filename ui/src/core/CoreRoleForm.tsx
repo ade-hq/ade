@@ -59,6 +59,7 @@ import {
 import { ManagedLaunchNotice } from "./RoleTabHeader";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
+  antigravityCloudWarning,
   accountName,
   accountOptions,
   describeAccountLimit,
@@ -82,6 +83,7 @@ import {
   usesAccountLaunchOrder,
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
+import { createLegacyResolution } from "./legacy-launch";
 import {
   createChargeProgress,
   createEarlyChargeCheck,
@@ -358,10 +360,11 @@ export function CoreRoleForm(props: {
   // The press sends the account the form showed; the core refuses a changed one.
   const shownAccounts = press.hold(accounts);
   const shownPlanAccount = press.hold(planAccount);
-  const chargeHint = () =>
+  const chargeHint = press.hold(() =>
     planned() && !local() && !resume() && !selectedAccount() && !busy()
       ? chargeCheckHint(launch.preview())
-      : undefined;
+      : undefined,
+  );
   const chargesToCheck = press.hold(() =>
     !local() && !resume() && planned() && !selectedAccount()
       ? pressChargeAccount(
@@ -411,6 +414,35 @@ export function CoreRoleForm(props: {
         chargesToCheck()?.client ||
         client(),
   );
+  const launchOrder = createLegacyResolution({
+    actions: props.controls.accounts,
+    request: () =>
+      !local() &&
+      !resume() &&
+      !selectedAccount() &&
+      planMode() === "none" &&
+      startClient() === "antigravity"
+        ? { client: "antigravity", project_id: props.controls.projectId() }
+        : undefined,
+    session: () => "new",
+    refusal: props.controls.operationError,
+    retry: () => undefined,
+    version: () =>
+      props.controls.accounts()?.projectRevision(props.controls.projectId()),
+  });
+  const googleCloudWarning = press.hold(() => {
+    if (local()) return;
+    const id = resume()
+      ? props.defaults?.account_id
+      : selectedAccount() ||
+        shownPlanAccount() ||
+        launchOrder.shown()?.resolution.account.id;
+    const account = props.controls
+      .accounts()
+      ?.list()
+      .find((row) => row.id === id);
+    return antigravityCloudWarning(account);
+  });
   // ADE-550: what «Как у клиента» means for the start that a press would make.
   const clientPrompts = press.hold(
     createClientPrompts({
@@ -1020,8 +1052,13 @@ export function CoreRoleForm(props: {
             />
           </Show>
         </div>
+        <Show when={chargeHint()}>
+          {(line) => <p class="muted">{line()}</p>}
+        </Show>
+        <Show when={googleCloudWarning()}>
+          {(line) => <p class="role-launch-cost">{line()}</p>}
+        </Show>
       </RoleForm>
-      <Show when={chargeHint()}>{(line) => <p class="muted">{line()}</p>}</Show>
       <Show when={modelAsked()?.empty}>
         <p id={modelWhyId} class="muted">
           {strings.core.pickPolicy.chooseModel}

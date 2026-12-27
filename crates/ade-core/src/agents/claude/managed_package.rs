@@ -297,6 +297,7 @@ pub(crate) mod tests {
             limit_ceiling_percent: None,
             overage: AccountOverage::Unknown,
             extra_charges: None,
+            antigravity_google_cloud: false,
             home: AccountHome {
                 path: canonical.as_str().into(),
                 canonical_path: Some(canonical.as_str().into()),

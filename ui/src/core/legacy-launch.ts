@@ -56,7 +56,7 @@ export const legacyDefault = (
   client &&
   accounts
     ?.list()
-    .find((account) => account.client === client && account.is_default)?.id;
+    .find((account) => account.client === client && account.is_default);
 
 export function liveResolution(
   resolution: AccountResolution,
@@ -178,9 +178,19 @@ export function createLegacyResolution(input: {
     const args = input.request();
     return args && JSON.stringify([requestKey(args), input.session()]);
   });
-  const defaultAccount = createMemo(() =>
-    legacyDefault(input.actions(), input.request()?.client),
-  );
+  const defaultAccount = createMemo(() => {
+    const account = legacyDefault(input.actions(), input.request()?.client);
+    return (
+      account &&
+      JSON.stringify([
+        account.id,
+        account.home.state,
+        account.home.changed,
+        account.sign_in.state,
+        account.sign_in.method,
+      ])
+    );
+  });
   const retried = () => {
     const error = input.refusal();
     return matchingResolutionRetry(

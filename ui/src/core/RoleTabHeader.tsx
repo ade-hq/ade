@@ -128,6 +128,7 @@ import {
 } from "./handover";
 import {
   accountCostHint,
+  antigravityCloudWarning,
   accountName,
   changedAccount,
   createLaunchPreview,
@@ -143,7 +144,11 @@ import {
 import {
   createLegacyResolution,
   describeResolution,
+  hasBinding,
+  liveResolution,
   resolutionCostAccount,
+  resolutionLine,
+  type ResolveLaunch,
   type ShownResolution,
 } from "./legacy-launch";
 import {
@@ -578,18 +583,21 @@ export function RoleTabHeader(props: {
   const [moveTo, setMoveTo] = createSignal("");
   const moveToId = createUniqueId();
   const confirmNoteId = createUniqueId();
+  const confirmCloudId = createUniqueId();
   // ADE-58 N2: an action that stops a working agent asks first. The question
   // stays bound to the role and generation it was asked about: if another
   // connection restarted the agent meanwhile, «Да» sends nothing (B1).
   const [pending, setPending] = createSignal<{
     label: string;
     target: RoleTarget;
-    run: (target: RoleTarget) => void;
+    run: (target: RoleTarget, named?: ShownResolution) => void;
     /** What is lost, where the usual warning does not say it. */
     warning?: string;
     /** The account it starts on, in a project with a plan. */
     account?: string;
     checksCharges?: () => boolean;
+    accountId?: string;
+    resolve?: Pick<ShownResolution, "request" | "session">;
   }>();
   const [confirmedCharge, setConfirmedCharge] = createSignal(false);
   const chargeProgress = createChargeProgress(
@@ -607,13 +615,16 @@ export function RoleTabHeader(props: {
   );
   const [restarted, setRestarted] = createSignal(false);
   let confirmButton: HTMLButtonElement | undefined;
+  let confirmCancel: HTMLButtonElement | undefined;
   const guarded =
     (
       label: string,
-      run: (target: RoleTarget) => void,
+      run: (target: RoleTarget, named?: ShownResolution) => void,
       warning?: string,
       account?: string,
       checksCharges?: () => boolean,
+      accountId?: string,
+      resolve?: Pick<ShownResolution, "request" | "session">,
     ) =>
     () => {
       setRestarted(false);
@@ -629,8 +640,14 @@ export function RoleTabHeader(props: {
         warning,
         account,
         checksCharges,
+        accountId,
+        resolve,
       });
-      onSettled(() => focusQuietly(confirmButton));
+      onSettled(() =>
+        focusQuietly(
+          resolve || confirmCloudWarning() ? confirmCancel : confirmButton,
+        ),
+      );
     };
   const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
     if (props.controls.busy()) return;
@@ -643,9 +660,11 @@ export function RoleTabHeader(props: {
       setRestarted(true);
       return;
     }
+    const named = confirmationAccount();
+    if (action.resolve && !named) return;
     if (action.checksCharges?.()) setConfirmedCharge(true);
     else setPending(undefined);
-    action.run(action.target);
+    action.run(action.target, named);
   };
   const agent = () => props.terminal.agent!;
   const tabModel = () =>
@@ -719,6 +738,59 @@ export function RoleTabHeader(props: {
   };
   // The move form's notices, over its button.
   const press = createPress();
+  const [confirmLookup, setConfirmLookup] = createSignal<{
+    ask: NonNullable<NonNullable<ReturnType<typeof pending>>["resolve"]>;
+    named?: ShownResolution;
+  }>();
+  createEffect(
+    () => ({ ask: pending()?.resolve, actions: props.controls.accounts() }),
+    ({ ask, actions }) => {
+      setConfirmLookup(undefined);
+      if (!ask || !actions) return;
+      let active = true;
+      void actions.resolve(ask.request).then(
+        (resolution) => {
+          if (!active) return;
+          if (
+            hasBinding(resolution) &&
+            resolution.binding.client === ask.request.client
+          )
+            setConfirmLookup({ ask, named: { ...ask, resolution } });
+          else setConfirmLookup({ ask });
+        },
+        () => {
+          if (active) setConfirmLookup({ ask });
+        },
+      );
+      return () => {
+        active = false;
+      };
+    },
+  );
+  const confirmationAccount = press.hold(() => {
+    const result = confirmLookup();
+    return result?.ask === pending()?.resolve ? result?.named : undefined;
+  });
+  const confirmCloudWarning = press.hold(() => {
+    const actions = props.controls.accounts();
+    const named = confirmationAccount();
+    return antigravityCloudWarning(
+      named
+        ? liveResolution(named.resolution, actions).account
+        : actions
+            ?.list()
+            .find((account) => account.id === pending()?.accountId),
+    );
+  });
+  const confirmAccountLine = press.hold(() => {
+    const action = pending();
+    const named = confirmationAccount();
+    if (named) return resolutionLine(named.resolution, named.session);
+    if (!action?.resolve) return action?.account;
+    return confirmLookup()?.ask === action.resolve
+      ? strings.terminal.single.limitsNoAnswer
+      : strings.terminal.single.limitsLoading;
+  });
   const losesLine = press.hold(() => props.terminal.unsent_line);
   const moveUnverified = () => !moveBilling()?.verified;
   const billingUnverified = press.hold(moveUnverified);
@@ -1389,6 +1461,28 @@ export function RoleTabHeader(props: {
           account_id: restoreLimit() ? currentAccount() : undefined,
           expect_account_id: resolution?.resolution.binding.account_id,
         };
+  const confirmationLookup = (
+    session: LaunchSession,
+    client: ResolveLaunch["client"],
+    accountId?: string,
+  ) =>
+    accountPlan.mode() === "none" &&
+    !local() &&
+    !props.sandbox &&
+    client === "antigravity" &&
+    !accountId &&
+    // A plain resume can have no registered source. Resolving a default could
+    // name an account the core cannot use for that session.
+    (session !== "resume" || Boolean(resumeAccount()))
+      ? {
+          session,
+          request: {
+            client,
+            project_id: props.controls.projectId(),
+            role_id: agent().role_id,
+          },
+        }
+      : undefined;
   /** Restart the role on the account shown at the press, whatever a confirmation takes. */
   const relaunches =
     (
@@ -1402,7 +1496,7 @@ export function RoleTabHeader(props: {
       const resolution = legacyVisible()
         ? resolutions[session].shown()
         : undefined;
-      const request = (at: RoleTarget) => ({
+      const request = (at: RoleTarget): Args<"agent.relaunch"> => ({
         ...at,
         session,
         ...shownNow(session, resolution),
@@ -1427,6 +1521,15 @@ export function RoleTabHeader(props: {
         return;
       }
       const shown = request(target());
+      const accountId = shown.account_id ?? shown.expect_account_id;
+      const lookup = confirmationLookup(
+        session,
+        session === "resume"
+          ? agent().session.client
+          : (props.controls.savedModel(agent().role_id).client ??
+              agent().client),
+        accountId,
+      );
       const chargeAccount = () =>
         pressChargeAccount(
           launchPreviews[session].preview(),
@@ -1440,19 +1543,27 @@ export function RoleTabHeader(props: {
       then(
         guarded(
           label,
-          (at) => {
+          (at, named) => {
             const checking = chargeAccount();
             chargeProgress.begin(Boolean(checking), checking);
             props.controls.relaunch(
-              { ...shown, ...at },
+              {
+                ...shown,
+                ...at,
+                ...(named && {
+                  expect_account_id: named.resolution.binding.account_id,
+                }),
+              },
               props.rosterStart ? true : undefined,
               undefined,
-              resolution,
+              named ?? resolution,
             );
           },
           undefined,
           account,
           () => Boolean(chargeAccount()),
+          accountId,
+          lookup,
         ),
       );
     };
@@ -1688,30 +1799,26 @@ export function RoleTabHeader(props: {
           }),
         },
       };
-    const send = (at: RoleTarget) => {
+    const send = (at: RoleTarget, named?: ShownResolution) => {
+      const args = { ...request.args, ...at };
+      if (named) args.expect_account_id = named.resolution.binding.account_id;
+      const resolution = named ?? request.resolution;
       if (request.pack) {
         setReplaced(at.expect_generation);
-        const pack = request.resolution
-          ? { previous: roleHandover()?.id }
-          : undefined;
-        props.controls.runHandover(
-          agent().role_id,
-          "agent.relaunch",
-          { ...request.args, ...at },
-          {
-            resolution: request.resolution,
-            onDone: () => {
-              if (pack && pressedPack() === pack && replacing()) closeOptions();
-            },
+        const pack = resolution ? { previous: roleHandover()?.id } : undefined;
+        props.controls.runHandover(agent().role_id, "agent.relaunch", args, {
+          resolution,
+          onDone: () => {
+            if (pack && pressedPack() === pack && replacing()) closeOptions();
           },
-        );
+        });
         if (pack) {
           props.controls.setPressedForm(agent().role_id);
           setPressedPack(pack);
         } else if (replacing()) closeOptions();
         return;
       }
-      goOnInForm({ ...request.args, ...at }, request.resolution);
+      goOnInForm(args, resolution);
     };
     setRestarted(false);
     if (request.refusal) {
@@ -1725,9 +1832,26 @@ export function RoleTabHeader(props: {
       );
       return;
     }
-    if (request.interrupts)
-      guarded(strings.handover.submit, send, undefined, request.accountLine)();
-    else send(target());
+    if (request.interrupts) {
+      const accountId =
+        request.args.account_id ?? request.args.expect_account_id;
+      const session = request.args.session;
+      const client =
+        request.args.client ??
+        (session === "resume" ? agent().session.client : agent().client);
+      const lookup = request.args.local
+        ? undefined
+        : confirmationLookup(session, client, accountId);
+      guarded(
+        strings.handover.submit,
+        send,
+        undefined,
+        request.accountLine,
+        undefined,
+        accountId,
+        lookup,
+      )();
+    } else send(target());
   };
   const openMenu = () => {
     // A role that starts gets the actions of a running one. For a stopped
@@ -2358,6 +2482,7 @@ export function RoleTabHeader(props: {
           class="core-confirm"
           role="group"
           aria-label={text.confirmRunning}
+          onPointerDown={press.begin}
           // ADE-621: its answer takes the focus while the key that asked can still be down.
           ref={(element) =>
             element.addEventListener("keydown", dropRepeatedEnter, true)
@@ -2374,13 +2499,26 @@ export function RoleTabHeader(props: {
                 ? text.returnStopWarning
                 : text.confirmDetail(action().label))}
           </p>
-          <Show when={action().account}>{(line) => <p>{line()}</p>}</Show>
+          <Show when={confirmAccountLine()}>{(line) => <p>{line()}</p>}</Show>
+          <Show when={confirmCloudWarning()}>
+            {(line) => (
+              <p id={confirmCloudId} class="role-launch-cost">
+                {line()}
+              </p>
+            )}
+          </Show>
           <button
             type="button"
             class="danger"
             ref={(element) => (confirmButton = element)}
-            aria-describedby={confirmNoteId}
-            disabled={Boolean(busyReason())}
+            aria-describedby={
+              confirmCloudWarning()
+                ? `${confirmNoteId} ${confirmCloudId}`
+                : confirmNoteId
+            }
+            disabled={Boolean(
+              busyReason() || (action().resolve && !confirmationAccount()),
+            )}
             onClick={() => confirm(action())}
           >
             {confirmedCharge() && chargeProgress.active()
@@ -2390,6 +2528,7 @@ export function RoleTabHeader(props: {
           <button
             type="button"
             class="quiet"
+            ref={(element) => (confirmCancel = element)}
             onClick={() => setPending(undefined)}
           >
             {text.cancel}

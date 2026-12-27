@@ -198,8 +198,15 @@ const onToken = (accounts: readonly string[]) =>
     ? `Аккаунт ${namedAccounts(accounts)} подключён по токену, и adehq не видит, чья это подписка`
     : `Аккаунты ${namedAccounts(accounts)} подключены по токену, и adehq не видит, чьи это подписки`;
 /** ADE-946: a program that never shows who pays. One account of it can be connected. */
+const antigravityProof = {
+  missing: "Не удалось подтвердить подписку Antigravity.",
+  checkSignIn: "Откройте Antigravity и проверьте вход.",
+  retry: "adehq попробует снова сам.",
+};
 const unseenPayer = (program: string) =>
-  `Аккаунт ${program} adehq сам не берёт: программа не показывает, кто платит за работу.`;
+  program === "Antigravity"
+    ? antigravityProof.missing
+    : `Аккаунт ${program} adehq сам не берёт: программа не показывает, кто платит за работу.`;
 /** So only the person starts an agent there. */
 const leftByToken = (accounts: readonly string[]) =>
   `${onToken(accounts)}, поэтому не выбирает ${accounts.length === 1 ? "его" : "их"} сам`;
@@ -1097,6 +1104,8 @@ export const ru: typeof en = {
     conversationChanged: `Разговор изменился, пока ${appName} его копировал. Запустите ещё раз. Если он открыт где-то ещё, сначала остановите его там.`,
     /** An older Antigravity takes the person's own settings, which lead off the subscription. */
     antigravityRoute: {
+      warning:
+        "Включён вход через Google Cloud: работа может списываться там, а не с подписки.",
       provider: (version: string) =>
         `Агент не запущен: в этой версии Antigravity ваша настройка modelProvider перевела бы его с подписки на оплату по ключу API. Обновите Antigravity до ${version} или новее либо уберите modelProvider.`,
       cloud: (version: string) =>
@@ -1121,6 +1130,12 @@ export const ru: typeof en = {
     },
     /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
     unusable: {
+      antigravity_version:
+        "Для автозапуска обновите Antigravity до версии 1.5.32 или новее.",
+      antigravity_settings: "Не удалось прочитать настройки Antigravity.",
+      antigravity_adc:
+        "Для запуска по подписке выключите вход через Google Cloud в настройках Antigravity (enableAdc).",
+      antigravity_subscription_unverified: `${antigravityProof.missing} ${antigravityProof.checkSignIn}`,
       home_missing:
         "Папки аккаунта нет: её удалили, переместили или это не папка",
       home_changed:
@@ -6548,10 +6563,11 @@ export const ru: typeof en = {
       signedIn: "Вход выполнен:",
       inBrowser: "Войдите в браузере в этот аккаунт.",
       where: {
-        claude_code: "раздел Usage credits должен быть выключен.",
+        claude_code: "если раздел Usage credits выключен, доплаты нет.",
         codex:
-          "Settings, Usage: на балансе нет кредитов, автопополнение выключено.",
-        antigravity: "Команда /settings: поле Use AI Credits выключено.",
+          "Settings, Usage: если на балансе нет кредитов и автопополнение выключено, доплаты нет.",
+        antigravity:
+          "В Antigravity введите /settings: если Use AI Credits выключено, доплаты нет.",
       },
       answers: {
         none: "Доплаты нет",
@@ -6641,7 +6657,9 @@ export const ru: typeof en = {
       byToken:
         "adehq не берёт его сам: он подключён по токену, и adehq не видит, чья это подписка.",
       payerUnseen: (program: string) =>
-        `adehq не берёт его сам: ${program} не показывает, кто платит за работу.`,
+        program === "Antigravity"
+          ? antigravityProof.missing
+          : `adehq не берёт его сам: ${program} не показывает, кто платит за работу.`,
       signedByKey: "adehq не берёт его сам: вход выполнен по платному ключу.",
       held: (until: string) =>
         `На паузе до ${moment(until)}. До этого adehq его не берёт.`,
@@ -7771,6 +7789,7 @@ export const ru: typeof en = {
       vendor: "Инструкция поставщика",
     },
     antigravity: {
+      proof: antigravityProof,
       fixed:
         "У Antigravity одна папка на пользователя системы, ~/.gemini/antigravity-cli, и adehq не может создать для него другую.",
       install: "Установите Antigravity CLI по инструкции Google.",
@@ -8524,6 +8543,7 @@ export const ru: typeof en = {
         duty: "просьбы дежурной роли",
         sign_in_check: "проверки входа в аккаунт",
         extra_charges_unanswered: "ответа о доплате",
+        antigravity_subscription_unverified: "проверки подписки Antigravity",
         sign_in: "входа в аккаунт",
         account_held: "конца паузы аккаунта",
         model_overloaded: "пока модель у поставщика освободится",

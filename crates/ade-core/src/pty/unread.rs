@@ -308,6 +308,19 @@ impl Manager {
         role: &AdapterRole,
         task: &str,
     ) -> Result<DispatchReadiness> {
+        self.dispatch_idle_with_refusal(service, store, principal, (row, role), task, None)
+    }
+
+    /// Recheck the source of a queued dispatch whose billing read has already refused it.
+    pub(in crate::pty) fn dispatch_idle_with_refusal(
+        &self,
+        service: &Service,
+        store: &Store,
+        principal: &Principal,
+        (row, role): (&TerminalRecord, &AdapterRole),
+        task: &str,
+        metered: Option<&str>,
+    ) -> Result<DispatchReadiness> {
         let Some(session) = self.get(&row.id) else {
             return Ok(DispatchReadiness::Mail);
         };
@@ -359,7 +372,14 @@ impl Manager {
         }
         let position = process.writer.owner_input().position;
         let binding = &adapter.binding.session;
-        if !self.idle_dispatch_account_allowed(service, store, principal, (row, role), binding)? {
+        if !self.idle_dispatch_account_allowed(
+            service,
+            store,
+            principal,
+            (row, role),
+            binding,
+            metered,
+        )? {
             return Ok(unread(false, false));
         }
         if binding.client == AccountClient::ClaudeCode

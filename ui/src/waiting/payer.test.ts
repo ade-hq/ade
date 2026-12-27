@@ -153,6 +153,22 @@ test("the card says it in short where nothing can be named", () => {
   });
 });
 
+test("an Antigravity approval names the Google Cloud billing risk", () => {
+  inEach((told) => {
+    const approval = card(["payer_unknown"], {
+      kind: "way",
+      path: "~/.gemini/config/config.json",
+    });
+    approval.subject.terms.client = "antigravity";
+    expect(approvalWhy(approval)).toBe(
+      told(
+        "Включён вход через Google Cloud: работа может списываться там, а не с подписки.",
+        "Google Cloud sign-in is on: the work may be billed there and not to the plan.",
+      ),
+    );
+  });
+});
+
 test("an ordinary unread row has no reason of its own", () => {
   inEach(() => {
     const { paid_elsewhere: _, ...plain } = waits("unread", { kind: "key" });

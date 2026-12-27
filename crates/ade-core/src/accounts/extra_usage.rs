@@ -35,6 +35,13 @@ pub(crate) struct Observation {
 }
 
 impl Observation {
+    pub(super) fn antigravity_credits_on(at: i64) -> Self {
+        Self {
+            source: ExtraChargeSource::AntigravitySettings,
+            ..Self::claude(true, at)
+        }
+    }
+
     pub(super) fn claude(enabled: bool, at: i64) -> Self {
         Self {
             source: ExtraChargeSource::ClaudeUsage,
@@ -287,35 +294,45 @@ impl Answers {
 impl Service {
     /// The pressed start can stop waiting without cancelling the account's ordinary quota probe.
     /// That probe owns the same per-account interval and locks as an explicit account check.
-    pub(crate) fn wait_for_pressed_charge_reading(&self, id: String, until: Instant) {
-        let Some(service) = self.self_weak.get().and_then(Weak::upgrade) else {
-            return;
-        };
-        let Some(runtime) = self.runtime_handle.get() else {
-            return;
-        };
+    pub(crate) fn wait_for_pressed_charge_reading(
+        &self,
+        id: String,
+        until: Instant,
+    ) -> Option<super::agy_usage::Proof> {
+        let service = self.self_weak.get().and_then(Weak::upgrade)?;
+        let runtime = self.runtime_handle.get()?;
         let (done, replied) = mpsc::sync_channel(1);
         runtime.spawn_blocking(move || {
+            let mut proof = None;
             if Instant::now() < until {
-                let _ = service.read_limits_for_start(&id);
+                let _ = service.read_pressed_limits(&id, &mut proof);
             }
-            let _ = done.send(());
+            let _ = done.send(proof);
         });
-        let _ = replied.recv_timeout(until.saturating_duration_since(Instant::now()));
+        replied
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .ok()
+            .flatten()
     }
 
     /// Reuse the quota read and its per-account interval when the money evidence needs renewal.
     /// Callers do this before committing a launch, outside the store lock.
     pub(crate) fn extra_charges_need_reading(&self, account: &AccountRecord) -> bool {
         account.account.kind == AccountKind::Subscription
-            && matches!(
-                account.account.client,
-                AccountClient::ClaudeCode | AccountClient::Codex
-            )
-            && !account
-                .charges
-                .evidence
-                .program
-                .is_some_and(|one| one.fresh(now(), self.accounts.limits.fresh_ms))
+            && match account.account.client {
+                AccountClient::Antigravity => {
+                    account.charges.person(&account.account) == AccountOverage::None
+                        && account.charges.evidence.program.is_some_and(|one| {
+                            one.source == ExtraChargeSource::AntigravitySettings
+                                && one.answer == ProgramAnswer::Possible
+                        })
+                }
+                AccountClient::ClaudeCode | AccountClient::Codex => !account
+                    .charges
+                    .evidence
+                    .program
+                    .is_some_and(|one| one.fresh(now(), self.accounts.limits.fresh_ms)),
+                _ => false,
+            }
     }
 }

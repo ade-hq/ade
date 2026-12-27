@@ -4,25 +4,33 @@ use std::{
     ffi::OsStr,
     io::{self, ErrorKind},
     path::{Component, Path, PathBuf},
+    time::{Duration, Instant},
 };
 
-use ade_platform::Environment;
+use ade_platform::{CanonicalPath, Environment, FileId, same_file_revision};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 
 use crate::{
-    agents::claude,
+    agents::{antigravity, claude, claude::LaunchPlan},
     homes::{HomeFs, StdFs, fs::EntryKind, guard::Guard},
+    store::AccountRecord,
     supervisor::Service,
-    wire::accounts::{AccountClient, PaidElsewhere, PaidElsewhereKind as Kind},
+    wire::accounts::{
+        AccountClient, AccountLimitWindow, AccountOverage, AccountSignIn, PaidElsewhere,
+        PaidElsewhereKind as Kind, SignInState, parse_limit_timestamp,
+    },
 };
 
 #[cfg(test)]
 mod tests;
 
 use super::{
+    agy_usage::{self, Answer},
+    detection,
     launch::{CLAUDE_OVERRIDES, CODEX_OVERRIDES, CODEX_SQLITE_VARIABLE},
     moves::Whose,
+    versions,
 };
 
 const CONFIG_LIMIT: u64 = 1024 * 1024;
@@ -79,6 +87,414 @@ pub(crate) enum CodexResumeStore {
     Legacy,
     /// ADE-969: for an adopted account, the sign-in is enough without an explicit location.
     Plain,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AntigravityRefusal {
+    Key,
+    ExtraCharges,
+    Version,
+    Settings,
+    GoogleCloud,
+    Limit,
+    Ceiling,
+    SubscriptionUnverified,
+}
+
+impl AntigravityRefusal {
+    pub(crate) const fn reason(self) -> &'static str {
+        match self {
+            Self::Key => "paid_key",
+            Self::ExtraCharges => "metered",
+            Self::Version => "antigravity_version",
+            Self::Settings => "antigravity_settings",
+            Self::GoogleCloud => "antigravity_adc",
+            Self::Limit => "vendor_limit_reached",
+            Self::Ceiling => "ceiling_reached",
+            Self::SubscriptionUnverified => "antigravity_subscription_unverified",
+        }
+    }
+
+    pub(crate) fn error(self, account: &str) -> super::Error<super::ErrorCode> {
+        super::error(
+            crate::wire::common::ErrorCode::AccountUnusable,
+            "Antigravity subscription billing could not be verified",
+            true,
+            serde_json::json!({"reason": self.reason(), "account_id": account}),
+        )
+    }
+}
+
+/// Refusals already known to the core. A stopped tab can consider a possible retry without
+/// opening settings files or asking the vendor under the store lock.
+pub(crate) fn antigravity_candidate(row: &AccountRecord) -> Result<(), AntigravityRefusal> {
+    antigravity_recorded_account(row)?;
+    if row.account.overage == AccountOverage::Possible {
+        return Err(AntigravityRefusal::ExtraCharges);
+    }
+    Ok(())
+}
+
+/// A fresh check can supersede the last program answer on extra charges, but never the person's.
+fn antigravity_recorded_account(row: &AccountRecord) -> Result<(), AntigravityRefusal> {
+    use AntigravityRefusal::*;
+
+    if row.account.has_no_plan() {
+        return Err(Key);
+    }
+    if matches!(
+        row.account.sign_in.state,
+        SignInState::SignedOut | SignInState::Expired
+    ) {
+        return Err(SubscriptionUnverified);
+    }
+    if row.charges.person(&row.account) == AccountOverage::Possible {
+        return Err(ExtraCharges);
+    }
+    Ok(())
+}
+
+/// Off is the client's answer on extra charges. This check alone says nothing about the
+/// signed-in subscription.
+pub(crate) fn antigravity_settings(
+    service: &Service,
+    row: &AccountRecord,
+) -> Result<(), AntigravityRefusal> {
+    use AntigravityRefusal::*;
+
+    antigravity_recorded_account(row)?;
+    service.require_account_home(row).map_err(|_| Settings)?;
+    if agy_usage::credits_at(row.canonical.as_path()).map_err(|_| Settings)? {
+        return Err(ExtraCharges);
+    }
+    if antigravity::adc_enabled(service.platform.paths.home()).map_err(|_| Settings)? {
+        return Err(GoogleCloud);
+    }
+    Ok(())
+}
+
+/// Eligibility for an automatic choice. The launch still needs its own quota proof.
+pub(crate) fn antigravity_can_prove_at_start(
+    service: &Service,
+    row: &AccountRecord,
+    env: &Environment,
+) -> bool {
+    antigravity_settings(service, row).is_ok() && antigravity_version(service, env, None).is_ok()
+}
+
+/// An actual move may ask a cold executable. Passive choices only use an observation.
+pub(super) fn antigravity_version(
+    service: &Service,
+    env: &Environment,
+    budget: Option<Duration>,
+) -> Result<(), AntigravityRefusal> {
+    use AntigravityRefusal::*;
+
+    let client = AccountClient::Antigravity;
+    let program = detection::program(&service.platform, client, env).ok_or(Version)?;
+    // The model list records its version under the canonical executable path.
+    let program = service
+        .platform
+        .paths
+        .canonicalize(&program)
+        .map_err(|_| Version)?
+        .as_path()
+        .to_owned();
+    let observed =
+        service
+            .accounts
+            .versions
+            .observed(service.platform.paths.as_ref(), client, &program);
+    let version = observed
+        .or_else(|| {
+            let budget = budget.filter(|budget| !budget.is_zero())?;
+            versions::verified_program(service, client, program, env, budget)
+        })
+        .ok_or(SubscriptionUnverified)?;
+    antigravity::supported(Some(version.trim_start_matches('v')))
+        .then_some(())
+        .ok_or(Version)
+}
+
+pub(crate) enum AntigravityReading {
+    FreshUntil(Instant),
+    Proof {
+        proof: Box<agy_usage::Proof>,
+        until: Instant,
+    },
+    UnansweredPress,
+}
+
+/// Ask once for this recovery or move, before it holds the launch locks.
+pub(crate) fn read_antigravity_for_recovery(
+    service: &Service,
+    row: &AccountRecord,
+) -> Result<AntigravityReading, AntigravityRefusal> {
+    antigravity_settings(service, row)?;
+    let mut proof = None;
+    let _ = agy_usage::read_for_check(
+        &service.platform,
+        row,
+        service.accounts.vendor_timeout,
+        Some(&mut proof),
+    );
+    let proof = proof.ok_or(AntigravityRefusal::SubscriptionUnverified)?;
+    Ok(AntigravityReading::Proof {
+        proof: Box::new(proof),
+        until: Instant::now() + Duration::from_millis(super::claude_usage::PROOF_MS as u64),
+    })
+}
+
+pub(crate) struct LaunchAnswer {
+    pub version: Option<agy_usage::LaunchVersion>,
+    pub reading: Result<AntigravityReading, AntigravityRefusal>,
+    pub unanswered: bool,
+}
+
+/// Read the version and quota once, and keep the answer under the same rules as a limits read.
+pub(crate) fn read_launch_antigravity(
+    service: &Service,
+    row: &mut AccountRecord,
+) -> super::Result<LaunchAnswer> {
+    let lock = service.accounts.limits.probe_lock(&row.account.id);
+    let _probe = lock.lock().expect("account probe poisoned");
+    let mut inspection = agy_usage::LaunchInspection::default();
+    let account = service.probe_sign_in_keeping_agy(
+        row.clone(),
+        None,
+        super::sign_in::After::Request,
+        Some(&mut inspection),
+    )?;
+    row.account.sign_in = account.account.sign_in;
+    let reading = antigravity_settings(service, row).and_then(|()| {
+        let proof = inspection
+            .proof
+            .ok_or(AntigravityRefusal::SubscriptionUnverified)?;
+        Ok(AntigravityReading::Proof {
+            proof: Box::new(proof),
+            until: Instant::now() + Duration::from_millis(super::claude_usage::PROOF_MS as u64),
+        })
+    });
+    Ok(LaunchAnswer {
+        version: inspection.version,
+        unanswered: inspection.unanswered
+            && matches!(&reading, Err(AntigravityRefusal::SubscriptionUnverified)),
+        reading,
+    })
+}
+
+/// Kept only until this launch commits. Checking it cannot ask the vendor or read the store.
+pub(crate) struct AntigravityPin {
+    account: String,
+    home: CanonicalPath,
+    home_file: FileId,
+    sign_in: AccountSignIn,
+    program_file: FileId,
+    program_revision: std::fs::Metadata,
+    env: Environment,
+}
+
+impl AntigravityPin {
+    /// A handover proved this launch before the stop. Pack creation does not spend its proof budget.
+    pub(crate) fn carry(
+        self,
+        service: &Service,
+        row: &AccountRecord,
+        plan: &mut LaunchPlan,
+    ) -> Result<(), AntigravityRefusal> {
+        self.recheck(service, row, &plan.spec.program)?;
+        let mut env = plan.spec.env.clone();
+        agy_usage::command_overrides(&mut env);
+        if self.env.len() != env.len()
+            || self
+                .env
+                .iter()
+                .any(|(name, value)| env.get(name) != Some(value))
+        {
+            return Err(AntigravityRefusal::SubscriptionUnverified);
+        }
+        let settings = plan.settings.as_mut().ok_or(AntigravityRefusal::Version)?;
+        settings["modelProvider"] = Value::String(String::new());
+        settings["useG1Credits"] = Value::Bool(false);
+        plan.antigravity_pin = Some(self);
+        Ok(())
+    }
+
+    pub(crate) fn recheck(
+        &self,
+        service: &Service,
+        row: &AccountRecord,
+        program: &Path,
+    ) -> Result<(), AntigravityRefusal> {
+        use AntigravityRefusal::*;
+
+        if row.account.id != self.account
+            || row.canonical != self.home
+            || row.file_id != self.home_file
+            || !same_antigravity_sign_in(&row.account.sign_in, &self.sign_in)
+        {
+            return Err(SubscriptionUnverified);
+        }
+        antigravity_settings(service, row)?;
+        if service.platform.paths.file_id(program).ok().as_ref() != Some(&self.program_file)
+            || !std::fs::metadata(program)
+                .is_ok_and(|current| same_file_revision(&self.program_revision, &current))
+        {
+            return Err(Version);
+        }
+        Ok(())
+    }
+}
+
+fn same_antigravity_sign_in(a: &AccountSignIn, b: &AccountSignIn) -> bool {
+    a.state == b.state && a.identity == b.identity && a.method == b.method
+}
+
+/// Prove the payer for the executable and environment of this launch. The client is asked with
+/// no store lock held. Recheck the files and home after it replies and pin credits off only then.
+pub(crate) fn pin_antigravity_subscription(
+    service: &Service,
+    row: &AccountRecord,
+    plan: &mut LaunchPlan,
+    reading: Option<&AntigravityReading>,
+) -> Result<(), AntigravityRefusal> {
+    use AntigravityRefusal::*;
+
+    antigravity_settings(service, row)?;
+    let settings = plan.settings.as_mut().ok_or(Version)?;
+    let platform = &service.platform;
+    let program = platform
+        .paths
+        .canonicalize(&plan.spec.program)
+        .map_err(|_| Version)?;
+    let file = platform
+        .paths
+        .file_id(program.as_path())
+        .map_err(|_| Version)?;
+    let revision = std::fs::metadata(program.as_path()).map_err(|_| Version)?;
+    let mut env = plan.spec.env.clone();
+    agy_usage::command_overrides(&mut env);
+    let fresh;
+    let windows = match reading {
+        Some(AntigravityReading::Proof { proof, until }) => {
+            if Instant::now() >= *until {
+                return Err(SubscriptionUnverified);
+            }
+            proof
+                .windows_for(platform, row, &program, &env)
+                .ok_or(SubscriptionUnverified)?
+        }
+        Some(AntigravityReading::UnansweredPress) => return Err(SubscriptionUnverified),
+        other => {
+            let until = match other {
+                Some(AntigravityReading::FreshUntil(until)) => *until,
+                _ => Instant::now() + service.accounts.vendor_timeout,
+            };
+            let timeout = until
+                .checked_duration_since(Instant::now())
+                .ok_or(SubscriptionUnverified)?;
+            let version =
+                detection::version(platform, &env, program.as_path(), timeout).ok_or(Version)?;
+            if !antigravity::supported(Some(version.trim_start_matches('v'))) {
+                return Err(Version);
+            }
+            let Some(Answer::Windows(windows)) =
+                agy_usage::read_usage(platform, env.clone(), program.as_path().to_owned(), until)
+            else {
+                return Err(SubscriptionUnverified);
+            };
+            fresh = windows;
+            &fresh
+        }
+    };
+    let model = plan.generation.binding.model.as_deref();
+    let at = crate::supervisor::now();
+    antigravity_windows(windows, model, at)?;
+    let current = service
+        .store_handle()
+        .and_then(|store| store.lock().ok()?.account(&row.account.id).ok().flatten())
+        .filter(|current| {
+            current.account.client == row.account.client
+                && current.canonical == row.canonical
+                && current.file_id == row.file_id
+                && same_antigravity_sign_in(&current.account.sign_in, &row.account.sign_in)
+        })
+        .ok_or(SubscriptionUnverified)?;
+    antigravity_settings(service, &current)?;
+    if let Some(ceiling) = current.account.limit_ceiling_percent
+        && windows.iter().any(|window| {
+            window
+                .used_percent
+                .as_ref()
+                .and_then(serde_json::Number::as_f64)
+                .is_some_and(|used| used >= f64::from(ceiling))
+        })
+    {
+        return Err(Ceiling);
+    }
+    if platform
+        .paths
+        .canonicalize(&plan.spec.program)
+        .ok()
+        .as_ref()
+        != Some(&program)
+        || platform.paths.file_id(program.as_path()).ok().as_ref() != Some(&file)
+        || !std::fs::metadata(program.as_path())
+            .is_ok_and(|current| same_file_revision(&revision, &current))
+    {
+        return Err(Version);
+    }
+    plan.spec.program = program.as_path().to_owned();
+    settings["modelProvider"] = Value::String(String::new());
+    settings["useG1Credits"] = Value::Bool(false);
+    plan.antigravity_pin = Some(AntigravityPin {
+        account: current.account.id,
+        home: current.canonical,
+        home_file: current.file_id,
+        sign_in: current.account.sign_in,
+        program_file: file,
+        program_revision: revision,
+        env,
+    });
+    Ok(())
+}
+
+/// Both groups must have current windows. The vendor limit itself binds only the selected model.
+fn antigravity_windows(
+    windows: &[AccountLimitWindow],
+    model: Option<&str>,
+    at: i64,
+) -> Result<(), AntigravityRefusal> {
+    use AntigravityRefusal::*;
+    let used_up = |group: &str| {
+        ["weekly", "5h"]
+            .into_iter()
+            .map(|period| {
+                windows
+                    .iter()
+                    .find(|window| window.name.split_once('.') == Some((group, period)))
+                    .and_then(|window| {
+                        let used = window.used_percent.as_ref()?.as_f64()?;
+                        let current = match window.resets_at.as_deref() {
+                            Some(reset) => {
+                                parse_limit_timestamp(reset).is_some_and(|reset| reset > at)
+                            }
+                            None => used == 0.0 && !window.reached,
+                        };
+                        current.then_some(window.reached)
+                    })
+            })
+            .try_fold(false, |reached, window| Some(window? || reached))
+            .ok_or(SubscriptionUnverified)
+    };
+    let gemini = used_up("Gemini Models")?;
+    let hosted = used_up("Claude and GPT models")?;
+    let reached = match model {
+        Some(model) if model.starts_with("gemini-") => gemini,
+        Some(model) if model.starts_with("claude-") || model.starts_with("gpt-") => hosted,
+        _ => gemini || hosted,
+    };
+    if reached { Err(Limit) } else { Ok(()) }
 }
 
 fn in_file(kind: Kind, path: &Path) -> NoPlan {

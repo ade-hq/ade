@@ -42,7 +42,7 @@ export const askedAccounts = (accounts: readonly Common_Account[]) =>
   );
 
 export const programChecksCharges = ({ client }: Common_Account) =>
-  client === "claude_code" || client === "codex";
+  client === "claude_code" || client === "codex" || client === "antigravity";
 
 export function lastNoWithoutCurrentAnswer(account: Common_Account) {
   const last = account.extra_charges?.last_known;
@@ -100,14 +100,20 @@ export const signedInByToken = ({ client, kind, sign_in }: Common_Account) =>
   sign_in.state !== "signed_out" &&
   sign_in.method === "oauth_token";
 
-/** Nothing shows there who pays for a session, whatever the person has said of extra charges. */
-export const payerUnseen = ({ client }: Pick<Common_Account, "client">) =>
-  !clientFacts[client].payerShown;
+/** Whether the account still lacks payer evidence for the plan's local estimate. */
+export const payerUnseen = ({
+  client,
+  extra_charges,
+}: Pick<Common_Account, "client" | "extra_charges">) =>
+  client === "antigravity"
+    ? extra_charges?.source !== "person" &&
+      extra_charges?.source !== "antigravity_settings"
+    : !clientFacts[client].payerShown;
 
 const canCheckCharges = (account: Common_Account) =>
   account.sign_in.state === "signed_in" &&
   !paidBilling(account) &&
-  !payerUnseen(account) &&
+  (account.client === "antigravity" || !payerUnseen(account)) &&
   !signedInByToken(account) &&
   askedAccounts([account]).length > 0;
 
@@ -188,6 +194,22 @@ export function chargedAccounts(
       ),
   );
 }
+
+/** The plan needs the person's answer before it may take this subscription. */
+export const needsAntigravityChargeAnswer = (
+  passed: readonly PassedOver[],
+  client: Common_AccountClient | undefined,
+  accounts: readonly Common_Account[],
+) =>
+  (!client || client === "antigravity") &&
+  askedAccounts(accounts).some(
+    (account) =>
+      account.client === "antigravity" &&
+      account.overage === "unknown" &&
+      passed.some(
+        (row) => row.account_id === account.id && row.reason === "metered",
+      ),
+  );
 
 /** What the core says first of a token, by the answer on extra charges. */
 const tokenReasons: readonly unknown[] = ["metered", "billing_unverified"];

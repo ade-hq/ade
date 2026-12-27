@@ -4426,6 +4426,7 @@ export type Common_Account = {
   limit_ceiling_percent?: number;
   overage: Common_AccountOverage;
   extra_charges?: Common_ExtraCharges;
+  antigravity_google_cloud?: boolean;
   home: Common_AccountHome;
   is_default: boolean;
   sign_in: Common_AccountSignIn;

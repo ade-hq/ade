@@ -105,6 +105,7 @@ import {
   useControlActions,
 } from "./ApprovalRows";
 import {
+  antigravityCloudWarning,
   accountName,
   accountOptions,
   describeAccountLimit,
@@ -672,6 +673,14 @@ function HandAgent(props: {
   createEffect(offered, (now) => draft.offer(now));
   const pending = () => draft.pending(offered());
   const press = createPress();
+  const adoptionWarning = press.hold(() =>
+    antigravityCloudWarning(
+      props.controls
+        .accounts()
+        ?.list()
+        .find((account) => account.id === pending()?.account_id),
+    ),
+  );
   const options = heldModelOptions(
     createModelOptions(props.controls.accounts, () => {
       const defaults = pending();
@@ -783,6 +792,9 @@ function HandAgent(props: {
                   <span>{live.confirmStop}</span>
                 </label>
                 <p class="muted">{live.confirmStopHint}</p>
+                <Show when={adoptionWarning()}>
+                  {(line) => <p class="role-launch-cost">{line()}</p>}
+                </Show>
                 <HooksQuestion live={options} />
                 <div class="core-form-actions">
                   <button
@@ -1449,6 +1461,22 @@ export function StartForm(props: {
       ? text.launchOrderAccount(start.label)
       : text.launchOrder;
   };
+  const launchWarning = press.hold(() => {
+    if (local()) return;
+    const resume = past.resume();
+    const order = resolved();
+    const id = resume
+      ? (past.destination() ?? resume.account_id)
+      : account() ||
+        shownPlanned() ||
+        (!planned() && order?.kind === "account" ? order.accountId : undefined);
+    return antigravityCloudWarning(
+      props.controls
+        .accounts()
+        ?.list()
+        .find((row) => row.id === id),
+    );
+  });
   const launchOrderHint = () => {
     if (selection()?.managed) {
       const preview = selection()?.preview;
@@ -1846,6 +1874,9 @@ export function StartForm(props: {
         </div>
         <Show when={!local()}>
           <PastSessions picker={past} disabled={busy()} />
+        </Show>
+        <Show when={launchWarning()}>
+          {(line) => <p class="role-launch-cost">{line()}</p>}
         </Show>
         <div class="core-form-actions">
           <button

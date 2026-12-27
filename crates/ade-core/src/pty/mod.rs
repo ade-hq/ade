@@ -17,7 +17,7 @@ pub(crate) use lifecycle::client_prompts;
 pub(crate) use lifecycle::roles::worktree_sandbox_availability;
 pub(crate) use lifecycle::terminal_environment;
 pub(crate) use lifecycle::{
-    EXTRA_CHARGES_UNANSWERED, RecoveryAttempt, SESSION_OPEN, SIGN_IN_CHECK,
+    ANTIGRAVITY_PROOF, EXTRA_CHARGES_UNANSWERED, RecoveryAttempt, SESSION_OPEN, SIGN_IN_CHECK,
 };
 mod managed;
 mod open_wait;

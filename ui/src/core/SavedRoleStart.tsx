@@ -16,6 +16,7 @@ import {
   leftAccounts,
   leftToPerson,
   leftWithStart,
+  needsAntigravityChargeAnswer,
 } from "../accounts/extra-charges";
 import { useChargeNotice } from "../accounts/ChargeNoticeScope";
 import { ExtraChargesDialog } from "../accounts/ExtraCharges";
@@ -34,7 +35,12 @@ import {
   signedIn,
 } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
-import { accountName, chargeCheckHint, isSlowed } from "./launch-account";
+import {
+  accountName,
+  antigravityCloudWarning,
+  chargeCheckHint,
+  isSlowed,
+} from "./launch-account";
 import {
   describeResolution,
   hasBinding,
@@ -363,11 +369,15 @@ export function SavedRoleStart(props: {
   const charged = props.hold(() => {
     if (chargeHint()) return;
     const preview = launch.refusal();
-    const left = leftToPerson(
-      preview?.skipped ?? [],
-      props.role.client,
-      controls.accounts()?.list() ?? [],
-    );
+    const skipped = preview?.skipped ?? [];
+    const accounts = controls.accounts()?.list() ?? [];
+    if (needsAntigravityChargeAnswer(skipped, props.role.client, accounts))
+      return {
+        line: strings.accounts.extraCharges.unchecked,
+        check: true,
+        start: undefined,
+      };
+    const left = leftToPerson(skipped, props.role.client, accounts);
     if (!left) return;
     const found = leftAccounts(left);
     const picked = accountChoice();
@@ -467,6 +477,17 @@ export function SavedRoleStart(props: {
     const account = legacyCostAccount();
     return account && canCheckUnknownCharges(account) ? account.id : undefined;
   };
+  const cloudWarning = props.hold(() => {
+    if (legacyWords()?.cost) return;
+    const id = charged()?.start?.id ?? ready()?.id ?? launch.account();
+    return antigravityCloudWarning(
+      controls
+        .accounts()
+        ?.list()
+        .find((account) => account.id === id),
+    );
+  });
+  const cloudWarningId = createUniqueId();
   const accountHintId = createUniqueId();
   function openSetup() {
     setSetup(true);
@@ -576,6 +597,13 @@ export function SavedRoleStart(props: {
               <p class="muted" id={chargedId}>
                 {found().line}
               </p>
+              <Show when={cloudWarning()}>
+                {(line) => (
+                  <p id={cloudWarningId} class="role-launch-cost">
+                    {line()}
+                  </p>
+                )}
+              </Show>
               <div class="wizard-problem-actions">
                 <Show when={found().start}>
                   {(account) => (
@@ -584,7 +612,11 @@ export function SavedRoleStart(props: {
                       type="button"
                       class="ov-button"
                       disabled={controls.busy() || unchosen()}
-                      aria-describedby={chargedId}
+                      aria-describedby={
+                        cloudWarning()
+                          ? `${chargedId} ${cloudWarningId}`
+                          : chargedId
+                      }
                       onClick={() =>
                         launch.start(
                           account().id,
@@ -705,6 +737,13 @@ export function SavedRoleStart(props: {
                 );
               }}
             </Show>
+            <Show when={cloudWarning()}>
+              {(line) => (
+                <p id={cloudWarningId} class="role-launch-cost">
+                  {line()}
+                </p>
+              )}
+            </Show>
             <button
               ref={actionRef}
               type="button"
@@ -720,6 +759,7 @@ export function SavedRoleStart(props: {
               aria-describedby={
                 [
                   legacyWords() ? accountHintId : undefined,
+                  cloudWarning() ? cloudWarningId : undefined,
                   chargeHint() && !chargeProgress.active() && !legacyWords()
                     ? accountHintId
                     : undefined,

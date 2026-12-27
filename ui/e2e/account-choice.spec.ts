@@ -1045,13 +1045,12 @@ test("@chromium the choice tells of a program that never shows who pays, and of 
     working: [studio, home],
   });
   const line = block.locator(".account-choice-few");
-  const why =
-    "Аккаунт Antigravity adehq сам не берёт: программа не показывает, кто платит за работу.";
+  const why = "Не удалось подтвердить подписку Antigravity.";
   await expect(line.locator("p")).toHaveText(
     `adehq сам выбирает только 1 из 3 аккаунтов. Ещё на одном не проверено, возможна ли доплата после лимита. ${why}`,
   );
   await expect(block.locator(`li[data-account="${free.id}"]`)).toContainText(
-    "adehq не берёт его сам: Antigravity не показывает, кто платит за работу.",
+    "Не удалось подтвердить подписку Antigravity.",
   );
   await expect(block.locator(`li[data-account="${byKey.id}"]`)).toContainText(
     "adehq не берёт его сам: вход выполнен по платному ключу.",

@@ -1,6 +1,9 @@
 use super::{
     Manager, Result, Service, SharedStore, Store, codex_rights, json, now,
-    roles::{self, LaunchOptions, TaskStart, roles_approval::resume_source},
+    roles::{
+        self, AntigravityPreflight, LaunchOptions, PayerApproval, TaskStart,
+        roles_approval::resume_source,
+    },
     store_failure,
 };
 use crate::{
@@ -8,7 +11,10 @@ use crate::{
     control::approvals::Request as ApprovalRequest,
     ipc::{Caller, receipts},
     pty::brought_back::waits_for_a_person,
-    store::{Change, GenerationState, TerminalRecord, tasks::dispatch_queue::QueuedDispatch},
+    store::{
+        Change, GenerationState, TerminalRecord,
+        tasks::{NewMail, dispatch_queue::QueuedDispatch},
+    },
     strictness,
     tasks::{
         self, chain, dispatch_queue,
@@ -19,21 +25,21 @@ use crate::{
         agents::{AdapterRole, AdapterSession},
         common::{ErrorCode, Principal},
         tasks::{
-            TaskAssignArgs, TaskDispatchPurpose, TaskDispatchQueueReason, TaskDispatchQueueState,
-            TaskSubject,
+            TaskActor, TaskAssignArgs, TaskDispatchPurpose, TaskDispatchQueueReason,
+            TaskDispatchQueueState, TaskMailKind, TaskMailbox, TaskSubject,
         },
         terminals::{State, Survivors},
     },
 };
+use serde_json::Value;
 use std::{
     sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
 
-/// How often a task that waits in the queue is tried while Codex does not answer (adapters.md
-/// 2.1.2), or the client does not say who is signed in (accounts.md 4.4). Then the one who gave the
-/// task is told, as after any other refusal.
+/// How often a queued task is tried while a client has not answered a sign-in or billing
+/// check. Then the one who gave the task is told, as after any other refusal.
 const ASKED_AT_MOST: u32 = 10;
 /// In delays of a failed recovery attempt: a minute between two tries.
 const ASK_AGAIN_AFTER: i64 = 6;
@@ -70,6 +76,7 @@ impl Manager {
         principal: &Principal,
         (row, role): (&TerminalRecord, &AdapterRole),
         binding: &AdapterSession,
+        metered: Option<&str>,
     ) -> Result<bool> {
         // A task that a person gives puts the agent to work, as a message does.
         if !super::managed_plan::is_person(principal)
@@ -103,8 +110,10 @@ impl Manager {
         // on its source, so leave the assignment as mail when that source is excluded.
         Ok(
             crate::accounts::gate::managed::entry(&plan.plan, &account_id).is_some()
-                && account
-                    .is_some_and(|row| crate::accounts::moves::metered_refusal(&row).is_none()),
+                && account.is_some_and(|row| {
+                    metered == Some(account_id.as_str())
+                        || crate::accounts::moves::metered_refusal(&row).is_none()
+                }),
         )
     }
 
@@ -130,7 +139,12 @@ impl Manager {
             if let Err(error) = self.resume_dispatch(service, &shared, &entry) {
                 let times = asked.map_or(1, |asked| asked.times + 1);
                 let silent = codex_rights::unanswered(&error)
-                    || super::managed_plan::is_payer_unanswered(&error);
+                    || super::managed_plan::is_payer_unanswered(&error)
+                    || error.details.get("reason").and_then(Value::as_str)
+                        == Some(
+                            crate::accounts::billing_route::AntigravityRefusal::SubscriptionUnverified
+                                .reason(),
+                        );
                 if silent && times < ASKED_AT_MOST {
                     let pause = service.recovery.retry_ms.saturating_mul(ASK_AGAIN_AFTER);
                     let pause = Duration::from_millis(pause.unsigned_abs());
@@ -152,39 +166,9 @@ impl Manager {
         shared: &SharedStore,
         entry: &QueuedDispatch,
     ) -> Result<()> {
-        let (project_id, managed) = {
-            let store = shared.lock().expect("store poisoned");
-            let role = roles::live_role(&store, &entry.view.target_role_id)?;
-            let row = roles::role_terminal(&store, &role)?;
-            if row.generation != entry.target_generation {
-                return Err(chain::conflict("changed"));
-            }
-            let generation = store
-                .generation(&row.id, row.generation)
-                .map_err(store_failure)?;
-            let ended = generation.is_some_and(|generation| {
-                generation.state == GenerationState::Ended
-                    && generation.survivors == Survivors::None
-            });
-            let can_stop =
-                entry.idle_input.is_some() && matches!(row.state, State::Starting | State::Running);
-            if !(ended || can_stop) {
-                return Ok(());
-            }
-            let managed = role.client == crate::wire::agents::AccountClient::ClaudeCode
-                && crate::pty::managed::inherited_mode(&store, &row.id, row.generation)?;
-            (role.project_id, managed)
-        };
-        if managed {
-            crate::claude::managed_package::prepare(service)?;
-        }
-        let operations = self.project_role_operations(&project_id);
-        let _order = operations.lock().expect("role operations poisoned");
-        let turn = roles::repository_turn(service, shared, &project_id)?;
-        let (task, checkout, caller, role, row, binding, location, project, account, stopping) = {
-            let store = shared.lock().expect("store poisoned");
-            let role = roles::live_role(&store, &entry.view.target_role_id)?;
-            let row = roles::role_terminal(&store, &role)?;
+        let source = |store: &Store, metered: Option<&str>| -> Result<_> {
+            let role = roles::live_role(store, &entry.view.target_role_id)?;
+            let row = roles::role_terminal(store, &role)?;
             if row.generation != entry.target_generation {
                 return Err(chain::conflict("changed"));
             }
@@ -199,21 +183,22 @@ impl Manager {
                 && entry.idle_input.is_some()
                 && matches!(row.state, State::Starting | State::Running);
             if !(ended || stopping) {
-                return Ok(());
+                return Ok(None);
             }
-            let caller = dispatch_queue::caller(&store, entry, &project_id)?;
-            let task = chain::find(&store, &caller, "task.dispatch", &entry.view.task_id)?;
+            let project_id = &role.project_id;
+            let caller = dispatch_queue::caller(store, entry, project_id)?;
+            let task = chain::find(store, &caller, "task.dispatch", &entry.view.task_id)?;
             record::require_open(&task)?;
-            super::managed_plan::check_pause(service, &store, &entry.principal, &project_id)?;
-            super::handovers::refuse(&store, &role.id)?;
+            super::managed_plan::check_pause(service, store, &entry.principal, project_id)?;
+            super::handovers::refuse(store, &role.id)?;
             let binding = if stopping {
-                self.dispatch_idle(
+                self.dispatch_idle_with_refusal(
                     service,
-                    &store,
+                    store,
                     &entry.principal,
-                    &row,
-                    &role,
+                    (&row, &role),
                     &entry.view.task_id,
+                    metered,
                 )?
                 .idle()
                 .filter(|idle| Some(idle.position) == entry.idle_input)
@@ -222,21 +207,85 @@ impl Manager {
             } else {
                 roles::verified_binding(&role)?.clone()
             };
-            roles::check_lease(&store, &role, &row, &binding, stopping)?;
-            super::window_close::check_resume_limit(service, &store, &row)?;
+            roles::check_lease(store, &role, &row, &binding, stopping)?;
+            super::window_close::check_resume_limit(service, store, &row)?;
             if entry.idle_input.is_some()
                 && !stopping
                 && !self.idle_dispatch_account_allowed(
                     service,
-                    &store,
+                    store,
                     &entry.principal,
                     (&row, &role),
                     &binding,
+                    metered,
                 )?
             {
                 return Err(chain::conflict("changed"));
             }
-            let account = resume_source(&store, &row, &binding)?;
+            let account = resume_source(store, &row, &binding)?;
+            Ok(Some((task, caller, role, row, binding, account, stopping)))
+        };
+        let (project_id, managed, antigravity_account) = {
+            let store = shared.lock().expect("store poisoned");
+            let Some((_, _, role, row, binding, account, _)) = source(&store, None)? else {
+                return Ok(());
+            };
+            let managed = role.client == crate::wire::agents::AccountClient::ClaudeCode
+                && crate::pty::managed::inherited_mode(&store, &row.id, row.generation)?;
+            let account = if binding.client == crate::wire::agents::AccountClient::Antigravity {
+                account
+                    .map(|id| store.account(&id))
+                    .transpose()
+                    .map_err(store_failure)?
+                    .flatten()
+            } else {
+                None
+            };
+            (role.project_id, managed, account)
+        };
+        if managed {
+            crate::claude::managed_package::prepare(service)?;
+        }
+        let receipt = receipts::request(
+            &entry.principal,
+            service.status_data().core.instance_id,
+            "task.dispatch",
+            &Uuid::now_v7().to_string(),
+            &crate::ipc::object(
+                json!({"queue": entry.view.op_id, "revision": entry.approval_revision}),
+            ),
+        )?;
+        let proof = service.approvals.queued_proof(
+            service,
+            &ApprovalRequest::for_receipt(&receipt.request, None),
+        )?;
+        let antigravity = AntigravityPreflight::read(service, antigravity_account)?;
+        let operations = self.project_role_operations(&project_id);
+        let _order = operations.lock().expect("role operations poisoned");
+        let turn = roles::repository_turn(service, shared, &project_id)?;
+        let (task, checkout, caller, role, row, binding, location, project, account, stopping) = {
+            let store = shared.lock().expect("store poisoned");
+            // The read can record that credits are on. Recheck the idle source and the plan
+            // before reporting that refusal, even if billing would now keep the dispatch out.
+            let metered = antigravity
+                .as_ref()
+                .and_then(AntigravityPreflight::metered_account);
+            let Some((task, caller, role, row, binding, account, stopping)) =
+                source(&store, metered)?
+            else {
+                return Ok(());
+            };
+            if role.project_id != project_id {
+                return Err(chain::conflict("changed"));
+            }
+            if let Some(metered) = metered {
+                if account.as_deref() != Some(metered) {
+                    return Err(chain::conflict("changed"));
+                }
+                return Err(
+                    crate::accounts::billing_route::AntigravityRefusal::ExtraCharges.error(metered),
+                );
+            }
             let checkout = returns::Checkout::load(&store, &task, None)?;
             let location =
                 roles::role_location(service, &store, &project_id, &roles::role_cwd(&row))?;
@@ -254,19 +303,6 @@ impl Manager {
             continues: entry.args.continues.clone(),
             same_maker: entry.args.same_maker.clone(),
         };
-        let receipt = receipts::request(
-            &entry.principal,
-            service.status_data().core.instance_id,
-            "task.dispatch",
-            &Uuid::now_v7().to_string(),
-            &crate::ipc::object(
-                json!({"queue": entry.view.op_id, "revision": entry.approval_revision}),
-            ),
-        )?;
-        let proof = service.approvals.queued_proof(
-            service,
-            &ApprovalRequest::for_receipt(&receipt.request, None),
-        )?;
         let (subject, review_pool) = if args.purpose == TaskDispatchPurpose::Review {
             let subject = if let Some(head) = &task.summary.head {
                 let checkout = checkout.as_ref().ok_or_else(returns::git_unavailable)?;
@@ -341,7 +377,7 @@ impl Manager {
                 resume: Some(&binding),
                 gated: true,
                 gates_judged: false,
-                asked_account: None,
+                asked_account: antigravity.as_ref().map(AntigravityPreflight::launch_read),
                 gates: if entry.idle_input.is_some() {
                     Gates::of(&entry.principal)
                 } else {
@@ -361,7 +397,18 @@ impl Manager {
             checks,
             queued: Some((entry.view.op_id.clone(), entry.approval_revision.clone())),
         });
-        let payer = launch.ask_payer(service, shared, &entry.principal, false)?;
+        let payer = match antigravity {
+            Some(preflight) => preflight.payer(
+                service,
+                &mut launch,
+                if super::managed_plan::route::asked_by_an_agent(&entry.principal) {
+                    PayerApproval::SilentDispatch
+                } else {
+                    PayerApproval::None
+                },
+            )?,
+            None => launch.ask_payer(service, shared, &entry.principal, false)?,
+        };
         let proof = proof.as_deref();
         let approval = launch.approval_check(&receipt, proof, account, true, Some(brief), payer);
         launch.approval = Some(approval);
@@ -478,10 +525,11 @@ fn settle(
     entry: &QueuedDispatch,
     error: tasks::TaskFault,
 ) -> Result<()> {
+    let reason = error.details.get("reason").and_then(Value::as_str);
     if matches!(
         error.code,
         ErrorCode::ShuttingDown | ErrorCode::StoreUnavailable | ErrorCode::NotReady
-    ) || (error.code == ErrorCode::NotResumable && error.details["reason"] == "lease_held")
+    ) || (error.code == ErrorCode::NotResumable && reason == Some("lease_held"))
     {
         return Ok(());
     }
@@ -498,13 +546,18 @@ fn settle(
         "task.dispatch",
         &current.view.task_id,
     )?;
+    let mut letter = None;
     if error.code == ErrorCode::ApprovalRequired {
+        letter = payer_letter(store, &current, &task, &error)?;
         if current.view.reason == Some(TaskDispatchQueueReason::ApprovalPending) {
+            if let Some(letter) = letter {
+                store.put_mail(&letter).map_err(store_failure)?;
+                tasks::mail::flush(service, store);
+            }
             return Ok(());
         }
         current.view.reason = Some(TaskDispatchQueueReason::ApprovalPending);
-    } else if error.code == ErrorCode::ApprovalInvalid && error.details["reason"] == "terms_changed"
-    {
+    } else if error.code == ErrorCode::ApprovalInvalid && reason == Some("terms_changed") {
         // New terms require a fresh approval identity.
         current.approval_revision = Uuid::now_v7().to_string();
         let mutation = crate::store::tasks::TaskMutation {
@@ -533,9 +586,65 @@ fn settle(
     let mut mutation = crate::store::tasks::TaskMutation::default();
     dispatch_queue::update(&mut task, &mut mutation, current.view, now());
     let since = store.task_max_event().map_err(store_failure)?;
-    store
-        .apply(&[Change::MutateTask(&task, &mutation)])
-        .map_err(store_failure)?;
+    let mut changes = vec![Change::MutateTask(&task, &mutation)];
+    changes.extend(letter.as_ref().map(Change::PutMail));
+    store.apply(&changes).map_err(store_failure)?;
     tasks::publish(service, store, since);
+    if letter.is_some() {
+        tasks::mail::flush(service, store);
+    }
     Ok(())
+}
+
+fn payer_letter(
+    store: &Store,
+    entry: &QueuedDispatch,
+    task: &crate::store::tasks::TaskRecord,
+    error: &tasks::TaskFault,
+) -> Result<Option<NewMail>> {
+    let TaskActor::Role { role_id, .. } = &entry.view.dispatcher else {
+        return Ok(None);
+    };
+    if !error
+        .details
+        .get("reasons")
+        .and_then(Value::as_array)
+        .is_some_and(|reasons| {
+            reasons
+                .iter()
+                .any(|reason| reason.as_str() == Some("payer_unknown"))
+        })
+    {
+        return Ok(None);
+    }
+    let Some(id) = error.details.get("approval_id").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    if !store
+        .role(&entry.view.target_role_id)
+        .map_err(store_failure)?
+        .is_some_and(|role| role.client == crate::wire::agents::AccountClient::Antigravity)
+        || store.mail(id).map_err(store_failure)?.is_some()
+    {
+        return Ok(None);
+    }
+    // The approval ID also identifies this letter, even when the queue is already marked pending.
+    Ok(Some(NewMail {
+        id: id.to_owned(),
+        project_id: task.summary.project_id.clone(),
+        task_id: Some(entry.view.task_id.clone()),
+        from: TaskActor::Core,
+        owner_source: None,
+        to: TaskMailbox::Role {
+            role_id: role_id.clone(),
+        },
+        kind: TaskMailKind::Note,
+        text: format!(
+            "Dispatch for {} needs a person to approve who pays for Antigravity. \
+             adehq will continue the queued dispatch after the answer.",
+            task.summary.key
+        ),
+        reply_to: None,
+        sent_at: now(),
+    }))
 }

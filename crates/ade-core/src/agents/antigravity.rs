@@ -1,7 +1,8 @@
 //! Antigravity CLI launch, reports and usage (adapters.md 4.5, 5.2, 6.5, 7).
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -54,6 +55,7 @@ const EVENTS: &[&str] = &[
 /// The events a matcher belongs to (adapters.md 4.5 "Reports").
 const TOOL_EVENTS: &[&str] = &["PreToolUse", "PostToolUse"];
 const MAX_RECORD_BYTES: u64 = 8 * 1024 * 1024;
+const SETTINGS_BYTES: u64 = 1024 * 1024;
 
 /// Variables that send an Antigravity CLI request to a Gemini API key or to Google Cloud
 /// credentials instead of the Google sign-in. A subscription launch removes them on every
@@ -114,7 +116,7 @@ pub(crate) fn generated_dirs() -> [PathBuf; 5] {
 
 /// Whether this version of the client works with ADE's settings and resumes a session
 /// (adapters.md 4.5 "Version").
-fn supported(version: Option<&str>) -> bool {
+pub(crate) fn supported(version: Option<&str>) -> bool {
     version.is_some_and(|version| version_at_least(version, MIN_VERSION))
 }
 
@@ -195,7 +197,9 @@ pub(crate) fn launch(
     if supported {
         notes.extend([AdapterNote::HooksPending, AdapterNote::SessionPending]);
         state = AdapterState::Starting;
-        let owner_line = load(&home.join("settings.json"))
+        let owner_line = settings_at(&home.join("settings.json"))
+            .ok()
+            .flatten()
             .and_then(|owner| owner.get("statusLine").cloned())
             .filter(|line| line.is_object() && line["enabled"] != false);
         if let Some(command) = owner_line
@@ -272,6 +276,7 @@ pub(crate) fn launch(
     let reports_enabled = settings.is_some();
     Ok(LaunchPlan {
         managed_prompt: None,
+        antigravity_pin: None,
         spec: LaunchSpec {
             program: account.program.clone(),
             args: args.into_iter().map(Into::into).collect(),
@@ -386,10 +391,11 @@ impl LaunchPlan {
 /// in the CLI's `settings.json` (a Gemini API key), or `userSettings.enableAdc` in
 /// `~/.gemini/config/config.json` (ADC, documented there for the App and IDE).
 fn owner_routes(cli_home: &Path, owner_home: &Path) -> Vec<Route> {
-    let provider = load(&cli_home.join("settings.json"))
+    let provider = settings_at(&cli_home.join("settings.json"))
+        .ok()
+        .flatten()
         .is_some_and(|settings| text(&settings["modelProvider"]).is_some());
-    let cloud = load(&owner_home.join(".gemini/config/config.json"))
-        .is_some_and(|config| config["userSettings"]["enableAdc"] == true);
+    let cloud = adc_enabled(owner_home).unwrap_or(false);
     [
         provider.then_some(Route::ModelProvider),
         cloud.then_some(Route::GoogleCloud),
@@ -399,10 +405,63 @@ fn owner_routes(cli_home: &Path, owner_home: &Path) -> Vec<Route> {
     .collect()
 }
 
-fn load(path: &Path) -> Option<Value> {
-    serde_json::from_slice::<Value>(&fs::read(path).ok()?)
+pub(crate) fn credits_enabled(cli_home: &Path) -> io::Result<bool> {
+    let settings = settings_at(&cli_home.join("settings.json"))?;
+    opt_bool(
+        settings
+            .as_ref()
+            .and_then(|settings| settings.get("useG1Credits")),
+    )
+}
+
+pub(crate) fn adc_enabled(owner_home: &Path) -> io::Result<bool> {
+    let config = settings_at(&owner_home.join(".gemini/config/config.json"))?;
+    let Some(settings) = config
+        .as_ref()
+        .and_then(|config| config.get("userSettings"))
+    else {
+        return Ok(false);
+    };
+    if !settings.is_object() {
+        return Err(bad_settings());
+    }
+    opt_bool(settings.get("enableAdc"))
+}
+
+fn opt_bool(value: Option<&Value>) -> io::Result<bool> {
+    value.map_or(Ok(false), |value| value.as_bool().ok_or_else(bad_settings))
+}
+
+fn settings_at(path: &Path) -> io::Result<Option<Value>> {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return match fs::symlink_metadata(path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error),
+                Ok(_) => Err(bad_settings()),
+            };
+        }
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_file() || metadata.len() > SETTINGS_BYTES {
+        return Err(bad_settings());
+    }
+    let file = fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(SETTINGS_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > SETTINGS_BYTES {
+        return Err(bad_settings());
+    }
+    serde_json::from_slice::<Value>(&bytes)
         .ok()
         .filter(Value::is_object)
+        .map(Some)
+        .ok_or_else(bad_settings)
+}
+
+fn bad_settings() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "invalid Antigravity settings")
 }
 
 fn utf8(path: &Path) -> io::Result<&str> {
