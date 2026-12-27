@@ -1295,12 +1295,28 @@ fn schedule_wait(
             .map(|id| store.account(id))
             .transpose()?
             .flatten();
-        let shared = match row.as_ref() {
-            Some(row) => match charge_look.filter(|look| look.matches(row)) {
+        let shared = if let Some(row) = row.as_ref() {
+            let shared = match charge_look.filter(|look| look.matches(row)) {
                 Some(look) => look.finish(store, row)?,
                 None => live_charge_wait(store, row)?.cloned(),
-            },
-            None => None,
+            };
+            if shared.is_none() && row.account.overage == AccountOverage::Unknown {
+                let wait = RecoveryWait {
+                    home: row.canonical.clone(),
+                    file_id: row.file_id.clone(),
+                    started_at: at,
+                    asked_at: 0,
+                    next_at: at.saturating_add(FIRST_CHARGE_RECHECK_MS),
+                    floor_until: None,
+                    notified: false,
+                };
+                store.save_extra_charge_recovery_wait(row, Some(wait.clone()))?;
+                Some(wait)
+            } else {
+                shared
+            }
+        } else {
+            None
         };
         let next = shared.as_ref().map_or_else(
             || at.saturating_add(FIRST_CHARGE_RECHECK_MS),
