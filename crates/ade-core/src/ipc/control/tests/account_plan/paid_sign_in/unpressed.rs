@@ -436,6 +436,28 @@ async fn a_lead_on_a_token_starts_nobody_where_extra_charges_are_not_ruled_out()
     assert_eq!(came, expected, "the lead's account, the other, the answer");
 }
 
+/// Event: the same lead, whose token brings no extra charges, and the other account has room, but
+/// nobody has said whether it can charge. The new agent goes where the lead works, and no person is
+/// asked about the other one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lead_on_a_token_starts_on_it_beside_an_account_nobody_answered_for() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody is asked there.
+        return;
+    }
+    let (case, mut lead) = a_lead_on_its_own_account().await;
+    case.since_the_reading(&case.own, Now::Token);
+    stands(&case.core, &case.own, TOKEN);
+    case.other.reading(&case.core, 20, now() + HOUR);
+    let open = ("subscription", "unknown", Some("claude.ai"));
+    stands(&case.core, &case.other, open);
+    let answer = starts_another(&mut lead, &case.project).await;
+    println!("an open account with room: {answer}");
+    assert_eq!(answer["ok"], true, "the lead's own account: {answer}");
+    assert_account(ok(&answer), &case.own);
+    assert_home(&case.launched(), &case.own);
+}
+
 /// Event: the same lead in a folder where Claude Code is not asked here yet who is signed in, as one
 /// with an organisation's settings, and any folder on Windows: a bare status can lose a sign-in in
 /// renewal (ADE-967). The stored token and the settings decide there. A key that the person signed in

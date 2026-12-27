@@ -568,6 +568,52 @@ async fn a_token_that_nobody_answered_for_starts_only_by_its_name() {
     );
 }
 
+/// Event: the person has said that their token charges nothing extra, and has connected an ordinary
+/// subscription since, of which nobody has said anything. The token cannot take a start without its
+/// name, so it keeps nobody from the other one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_account_starts_beside_a_token_without_extra_charges() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let token = unchecked(&core, &mut owner, "token").await;
+    signed_in_with(&core, &mut owner, &token, Some("oauth_token")).await;
+    let free = json!({"account_id":token.id, "overage":"none"});
+    ok(&owner.req("account.update", free).await);
+    let open = unchecked(&core, &mut owner, "open").await;
+    // The agent that asks works on a third one, which starts nobody without its name.
+    let third = unchecked(&core, &mut owner, "third").await;
+    can_charge(&mut owner, &third).await;
+    works_on_all(&core, &project);
+    let (_, process) = core
+        .launch(&mut owner, &project, &third.id, "pm", "pm")
+        .await;
+    let (mut pm, _) = core.capability(&process).await;
+
+    let next = shown(&core, &project).await;
+    println!("the form: {next}");
+    let mut came = vec![("the form", next["next"]["account_id"].clone())];
+    let pressed = start_as(&mut owner, &project, "worker").await;
+    println!("a person: {pressed}");
+    if pressed["ok"] == true {
+        assert_account(ok(&pressed), &open);
+        assert_home(&last_launch(&core), &open);
+        came.push(("a person", json!(open.id)));
+    } else {
+        came.push(("a person", pressed["error"]["code"].clone()));
+    }
+    let asked = start_as(&mut pm, &project, "other").await;
+    println!("an agent: {asked}");
+    came.push(("an agent", asked["error"]["code"].clone()));
+    assert_no_launch(&core);
+    let expected = vec![
+        ("the form", json!(open.id)),
+        ("a person", json!(open.id)),
+        ("an agent", json!("approval_required")),
+    ];
+    assert_eq!(came, expected, "who asks, the open account or the refusal");
+}
+
 /// Event: a person works on a subscription that adehq chose, and signs in there with a token. Their
 /// session goes on, and a new one waits for the account's name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -147,6 +147,10 @@ pub(super) fn source_blocked(
 /// never taken here: it starts only what names it. So does one signed in with a token, since adehq
 /// cannot tell whose plan it is, unless it is `own`, where the session to go on already lives.
 ///
+/// A token that brings no extra charges is no checked account for a person's start or for an agent
+/// that works elsewhere, which cannot take it. An agent on it starts another one there, and what
+/// adehq starts by itself goes to no open account because of it.
+///
 /// `bound` is the client that the request or the person holds to, `usual` the one it starts with
 /// when nothing holds it.
 pub(super) fn unchecked_account(
@@ -156,6 +160,7 @@ pub(super) fn unchecked_account(
     kind: Kind,
     (bound, usual): (Option<AccountClient>, Option<AccountClient>),
     own: Option<&str>,
+    asker: &Asker,
 ) -> Result<Option<(AccountClient, String)>> {
     if plan.accounts.is_none() {
         return Ok(None);
@@ -174,7 +179,13 @@ pub(super) fn unchecked_account(
             continue;
         };
         let client = row.account.client;
-        if does(client) && crate::accounts::moves::metered_refusal(&row).is_none() {
+        let taken = match asker {
+            _ if row.account.plan_may_take() => true,
+            Asker::Person => false,
+            Asker::Agent(works_on) => works_on.as_deref() == Some(id),
+            Asker::Core => true,
+        };
+        if does(client) && taken && crate::accounts::moves::metered_refusal(&row).is_none() {
             return Ok(None);
         }
         let by_name = row.account.payer() == Payer::Token && own != Some(id);
@@ -2195,7 +2206,15 @@ pub(crate) fn first_account(
     let of_client = {
         let store = db.lock().expect("store poisoned");
         let clients = (Some(role.client), None);
-        let open = unchecked_account(service, &store, (&project, &plan), kind, clients, None)?;
+        let open = unchecked_account(
+            service,
+            &store,
+            (&project, &plan),
+            kind,
+            clients,
+            None,
+            &Asker::Person,
+        )?;
         if let Some((client, account)) = open {
             let row = store.account(&account).map_err(store_failure)?;
             let entry = gate::managed::entry(&plan, &account);
@@ -2402,7 +2421,8 @@ pub(crate) fn preview(
                 let held = chosen_client(&store, role)?;
                 let plan = (project_id.as_str(), &plan.plan);
                 let clients = (held, Some(role.client));
-                unchecked = unchecked_account(service, &store, plan, kind, clients, None)?;
+                unchecked =
+                    unchecked_account(service, &store, plan, kind, clients, None, &Asker::Person)?;
                 let asks = Asks::within(held);
                 named_start(project_id, kind, false, asks)
             }
@@ -2413,7 +2433,15 @@ pub(crate) fn preview(
             let store = db.lock().expect("store poisoned");
             let plan = (project_id.as_str(), &plan.plan);
             let kind = Kind::Implementation;
-            unchecked = unchecked_account(service, &store, plan, kind, (chosen, None), None)?;
+            unchecked = unchecked_account(
+                service,
+                &store,
+                plan,
+                kind,
+                (chosen, None),
+                None,
+                &Asker::Person,
+            )?;
         }
         let asks = Asks::within(chosen);
         let request = named_start(project_id, Kind::Implementation, true, asks);
