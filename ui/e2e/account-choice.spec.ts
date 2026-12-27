@@ -1091,6 +1091,9 @@ test("ADE-1022 r3 waits to count a cold Codex catalogue until the core observes 
     block.getByRole("button", { name: ru.accounts.extraCharges.check }),
   ).toBeVisible();
   await expect(
+    block.getByText(ru.accounts.extraCharges.title, { exact: true }),
+  ).toBeVisible();
+  await expect(
     summary,
     "the count must wait for the cold catalogue",
   ).toHaveCount(0);
@@ -1149,6 +1152,9 @@ test("ADE-1022 r3 shows a project pause alongside the charge note and check butt
     name: ru.accounts.extraCharges.check,
   });
   await expect(check).toBeEnabled();
+  await expect(
+    block.getByText(ru.accounts.extraCharges.title, { exact: true }),
+  ).toBeVisible();
   await check.click();
   await expect(page.getByRole("dialog")).toBeVisible();
 });

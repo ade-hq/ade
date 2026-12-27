@@ -670,7 +670,9 @@ export function AccountPlanEditor(props: {
 
   const few = () => {
     const rows = automaticAccounts();
-    return rows ? chargesLine(accounts(), rows, strings.accounts) : null;
+    if (!rows || rows.some(({ reason }) => reason === "project_paused"))
+      return null;
+    return chargesLine(accounts(), rows, strings.accounts);
   };
   const checkCharges = () =>
     automaticAccounts()?.some(({ charge_note }) => charge_note === "unchecked");
@@ -897,10 +899,21 @@ export function AccountPlanEditor(props: {
                 />
               </label>
               <Show when={few() || checkCharges()}>
-                <div class="account-choice-few">
+                <div
+                  class={
+                    checkCharges()
+                      ? "account-choice-few account-choice-check"
+                      : "account-choice-few"
+                  }
+                >
                   <Show when={few()}>{(line) => <p>{line()}</p>}</Show>
                   {/* An answer changes nothing for a token or where nothing shows who pays. */}
                   <Show when={checkCharges()}>
+                    <Show when={!few()}>
+                      <span class="account-choice-check-title">
+                        {strings.accounts.extraCharges.title}
+                      </span>
+                    </Show>
                     <button
                       type="button"
                       class="ov-button"
