@@ -231,6 +231,30 @@ test("growth that is told while the newest page loads is read after it", async (
   dispose();
 });
 
+test("a stream of growth under one read gives one read more", async () => {
+  const file = new FakeFile();
+  file.add(3);
+  let answer = () => {};
+  const { dialogue, setGrown, dispose } = mount(file, {
+    answered: () => new Promise<void>((done) => (answer = done)),
+  });
+  flush();
+  await until(() => expect(file.requests).toHaveLength(1));
+  for (let event = 0; event < 100; event += 1) {
+    file.add(1, "later");
+    setGrown({ size: file.lines.length * 10 });
+    flush();
+  }
+  answer();
+  await until(() => expect(file.requests).toHaveLength(2));
+  answer();
+  await until(() => expect(dialogue.feed.blocks()).toHaveLength(103));
+  await new Promise<void>((done) => setTimeout(done, 20));
+  flush();
+  expect(file.requests, "the reading ends with the stream").toHaveLength(2);
+  dispose();
+});
+
 test("a record that comes while its absence is answered is read after it", async () => {
   const file = new FakeFile();
   file.add(3);
