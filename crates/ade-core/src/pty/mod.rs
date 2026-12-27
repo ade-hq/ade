@@ -1297,9 +1297,13 @@ impl Manager {
                     && let (Some(stop), Some(project), Some(account)) =
                         (&binding.gate_stop, &terminal.project_id, account)
                 {
+                    // A list brings the generations of every tab.
                     let ended = generations
                         .iter()
-                        .find(|generation| generation.n == terminal.generation)
+                        .find(|generation| {
+                            generation.terminal_id == terminal.id
+                                && generation.n == terminal.generation
+                        })
                         .and_then(|generation| generation.ended_at);
                     terminal.limit_room = lifecycle::managed_plan::room_since_stop(
                         store,
