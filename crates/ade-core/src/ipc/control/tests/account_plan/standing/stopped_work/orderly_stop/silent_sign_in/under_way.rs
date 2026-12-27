@@ -185,8 +185,9 @@ fn carried_copy(core: &Core, terminal: &str) -> String {
 }
 
 /// Event: the person has sent the agent to the second account themselves, the computer sleeps in the
-/// middle, and the start then fails. Nothing of adehq tells of that stop, so the work stops saying
-/// that the agent goes on.
+/// middle, and the start then fails. The conversation is gone at the first account too, so nothing
+/// starts there either. Nothing of adehq tells of that stop, so the work stops saying that the agent
+/// goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_persons_press_that_fails_after_the_night_leaves_no_promise_on_the_work() {
     let (team, role, work) = waits_for_the_client().await;
@@ -211,15 +212,24 @@ async fn a_persons_press_that_fails_after_the_night_leaves_no_promise_on_the_wor
     let copy = parked.then(|| carried_copy(&team.core, terminal));
     if let Some(copy) = &copy {
         fs::remove_file(copy).unwrap();
+        fs::remove_file(transcript(&role.launch)).unwrap();
     }
     moves.open();
     let answer = tokio::time::timeout(BOUND, pressed).await;
     let after = work.ended(&team.core);
+    let starts: i64 = (team.core.db())
+        .query_row(
+            "SELECT count(*) FROM generations WHERE terminal_id = ?1",
+            [terminal],
+            |row| row.get(0),
+        )
+        .unwrap();
     asks.open();
-    println!("the press: {answer:?}, on the work: {after}");
+    println!("the press: {answer:?}, starts: {starts}, on the work: {after}");
     assert!(parked, "the person's move did not begin");
     assert_eq!(meanwhile, (1, 0, json!(true)));
     assert_eq!(move_states(&team.core, &role.terminal)[0], "failed");
+    assert_eq!(starts, 1, "the agent was started again");
     assert_eq!(after["reason"], "no_account", "{after}");
     assert_eq!(after["goes_on"], Value::Null, "still promised: {after}");
 }
