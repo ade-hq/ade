@@ -307,6 +307,52 @@ async fn a_lead_on_a_token_starts_another_agent_on_an_ordinary_account_with_room
     }
 }
 
+/// Event: a lead works on the token of the person's subscription, in a project with a list of its
+/// own on which that account stands, and starts another agent. An agent starts nobody on the token
+/// there, whether only the client knows of it or the core has heard of it before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lead_on_a_token_starts_nobody_in_a_project_with_a_list_of_its_own() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody is asked there.
+        return;
+    }
+    let mut started = Vec::new();
+    for (stored, numbered) in [(false, true), (true, true), (true, false)] {
+        let mut case = Case::new(AccountClient::ClaudeCode).await;
+        plan(&case.core, &case.project, &[(&case.own, None)], &[], false);
+        let (_, process) = (case.core)
+            .launch(&mut case.owner, &case.project, &case.own.id, "pm", "pm")
+            .await;
+        let mut lead = case.core.capability(&process).await.0;
+        case.since_the_reading(&case.own, Now::Token);
+        if !numbered {
+            let answer = *case.answer.lock().unwrap();
+            case.without_numbers(TOKEN, answer).await;
+        } else if stored {
+            stands(&case.core, &case.own, TOKEN);
+        }
+        let answer = starts_another(&mut lead, &case.project).await;
+        println!("stored {stored}, a number {numbered}, a list of its own: {answer}");
+        if answer["ok"] == true {
+            started.push((stored, numbered));
+            continue;
+        }
+        case.refused(&answer, Now::Token);
+
+        if !stored {
+            // It was the token alone that refused.
+            *case.answer.lock().unwrap() = Some("claude.ai");
+            let answer = starts_another(&mut lead, &case.project).await;
+            assert_account(ok(&answer), &case.own);
+            assert_home(&case.launched(), &case.own);
+        }
+    }
+    assert!(
+        started.is_empty(),
+        "started on a token, by (stored, a number): {started:?}"
+    );
+}
+
 /// Event: the same lead begins a new session of an agent that is there already. That is no start of
 /// another agent, and the token refuses it as before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -343,6 +389,211 @@ async fn a_lead_starts_nobody_on_the_token_of_another_account() {
         let answer = starts_another(&mut lead, &case.project).await;
         println!("stored {stored}: {answer}");
         case.refused(&answer, Now::Token);
+    }
+}
+
+/// Event: the same lead, and extra charges are possible on its account, or nobody has said yet
+/// whether they are. Its press starts nobody. Where nobody has said it of any account, the person is
+/// asked first, as for an account without a token.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lead_on_a_token_starts_nobody_where_extra_charges_are_not_ruled_out() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody is asked there.
+        return;
+    }
+    let mut came = Vec::new();
+    for (overage, of_the_other) in [
+        ("possible", "none"),
+        ("unknown", "none"),
+        ("unknown", "unknown"),
+    ] {
+        let (case, mut lead) = a_lead_on_its_own_account().await;
+        case.since_the_reading(&case.own, Now::Token);
+        let other = ("subscription", of_the_other, Some("claude.ai"));
+        stands(&case.core, &case.other, other);
+        stands(&case.core, &case.own, (TOKEN.0, overage, TOKEN.2));
+        let answer = starts_another(&mut lead, &case.project).await;
+        println!("{overage}, the other {of_the_other}: {answer}");
+        let started = case.core.launches.try_recv().is_ok();
+        let code = answer["error"]["code"].as_str().unwrap_or("started");
+        came.push((overage, of_the_other, code.to_owned(), started));
+        if code == "approval_required" {
+            assert_eq!(reasons(&answer), json!(["overage_account"]), "{answer}");
+        }
+
+        // It was the word on extra charges alone that refused.
+        stands(&case.core, &case.own, TOKEN);
+        let answer = starts_another(&mut lead, &case.project).await;
+        println!("{overage}, then none: {answer}");
+        if !started {
+            assert_account(ok(&answer), &case.own);
+            assert_home(&case.launched(), &case.own);
+        }
+    }
+    // Every row is told, so that none hides another.
+    let expected = [
+        ("possible", "none", "no_account".to_owned(), false),
+        ("unknown", "none", "no_account".to_owned(), false),
+        ("unknown", "unknown", "approval_required".to_owned(), false),
+    ];
+    assert_eq!(came, expected, "the lead's account, the other, the answer");
+}
+
+/// Event: the same lead in a folder where Claude Code is not asked here yet who is signed in, as one
+/// with an organisation's settings, and any folder on Windows: a bare status can lose a sign-in in
+/// renewal (ADE-967). The stored token and the settings decide there. A key that the person signed in
+/// with outside adehq is not noticed, unless the client has named it to adehq on another road since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lead_on_a_token_goes_by_what_is_stored_where_the_client_is_not_asked_yet() {
+    let (own, project) = ("own", "project");
+    let key = json!({"env": {"ANTHROPIC_API_KEY": "fixture"}});
+    let command = json!({"apiKeyHelper": "print-a-key"});
+    let address = json!({"env": {"ANTHROPIC_BASE_URL": "https://fixture.invalid"}});
+    let provider = json!({"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}});
+    let mut came = Vec::new();
+    let mut expected = Vec::new();
+    for (what, settings, starts) in [
+        ("a stored token", None, true),
+        ("a key", Some((own, &key)), false),
+        ("a key of the project", Some((project, &key)), false),
+        ("a command", Some((own, &command)), false),
+        ("another address", Some((own, &address)), false),
+        ("another way of paying", Some((own, &provider)), false),
+        ("a key that was named", None, false),
+    ] {
+        let (case, mut lead) = a_lead_on_its_own_account().await;
+        fs::write(case.own.home.join("remote-settings.json"), "{}").unwrap();
+        case.since_the_reading(&case.own, Now::Key);
+        stands(&case.core, &case.own, TOKEN);
+        if let Some((whose, settings)) = settings {
+            let folder = if whose == own {
+                case.own.home.clone()
+            } else {
+                case.core.root.path().join("team/.claude")
+            };
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("settings.json"), settings.to_string()).unwrap();
+        }
+        if what == "a key that was named" {
+            assert_eq!(case.asks_by_the_time().await, Err((false, "billing_route")));
+        }
+        assert_said(&case.core, &case.own, TOKEN);
+        let answer = starts_another(&mut lead, &case.project).await;
+        println!("not asked yet, {what}: {answer}");
+        let started = answer["ok"] == true;
+        if started {
+            assert_account(ok(&answer), &case.own);
+            assert_home(&case.launched(), &case.own);
+        }
+        case.nobody_launched();
+        came.push((what, started));
+        expected.push((what, starts));
+    }
+    // Every row is told, so that none hides another.
+    assert_eq!(
+        came, expected,
+        "what stands there, whether the lead started"
+    );
+}
+
+/// Event: the same lead on the token of a plan that Claude Code gives no limits for, and its session
+/// has told numbers since. Its client has run there, so it is asked right before the start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lead_on_a_token_whose_numbers_a_session_told_is_asked_who_pays() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody is asked there yet (ADE-967).
+        return;
+    }
+    let mut came = Vec::new();
+    for now_stands in [Now::Token, Now::Key, Now::Silent] {
+        let (case, mut lead) = a_lead_on_its_own_account().await;
+        case.since_the_reading(&case.own, now_stands);
+        on_a_plan_without_numbers(&case.core, &case.own, true);
+        stands(&case.core, &case.own, TOKEN);
+        let answer = starts_another(&mut lead, &case.project).await;
+        println!("told by a session, {now_stands:?}: {answer}");
+        let started = answer["ok"] == true;
+        if started {
+            assert_home(&case.launched(), &case.own);
+        } else {
+            case.refused(&answer, now_stands);
+        }
+        came.push((now_stands, started));
+    }
+    // Every row is told, so that none hides another.
+    let expected = [(Now::Token, true), (Now::Key, false), (Now::Silent, false)];
+    assert_eq!(came, expected);
+}
+
+/// Event: an agent comes to the limit of its account, or the computer restarts while that account is
+/// used up, in a project on all accounts. The other account has room and a token. Nobody pressed, so
+/// nobody is brought there, while the plan's own sign-in takes the agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_move_and_no_recovery_brings_an_agent_of_all_accounts_to_a_token() {
+    for (restarts, method) in [
+        (false, "claude.ai"),
+        (false, "oauth_token"),
+        (true, "claude.ai"),
+        (true, "oauth_token"),
+    ] {
+        let mut case = Case::new(AccountClient::ClaudeCode).await;
+        let role = case.working().await;
+        reboot_policy(&mut case.owner, &role.started).await;
+        works_on_all(&case.core, &case.project);
+        fs::write(case.other.home.join(CLAUDE_SIGNED_IN_WITH), method).unwrap();
+        let row = ("subscription", "none", Some(method));
+        stands(&case.core, &case.other, row);
+        let terminal = role.terminal().clone();
+        let Working {
+            started,
+            launch,
+            peer,
+        } = role;
+        case.own.reading(&case.core, 100, now() + HOUR);
+        if restarts {
+            drop(peer);
+            case.core.restart();
+        } else {
+            check_gates(&case.core, &case.project);
+        }
+        println!("after a restart {restarts}, the other account by {method}");
+        if method == "claude.ai" {
+            assert_resume(&case.launched(), &case.other, &launch);
+            continue;
+        }
+        if restarts {
+            let mut owner = case.core.owner().await;
+            let until = Instant::now() + BOUND;
+            loop {
+                let args = json!({"project_id": case.project});
+                let listed = owner.req("role.list", args).await;
+                let roles = ok(&listed)["roles"].as_array().unwrap();
+                let role = (roles.iter())
+                    .find(|role| role["id"] == started["role"]["id"])
+                    .unwrap();
+                if !role["recovery"]["waiting"].is_null() {
+                    println!("the recovery waits: {}", role["recovery"]["waiting"]);
+                    break;
+                }
+                assert!(Instant::now() < until, "waiting for the recovery: {role}");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        } else {
+            wait("the stop at the limit", || {
+                let ended = "SELECT end_reason FROM generations WHERE terminal_id = ?1 AND n = 1";
+                (case.core.db())
+                    .query_row(ended, [terminal["id"].as_str()], |row| {
+                        row.get::<_, Option<String>>(0)
+                    })
+                    .unwrap()
+            })
+            .await;
+        }
+        // Time for the start that would follow.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        case.nobody_launched();
+        assert!(terminal_generation(&case.core, &terminal, 2).is_none());
+        assert_said(&case.core, &case.other, row);
     }
 }
 
@@ -738,6 +989,68 @@ async fn on_a_plan_of_an_organisation_the_persons_word_on_extra_charges_decides(
         ("unknown", false, false),
     ];
     assert_eq!(came, expected, "the word, the question, an agent's press");
+}
+
+/// Event: the account is on a plan of an organisation, and its session has told numbers since, so its
+/// client has run there. The person has signed it in with a key outside adehq after that. An agent's
+/// press asks who is signed in there as on any plan (accounts.md 4.1).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_whose_numbers_a_session_told_is_asked_who_pays() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody is asked there yet (ADE-967).
+        return;
+    }
+    let mut came = Vec::new();
+    for now_stands in [Now::Key, Now::Silent, Now::Plan] {
+        let (case, mut lead, role) = Case::with_an_agent(AccountClient::ClaudeCode).await;
+        case.since_the_reading(&case.own, now_stands);
+        on_a_plan_without_numbers(&case.core, &case.own, true);
+        let another = json!({"project_id": case.project, "client": "claude_code",
+            "role": {"key": "another", "title": "another"}, "cwd": {"kind": "project"},
+            "control": {"set": "worker"}});
+        let another = lead.mutation("agent.start", another, Uuid::now_v7()).await;
+        let resumed = role
+            .relaunch(&mut lead, 1, json!({"session": "resume"}))
+            .await;
+        for (press, answer) in [("another agent", another), ("its own session", resumed)] {
+            println!("{now_stands:?}, {press}: {answer}");
+            let outcome = if answer["error"].is_null() {
+                assert_home(&case.launched(), &case.own);
+                "starts"
+            } else if answer["error"]["details"]["reason"] == "sign_in_unanswered" {
+                "waits"
+            } else {
+                "refused"
+            };
+            came.push((now_stands, press, outcome));
+        }
+        case.nobody_launched();
+    }
+    // Every row is told, so that none hides another.
+    let expected = [
+        (Now::Key, "another agent", "refused"),
+        (Now::Key, "its own session", "refused"),
+        (Now::Silent, "another agent", "waits"),
+        (Now::Silent, "its own session", "waits"),
+        (Now::Plan, "another agent", "starts"),
+        (Now::Plan, "its own session", "starts"),
+    ];
+    assert_eq!(came, expected);
+}
+
+/// Event: the same plan, and no session has told a number since. The client is not asked here yet: as
+/// the first run of an updated client the status alone can lose a sign-in in renewal (ADE-967). The
+/// stored sign-in and the settings decide.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_of_an_organisation_without_told_numbers_is_not_asked_who_pays_yet() {
+    for now_stands in [Now::Key, Now::ProjectKey] {
+        let case = Case::new(AccountClient::ClaudeCode).await;
+        case.since_the_reading(&case.own, now_stands);
+        on_a_plan_without_numbers(&case.core, &case.own, false);
+        let answer = case.asks_who_pays().await;
+        println!("{now_stands:?}: {answer:?}");
+        assert_eq!(answer.is_ok(), now_stands == Now::Key, "{answer:?}");
+    }
 }
 
 /// Qwen Code has no report of who pays, so its settings are read: the project's own can choose a

@@ -2284,7 +2284,10 @@ pub(crate) fn first_account(
     {
         return Ok(id);
     }
-    Err(no_room(&decision, Some(role.client), None))
+    let mut failure = no_room(&decision, Some(role.client), None);
+    let store = db.lock().expect("store poisoned");
+    criteria.name_by_hand(service, &store, &mut failure)?;
+    Err(failure)
 }
 
 /// Read-only routing for a saved plan or an editor draft. No vendor probes or

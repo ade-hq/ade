@@ -3641,6 +3641,85 @@ for (const [language, width] of listSizes) {
   });
 }
 
+// ADE-946 (accounts.md 3.4): the plan refuses, and one account starts once the person chooses it.
+for (const language of ["ru", "en"] as const)
+  for (const width of [390, 1200])
+    test(
+      `A refused start names the account to choose by hand, ${language} ${width}`,
+      {
+        tag: "@webkit",
+        annotation: [
+          {
+            type: "why-widths",
+            description: "the sentence wraps on the phone and is a line beside",
+          },
+          {
+            type: "why-languages",
+            description: "the PM reads the frames of both",
+          },
+        ],
+      },
+      async ({ page }, info) => {
+        const refused = (by_hand: string): Refusal => ({
+          code: "no_account",
+          details: {
+            reason: "no_eligible_option",
+            client: "codex",
+            retry_at: null,
+            by_hand,
+            candidates: [
+              {
+                account_id: planned.id,
+                client: "codex",
+                reasons: ["vendor_limit_reached"],
+              },
+            ],
+          },
+        });
+        const unknown = "01a254bc-f780-7999-8000-946000000000";
+        await open(
+          page,
+          language,
+          width,
+          {
+            previews: byPlan,
+            refusals: [refused(chosen.id), refused(unknown)],
+          },
+          "agents",
+        );
+        const words = catalogs[language];
+        const { roleForm, roster } = words.team;
+        await page
+          .getByRole("button", { name: roster.add, exact: true })
+          .click();
+        const form = page.getByRole("form", { name: roleForm.title });
+        await form
+          .getByRole("radio", { name: roleForm.areas.design, exact: true })
+          .check();
+        const start = form.getByRole("button", {
+          name: roster.live.startShort,
+          exact: true,
+        });
+        await start.click();
+        const lines = page.getByRole("alert").locator("p");
+        const line = words.core.startByHand(chosen.label);
+        const none = words.core.launchAccount.chosenClient.noRoom("Codex");
+        await expect(lines.first()).toHaveText(none);
+        await expect(lines.nth(1)).toHaveText(line);
+        await lines.nth(1).scrollIntoViewIfNeeded();
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await shot(page, {
+          path: info.outputPath(`ade-946-by-hand-${language}-${width}.png`),
+        });
+        // The window does not know the account of the next refusal.
+        await start.click();
+        await expect(page.getByText(line)).toHaveCount(0);
+        await expect(lines.first()).toHaveText(none);
+      },
+    );
+
 // ADE-560 (pick.md, "An overloaded model"): the provider has no capacity for the model. Each place
 // says so with the time of the next try, and none blames an account, its room or its limit.
 const sol = "gpt-6.2-sol";

@@ -18,6 +18,10 @@ enum Says {
     Undated(u64),
 }
 
+/// In the account's folder: the used percentage that Claude Code names there, whatever it says of
+/// the others.
+const USED_HERE: &str = "used-here";
+
 struct Case {
     core: Core,
     owner: Client,
@@ -90,6 +94,11 @@ impl Case {
         assert_eq!(changed.unwrap(), 1);
     }
 
+    /// The client gives this number of the account from here on.
+    fn used(&self, account: &Account, percent: u8) {
+        fs::write(account.home.join(USED_HERE), percent.to_string()).unwrap();
+    }
+
     /// An agent on the account that may start others.
     async fn pm(&mut self, account: &Account) -> Client {
         let (_, process) = (self.core)
@@ -127,6 +136,10 @@ fn claude_that(core: &Core, says: Arc<Mutex<Says>>) -> mpsc::Receiver<Launch> {
                     let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
                     let home = PathBuf::from(home.unwrap());
                     let method = fs::read_to_string(home.join("auth-method"));
+                    if method.as_deref().is_ok_and(|method| method == "silent") {
+                        ctx.exit(2);
+                        return;
+                    }
                     let status = match method.as_deref().unwrap_or("claude.ai") {
                         "untold" => json!({"configDirectory": home}),
                         method => json!({"authMethod": method, "configDirectory": home}),
@@ -139,7 +152,10 @@ fn claude_that(core: &Core, says: Arc<Mutex<Says>>) -> mpsc::Receiver<Launch> {
                         five_hour: (used, now() + HOUR),
                         seven_day: None,
                     };
-                    let says = *says.lock().unwrap();
+                    let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                    let here = fs::read_to_string(Path::new(home.unwrap()).join(USED_HERE));
+                    let here = here.ok().map(|used| Says::Used(used.parse().unwrap()));
+                    let says = here.unwrap_or(*says.lock().unwrap());
                     match says {
                         Says::NoNumbers => claude_answers::without_numbers(&ctx),
                         Says::Used(used) => claude_answers::answer_with(&ctx, limits(used)),
@@ -448,6 +464,125 @@ async fn an_agent_without_a_name_starts_only_on_its_own_account_without_a_number
     case.started_on(&started, &other);
 }
 
+/// Event: the same agent starts others while its client says nothing of who is signed in, and then
+/// names a key. Nobody starts there until the client names the plan again, which it does without a
+/// number as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_starts_on_its_account_without_a_number_only_while_the_client_names_the_plan() {
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let own = case.account("own").await;
+    works_on_all(&case.core, &case.project);
+    let mut pm = case.pm(&own).await;
+    let names_now = |method: &str| fs::write(own.home.join("auth-method"), method).unwrap();
+
+    for (method, code, after) in [
+        ("silent", "conflict", "after-silence"),
+        ("api_key", "no_account", "after-a-key"),
+    ] {
+        names_now(method);
+        let refused = unnamed(&mut pm, &case.project, "worker").await;
+        println!("{method}: {refused}");
+        let error = &refused["error"];
+        assert_eq!(error["code"], code, "{method}: {refused}");
+        if method == "silent" {
+            let reason = &error["details"]["reason"];
+            assert_eq!(reason, "sign_in_unanswered", "{refused}");
+        }
+        assert_no_launch(&case.core);
+
+        names_now("claude.ai");
+        let started = unnamed(&mut pm, &case.project, after).await;
+        println!("the plan after {method}: {started}");
+        case.started_on(&started, &own);
+        assert!(!case.numbered(&own));
+    }
+}
+
+/// Event: the same agent, and the person has signed its account in with the token of their
+/// subscription outside adehq, so only the client knows of it. The agent's start goes there while the
+/// client names the token, and a key or no answer refuses it as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_starts_on_its_account_without_a_number_where_only_the_client_knows_of_the_token()
+{
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let own = case.account("own").await;
+    works_on_all(&case.core, &case.project);
+    let mut pm = case.pm(&own).await;
+    for (key, method, code) in [
+        ("first", "oauth_token", None),
+        ("on-a-key", "api_key", Some("no_account")),
+        ("after-a-key", "oauth_token", None),
+        ("on-silence", "silent", Some("conflict")),
+        ("after-silence", "oauth_token", None),
+    ] {
+        fs::write(own.home.join("auth-method"), method).unwrap();
+        let answer = unnamed(&mut pm, &case.project, key).await;
+        println!("{key}, {method}: {answer}");
+        if let Some(code) = code {
+            assert_eq!(answer["error"]["code"], code, "{key}: {answer}");
+            assert_no_launch(&case.core);
+        } else {
+            case.started_on(&answer, &own);
+        }
+        assert!(!case.numbered(&own), "{key}");
+    }
+}
+
+/// Event: the same agent names its own account. The token passes only for a start that names none, so
+/// this one is refused while no number is known, and starts by a number with room as any named one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_names_its_own_account_with_a_token_needs_a_number_with_room() {
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let own = case.account("own").await;
+    works_on_all(&case.core, &case.project);
+    let mut pm = case.pm(&own).await;
+    case.signed_in_with(&own, Some("oauth_token"));
+
+    let refused = names(&mut pm, &case.project, "named", &own).await;
+    println!("named, without a number: {refused}");
+    case.nobody_started(&refused, UNKNOWN);
+    let started = unnamed(&mut pm, &case.project, "unnamed").await;
+    println!("not named, without a number: {started}");
+    case.started_on(&started, &own);
+    assert!(!case.numbered(&own));
+
+    case.used(&own, 20);
+    let started = names(&mut pm, &case.project, "named-with-room", &own).await;
+    println!("named, with room: {started}");
+    case.started_on(&started, &own);
+    assert!(case.numbered(&own));
+}
+
+/// Event: the same agent, and its client answers the question who is signed in without naming a way.
+/// Nobody can say who pays then, so nobody starts until it names the plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_starts_nobody_on_its_account_while_the_client_names_no_way_of_signing_in() {
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let own = case.account("own").await;
+    works_on_all(&case.core, &case.project);
+    let mut pm = case.pm(&own).await;
+
+    fs::write(own.home.join("auth-method"), "untold").unwrap();
+    let refused = unnamed(&mut pm, &case.project, "worker").await;
+    println!("no way named: {refused}");
+    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    assert_no_launch(&case.core);
+
+    fs::write(own.home.join("auth-method"), "claude.ai").unwrap();
+    let started = unnamed(&mut pm, &case.project, "after").await;
+    println!("the plan after it: {started}");
+    case.started_on(&started, &own);
+    assert!(!case.numbered(&own));
+}
+
 /// Event: the account of a working agent is used up, and the only other one has given no number.
 /// Nobody pressed anything, so the agent stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -455,22 +590,79 @@ async fn an_automatic_move_goes_to_no_account_without_a_number() {
     let Some(mut case) = Case::new().await else {
         return;
     };
-    let (own, _other) = (case.account("own").await, case.account("other").await);
+    let (own, other) = (case.account("own").await, case.account("other").await);
     works_on_all(&case.core, &case.project);
+    case.used(&own, 20);
     let role = {
         let named = Some(&own);
         Working::start(&case.core, &mut case.owner, &case.project, named, &own).await
     };
+    case.used(&own, 100);
     own.reading(&case.core, 100, now() + HOUR);
+    let traced = |stage: &'static str| {
+        let trace = case.core.trace.0.lock().unwrap();
+        (trace.iter())
+            .filter(|event| event.stage == Stage::Core(stage))
+            .count()
+    };
     check_gates(&case.core, &case.project);
-    wait("the refused move", || {
-        let blocks = "SELECT count(*) FROM account_move_blocks WHERE terminal_id = ?1";
-        let blocks: i64 = (case.core.db())
-            .query_row(blocks, [role.terminal()["id"].as_str()], |row| row.get(0))
-            .unwrap();
-        (blocks > 0).then_some(())
+    let (mut launched, mut before) = (Vec::new(), String::new());
+    wait("the notice of the stop, or a move", || {
+        let row = |sql: &str, id: &str| {
+            let row = (case.core.db()).query_row(sql, [id], |row| row.get::<_, String>(0));
+            row.unwrap_or_else(|cause| cause.to_string())
+        };
+        let id = role.terminal()["id"].as_str().unwrap();
+        let terminal = "SELECT generation || ' ' || state FROM terminals WHERE id = ?1";
+        let end = "SELECT COALESCE(end_reason, 'none') FROM generations
+                   WHERE terminal_id = ?1 AND n = 1";
+        let reading = "SELECT reading FROM account_readings WHERE account_id = ?1";
+        while let Ok(launch) = case.core.launches.try_recv() {
+            let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
+            launched.push(home.map(OsStr::to_owned));
+        }
+        let notices = traced("notifications.gate_stop");
+        let seen = format!(
+            "notices {notices}, terminal {}, end {}, launched {launched:?}, own has read {}",
+            row(terminal, id),
+            row(end, id),
+            row(reading, &own.id)
+        );
+        if seen != before {
+            println!("{seen}");
+            before = seen;
+        }
+        (notices > 0 || !launched.is_empty()).then_some(())
     })
     .await;
-    assert_no_launch(&case.core);
+    assert!(launched.is_empty(), "{launched:?}");
     assert!(terminal_generation(&case.core, role.terminal(), 2).is_none());
+    // The core stopped the agent at its limit, asked for another account and got none.
+    let ended = adapter(&case.core, role.terminal()).unwrap();
+    assert_eq!(ended["binding"]["gate_stop"]["gate"], "vendor_limit");
+    assert_eq!(traced("account.managed_successor_failed"), 1);
+    // The choice itself left the other account out for having no number, whatever stands behind it.
+    let args = json!({"project_id": case.project, "limit": 50});
+    let history = case.owner.req("pick.history", args).await;
+    let entries = ok(&history)["entries"].as_array().unwrap();
+    let refused: Vec<_> = (entries.iter())
+        .map(|entry| &entry["record"])
+        .filter(|record| record["result"]["kind"] == "refused")
+        .collect();
+    let [choice] = refused.as_slice() else {
+        panic!("one refused choice, got {}: {history}", refused.len());
+    };
+    println!("the refused choice: {}", choice["considered"]);
+    assert_eq!(choice["actor"], json!({"kind": "core"}), "{choice}");
+    assert_eq!(choice["role_id"], role.started["role"]["id"], "{choice}");
+    let left_out: Vec<_> = (choice["considered"].as_array().unwrap().iter())
+        .filter(|row| row["account_id"] == json!(other.id))
+        .collect();
+    assert!(!left_out.is_empty(), "it was chosen first: {choice}");
+    for row in left_out {
+        let blockers = row["blockers"].as_array().unwrap();
+        let unread = blockers.iter().any(|by| by["reason"] == UNKNOWN);
+        assert!(unread, "{row}");
+    }
+    assert_no_launch(&case.core);
 }
