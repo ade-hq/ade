@@ -1,0 +1,51 @@
+name: ADE-859 shutdown baseline
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-859-stop-all"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  baseline:
+    name: Linux Clippy and old shutdown
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh build
+      - name: Clippy before running any case
+        run: cargo clippy --locked -p ade-core --lib --tests -- -D warnings
+      - name: Reproduce the two regressions and verify the existing limit behavior
+        run: |
+          mkdir -p artifacts/ade-859
+          prove_red() {
+            local name=$1 message=$2 log="artifacts/ade-859/$1.log"
+            if cargo test --locked -p ade-core --lib "$name" -- --test-threads=1 2>&1 | tee "$log"; then
+              echo "Expected $name to fail before the product change"
+              return 1
+            fi
+            grep -F "$name ... FAILED" "$log" && grep -F "$message" "$log"
+          }
+          prove_red ade_859_ten_agents_get_their_hangup_while_the_store_is_parked 'each agent gets its hangup with the store parked'
+          prove_red ade_859_a_failed_note_rolls_back_its_end_and_the_role_recovers_once 'a refused drain cannot commit CoreStop'
+          limit=ade_859_the_drain_keeps_the_limit_and_recovery_waits_for_reset
+          cargo test --locked -p ade-core --lib "$limit" -- --test-threads=1 2>&1 | tee "artifacts/ade-859/$limit.log"
+          grep -F "$limit ... ok" "artifacts/ade-859/$limit.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-859-before
+          path: artifacts/ade-859/
