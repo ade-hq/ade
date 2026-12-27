@@ -212,6 +212,7 @@ async fn reboot(rollout: Rollout) {
                 "agent.start",
                 json!({
                     "project_id":project, "role":{"key":"pm","title":"PM"}, "client":"codex",
+                    "account_id":account.id, "model":"gpt-6.2-sol", "effort":"high",
                     "cwd":{"kind":"project"}, "control":{"set":"pm"},
                 }),
                 Uuid::now_v7(),
