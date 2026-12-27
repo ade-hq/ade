@@ -1,8 +1,8 @@
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
-index 279d8861d..51d045bfc 100644
+index 279d8861d..0307b158f 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
-@@ -502,6 +502,128 @@ async fn a_try_for_another_account_does_not_ask_the_silent_client_before_its_tim
+@@ -502,6 +502,137 @@ async fn a_try_for_another_account_does_not_ask_the_silent_client_before_its_tim
      assert_eq!(questions() - before, 2, "its own look comes at its time");
  }
  
@@ -106,6 +106,13 @@ index 279d8861d..51d045bfc 100644
 +            questions() - before,
 +            work.told(&team.core)
 +        );
++        if !closed {
++            let shown = team.core.service().notifications.test_shown();
++            println!(
++                "a key {key}, the person has read {}: {shown:?}",
++                shown.len()
++            );
++        }
 +        assert_eq!(questions() - before, asks, "no further question");
 +        let block = skipped(&team.core, &role.terminal);
 +        let named = (block.iter()).filter(|skip| skip["account_id"] == team.pair.second.id);
@@ -116,6 +123,8 @@ index 279d8861d..51d045bfc 100644
 +            let told = work.told(&team.core);
 +            assert_eq!(told.len(), 2, "{told:?}");
 +            assert!(!told[1].1.contains("did not say"), "{told:?}");
++            assert!(!told[1].1.contains("will try again"), "{told:?}");
++            assert_eq!(work.ended(&team.core)["goes_on"], Value::Null);
 +            let second = second(&team, &role);
 +            assert_eq!(second["reason"], "billing_route_unknown", "{second}");
 +        } else {
@@ -132,7 +141,7 @@ index 279d8861d..51d045bfc 100644
  /// settings hold a key and nobody knows of extra charges, or it works on OpenCode.
  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan.rs b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
-index 90c63a8cc..8d999ba81 100644
+index 90c63a8cc..84a379192 100644
 --- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
 +++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
 @@ -1167,6 +1167,8 @@ pub(super) struct Apart {
@@ -144,7 +153,15 @@ index 90c63a8cc..8d999ba81 100644
  }
  
  /// What a stopped agent waits for behind these skips, if anything: a hold, an overloaded model, the
-@@ -1381,6 +1383,8 @@ fn ended_waits(
+@@ -1251,6 +1253,7 @@ pub(super) fn wait_for_account(
+         &role.id,
+         (&row.id, generation),
+         Some(&block),
++        false,
+         at,
+     )?;
+     service.hub.publish(
+@@ -1381,6 +1384,8 @@ fn ended_waits(
      for mut block in blocks {
          let mut changed = false;
          let mut waited = BTreeSet::new();
@@ -153,7 +170,7 @@ index 90c63a8cc..8d999ba81 100644
          for skip in &mut block.skipped {
              let until = skip.until.as_deref().and_then(parse_limit_timestamp);
              // No overload lasts longer: this end was written by a clock that has been set back.
-@@ -1434,6 +1438,7 @@ fn ended_waits(
+@@ -1434,6 +1439,7 @@ fn ended_waits(
              let apart = Apart {
                  excluded: silence::asked_later(store, &block, &waited)?,
                  waited,
@@ -162,7 +179,7 @@ index 90c63a8cc..8d999ba81 100644
              };
              ended.push((row, apart));
 diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs b/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
-index 651f2a82b..2fcc46a8a 100644
+index 651f2a82b..f4206181e 100644
 --- a/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
 +++ b/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
 @@ -45,14 +45,15 @@ fn since(skip: &AccountMoveSkip) -> Option<i64> {
@@ -230,8 +247,16 @@ index 651f2a82b..2fcc46a8a 100644
      (skipped.iter()).any(|skip| gives_a_try(skip) && skip.until.is_some())
  }
  
+@@ -305,6 +314,7 @@ pub(in crate::pty::lifecycle) fn end(
+         &role.id,
+         (&row.id, generation),
+         Some(&block),
++        true,
+         at,
+     )?;
+     let project = store.project(&role.project_id).map_err(store_failure)?;
 diff --git a/crates/ade-core/src/pty/lifecycle/moves.rs b/crates/ade-core/src/pty/lifecycle/moves.rs
-index ce678664c..57abe495d 100644
+index ce678664c..44edca1ce 100644
 --- a/crates/ade-core/src/pty/lifecycle/moves.rs
 +++ b/crates/ade-core/src/pty/lifecycle/moves.rs
 @@ -717,11 +717,19 @@ impl Manager {
@@ -262,7 +287,15 @@ index ce678664c..57abe495d 100644
                              &mut skipped,
                          )?;
                      if over {
-@@ -1280,6 +1289,7 @@ impl Manager {
+@@ -815,6 +824,7 @@ impl Manager {
+                             &role.id,
+                             (terminal_id, generation),
+                             None,
++                            false,
+                             now(),
+                         )?;
+                     }
+@@ -1280,6 +1290,7 @@ impl Manager {
              mut fetch,
              unanswered,
              chose_again,
@@ -270,7 +303,7 @@ index ce678664c..57abe495d 100644
          } = apart.unwrap_or_default();
          let left_out = excluded.clone();
          let (row, role, adapter, source, project, session, resume, restored, managed) = {
-@@ -1631,6 +1641,7 @@ impl Manager {
+@@ -1631,6 +1642,7 @@ impl Manager {
                                          fetch,
                                          unanswered,
                                          chose_again,
@@ -278,7 +311,7 @@ index ce678664c..57abe495d 100644
                                      }),
                                  )?;
                                  return Ok(JsonObject::new());
-@@ -1752,6 +1763,7 @@ impl Manager {
+@@ -1752,6 +1764,7 @@ impl Manager {
                              fetch,
                              unanswered,
                              chose_again,
@@ -286,7 +319,7 @@ index ce678664c..57abe495d 100644
                          };
                          (key, apart)
                      }),
-@@ -1865,6 +1877,7 @@ impl Manager {
+@@ -1865,6 +1878,7 @@ impl Manager {
                          fetch,
                          unanswered,
                          chose_again: true,
@@ -294,6 +327,57 @@ index ce678664c..57abe495d 100644
                      };
                      let again = automatic.map(|key| (key, apart));
                      return self.move_from_prompt(
+@@ -1907,6 +1921,7 @@ impl Manager {
+                         &role.id,
+                         (&row.id, generation),
+                         Some(&block),
++                        false,
+                         at,
+                     )?;
+                     service.hub.publish(
+diff --git a/crates/ade-core/src/tasks/ended.rs b/crates/ade-core/src/tasks/ended.rs
+index e232c2de2..5492833b6 100644
+--- a/crates/ade-core/src/tasks/ended.rs
++++ b/crates/ade-core/src/tasks/ended.rs
+@@ -812,13 +812,15 @@ fn tell(
+ /// No account can take the agent (waiting.md 1). It is told as the block is written: the core stops
+ /// an agent at its limit right after that, and a stopped one is not looked at. The block that a hold
+ /// then leaves on the stopped agent is still the same stop. An agent that the plan stopped first has
+-/// no block where it waits for no account.
++/// no block where it waits for no account. `questions_over`: a silent client is asked no more, which
++/// ends what the first notice promised.
+ pub(crate) fn no_account(
+     service: &Service,
+     store: &mut Store,
+     role: &str,
+     (terminal, generation): (&str, u64),
+     block: Option<&AccountMoveBlocked>,
++    questions_over: bool,
+     at: Millis,
+ ) -> Result<(), TaskFault> {
+     for id in store.task_open_for_role(role).map_err(|_| internal())? {
+@@ -848,14 +850,15 @@ pub(crate) fn no_account(
+                 at,
+             )
+         };
++        // Only the end of the questions to a silent client is told once more, also where it has named
++        // a key at last, or where the first notice spoke of another account's reserve.
++        let once_more = |previous: &TaskWorkerEnded| {
++            let silent = stop.unanswered.is_some() || previous.unanswered.is_some();
++            !stop.goes_on && (questions_over || (silent && previous.wait != stop.wait))
++        };
+         match &assignment.worker_ended {
+-            // Only the end of the questions to a silent client is told once more, also where it has
+-            // named a key at last.
+             Some(previous)
+-                if previous.reason == TaskWorkerEndedReason::NoAccount
+-                    && !((stop.unanswered.is_some() || previous.unanswered.is_some())
+-                        && !stop.goes_on
+-                        && previous.wait != stop.wait) =>
++                if previous.reason == TaskWorkerEndedReason::NoAccount && !once_more(previous) =>
+             {
+                 let now = TaskWorkerEnded {
+                     at: previous.at.clone(),
 diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
 index e81f61cc1..7c4ef80f1 100644
 --- a/docs/contracts/accounts.md
@@ -306,4 +390,17 @@ index e81f61cc1..7c4ef80f1 100644
 +After a stop at a gate the move of the agent's session asks there as well: it runs `claude auth status`, once in a try. Whatever it answers counts for that whole try: when it says nothing or names a key, no new session is begun on the account, since the stored sign-in does not speak for a client that has just been asked. Event: a person has signed the account in with a key outside ADE since the last reading. Each such run can cost a sign-in that is being renewed, so a silent client is asked only once more, one minute after its silence. That look ends the wait whatever it finds, also when the reading has grown too old for a move by then, in which case it asks nothing: nobody can ask for a new reading there. While the end of another account's reserve or overload is still to come, the wait ends with the try at that end instead: it does not ask the silent client again, and if it finds nobody, it says so. The notices are the same as above.
  
  The stored record keeps `until`, and what the core shows of it follows the plan: while the project does not move its agents, or its plan no longer has that account, the skip has no `until` and nothing is promised. The tab and the task change as the plan is saved. Moves that are on again before that time bring the try after all, but not for an account with `unanswered`: the core's next look takes its stored `until` away, and that wait is over.
+ 
+diff --git a/docs/contracts/tasks.md b/docs/contracts/tasks.md
+index 7f49316f5..126a4fe4e 100644
+--- a/docs/contracts/tasks.md
++++ b/docs/contracts/tasks.md
+@@ -293,7 +293,7 @@ An orderly stop of the core, for an update for example, ends every agent that ru
+ 
+ `goes_on` of `gate_stop` and of `at_limit` after such a stop is true only when ADE's own recovery brings the agent back (`authority` `ade`, recovery.md); a recovery that an integrated duty asks for promises nothing. `until` is the reset of the window that decided. The agent starts after that time and not at it, since recovery looks at intervals. While that recovery waits for a sign-in, such a record has neither `until` nor `goes_on`: the wait promises no return. After the sign-in the record is judged anew, and both come back only where the wait then has a known time. `account_removed` has neither: no reset brings an account back into the plan.
+ 
+-`no_account` says what ADE will do about it. While ADE's own recovery is open for this stop, `goes_on` is true and `until` is the first known time that can bring an account: the reset that the recovery waits for, the end of a hold, or, where the project lets ADE move its agents, the end of a hold, an overload or a kept reserve on another account. Without a recovery, an agent that waits for an overloaded model in such a project has `goes_on` with the end of the overload, since ADE then tries once more ([pick.md](pick.md#an-overloaded-model)). One that waits for the end of an account's reserve has the same with that end ([accounts.md](accounts.md#53-the-admission-rule-and-choosing-the-target)). Otherwise nobody goes on by itself, and `until` is the end of a hold. The notice says which of these it is, and the record follows it afterwards without a row or a notice: a hold or an overload that is over leaves no time behind. If no other one has an end to wait for and nobody goes on, the record then has `wait_over`, since a new start can help; a new time, a recovery or a new generation takes it away, and accounts that are only used up never give it. When the recovery ends, gives up or is called off, `goes_on` and its time go in the same transaction. A hold that still stands then names its own end again. With `unanswered` the client of the other account did not say who is signed in there: while it is asked again `goes_on` and `until` stand beside it, and the end of the questions is a new stop for whoever gave out the work, told once. The window then says that the agent did not move to another account and names the client that did not answer.
++`no_account` says what ADE will do about it. While ADE's own recovery is open for this stop, `goes_on` is true and `until` is the first known time that can bring an account: the reset that the recovery waits for, the end of a hold, or, where the project lets ADE move its agents, the end of a hold, an overload or a kept reserve on another account. Without a recovery, an agent that waits for an overloaded model in such a project has `goes_on` with the end of the overload, since ADE then tries once more ([pick.md](pick.md#an-overloaded-model)). One that waits for the end of an account's reserve has the same with that end ([accounts.md](accounts.md#53-the-admission-rule-and-choosing-the-target)). Otherwise nobody goes on by itself, and `until` is the end of a hold. The notice says which of these it is, and the record follows it afterwards without a row or a notice: a hold or an overload that is over leaves no time behind. If no other one has an end to wait for and nobody goes on, the record then has `wait_over`, since a new start can help; a new time, a recovery or a new generation takes it away, and accounts that are only used up never give it. When the recovery ends, gives up or is called off, `goes_on` and its time go in the same transaction. A hold that still stands then names its own end again. With `unanswered` the client of the other account did not say who is signed in there: while it is asked again `goes_on` and `until` stand beside it, and the end of the questions is a new stop for whoever gave out the work, told once, also where the client has named a key by then or the first notice spoke of another account's reserve. The window then says that the agent did not move to another account and names the client that did not answer.
+ 
+ An older window shows a reason that it does not know as a stop without a named reason, with its colour from `goes_on`.
  

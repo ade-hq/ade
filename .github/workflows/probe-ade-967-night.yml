@@ -10,7 +10,7 @@ env:
   CARGO_TERM_COLOR: never
 jobs:
   green:
-    name: the cases with the mend, Linux
+    name: the group with the mend, Linux
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -25,11 +25,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/f_967n.patch "$RUNNER_TEMP/"
+          cp .github/f_967n.patch .github/f_967old.patch "$RUNNER_TEMP/"
           git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
           git apply "$RUNNER_TEMP/f_967n.patch"
           git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = b288c8b0cdc484a0c4b963eb8287f74d0baac30e ]
+          [ "$(git write-tree)" = 04e701e5cef0d4314c5e91633bd0a50500461dbb ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -48,13 +48,57 @@ jobs:
           for i in $(seq 1 3); do
             cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::" --nocapture > cases$i.log 2>&1 || red=1
             echo "##### round $i"
-            { grep -aE '^test |^test result|^error|panicked at|^waiting for|left:|right:|further question|^closed |^no room|^room' cases$i.log || true; } | cut -c1-600 | head -120
+            { grep -aE '^test |^test result|^error|panicked at|^waiting for|left:|right:|further question|^closed |^no room|^room|^a key ' cases$i.log || true; } | cut -c1-3000 | head -120
             grep -aqE '^test result: ok\. [1-9]' cases$i.log || { red=1; tail -80 cases$i.log; }
             [ "$(grep -acE '^closed (false, a key false: 2|true, a key false: 1|false, a key true: [0-9]+) questions' cases$i.log)" = 3 ] || red=1
           done
           [ "$red" = 0 ]
-  red:
-    name: the halves without the mend, Linux
+  wingreen:
+    name: the group with the mend, Windows
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/f_967n.patch .github/f_967old.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
+          git apply "$RUNNER_TEMP/f_967n.patch"
+          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 04e701e5cef0d4314c5e91633bd0a50500461dbb ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The silent client's cases, 3 times
+        run: |
+          red=0
+          for i in $(seq 1 3); do
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::" --nocapture > cases$i.log 2>&1 || red=1
+            echo "##### round $i"
+            { grep -aE '^test |^test result|^error|panicked at|^waiting for|left:|right:|further question|^closed |^no room|^room|^a key ' cases$i.log || true; } | cut -c1-3000 | head -120
+            grep -aqE '^test result: ok\. [1-9]' cases$i.log || { red=1; tail -80 cases$i.log; }
+            [ "$(grep -acE '^closed (false, a key false: 2|true, a key false: 1|false, a key true: [0-9]+) questions' cases$i.log)" = 3 ] || red=1
+          done
+          [ "$red" = 0 ]
+  half:
+    name: the key scene without the condition, Linux
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -69,11 +113,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/f_967n.patch "$RUNNER_TEMP/"
+          cp .github/f_967n.patch .github/f_967old.patch "$RUNNER_TEMP/"
           git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
           git apply "$RUNNER_TEMP/f_967n.patch"
           git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = b288c8b0cdc484a0c4b963eb8287f74d0baac30e ]
+          [ "$(git write-tree)" = 04e701e5cef0d4314c5e91633bd0a50500461dbb ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -86,89 +130,23 @@ jobs:
       - run: bun run build
       - if: runner.os == 'Linux'
         run: bash scripts/ci/tests-in-memory.sh
-      - name: Red half, nobody says it, adehq runs on
+      - name: Red half, whoever gave out the work is not told of the end
         if: always()
         run: |
           git diff --quiet || git checkout -- crates
-          sed -i 's/let untold = known/let untold = false \&\& known/' crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
-          git diff | grep '^[-+] '
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::a_reserve_that_ends_after_the_one_look_and_has_no_room_ends_the_wait_with_a_word" --nocapture > half.log 2>&1 || true
-          { grep -aE '^test |^test result|^error|panicked at|^waiting for|left:|right:|further question|^closed |^no room|^room' half.log || true; } | cut -c1-600 | head -60
-          grep -aq 'waiting for the end of the wait' half.log
-          grep -aqE '^test result: FAILED\. 0 passed; 1 failed' half.log
-          git checkout -- crates
-      - name: Red half, nobody says it, adehq was closed
-        if: always()
-        run: |
-          git diff --quiet || git checkout -- crates
-          sed -i 's/let untold = known/let untold = false \&\& known/' crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
-          sed -i 's/for (closed, key) in \[(false, false), (true, false), (false, true)\]/for (closed, key) in [(true, false)]/' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
-          git diff | grep '^[-+] '
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::a_reserve_that_ends_after_the_one_look_and_has_no_room_ends_the_wait_with_a_word" --nocapture > half.log 2>&1 || true
-          { grep -aE '^test |^test result|^error|panicked at|^waiting for|left:|right:|further question|^closed |^no room|^room' half.log || true; } | cut -c1-600 | head -60
-          grep -aq 'waiting for the end of the wait' half.log
-          grep -aqE '^test result: FAILED\. 0 passed; 1 failed' half.log
-          git checkout -- crates
-  redrules:
-    name: the halves of the two rules, Linux
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 75
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_967n.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_967n.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = b288c8b0cdc484a0c4b963eb8287f74d0baac30e ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: Red half, the silent client is asked again
-        if: always()
-        run: |
-          git diff --quiet || git checkout -- crates
-          sed -i 's/excluded: silence::asked_later(store, &block, &waited)?,/excluded: silence::asked_later(store, \&block, \&waited)?.into_iter().filter(|_| false).collect(),/' crates/ade-core/src/pty/lifecycle/managed_plan.rs
-          git diff | grep '^[-+] '
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::a_reserve_that_ends_after_the_one_look_and_has_no_room_ends_the_wait_with_a_word" --nocapture > half.log 2>&1 || true
-          { grep -aE '^test |^test result|^error|panicked at|^waiting for|left:|right:|further question|^closed |^no room|^room' half.log || true; } | cut -c1-600 | head -60
-          grep -aq 'no further question' half.log
-          grep -aqE '^test result: FAILED\. 0 passed; 1 failed' half.log
-          git checkout -- crates
-      - name: Red half, a key is told as a silence too
-        if: always()
-        run: |
-          git diff --quiet || git checkout -- crates
-          sed -i 's/if (waits || untold) \&\& keys/if waits \&\& keys/' crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
+          sed -i 's/(questions_over || (/(false \&\& questions_over || (/' crates/ade-core/src/tasks/ended.rs
+          sed -i 's/key \&\& work.told(&team.core).len() > 1/key \&\& reads(\&team, BY_KEY) > 0/' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
           sed -i 's/for (closed, key) in \[(false, false), (true, false), (false, true)\]/for (closed, key) in [(false, true)]/' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
           git diff | grep '^[-+] '
           cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::a_reserve_that_ends_after_the_one_look_and_has_no_room_ends_the_wait_with_a_word" --nocapture > half.log 2>&1 || true
-          { grep -aE '^test |^test result|^error|panicked at|^waiting for|left:|right:|further question|^closed |^no room|^room' half.log || true; } | cut -c1-600 | head -60
-          grep -aq 'closed false, a key true' half.log
+          { grep -aE '^test |^test result|^error|panicked at|^waiting for|left:|right:|further question|^closed |^no room|^room|^a key ' half.log || true; } | cut -c1-3000 | head -60
+          grep -aq 'a key true, the person has read' half.log
           grep -aqE '^test result: FAILED\. 0 passed; 1 failed' half.log
           git checkout -- crates
-  wingreen:
-    name: the cases with the mend, Windows
+  older:
+    name: the key scene with the product of the first commit, Linux
     if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     defaults:
       run:
@@ -181,11 +159,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/f_967n.patch "$RUNNER_TEMP/"
+          cp .github/f_967n.patch .github/f_967old.patch "$RUNNER_TEMP/"
           git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
           git apply "$RUNNER_TEMP/f_967n.patch"
           git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = b288c8b0cdc484a0c4b963eb8287f74d0baac30e ]
+          [ "$(git write-tree)" = 04e701e5cef0d4314c5e91633bd0a50500461dbb ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -198,104 +176,107 @@ jobs:
       - run: bun run build
       - if: runner.os == 'Linux'
         run: bash scripts/ci/tests-in-memory.sh
-      - name: The silent client's cases, 3 times
-        run: |
-          red=0
-          for i in $(seq 1 3); do
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::" --nocapture > cases$i.log 2>&1 || red=1
-            echo "##### round $i"
-            { grep -aE '^test |^test result|^error|panicked at|^waiting for|left:|right:|further question|^closed |^no room|^room' cases$i.log || true; } | cut -c1-600 | head -120
-            grep -aqE '^test result: ok\. [1-9]' cases$i.log || { red=1; tail -80 cases$i.log; }
-            [ "$(grep -acE '^closed (false, a key false: 2|true, a key false: 1|false, a key true: [0-9]+) questions' cases$i.log)" = 3 ] || red=1
-          done
-          [ "$red" = 0 ]
-  winred:
-    name: the halves without the mend, both cases, Windows
-    if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
-    timeout-minutes: 75
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_967n.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_967n.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = b288c8b0cdc484a0c4b963eb8287f74d0baac30e ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: Red half, nobody says it, both cases
+      - name: Red half, what the first commit of the mend tells
         if: always()
         run: |
           git diff --quiet || git checkout -- crates
-          sed -i 's/let untold = known/let untold = false \&\& known/' crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
-          git diff | grep '^[-+] '
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::a_reserve_that_ends_after_the_one_look_and_has_no_room_ends_the_wait_with_a_word" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::a_reserve_that_ended_in_the_same_night_gets_its_try_before_the_hour_is_over" --nocapture > half.log 2>&1 || true
-          { grep -aE '^test |^test result|^error|panicked at|^waiting for|left:|right:|further question|^closed |^no room|^room' half.log || true; } | cut -c1-600 | head -60
-          grep -aq 'waiting for the end of the wait' half.log
-          grep -aqE '^test result: FAILED\. 0 passed; 2 failed' half.log
-          git checkout -- crates
-  winrednight:
-    name: the half without the mend, adehq was closed, Windows
-    if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
-    timeout-minutes: 75
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_967n.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_967n.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = b288c8b0cdc484a0c4b963eb8287f74d0baac30e ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: Red half, nobody says it, adehq was closed
-        if: always()
-        run: |
-          git diff --quiet || git checkout -- crates
-          sed -i 's/let untold = known/let untold = false \&\& known/' crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
-          sed -i 's/for (closed, key) in \[(false, false), (true, false), (false, true)\]/for (closed, key) in [(true, false)]/' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
+          git apply "$RUNNER_TEMP/f_967old.patch"
+          sed -i 's/for (closed, key) in \[(false, false), (true, false), (false, true)\]/for (closed, key) in [(false, true)]/' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
           git diff | grep '^[-+] '
           cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::a_reserve_that_ends_after_the_one_look_and_has_no_room_ends_the_wait_with_a_word" --nocapture > half.log 2>&1 || true
-          { grep -aE '^test |^test result|^error|panicked at|^waiting for|left:|right:|further question|^closed |^no room|^room' half.log || true; } | cut -c1-600 | head -60
-          grep -aq 'waiting for the end of the wait' half.log
+          { grep -aE '^test |^test result|^error|panicked at|^waiting for|left:|right:|further question|^closed |^no room|^room|^a key ' half.log || true; } | cut -c1-3000 | head -60
+          grep -aq 'a key true, the person has read' half.log
+          grep -aqE '^test result: FAILED\. 0 passed; 1 failed' half.log
+          git checkout -- crates
+  winhalf:
+    name: the key scene without the condition, Windows
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/f_967n.patch .github/f_967old.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
+          git apply "$RUNNER_TEMP/f_967n.patch"
+          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 04e701e5cef0d4314c5e91633bd0a50500461dbb ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Red half, whoever gave out the work is not told of the end
+        if: always()
+        run: |
+          git diff --quiet || git checkout -- crates
+          sed -i 's/(questions_over || (/(false \&\& questions_over || (/' crates/ade-core/src/tasks/ended.rs
+          sed -i 's/key \&\& work.told(&team.core).len() > 1/key \&\& reads(\&team, BY_KEY) > 0/' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
+          sed -i 's/for (closed, key) in \[(false, false), (true, false), (false, true)\]/for (closed, key) in [(false, true)]/' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
+          git diff | grep '^[-+] '
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::a_reserve_that_ends_after_the_one_look_and_has_no_room_ends_the_wait_with_a_word" --nocapture > half.log 2>&1 || true
+          { grep -aE '^test |^test result|^error|panicked at|^waiting for|left:|right:|further question|^closed |^no room|^room|^a key ' half.log || true; } | cut -c1-3000 | head -60
+          grep -aq 'a key true, the person has read' half.log
+          grep -aqE '^test result: FAILED\. 0 passed; 1 failed' half.log
+          git checkout -- crates
+  winolder:
+    name: the key scene with the product of the first commit, Windows
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/f_967n.patch .github/f_967old.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
+          git apply "$RUNNER_TEMP/f_967n.patch"
+          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 04e701e5cef0d4314c5e91633bd0a50500461dbb ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Red half, what the first commit of the mend tells
+        if: always()
+        run: |
+          git diff --quiet || git checkout -- crates
+          git apply "$RUNNER_TEMP/f_967old.patch"
+          sed -i 's/for (closed, key) in \[(false, false), (true, false), (false, true)\]/for (closed, key) in [(false, true)]/' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
+          git diff | grep '^[-+] '
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::a_reserve_that_ends_after_the_one_look_and_has_no_room_ends_the_wait_with_a_word" --nocapture > half.log 2>&1 || true
+          { grep -aE '^test |^test result|^error|panicked at|^waiting for|left:|right:|further question|^closed |^no room|^room|^a key ' half.log || true; } | cut -c1-3000 | head -60
+          grep -aq 'a key true, the person has read' half.log
           grep -aqE '^test result: FAILED\. 0 passed; 1 failed' half.log
           git checkout -- crates
   standing:
@@ -314,11 +295,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/f_967n.patch "$RUNNER_TEMP/"
+          cp .github/f_967n.patch .github/f_967old.patch "$RUNNER_TEMP/"
           git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
           git apply "$RUNNER_TEMP/f_967n.patch"
           git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = b288c8b0cdc484a0c4b963eb8287f74d0baac30e ]
+          [ "$(git write-tree)" = 04e701e5cef0d4314c5e91633bd0a50500461dbb ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -354,11 +335,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/f_967n.patch "$RUNNER_TEMP/"
+          cp .github/f_967n.patch .github/f_967old.patch "$RUNNER_TEMP/"
           git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
           git apply "$RUNNER_TEMP/f_967n.patch"
           git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = b288c8b0cdc484a0c4b963eb8287f74d0baac30e ]
+          [ "$(git write-tree)" = 04e701e5cef0d4314c5e91633bd0a50500461dbb ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -394,11 +375,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/f_967n.patch "$RUNNER_TEMP/"
+          cp .github/f_967n.patch .github/f_967old.patch "$RUNNER_TEMP/"
           git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
           git apply "$RUNNER_TEMP/f_967n.patch"
           git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = b288c8b0cdc484a0c4b963eb8287f74d0baac30e ]
+          [ "$(git write-tree)" = 04e701e5cef0d4314c5e91633bd0a50500461dbb ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
