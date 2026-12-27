@@ -1797,8 +1797,9 @@ for (const language of ["ru", "en"] as const) {
         await field.fill(stop);
         const row = palette.getByRole("option", { name: stop, exact: true });
         await row.click();
-        const agent = palette.getByRole("option", { name: /Ревьюер/ });
-        await expect(agent).toBeEnabled();
+        // The agents' rows carry the action's name; the agent is their text.
+        const agent = row.filter({ hasText: "Ревьюер" });
+        await expect(agent).not.toHaveAttribute("aria-disabled", "true");
         // The press and the end of the agent, before its page is drawn.
         await agent.evaluate((option: HTMLElement, ended) => {
           option.click();
