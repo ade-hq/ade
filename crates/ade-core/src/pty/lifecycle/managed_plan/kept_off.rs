@@ -89,9 +89,10 @@ pub(in crate::pty::lifecycle) fn tell(
         }
         let row = store.account(id).map_err(store_failure)?;
         let label = row.as_ref().map(|row| row.account.label.as_str());
+        let client = row.as_ref().map_or(role.client, |row| row.account.client);
         let why = match version {
             Some(version) => NotMoved::Version(version, label),
-            None => NotMoved::Key(label),
+            None => NotMoved::Key(client, label),
         };
         if let Some(project) = &project {
             service.notifications.not_moved(

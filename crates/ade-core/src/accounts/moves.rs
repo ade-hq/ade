@@ -622,13 +622,7 @@ impl Service {
             }
         }
         if asks != Asks::Nothing && request.client == AccountClient::Codex {
-            let live = super::codex::sign_in_at(
-                &self.platform,
-                &row,
-                request.cwd,
-                self.accounts.vendor_timeout,
-                now(),
-            );
+            let live = self.live_codex_sign_in(&row, request.cwd);
             let live = live.filter(|live| live.state == SignInState::SignedIn);
             let method = live.as_ref().and_then(|live| live.method.as_deref());
             if method != Some("chatgpt") {
@@ -885,8 +879,8 @@ impl Service {
 
     /// Who is signed in now, before a start that an agent asked for (accounts.md 4.4). Nothing is refused
     /// for what the account costs: the start goes on to the approval, which goes by what is known of the
-    /// account. A key that Claude Code names is remembered for that (`Proofs`) and not stored, so that
-    /// the next question can take it back.
+    /// account. A key is remembered for that (`Proofs`). One of Claude Code is not stored, so that the
+    /// next question can take it back.
     pub(crate) fn ask_agents_payer(
         &self,
         row: &AccountRecord,
@@ -941,6 +935,14 @@ impl Service {
         Ok(())
     }
 
+    /// What Codex names now. A key is remembered as one of Claude Code is.
+    fn live_codex_sign_in(&self, row: &AccountRecord, cwd: &Path) -> Option<AccountSignIn> {
+        let timeout = self.accounts.vendor_timeout;
+        let live = super::codex::sign_in_at(&self.platform, row, cwd, timeout, now())?;
+        self.client_told(row, &live);
+        Some(live)
+    }
+
     /// The sign-in that the client names now, and the one of a plan. `None`: this client has no report
     /// of it.
     fn live_sign_in(
@@ -970,17 +972,11 @@ impl Service {
                 }
             },
             AccountClient::Codex => Some((
-                super::codex::sign_in_at(
-                    &self.platform,
-                    row,
-                    cwd,
-                    self.accounts.vendor_timeout,
-                    now(),
-                )
-                .unwrap_or_else(|| AccountSignIn {
-                    state: SignInState::Unknown,
-                    ..row.account.sign_in.clone()
-                }),
+                self.live_codex_sign_in(row, cwd)
+                    .unwrap_or_else(|| AccountSignIn {
+                        state: SignInState::Unknown,
+                        ..row.account.sign_in.clone()
+                    }),
                 "chatgpt",
             )),
             _ => None,

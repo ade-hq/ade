@@ -28,7 +28,7 @@ pub(crate) enum Stopped<'a> {
 /// What keeps an account from the agent until the person acts, with the account's name.
 pub(crate) enum NotMoved<'a> {
     /// The client has named a key there.
-    Key(Option<&'a str>),
+    Key(AccountClient, Option<&'a str>),
     /// The installed version of Claude Code does not tell the limits.
     Version(ClientVersion, Option<&'a str>),
 }
@@ -43,7 +43,7 @@ impl Notifications {
         (terminal, project_id): (&str, &str),
     ) {
         service.trace(match why {
-            NotMoved::Key(_) => "notifications.key_named",
+            NotMoved::Key(..) => "notifications.key_named",
             NotMoved::Version(..) => "notifications.client_version",
         });
         let language = Language::chosen(service);
@@ -110,7 +110,7 @@ pub(super) fn not_moved(client: AccountClient, language: Language) -> String {
 
 impl NotMoved<'_> {
     pub(super) fn text(&self, language: Language) -> String {
-        let (Self::Key(label) | Self::Version(_, label)) = self;
+        let (Self::Key(_, label) | Self::Version(_, label)) = self;
         let english = matches!(language, Language::English);
         let account = match label {
             Some(label) if english => format!("the account “{label}”"),
@@ -118,32 +118,38 @@ impl NotMoved<'_> {
             None if english => "another account".into(),
             None => "другой аккаунт".into(),
         };
-        let why = match (self, language) {
-            (Self::Key(_), Language::English) => {
-                "Claude Code runs on an API key there, and the key would pay. If that suits you, \
-                 start the agent yourself."
-            }
-            (Self::Key(_), Language::Russian) => {
-                "Claude Code там работает по ключу API, и платить будет ключ. Если это вам \
-                 подходит, запустите агента сами."
-            }
+        let why: String = match (self, language) {
+            (Self::Key(client, _), Language::English) => format!(
+                "{} runs on an API key there, and the key would pay. If that suits you, start the \
+                 agent yourself.",
+                client_name(*client)
+            ),
+            (Self::Key(client, _), Language::Russian) => format!(
+                "{} там работает по ключу API, и платить будет ключ. Если это вам подходит, \
+                 запустите агента сами.",
+                client_name(*client)
+            ),
             (Self::Version(ClientVersion::TooOld, _), Language::English) => {
                 "the installed version of Claude Code does not tell how much of its limit is left. \
                  Update Claude Code to 2.1.318 or later, and adehq will check this account by itself."
+                    .into()
             }
             (Self::Version(ClientVersion::TooOld, _), Language::Russian) => {
                 "установленная версия Claude Code не сообщает, сколько лимита на нём осталось. \
                  Обновите Claude Code до 2.1.318 или новее, и adehq проверит этот аккаунт сам."
+                    .into()
             }
             (Self::Version(ClientVersion::Blocked, _), Language::English) => {
                 "with the installed version of Claude Code adehq cannot tell how much of its limit \
                  is left. If you need it now, start the agent yourself. Once the next version is \
                  installed, adehq will check this account by itself."
+                    .into()
             }
             (Self::Version(ClientVersion::Blocked, _), Language::Russian) => {
                 "с установленной версией Claude Code adehq не может узнать, сколько лимита на нём \
                  осталось. Если нужно, запустите агента сами. После установки следующей версии \
                  Claude Code adehq проверит этот аккаунт сам."
+                    .into()
             }
         };
         if english {

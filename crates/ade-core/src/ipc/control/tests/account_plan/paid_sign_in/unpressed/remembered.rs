@@ -1,4 +1,5 @@
-//! A key that Claude Code names is remembered and not stored (docs/contracts/accounts.md 4.4).
+//! A key that a client names is remembered, and that of Claude Code is not stored
+//! (docs/contracts/accounts.md 4.4).
 use super::*;
 use crate::{accounts::moves::TargetRequest, wire::common::ErrorCode};
 
@@ -175,4 +176,41 @@ async fn no_agent_comes_back_by_numbers_from_before_the_restart() {
         assert!(asked > 0, "{answer}: nobody asked the client");
         assert_said(&case.core, &case.own, BY_PLAN);
     }
+}
+
+/// Event: an agent of Codex comes to the limit of its account, and the client of the plan's other one
+/// names a key by now. The person reads once which account it is and which client, and the list of
+/// the accounts shows the key, which nobody has stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_that_codex_named_is_told_by_the_name_of_the_account() {
+    let mut case = Case::new(AccountClient::Codex).await;
+    let service = case.core.service();
+    let state = service.platform.paths.dirs().state.clone();
+    fs::write(state.join("ui-settings.json"), r#"{"language":"en"}"#).unwrap();
+    service.notifications.test_capture(&service);
+    let role = case.working().await;
+    let both = [(&case.own, None), (&case.other, None)];
+    plan(&case.core, &case.project, &both, &[], true);
+    case.since_the_reading(&case.other, Now::Key);
+    case.own.reading(&case.core, 100, now() + HOUR);
+    check_gates(&case.core, &case.project);
+    let words = "The agent did not move to the account “other”: Codex runs on an API key there";
+    let letters = || {
+        let shown = service.notifications.test_shown();
+        shown.iter().filter(|text| text.contains(words)).count()
+    };
+    wait("the letter about the key", || (letters() > 0).then_some(())).await;
+    // Time for a second one, and for the start that would follow the stop.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(letters(), 1);
+    case.nobody_launched();
+    assert!(terminal_generation(&case.core, role.terminal(), 2).is_none());
+    let listed = case.owner.req("account.list", json!({})).await;
+    let accounts = ok(&listed)["accounts"].as_array().unwrap();
+    let other = accounts
+        .iter()
+        .find(|one| one["id"] == json!(case.other.id));
+    assert_eq!(other.unwrap()["sign_in"]["method"], "apiKey");
+    let by_plan = ("subscription", "none", Some("chatgpt"));
+    assert_said(&case.core, &case.other, by_plan);
 }

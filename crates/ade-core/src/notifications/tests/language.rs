@@ -1068,14 +1068,21 @@ fn an_account_that_waits_for_the_person_is_told_by_its_name() {
     let named = Some("Work");
     for (why, english, russian) in [
         (
-            NotMoved::Key(named),
+            NotMoved::Key(AccountClient::ClaudeCode, named),
             "The agent did not move to the account “Work”: Claude Code runs on an API key there, \
              and the key would pay. If that suits you, start the agent yourself.",
             "Агент не перешёл на аккаунт «Work»: Claude Code там работает по ключу API, и платить \
              будет ключ. Если это вам подходит, запустите агента сами.",
         ),
         (
-            NotMoved::Key(None),
+            NotMoved::Key(AccountClient::Codex, named),
+            "The agent did not move to the account “Work”: Codex runs on an API key there, and the \
+             key would pay. If that suits you, start the agent yourself.",
+            "Агент не перешёл на аккаунт «Work»: Codex там работает по ключу API, и платить будет \
+             ключ. Если это вам подходит, запустите агента сами.",
+        ),
+        (
+            NotMoved::Key(AccountClient::ClaudeCode, None),
             "The agent did not move to another account: Claude Code runs on an API key there, and \
              the key would pay. If that suits you, start the agent yourself.",
             "Агент не перешёл на другой аккаунт: Claude Code там работает по ключу API, и платить \

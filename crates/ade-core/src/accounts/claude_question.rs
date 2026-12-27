@@ -27,8 +27,9 @@ use crate::{
     supervisor::{Service, now, timestamp},
     wire::{
         accounts::{
-            AccountLimitWindow, AccountSignIn, HomeLocation, LimitSource, LimitVerdict, Payer,
-            ReadLimitsResult, SignInSource, SignInState, parse_limit_timestamp,
+            AccountClient, AccountLimitWindow, AccountSignIn, HomeLocation, LimitSource,
+            LimitVerdict, Payer, ReadLimitsResult, SignInSource, SignInState,
+            parse_limit_timestamp,
         },
         usage::UsageNoneWhy,
     },
@@ -182,8 +183,11 @@ impl Proofs {
     }
 
     fn keep(&self, row: &AccountRecord, live: &AccountSignIn) {
-        let plan =
-            live.state == SignInState::SignedIn && live.method.as_deref() == Some("claude.ai");
+        let word = match row.account.client {
+            AccountClient::Codex => "chatgpt",
+            _ => "claude.ai",
+        };
+        let plan = live.state == SignInState::SignedIn && live.method.as_deref() == Some(word);
         let id = &row.account.id;
         let mut denied = self.denied.lock().expect("proofs poisoned");
         if plan {

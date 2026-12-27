@@ -477,7 +477,14 @@ impl Service {
                 });
             }
             AccountClient::Codex => {
-                codex::sign_in(&self.platform, row, self.accounts.vendor_timeout, at)
+                let told = codex::sign_in(&self.platform, row, self.accounts.vendor_timeout, at);
+                if let Some(live) = told
+                    .as_ref()
+                    .filter(|live| live.state != SignInState::Unknown)
+                {
+                    self.client_told(row, live);
+                }
+                told
             }
             AccountClient::QwenCode => Some(qwen_presence(row, at, after_tab)),
             AccountClient::Antigravity => agy_probe(self, row, at).0,
@@ -611,13 +618,13 @@ impl Service {
         };
         let told = output.and_then(|output| self.told_by_status(row, at, show_who, &output));
         if let Some(live) = &told {
-            self.claude_told(row, live);
+            self.client_told(row, live);
         }
         Some(told.unwrap_or_else(|| unknown(at)))
     }
 
     /// Remembers the answer. The windows get the account where it shows another payer now.
-    fn claude_told(&self, row: &AccountRecord, live: &AccountSignIn) {
+    pub(super) fn client_told(&self, row: &AccountRecord, live: &AccountSignIn) {
         if !self.accounts.proofs.told(row, live) {
             return;
         }
