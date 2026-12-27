@@ -225,7 +225,9 @@ export function SavedRoleStart(props: {
         if (
           canAskAboutFullLimit(input.connected, error) &&
           typeof id === "string" &&
-          (request.account_id === id || error === input.plannedRefusal)
+          (!input.planned ||
+            request.account_id === id ||
+            error === input.plannedRefusal)
         ) {
           setResult({ id, label: accountName(accounts, id), atFull: true });
         } else {
@@ -721,9 +723,14 @@ export function SavedRoleStart(props: {
                 const resolved = ready();
                 chargeProgress.begin(checksCharges());
                 launch.start(
-                  resolved?.atFull ? resolved.id : accountChoice(),
+                  launch.planned() && resolved?.atFull
+                    ? resolved.id
+                    : accountChoice(),
                   needsModel() ? model().trim() : undefined,
                   legacy(),
+                  !launch.planned() && !accountChoice() && resolved?.atFull
+                    ? resolved.id
+                    : undefined,
                 );
               }}
             >

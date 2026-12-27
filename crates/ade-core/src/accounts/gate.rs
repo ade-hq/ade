@@ -48,6 +48,8 @@ pub(crate) const VENDOR_UNKNOWN: &str = "vendor_limit_unknown";
 pub(crate) enum Gates {
     Skipped,
     Strict,
+    /// A handover without a named account keeps the strict gates and checks full windows.
+    StrictHandover,
     /// An agent asked for this start (`asked_checks`).
     Asked,
     /// The same without a name of an account, on the one that this agent works on itself.
@@ -122,6 +124,14 @@ impl Gates {
                 | Self::PressedAtFull(_)
                 | Self::PressedAtUnknown(_)
         )
+    }
+
+    fn checks_full_window(self) -> bool {
+        self.offers_full_confirmation()
+            || matches!(
+                self,
+                Self::PressedByPlan | Self::PressedWithoutFull | Self::StrictHandover
+            )
     }
 
     pub(crate) fn offers_unknown_confirmation(self) -> bool {
@@ -749,10 +759,12 @@ fn asked_checks(
         found.retain(|check| check.kind != GateKind::VendorLimit);
         return Ok(found);
     }
-    if gates.offers_full_confirmation() && full_confirmation_reading(service, row).is_some() {
+    if gates.checks_full_window() && full_confirmation_reading(service, row).is_some() {
         let held = full_window_for_press(service, row, at);
         if held.is_some() || stale_undated_full(service, row, at) {
-            let mut found = if duty::cannot_be_asked(row) {
+            let mut found = if gates == Gates::StrictHandover {
+                checks_by(store, row, plan, times, false)?
+            } else if duty::cannot_be_asked(row) {
                 checks_by(store, &judged(limits, row, at), plan, times, false)?
             } else {
                 checks_by(store, row, plan, times, unread)?
@@ -770,6 +782,9 @@ fn asked_checks(
             }
             return Ok(found);
         }
+    }
+    if gates == Gates::StrictHandover {
+        return checks_by(store, row, plan, times, false);
     }
     if !duty::cannot_be_asked(row) {
         let mut found = checks_by(store, row, plan, times, unread)?;
@@ -1390,7 +1405,8 @@ impl Service {
         let mut first = !asked && !matches!(gates, Gates::PressedAtUnknown(_));
         let mut fresh_read_at = prior.fresh.filter(|_| asked).map(str::to_owned);
         let ask = || match gates {
-            Gates::Pressed
+            Gates::StrictHandover
+            | Gates::Pressed
             | Gates::PressedWithUnknown
             | Gates::PressedByPlan
             | Gates::PressedWithoutFull
@@ -1403,24 +1419,20 @@ impl Service {
                 let store = handle.lock().expect("store poisoned");
                 let row = get(&store, id)?;
                 let (limits, at) = (&self.accounts.limits, now());
-                if (first && gates.offers_full_confirmation())
-                    || gates.offers_unknown_confirmation()
-                {
+                if (first && gates.checks_full_window()) || gates.offers_unknown_confirmation() {
                     refuse_held(&store, id)?;
                 }
                 if let Some(refusal) = full_press_refusal(self, &row, at, gates) {
                     return Err(refusal);
                 }
-                if first
-                    && gates.offers_full_confirmation()
-                    && refresh_full_before_press(self, &row, at)
+                if first && gates.checks_full_window() && refresh_full_before_press(self, &row, at)
                 {
                     drop(store);
                     first = false;
                     fresh_read_at = ask();
                     continue;
                 }
-                let checks = if gates.asked() {
+                let checks = if gates.asked() || gates == Gates::StrictHandover {
                     // The client is asked once before its silence counts for nothing.
                     let unread = !first
                         && self
@@ -1459,39 +1471,6 @@ impl Service {
             // The read stores what it finds; its own errors leave the gate unknown.
             fresh_read_at = ask();
         }
-    }
-
-    /// A launch that cannot ask for confirmation must refuse an account known as full.
-    pub(crate) fn check_full_limit_without_confirmation(
-        &self,
-        id: &str,
-        prior: StartLimitCheck<'_>,
-    ) -> Result<bool> {
-        let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
-        let already_asked = prior.account == Some(id);
-        let refresh = {
-            let store = handle.lock().expect("store poisoned");
-            let row = get(&store, id)?;
-            refresh_full_before_press(self, &row, now())
-        };
-        let asks = refresh && !already_asked;
-        if asks {
-            self.read_limits_for_press(id, prior.until);
-        }
-        let store = handle.lock().expect("store poisoned");
-        let row = get(&store, id)?;
-        if !full_limit_key(self, &row)
-            && let Some(gate) = full_window_for_press(self, &row, now())
-            && let Some(refusal) = (Check {
-                kind: GateKind::VendorLimit,
-                limit: 100,
-                gate,
-            })
-            .refusal(id)
-        {
-            return Err(refusal);
-        }
-        Ok(already_asked || asks)
     }
 
     /// The hold and the gates of a start as the store has them, for the read-only plan (projects.md 2.1): a

@@ -639,6 +639,7 @@ export function createProjectTerminals(
     args: Args<K>,
     track: (opId: string) => void,
     dismissed: () => void,
+    keepFullAccountUnpinned = false,
   ): Promise<Result<K> | undefined> {
     const project = projectId();
     const here = consentRoute();
@@ -709,7 +710,9 @@ export function createProjectTerminals(
         const accountClient = refusal.client ?? account?.client ?? sent.client;
         sent = {
           ...sent,
-          ...(!resume && accountClient
+          ...(!resume &&
+          accountClient &&
+          (refusal.kind !== "full" || !keepFullAccountUnpinned)
             ? { account_id: refusal.accountId, client: accountClient }
             : {}),
           expect_account_id: refusal.accountId,
@@ -747,6 +750,7 @@ export function createProjectTerminals(
     instead?: GivesPlace,
     roster?: true,
     resolution?: ShownResolution,
+    keepFullAccountUnpinned = false,
   ) {
     const connected = client();
     if (!connected || busy()) return;
@@ -793,7 +797,14 @@ export function createProjectTerminals(
       .run(
         async (track) => {
           const result = await startInPlace(connected, track, instead, () =>
-            sendRoleOperation(connected, op, args, track, focus.dismiss),
+            sendRoleOperation(
+              connected,
+              op,
+              args,
+              track,
+              focus.dismiss,
+              keepFullAccountUnpinned,
+            ),
           ).catch(async (error: unknown) => {
             if (stood && (await ranAlready(connected, stood, error))) return;
             refreshLaunchResolution(error, resolution);

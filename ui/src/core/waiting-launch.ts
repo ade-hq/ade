@@ -166,6 +166,7 @@ export function startWaitingRole(
     model?: string;
   } = {},
   resolution?: ShownResolution,
+  keepFullAccountUnpinned?: boolean,
 ) {
   controls.mutateRole(
     "agent.start",
@@ -191,6 +192,7 @@ export function startWaitingRole(
     undefined,
     undefined,
     resolution,
+    keepFullAccountUnpinned,
   );
 }
 
@@ -352,7 +354,12 @@ export function createWaitingLaunch(
     why: () =>
       unnamed.waiting() && !naming() ? unnamedReason(preview()) : undefined,
     /** A picked account is explicit. The plan's account is an expectation. */
-    start(picked?: string, model?: string, fromCard?: ShownResolution) {
+    start(
+      picked?: string,
+      model?: string,
+      fromCard?: ShownResolution,
+      defaultFullAccount?: string,
+    ) {
       if (!picked) {
         if (naming()) return;
         // A pause that came during the press is drawn after it.
@@ -371,15 +378,18 @@ export function createWaitingLaunch(
         undefined,
         {
           ...(picked ? { account_id: picked } : shownArgs(preview())),
-          ...(resolution
-            ? { expect_account_id: resolution.resolution.binding.account_id }
-            : {}),
+          ...(defaultFullAccount
+            ? { expect_account_id: defaultFullAccount }
+            : resolution
+              ? { expect_account_id: resolution.resolution.binding.account_id }
+              : {}),
           ...(keeps() || (asksAlone?.() && (picked || mode() === "none"))
             ? { client_chosen: true }
             : {}),
           ...(model ? { model } : {}),
         },
         resolution,
+        Boolean(defaultFullAccount),
       );
     },
   };

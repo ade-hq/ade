@@ -2201,7 +2201,7 @@ impl Asker {
             gate::Gates::Asked | gate::Gates::AskedOnOwn => {
                 Self::Agent(own_account(store, principal)?)
             }
-            gate::Gates::Strict | gate::Gates::Skipped => Self::Core,
+            gate::Gates::Strict | gate::Gates::StrictHandover | gate::Gates::Skipped => Self::Core,
         })
     }
 

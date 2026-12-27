@@ -666,7 +666,7 @@ impl Manager {
             location,
             &record,
             &row,
-            (judged, None),
+            (Gates::Strict, judged, None),
         )?;
         pick.pin(service, &account()?, &mut launch.plan)
     }
@@ -842,21 +842,15 @@ impl Manager {
             let generation = terminal.generation;
             #[cfg(test)]
             self.pass_gate(&row.terminal_id);
-            let mut limit_check =
-                route
-                    .as_ref()
-                    .map_or_else(gate::StartLimitCheck::default, |route| {
-                        gate::StartLimitCheck {
-                            account: route.charge_read.then_some(route.account_id.as_str()),
-                            fresh: None,
-                            until: route.charge_until,
-                        }
-                    });
-            if let Some(id) = row.request.to.account_id.as_deref()
-                && service.check_full_limit_without_confirmation(id, limit_check)?
-            {
-                limit_check.account = Some(id);
-            }
+            let limit_check = route
+                .as_ref()
+                .map_or_else(gate::StartLimitCheck::default, |route| {
+                    gate::StartLimitCheck {
+                        account: route.charge_read.then_some(route.account_id.as_str()),
+                        fresh: None,
+                        until: route.charge_until,
+                    }
+                });
             plan_successor(
                 service,
                 role,
@@ -864,7 +858,7 @@ impl Manager {
                 location,
                 &project_record,
                 &row,
-                (false, Some(limit_check)),
+                (pressed_handover_gates(&row), false, Some(limit_check)),
             )?;
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             phase(
@@ -1301,6 +1295,25 @@ impl Flow<'_> {
                     }
                     _ => Ok(()),
                 })
+                .and_then(|()| {
+                    if self.receipt.is_some()
+                        && let Some(id) = &self.row.request.to.account_id
+                    {
+                        let account = db
+                            .account(id)
+                            .map_err(store_failure)?
+                            .ok_or_else(|| not_found("account", id))?;
+                        gate::check_person_start(
+                            self.service,
+                            &db,
+                            &account,
+                            Some(&self.project),
+                            pressed_handover_gates(&self.row),
+                            false,
+                        )?;
+                    }
+                    Ok(())
+                })
             {
                 if let Some(process) = &process {
                     process.writer.release_handover_hold();
@@ -1565,6 +1578,11 @@ impl Flow<'_> {
             &project_record,
             &self.row,
             (
+                if self.receipt.is_some() {
+                    pressed_handover_gates(&self.row)
+                } else {
+                    Gates::Strict
+                },
                 by_time(self.recovery.as_ref()),
                 self.pick
                     .as_ref()
@@ -1701,7 +1719,7 @@ fn plan_successor(
     location: Location,
     project: &ProjectRecord,
     row: &HandoverRecord,
-    (gates_judged, limit_check): (bool, Option<gate::StartLimitCheck<'_>>),
+    (gates, gates_judged, limit_check): (Gates, bool, Option<gate::StartLimitCheck<'_>>),
 ) -> Result<RoleLaunch> {
     let request = &row.request;
     let to = &request.to;
@@ -1720,12 +1738,6 @@ fn plan_successor(
         .account_id
         .as_deref()
         .filter(|_| request.explicit_account);
-    // A person's press is a start somebody asked for (accounts.md 4.4): the account that it names,
-    // or the plan's for a press by the plan. What adehq chooses by itself is recorded as the plan's.
-    let asked = match request.account_from {
-        Some(from) => matches!(from, HandoverAccount::BackToPlan),
-        None => request.explicit_account,
-    };
     let launch = plan_role(
         service,
         role,
@@ -1741,11 +1753,7 @@ fn plan_successor(
             gated: true,
             gates_judged,
             limit_check,
-            gates: if asked {
-                Gates::PressedWithoutFull
-            } else {
-                Gates::Strict
-            },
+            gates,
             codex_rights: None,
         },
     )?;
@@ -1758,6 +1766,19 @@ fn plan_successor(
         crate::agents::opencode::server::finds_a_model(&launch.plan).map_err(opencode_refused)?;
     }
     Ok(launch)
+}
+
+/// A named handover or a press by the plan uses the person's gates, without an offer.
+fn pressed_handover_gates(row: &HandoverRecord) -> Gates {
+    let asked = match row.request.account_from {
+        Some(from) => matches!(from, HandoverAccount::BackToPlan),
+        None => row.request.explicit_account,
+    };
+    if asked {
+        Gates::PressedWithoutFull
+    } else {
+        Gates::StrictHandover
+    }
 }
 
 fn refuse_held(store: &Store, account: Option<&str>) -> Result<()> {

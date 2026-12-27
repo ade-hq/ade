@@ -269,6 +269,15 @@ impl RoleLaunch {
                 .ok_or_else(|| not_found("account", &binding.account_id))?;
             service.require_account_home(&account)?;
             gate::refuse_held(store, &binding.account_id)?;
+            if is_person(principal)
+                && self
+                    .task_start
+                    .as_ref()
+                    .is_some_and(|start| start.queued.is_some())
+                && let Some(refusal) = crate::accounts::moves::metered_refusal(&account)
+            {
+                return Err(refusal);
+            }
             if let Some(refusal) = gate::asked_refusal(
                 service,
                 store,
@@ -2596,7 +2605,7 @@ impl Manager {
                 .check(service, &db, &approval.request, terms)?;
         }
         let relaunch_account = args.account_id.as_ref().or(pristine_account.as_ref());
-        let mut limit_check = route
+        let limit_check = route
             .as_ref()
             .map_or_else(gate::StartLimitCheck::default, |route| {
                 gate::StartLimitCheck {
@@ -2605,12 +2614,6 @@ impl Manager {
                     until: route.charge_until,
                 }
             });
-        if gates.direct_press()
-            && let Some(target) = &moved_to
-            && service.check_full_limit_without_confirmation(target, limit_check)?
-        {
-            limit_check.account = Some(target);
-        }
         let gates =
             if moved_to.is_some() || route.as_ref().is_some_and(|route| route.pick.is_some()) {
                 gates.without_full_confirmation()
@@ -2829,6 +2832,22 @@ impl Manager {
                     if core {
                         let process = session.running();
                         position.set(process.map(|one| one.writer.owner_input().position));
+                    }
+                    if let Some(target) = &moved_to
+                        && is_person(&receipt.request.principal)
+                    {
+                        let account = store
+                            .account(target)
+                            .map_err(store_failure)?
+                            .ok_or_else(|| not_found("account", target))?;
+                        gate::check_person_start(
+                            service,
+                            store,
+                            &account,
+                            Some(&project),
+                            gates,
+                            false,
+                        )?;
                     }
                     check_resume(store, &launch)?;
                     check_pause(service, store, &receipt.request.principal, &project)?;
@@ -3405,7 +3424,7 @@ impl Manager {
                 let project = row.project_id.as_deref();
                 // The caller queued the dispatch before these billing terms were known.
                 if gated
-                    && account.client == AccountClient::Codex
+                    && by_person
                     && task_start
                         .as_ref()
                         .is_some_and(|start| start.queued.is_some())
@@ -3413,7 +3432,12 @@ impl Manager {
                 {
                     return Err(refusal);
                 }
-                if gated && by_person && gates.asked() && !rollback && recovery.is_none() {
+                if gated
+                    && by_person
+                    && (gates.asked() || gates == Gates::StrictHandover)
+                    && !rollback
+                    && recovery.is_none()
+                {
                     plan.generation.vendor_quota_confirmed_at = gate::check_person_start(
                         service,
                         &store,
