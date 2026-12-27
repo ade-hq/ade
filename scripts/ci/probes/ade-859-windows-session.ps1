@@ -81,12 +81,16 @@ try {
     if (Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object Enabled -ne 'True') {
         throw 'Could not establish effective firewall profiles before enabling RDP'
     }
-    $outside = @('0.0.0.0-126.255.255.255', '128.0.0.0-255.255.255.255', '::/0')
+    $loopback = Get-NetIPAddress -IPAddress '127.0.0.1' -AddressFamily IPv4
+    $outside = @(Get-NetIPInterface |
+        Where-Object InterfaceIndex -ne $loopback.InterfaceIndex |
+        Select-Object -ExpandProperty InterfaceAlias -Unique)
+    if ($outside.Count -eq 0) { throw 'Could not identify the external interfaces to block' }
+    Write-Host "Block RDP on $($outside.Count) non-loopback interfaces"
     $rules = @(
-        @{ Name = 'ADE859-BlockRemoteRdp'; Protocol = 'TCP'; RemoteAddress = $outside; Action = 'Block' },
-        @{ Name = 'ADE859-BlockNonLoopbackRdp'; Protocol = 'TCP'; LocalAddress = $outside; Action = 'Block' },
+        @{ Name = 'ADE859-BlockTcpRdp'; Protocol = 'TCP'; InterfaceAlias = $outside; Action = 'Block' },
         @{ Name = 'ADE859-BlockUdpRdp'; Protocol = 'UDP'; Action = 'Block' },
-        @{ Name = 'ADE859-AllowLoopbackRdp'; Protocol = 'TCP'; LocalAddress = '127.0.0.0/8'; RemoteAddress = '127.0.0.0/8'; Action = 'Allow' }
+        @{ Name = 'ADE859-AllowLoopbackRdp'; Protocol = 'TCP'; LocalAddress = $target; RemoteAddress = @('127.0.0.1', $target); Action = 'Allow' }
     )
     foreach ($rule in $rules) {
         Write-Host "Install and verify firewall rule $($rule.Name)"
