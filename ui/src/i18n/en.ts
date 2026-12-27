@@ -8414,6 +8414,8 @@ export const en = {
         settling: "for the old process to end",
         duty: "for the duty role to ask",
         sign_in_check: "for the account's sign-in check",
+        antigravity_subscription_unverified:
+          "for the Antigravity subscription check",
         sign_in: "for a sign-in to the account",
         account_held: "for the account's hold to end",
         model_overloaded: "for the provider's model to have capacity",

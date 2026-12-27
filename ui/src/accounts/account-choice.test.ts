@@ -501,3 +501,12 @@ test("a changed limit is kept on a chosen account only", () => {
   expect(changed(choice, "one", { week: 25 }).chosen.one!.week).toBe(25);
   expect(changed(choice, "two", { week: 25 })).toBe(choice);
 });
+
+test("the plan does not promise a restart on Antigravity with Google Cloud enabled", () => {
+  const agy = account("Antigravity", {
+    client: "antigravity",
+    extra_charges: { source: "antigravity_settings" },
+  });
+  expect(pickable(agy)).toBe(true);
+  expect(pickable({ ...agy, antigravity_google_cloud: true })).toBe(false);
+});

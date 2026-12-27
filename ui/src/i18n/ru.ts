@@ -8446,6 +8446,7 @@ export const ru: typeof en = {
         settling: "конца старого процесса",
         duty: "просьбы дежурной роли",
         sign_in_check: "проверки входа в аккаунт",
+        antigravity_subscription_unverified: "проверки подписки Antigravity",
         sign_in: "входа в аккаунт",
         account_held: "конца паузы аккаунта",
         model_overloaded: "пока модель у поставщика освободится",
