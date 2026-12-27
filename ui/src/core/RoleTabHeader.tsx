@@ -596,7 +596,7 @@ export function RoleTabHeader(props: {
   }>();
   const [confirmedCharge, setConfirmedCharge] = createSignal(false);
   const chargeProgress = createChargeProgress(
-    props.controls.busy,
+    props.controls.awaitsCore,
     props.controls.trackChargeCheck,
     props.controls.accounts,
   );
@@ -1919,7 +1919,6 @@ export function RoleTabHeader(props: {
   /** In the list of all projects too, where the row's button is this header's only part. */
   const startChecksCharges = () =>
     chargeProgress.active() &&
-    !props.controls.awaitingFullLimit() &&
     (startProgress() || Boolean(props.startOnly && !props.rosterStart));
   const startHint = () =>
     startProgress() ||

@@ -88,7 +88,7 @@ export function SavedRoleStart(props: {
   const [defaultOffer, setDefaultOffer] = createSignal(false);
   const [accountChoice, chooseAccount] = createSignal("");
   const chargeProgress = createChargeProgress(
-    controls.busy,
+    controls.awaitsCore,
     controls.trackChargeCheck,
   );
   createEarlyChargeCheck(controls.accounts, () => {

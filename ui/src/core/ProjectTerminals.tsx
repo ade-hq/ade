@@ -350,9 +350,7 @@ export function createProjectTerminals(
     },
   };
   const [chargeCheck, setChargeCheck] = createSignal<() => boolean>();
-  // A question to the person means that the check has its answer.
-  const checkingCharges = () =>
-    action.running() && !awaitingFullLimit() && Boolean(chargeCheck()?.());
+  const checkingCharges = () => action.running() && Boolean(chargeCheck()?.());
   const client = () => core.terminalClient();
   createEffect(
     () => {
@@ -402,6 +400,8 @@ export function createProjectTerminals(
    */
   const elsewhere = () => takesOver(core.connection()) !== null;
   const busy = () => !client() || elsewhere() || action.running();
+  /** A question to the person means that the core has answered, its charge check included. */
+  const awaitsCore = () => busy() && !awaitingFullLimit();
   const roleTab = () => terminals().find((item) => item.agent);
   const roleAvailable = () =>
     client()?.welcome.features.includes("agents") ?? false;
@@ -1151,6 +1151,7 @@ export function createProjectTerminals(
       setAccountAsked(roleId);
     },
     busy,
+    awaitsCore,
     elsewhere,
     client,
     terminal,

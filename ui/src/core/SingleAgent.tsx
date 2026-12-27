@@ -1469,7 +1469,7 @@ export function StartForm(props: {
   };
   const busy = () => props.controls.busy();
   const chargeProgress = createChargeProgress(
-    busy,
+    props.controls.awaitsCore,
     props.controls.trackChargeCheck,
   );
   const chargeHint = () =>
