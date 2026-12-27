@@ -190,11 +190,12 @@ function failureBlocks(lines) {
 
 function caseTimes(block) {
   const text = block.join("\n");
-  const stop = [...text.matchAll(/core_stopping_utc_ms=(\d{13})\b/g)].at(-1);
-  const over = text.match(/\bover at (\d+) ms\b/);
-  if (stop && over) {
-    const from = Number(stop[1]);
-    return [from, from + Number(over[1])];
+  const stop = [
+    ...text.matchAll(/\bover at (\d+) ms; core_stopping_utc_ms=(\d{13})\b/g),
+  ].at(-1);
+  if (stop) {
+    const from = Number(stop[2]);
+    return [from, from + Number(stop[1])];
   }
   const record = text.match(/\bat (\d{13}), episodes .* history ([^\r\n]*)/);
   if (!record) return undefined;
