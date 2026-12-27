@@ -33,7 +33,7 @@ jobs:
       - name: Capture the four scenes
         run: |
           mkdir -p artifacts/ade-996
-          if ! node node_modules/@playwright/test/cli.js test ui/e2e/notice-press.spec.ts --project=webkit --grep 'ADE-996 undated limit' --trace=retain-on-failure > artifacts/ade-996/webkit.log 2>&1; then
+          if ! bun run e2e:browser ui/e2e/notice-press.spec.ts --project=webkit --grep 'ADE-996 undated limit' --trace=retain-on-failure > artifacts/ade-996/webkit.log 2>&1; then
             tail -n 90 artifacts/ade-996/webkit.log
             exit 1
           fi
