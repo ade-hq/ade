@@ -79,6 +79,6 @@ half "the line does not say it" $L '<Show when={ownWork()}> {ownWork()}</Show>' 
 echo "=== HALF the roster's dot does not go by the decision"
 sed -i 's/terminal.waits || waitsForDecision(terminal)/terminal.waits/' ui/src/core/CoreRoster.tsx; git diff -U0 -- ui/src | grep '^[-+@]'
 CI=1 bun run test:ui src/core/waits-for-decision.test.ts > run.log 2>&1
-if [ "$(plain | grep -cE '^ +Tests +1 failed')" = 1 ] && plain | grep -qE '^ +[+] +"muted"'; then echo "HALF RED: the case fell on the named words"; else echo "HALF PROVES NOTHING"; plain | tail -60; failed=1; fi
+if [ "$(plain | grep -cE '^ +Tests +1 failed')" = 1 ] && plain | grep -qE '^ *[+] +"muted"'; then echo "HALF RED: the case fell on the named words"; else echo "HALF PROVES NOTHING"; plain | tail -60; failed=1; fi
 git checkout -q HEAD -- ui/src
 exit "$failed"
