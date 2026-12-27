@@ -1,0 +1,80 @@
+name: ADE-1054 foreground refresh
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1054-foreground-refresh]
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: Foreground refresh in Chromium
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and install Bun
+        run: |
+          node scripts/check-public.mjs
+          bash scripts/ci/hosted-setup.sh bun
+      - name: Build the candidate
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Run the four affected controls and the Run card pressure cases
+        env:
+          ADE_PLAYWRIGHT_CONTAINER: "1"
+          ADE_CONTAINER_ENGINE: docker
+        run: |
+          bash scripts/browser-e2e.sh --project=chromium --workers=1 --retries=0 \
+            --reporter=list --trace=retain-on-failure \
+            --grep 'foreground refresh|Run retries its read|Run reads on opening|Run refreshes after a press|Run cancels its unsent read' \
+            ui/e2e/request-room.spec.ts ui/e2e/run-button.spec.ts
+      - name: Prove the four regressions without foreground preemption
+        env:
+          ADE_PLAYWRIGHT_CONTAINER: "1"
+          ADE_CONTAINER_ENGINE: docker
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const path = "ui/src/usage/refresh.ts";
+          const source = readFileSync(path, "utf8");
+          const abort = "    if (immediate && active?.background) active.controller.abort();\n";
+          if (!source.includes(abort)) throw Error("Preemption control no longer matches");
+          writeFileSync(path, source.replace(abort, ""));
+          JS
+          bun run build
+          logs="$RUNNER_TEMP/foreground-refresh-control"
+          mkdir -p "$logs"
+          if bash scripts/browser-e2e.sh --project=chromium --workers=1 --retries=0 \
+              --reporter=list --trace=retain-on-failure --grep 'foreground refresh' \
+              ui/e2e/request-room.spec.ts >"$logs/browser.log" 2>&1; then
+            tail -80 "$logs/browser.log"
+            echo 'The controls unexpectedly passed'
+            exit 1
+          fi
+          sed -E -i $'s/\x1b\\[[0-9;]*[[:alpha:]]//g' "$logs/browser.log"
+          tail -120 "$logs/browser.log"
+          grep -F '4 failed' "$logs/browser.log"
+          grep -F 'await expect(step).toHaveText("Draft")' "$logs/browser.log"
+          grep -F "getByText('Decision revision 1'" "$logs/browser.log"
+          grep -F 'await expect(next).toBeVisible()' "$logs/browser.log"
+          grep -F "getByText('No Run binding'" "$logs/browser.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: foreground-refresh-chromium
+          path: |
+            artifacts/browser/
+            ${{ runner.temp }}/foreground-refresh-control/
+          if-no-files-found: warn
+          retention-days: 7
