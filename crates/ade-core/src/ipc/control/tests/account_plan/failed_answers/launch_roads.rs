@@ -287,6 +287,111 @@ impl CrossClient {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_new_session_reads_cold_antigravity_models_on_an_all_accounts_plan() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let team = CrossClient::start_before_idle(&core, &mut owner).await;
+    let (_, process) = core
+        .launch(&mut owner, &team.project, &team.claude.id, "pm", "pm")
+        .await;
+    let (mut pm, _) = core.capability(&process).await;
+    all_accounts::works_on_all(&core, &team.project);
+    assert_eq!(team.vendor.models.load(Ordering::Acquire), 0);
+
+    let reply = pm
+        .mutation(
+            "agent.relaunch",
+            json!({
+                "role_id":team.started["role"]["id"],"expect_generation":1,"grace_ms":0,
+                "session":"new","client":"antigravity","model":MODEL
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+
+    assert_eq!(reply["ok"], true, "cold plan restart: {reply}");
+    assert_account(ok(&reply), &team.antigravity);
+    assert!(team.vendor.models.load(Ordering::Acquire) > 0);
+    team.vendor.pinned();
+}
+
+async fn an_agents_relaunch_to_saved_antigravity(silent: bool) {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let team = CrossClient::start_before_idle(&core, &mut owner).await;
+    let (_, process) = core
+        .launch(&mut owner, &team.project, &team.claude.id, "pm", "pm")
+        .await;
+    let (mut pm, _) = core.capability(&process).await;
+    let role = team.started["role"]["id"].as_str().unwrap();
+    let binding = crate::wire::accounts::AccountBinding {
+        client: AccountClient::Antigravity,
+        account_id: team.antigravity.id.clone(),
+        resolved_by: crate::wire::accounts::ResolvedBy::Explicit,
+    };
+    core.service()
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .apply(&[crate::store::Change::ChooseRoleAccount {
+            role,
+            binding: &binding,
+        }])
+        .unwrap();
+    team.vendor.silent.store(silent, Ordering::Release);
+    let original = core.machine.identity_of(team.launch.pid).unwrap();
+
+    let reply = pm
+        .mutation(
+            "agent.relaunch",
+            json!({"role_id":role,"expect_generation":1,"grace_ms":0,"session":"new"}),
+            Uuid::now_v7(),
+        )
+        .await;
+
+    if silent {
+        assert_eq!(
+            reply["error"]["code"], "approval_required",
+            "saved account payer question: {reply}"
+        );
+        let reasons = reply["error"]["details"]["reasons"].as_array().unwrap();
+        assert!(reasons.contains(&json!("payer_unknown")), "{reply}");
+        let approvals = owner
+            .req("control.approval.list", json!({"project_id":team.project}))
+            .await;
+        assert!(
+            ok(&approvals)["approvals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(
+                    |card| card["id"] == reply["error"]["details"]["approval_id"]
+                        && card["state"] == "pending"
+                        && card["subject"]["terms"]["account_id"] == team.antigravity.id
+                )
+        );
+        assert_eq!(core.machine.identity_of(team.launch.pid), Some(original));
+        assert!(terminal_generation(&core, &team.started["terminal"], 1).is_some());
+        assert!(team.vendor.launches.try_recv().is_err());
+    } else {
+        assert_eq!(reply["ok"], true, "proved saved account: {reply}");
+        assert_account(ok(&reply), &team.antigravity);
+        team.vendor.pinned();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_relaunches_on_the_proved_saved_account_of_another_client() {
+    an_agents_relaunch_to_saved_antigravity(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_asks_about_the_saved_account_before_stopping_the_running_client() {
+    an_agents_relaunch_to_saved_antigravity(true).await;
+}
+
 fn credits_on(account: &Account) {
     fs::write(
         account.home.join("settings.json"),
@@ -335,29 +440,81 @@ async fn a_handover_with_credits_switched_on_keeps_the_outgoing_agent_running() 
     assert!(team.vendor.launches.try_recv().is_err());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_handover_keeps_the_proof_through_a_slow_stop_and_pack() {
+async fn handover_after_stop(change_credits: bool) {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let team = CrossClient::start(&core, &mut owner).await;
+    plan(
+        &core,
+        &team.project,
+        &[(&team.claude, None), (&team.antigravity, None)],
+        &[],
+        false,
+    );
     let terminal = &team.started["terminal"];
+    let source = transcript(&team.launch);
+    let conversation = fs::read(&source).unwrap();
     let gate = core
         .service()
         .pty
-        .park_restart_of(terminal["id"].as_str().unwrap());
-    team.reaches_limit(&core);
-    let parked = gate.parks_within(BOUND);
-    if parked {
-        tokio::time::sleep(Duration::from_millis(5100)).await;
-    }
-    gate.open();
+        .park_handover_pack_of(terminal["id"].as_str().unwrap());
+    let wait_for_pack = gate.clone();
+    let (reply, (parked, stopped, settings)) = tokio::join!(team.replacement(&mut owner), async {
+        let parked = tokio::task::spawn_blocking(move || wait_for_pack.parks_within(BOUND))
+            .await
+            .unwrap();
+        let stopped = core.machine.identity_of(team.launch.pid).is_none()
+            && terminal_generation(&core, terminal, 1).is_none();
+        let mut settings = Ok(());
+        if parked {
+            team.vendor.silent.store(true, Ordering::Release);
+            if change_credits {
+                settings = fs::write(
+                    team.antigravity.home.join("settings.json"),
+                    r#"{"useG1Credits":true}"#,
+                );
+            } else {
+                // The person's proof lives five seconds. Finishing the pack must carry it
+                // without another question to the now silent program.
+                tokio::time::sleep(Duration::from_millis(5100)).await;
+            }
+        }
+        gate.open();
+        (parked, stopped, settings)
+    });
 
-    assert!(parked, "the handover never reached the stop and pack");
-    team.vendor.pinned();
-    wait("the handover committed the successor", || {
-        terminal_generation(&core, terminal, 2)
-    })
-    .await;
+    assert!(
+        parked && stopped,
+        "the source did not stop before the pack: {reply}"
+    );
+    settings.unwrap();
+    if change_credits {
+        assert_eq!(reply["error"]["details"]["reason"], "metered", "{reply}");
+        assert_eq!(reply["error"]["details"]["account_id"], team.antigravity.id);
+        assert!(team.vendor.launches.try_recv().is_err());
+        assert!(terminal_generation(&core, terminal, 2).is_none());
+        assert_eq!(fs::read(source).unwrap(), conversation);
+    } else {
+        assert_eq!(
+            reply["ok"], true,
+            "handover carries the press proof: {reply}"
+        );
+        team.vendor.pinned();
+        wait("the handover committed the successor", || {
+            terminal_generation(&core, terminal, 2)
+        })
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_keeps_the_proof_through_a_slow_stop_and_pack() {
+    handover_after_stop(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_refuses_changed_credits_after_the_stop_and_keeps_the_conversation() {
+    handover_after_stop(true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

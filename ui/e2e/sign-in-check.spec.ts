@@ -1047,8 +1047,8 @@ test(
     await endSignIn(page, { kind: "unix_code", code: 0 });
     await reportSignIn(page, { state: "signed_in", identity: "Fixture User" });
     const words = ru.accounts.extraCharges;
-    const status = row.getByRole("status").filter({ hasText: signedInResult });
-    await expect(status).toContainText(words.unchecked);
+    const status = row.getByRole("status").filter({ hasText: words.unchecked });
+    await expect(status).toHaveCount(1);
     await expect(row.getByText(words.unchecked, { exact: true })).toHaveCount(
       1,
     );

@@ -842,7 +842,9 @@ export function HandoverPanel(props: {
     const plan = planAccount();
     const id =
       planMode() === "none"
-        ? ((fresh() || accountMoves()) && account()) || props.currentAccount()
+        ? ((fresh() || accountMoves()) && account()) ||
+          shownLegacy()?.resolution.binding.account_id ||
+          (sameClient() ? props.currentAccount() : defaultAccount()?.id)
         : (plan.account_id ?? plan.expect_account_id);
     return antigravityCloudWarning(
       props.controls
