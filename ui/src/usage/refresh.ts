@@ -31,10 +31,15 @@ export function delayUntil(asOf: string, at: string | null): number | null {
 
 /**
  * Runs `ask` on demand, its starts at least `minMs` apart and never two at
- * once. Demands that come meanwhile are one more run.
+ * once. Demands that come meanwhile are one more run. An immediate demand
+ * bypasses the spacing, but still waits for the current run to settle.
  */
 export function createPacer(minMs: number, ask: () => Promise<void>) {
-  type Reading = { done: Promise<void>; finish: () => void };
+  type Reading = {
+    done: Promise<void>;
+    finish: () => void;
+    immediate: boolean;
+  };
   let last = -Infinity;
   let current: Reading | undefined;
   let next: Reading | undefined;
@@ -58,23 +63,34 @@ export function createPacer(minMs: number, ask: () => Promise<void>) {
 
   function schedule() {
     if (stopped || current || !next || timer !== undefined) return;
-    const wait = last + minMs - performance.now();
+    const wait = next.immediate ? 0 : last + minMs - performance.now();
     if (wait <= 0) start();
     else timer = setTimeout(start, wait);
+  }
+
+  function demand(immediate: boolean) {
+    if (stopped) return Promise.resolve();
+    if (!next) {
+      let finish!: () => void;
+      const done = new Promise<void>((resolve) => (finish = resolve));
+      next = { done, finish, immediate };
+    } else if (immediate && !next.immediate) {
+      next.immediate = true;
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    const { done } = next;
+    schedule();
+    return done;
   }
 
   return {
     /** Resolves when the read requested by this demand settles or is stopped. */
     poke() {
-      if (stopped) return Promise.resolve();
-      if (!next) {
-        let finish!: () => void;
-        const done = new Promise<void>((resolve) => (finish = resolve));
-        next = { done, finish };
-      }
-      const { done } = next;
-      schedule();
-      return done;
+      return demand(false);
+    },
+    expedite() {
+      return demand(true);
     },
     stop() {
       stopped = true;
@@ -86,23 +102,43 @@ export function createPacer(minMs: number, ask: () => Promise<void>) {
   };
 }
 
-/** A person waiting for the coalesced read gets foreground admission. */
+/**
+ * A person waiting for the coalesced read gets foreground admission.
+ * A press can cancel a background read and bypass spacing.
+ */
 export function createReadPacer(
   minMs: number,
-  ask: (background: boolean) => Promise<void>,
+  ask: (background: boolean, signal: AbortSignal) => Promise<void>,
 ) {
   let foreground = false;
+  let active: { background: boolean; controller: AbortController } | undefined;
   const reads = createPacer(minMs, async () => {
     const background = !foreground;
     foreground = false;
-    await ask(background);
+    const controller = new AbortController();
+    active = { background, controller };
+    try {
+      await ask(background, controller.signal);
+    } finally {
+      active = undefined;
+    }
   });
+  function demand(background: boolean, immediate: boolean) {
+    foreground ||= !background;
+    if (immediate && active?.background) active.controller.abort();
+    return immediate ? reads.expedite() : reads.poke();
+  }
   return {
     poke(background: boolean) {
-      foreground ||= !background;
-      return reads.poke();
+      return demand(background, false);
     },
-    stop: reads.stop,
+    press() {
+      return demand(false, true);
+    },
+    stop() {
+      reads.stop();
+      active?.controller.abort();
+    },
   };
 }
 
