@@ -678,12 +678,14 @@ async fn poll_shutdown_ready(
 ) -> Option<ShutdownReady> {
     let deadline = Instant::now() + ade_platform::DEFAULT_STOP_BUDGET;
     loop {
-        let record = read().await.ok()?.ok()??;
-        if record.process != target {
-            return None;
-        }
-        if record.phase == InstancePhase::Stopping && record.shutdown_ready.is_some() {
-            return record.shutdown_ready;
+        match read().await {
+            Ok(Ok(Some(record))) if record.process == target => {
+                if record.phase == InstancePhase::Stopping && record.shutdown_ready.is_some() {
+                    return record.shutdown_ready;
+                }
+            }
+            Ok(Ok(_)) => return None,
+            _ => {}
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {

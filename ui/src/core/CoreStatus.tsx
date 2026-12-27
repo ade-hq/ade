@@ -45,15 +45,6 @@ export function CoreStatus() {
               {restartWords(actions())}
             </p>
           </Match>
-          <Match when={actions().waitingForPreviousCore()}>
-            <p
-              class="core-status"
-              role="status"
-              data-core="waiting-for-previous"
-            >
-              {text.waitingForPreviousCore}
-            </p>
-          </Match>
           <Match
             when={(() => {
               const restart = actions().restart();
@@ -99,6 +90,15 @@ export function CoreStatus() {
                 retry={() => actions().retry()}
               />
             )}
+          </Match>
+          <Match when={actions().waitingForPreviousCore()}>
+            <p
+              class="core-status"
+              role="status"
+              data-core="waiting-for-previous"
+            >
+              {text.waitingForPreviousCore}
+            </p>
           </Match>
           <Match
             when={
