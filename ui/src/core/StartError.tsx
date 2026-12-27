@@ -1,7 +1,7 @@
 // The error of a start. When the account the person chose cannot start, or it changed since the form
 // showed it, nothing has started, and the person decides what to do (accounts.md 3.4).
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, Show } from "solid-js";
+import { createEffect, createSignal, onSettled, Show } from "solid-js";
 import { accountErrorText } from "../accounts/errors";
 import { ExtraChargesDialog } from "../accounts/ExtraCharges";
 import { moveChargeCheck } from "../accounts/extra-charges";
@@ -230,6 +230,13 @@ export function StartError(props: {
   const listed = () => props.controls.accounts()?.list() ?? [];
   const moveCheck = () => moveChargeCheck(details(props.error), listed());
   const [checkingCharges, setCheckingCharges] = createSignal<string>();
+  let chargesOpener: HTMLButtonElement | undefined;
+  let refusal: HTMLElement | undefined;
+  const place = (element: HTMLElement) => {
+    refusal = element;
+    element.tabIndex = -1;
+    props.place?.(element);
+  };
   /** The account whose ceiling, which nothing can check, refused this start. */
   const ceilingRefusal = (of: Record<string, unknown>) => {
     const { account_id, reason } = of;
@@ -345,7 +352,7 @@ export function StartError(props: {
           error={props.error}
           texts={texts}
           note={props.note}
-          place={props.place}
+          place={place}
           settled={settled()}
         >
           <Show when={byHandText(details(props.error), listed())}>
@@ -363,7 +370,7 @@ export function StartError(props: {
           attempted={attempted()}
           byPlan={again}
           chooseAccount={props.chooseAccount}
-          place={props.place}
+          place={place}
           onPlanOffered={props.onPlanOffered}
           settled={settled()}
         >
@@ -379,14 +386,18 @@ export function StartError(props: {
           <div
             class="core-error launch-refusal press-answer"
             role="alert"
-            ref={(element) => props.place?.(element)}
+            ref={place}
           >
             <p>{check().line}</p>
             <Show when={props.note}>{(note) => <p>{note()}</p>}</Show>
             <button
               type="button"
               class="quiet"
-              onClick={() => setCheckingCharges(check().accountId)}
+              aria-haspopup="dialog"
+              onClick={({ currentTarget }) => {
+                chargesOpener = currentTarget;
+                setCheckingCharges(check().accountId);
+              }}
             >
               {strings.accounts.extraCharges.check}
             </button>
@@ -398,7 +409,14 @@ export function StartError(props: {
           <ExtraChargesDialog
             actions={actions()}
             accountId={checkingCharges()}
-            onClose={() => setCheckingCharges(undefined)}
+            onClose={() => {
+              setCheckingCharges(undefined);
+              onSettled(() =>
+                (chargesOpener?.isConnected ? chargesOpener : refusal)?.focus({
+                  preventScroll: true,
+                }),
+              );
+            }}
           />
         )}
       </Show>

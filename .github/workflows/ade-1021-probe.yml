@@ -1,4 +1,4 @@
-name: ADE-1021 Compile the group 86 join
+name: ADE-1021 Review charge warning and move previews
 
 on:
   push:
@@ -8,7 +8,12 @@ permissions:
   contents: read
 
 env:
-  ADE_PRODUCT_HEAD: 91372734771cf41482f890b69a8a76a124a0b4f2
+  ADE_PRODUCT_HEAD: 32772178d61ce571175fa5ad4efdd662988fbce2
+  ADE_REVIEW_BASE: 91372734771cf41482f890b69a8a76a124a0b4f2
+  ADE_PLAYWRIGHT_CONTAINER: "1"
+  ADE_CONTAINER_ENGINE: docker
+  LIBGL_ALWAYS_SOFTWARE: "1"
+  WEBKIT_DISABLE_DMABUF_RENDERER: "1"
 
 defaults:
   run:
@@ -24,7 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.23.0"
@@ -39,3 +44,159 @@ jobs:
       - run: bun run types
       - run: bun run build
       - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+
+  core:
+    name: Real core charge and move cases (${{ matrix.os }})
+    needs: clippy
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - name: Keep checkout line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and the exact product cut
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^2)" = "$ADE_PRODUCT_HEAD"
+          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . ':!.github/workflows/ade-1021-probe.yml' ':!.github/workflows/quick.yml'
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Keep Windows fixture paths short
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run the named core charge cases
+        run: |
+          cases=(
+            standing::limit_move::charge_preview::ade_1021_live_payer_proof_excludes_the_spare_from_charge_notices
+            standing::limit_move::charge_preview::ade_1021_a_conflicting_transcript_blocks_the_charge_only_move_notice
+            standing::limit_move::charge_preview::ade_1021_the_preview_passes_an_unmeasured_spare_to_find_a_measured_one
+            standing::limit_move::charge_preview::ade_1021_a_fresh_zero_credit_read_offers_the_pending_top_up_check
+            standing::limit_move::all_connected_subscriptions_applies_to_an_agent_already_working
+            standing::stopped_work::no_account::charge_notice::a_read_reporting_credits_updates_the_stopped_tab_after_charge_evidence_expires
+            standing::stopped_work::no_account::charge_notice::a_failed_charge_check_updates_the_stopped_tab_after_charge_evidence_expires
+          )
+          for case in "${cases[@]}"; do
+            name="ipc::control::tests::account_plan::$case"
+            log="$RUNNER_TEMP/${case##*::}.log"
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$name" \
+              -- --exact --nocapture > "$log" 2>&1 || {
+                tail -n 70 "$log"
+                exit 1
+              }
+            tail -n 10 "$log"
+            grep -Fq "test $name ..." "$log"
+            grep -Fq 'test result: ok. 1 passed; 0 failed' "$log"
+          done
+      - name: Prove the four core regressions fail on the review base
+        if: runner.os == 'Linux'
+        run: |
+          git restore --source="$ADE_REVIEW_BASE" -- \
+            crates/ade-core/src/pty/lifecycle/managed_plan.rs \
+            crates/ade-core/src/pty/lifecycle/managed_plan/charge_check.rs \
+            crates/ade-core/src/pty/lifecycle/managed_plan/route.rs
+          log="$RUNNER_TEMP/old-charge-previews.log"
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+            ipc::control::tests::account_plan::standing::limit_move::charge_preview::ade_1021_ \
+            -- --nocapture > "$log" 2>&1 || status=$?
+          tail -n 100 "$log"
+          test "$status" = 101
+          grep -Fq 'test result: FAILED. 0 passed; 4 failed' "$log"
+          test "$(grep -c 'charge offer has another blocker' "$log")" = 2
+          grep -Fq 'the measured spare beyond the old reading' "$log"
+          grep -Fq 'fresh zero credits need the top-up answer' "$log"
+
+  browser:
+    name: Start account (${{ matrix.engine }})
+    needs: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and the exact product cut
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^2)" = "$ADE_PRODUCT_HEAD"
+          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . ':!.github/workflows/ade-1021-probe.yml' ':!.github/workflows/quick.yml'
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the page cases and existing Start coverage
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          mkdir -p artifacts/ade-1021-review
+          status=0
+          bash scripts/browser-e2e.sh --project="$ENGINE" --workers=2 --retries=0 \
+            --reporter=json ui/e2e/start-account.spec.ts ui/e2e/roster-start.spec.ts \
+            > artifacts/ade-1021-review/results.json || status=$?
+          find artifacts/browser -type f -name 'ade-1021-*-390-move-*.png' \
+            -exec cp '{}' artifacts/ade-1021-review/ \;
+          if (( status != 0 )); then
+            jq -r '.. | objects | .message? // empty' artifacts/ade-1021-review/results.json | tail -n 60
+            exit "$status"
+          fi
+          jq -e '.stats | .expected > 0 and .unexpected == 0 and .flaky == 0' artifacts/ade-1021-review/results.json
+          jq -e '[.. | objects | select(.title? | strings | test("^ADE-1021 (Check reads the named account|an expired program warning|the move notice uses)")) | .tests[] | select(.status == "expected")] | length == 3' artifacts/ade-1021-review/results.json
+      - name: Build the two old page functions
+        if: matrix.engine == 'chromium'
+        run: |
+          git restore --source="$ADE_REVIEW_BASE" -- \
+            ui/src/core/launch-account.ts ui/src/accounts/extra-charges.ts
+          bun run build
+      - name: Prove both page regressions fail on the review base
+        if: matrix.engine == 'chromium'
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          status=0
+          log=artifacts/ade-1021-review/old-page-results.json
+          bash scripts/browser-e2e.sh --project="$ENGINE" --workers=2 --retries=0 \
+            --reporter=json ui/e2e/start-account.spec.ts \
+            --grep 'ADE-1021 (Check reads the named account|an expired program warning)' \
+            > "$log" || status=$?
+          jq -r '.. | objects | .message? // empty' "$log" | tail -n 50
+          test "$status" = 1
+          jq -e '.stats | .expected == 0 and .unexpected == 2 and .flaky == 0' "$log"
+          jq -e '[.. | objects | .message? | strings |
+            select(contains("Once the plan") and contains("role-launch-cost"))] | length > 0' "$log"
+          jq -e '[.. | objects | .message? | strings |
+            select(contains("90% is left") and contains("check extra charges before moving"))] | length > 0' "$log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: ade-1021-review-${{ matrix.engine }}
+          path: artifacts/ade-1021-review/
+          if-no-files-found: error
+          retention-days: 7

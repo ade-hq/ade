@@ -978,7 +978,7 @@ export function RoleTabHeader(props: {
     if (!current) return undefined;
     const remaining = limitUnread()
       ? undefined
-      : accountRemainingPercent(current, agent().model ?? "", clock());
+      : accountRemainingPercent(current, tabModel() ?? "", clock());
     if (!reachedLimit() && (remaining === undefined || remaining > 10))
       return undefined;
 
@@ -1975,6 +1975,11 @@ export function RoleTabHeader(props: {
     return account && canCheckUnknownCharges(account) ? account.id : undefined;
   };
   const [checkingCharges, setCheckingCharges] = createSignal<string>();
+  let chargesOpener: HTMLButtonElement | undefined;
+  const openCharges = (button: HTMLButtonElement, accountId: string) => {
+    chargesOpener = button;
+    setCheckingCharges(accountId);
+  };
   const checkChargesAction = () => (
     <>
       <Show when={!moveNotice() ? checkStartCharges() : undefined}>
@@ -1983,7 +1988,7 @@ export function RoleTabHeader(props: {
             type="button"
             class="ov-button"
             aria-haspopup="dialog"
-            onClick={() => setCheckingCharges(id())}
+            onClick={({ currentTarget }) => openCharges(currentTarget, id())}
           >
             {strings.accounts.extraCharges.check}
           </button>
@@ -1994,7 +1999,14 @@ export function RoleTabHeader(props: {
           <ExtraChargesDialog
             actions={actions()}
             accountId={checkingCharges()}
-            onClose={() => setCheckingCharges(undefined)}
+            onClose={() => {
+              setCheckingCharges(undefined);
+              onSettled(() =>
+                (chargesOpener?.isConnected ? chargesOpener : section)?.focus({
+                  preventScroll: true,
+                }),
+              );
+            }}
           />
         )}
       </Show>
@@ -2719,6 +2731,7 @@ export function RoleTabHeader(props: {
   return (
     <section
       class="role-tab-header"
+      tabindex={-1}
       ref={(element) => (section = element)}
       aria-labelledby={heading}
       data-single={props.single ? "" : undefined}
@@ -3419,12 +3432,12 @@ export function RoleTabHeader(props: {
                   type="button"
                   class="ov-button"
                   aria-haspopup="dialog"
-                  onClick={() => {
+                  onClick={({ currentTarget }) => {
                     setCheckedMove({
                       accountId: id(),
                       generation: props.terminal.generation,
                     });
-                    setCheckingCharges(id());
+                    openCharges(currentTarget, id());
                   }}
                 >
                   {strings.accounts.extraCharges.check}
