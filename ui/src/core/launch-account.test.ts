@@ -353,12 +353,35 @@ test("the accounts of every client stand under its name, one client after anothe
   ];
   const all = accountsOf(listed, ["claude_code", "codex"]);
   expect(accountOptions(all, true)).toEqual([
-    { value: "b", label: "B", group: "Claude Code" },
-    { value: "a", label: "A", group: "Codex" },
-    { value: "c", label: "C", group: "Codex" },
+    {
+      value: "b",
+      label: "B",
+      group: "Claude Code",
+      hint: strings.core.limitLeft.unknown,
+      description: strings.core.limitLeft.unknown,
+    },
+    {
+      value: "a",
+      label: "A",
+      group: "Codex",
+      hint: strings.core.limitLeft.unknown,
+      description: strings.core.limitLeft.unknown,
+    },
+    {
+      value: "c",
+      label: "C",
+      group: "Codex",
+      hint: strings.core.limitLeft.unknown,
+      description: strings.core.limitLeft.unknown,
+    },
   ]);
   expect(accountOptions(accountsOf(listed, ["claude_code"]), false)).toEqual([
-    { value: "b", label: "B" },
+    {
+      value: "b",
+      label: "B",
+      hint: strings.core.limitLeft.unknown,
+      description: strings.core.limitLeft.unknown,
+    },
   ]);
 });
 

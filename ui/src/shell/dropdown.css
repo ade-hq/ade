@@ -8,6 +8,17 @@
   max-inline-size: 100%;
 }
 
+.dropdown-with-description {
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.dropdown-selected-description {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
 .dropdown-button {
   display: inline-flex;
   align-items: center;

@@ -29,6 +29,7 @@ import { SettingsSwitch } from "../components/SettingsSwitch";
 import { Dropdown } from "../shell/Dropdown";
 import { createPress } from "../shell/press";
 import { strings } from "../strings";
+import { createMinuteClock } from "../team/stop";
 import { FirstTaskField, TeamRoleField } from "../team/FirstMessage";
 import { shownRoleTitle } from "../team/role-titles";
 import { availableRoleName } from "../team/team-source";
@@ -60,6 +61,9 @@ import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
   accountName,
   accountOptions,
+  describeAccountLimit,
+  limitDetails,
+  previewAccountHint,
   accountsOf,
   changedOn,
   clientAtLimit,
@@ -293,6 +297,7 @@ export function CoreRoleForm(props: {
     props.defaults,
     props.defaults ? undefined : draft.named,
   );
+  const limitNow = createMinuteClock(() => !local() && !resume());
   const launch = createLaunchPreview({
     actions: props.controls.accounts,
     args: () =>
@@ -762,6 +767,15 @@ export function CoreRoleForm(props: {
                   id={accountId}
                   class="start-account"
                   fullValueTitle
+                  showSelectedDescription
+                  describeSelectedOption={(id) =>
+                    !id ||
+                    describeAccountLimit(
+                      pickedAccount(),
+                      { client: client(), model: named.model() },
+                      limitNow(),
+                    )
+                  }
                   label={text.account}
                   describedBy={
                     [
@@ -783,9 +797,23 @@ export function CoreRoleForm(props: {
                     {
                       value: "",
                       label: firstAccount(),
+                      ...limitDetails(
+                        changed()
+                          ? undefined
+                          : previewAccountHint(
+                              launch.preview(),
+                              accounts(),
+                              limitNow(),
+                            ),
+                      ),
                       disabled: !!charged(),
                     },
-                    ...accountOptions(accounts(), planGivesClient()),
+                    ...accountOptions(
+                      accounts(),
+                      planGivesClient(),
+                      { client: client(), model: named.model() },
+                      limitNow(),
+                    ),
                     ...goneOption(unoffered()),
                   ]}
                   onChange={(id) => setAccount(accountChoice(accounts(), id))}
