@@ -1,7 +1,7 @@
 name: ADE-924 real Claude launch on an API key rejected with 401
 on:
   push:
-    branches: [DXVSI/probe-ade-924-claude-launch]
+    branches: [DXVSI/probe-ade-924-claude-401-ready]
 permissions:
   contents: read
 defaults:
