@@ -29,7 +29,7 @@ jobs:
           git checkout -q --detach b940b8120e67ba497728bfdbc05dcadea9e14695
           git apply "$RUNNER_TEMP/p_reader4.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 9307cd02b0ada7026be0732e5e405d1ae91e8f77 ]
+          [ "$(git write-tree)" = 611b59bf1e2e175da128ba7a14beff177f907b93 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -62,7 +62,7 @@ jobs:
           git checkout -q --detach b940b8120e67ba497728bfdbc05dcadea9e14695
           git apply "$RUNNER_TEMP/p_reader4.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 9307cd02b0ada7026be0732e5e405d1ae91e8f77 ]
+          [ "$(git write-tree)" = 611b59bf1e2e175da128ba7a14beff177f907b93 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -115,7 +115,7 @@ jobs:
           git checkout -q --detach b940b8120e67ba497728bfdbc05dcadea9e14695
           git apply "$RUNNER_TEMP/p_reader4.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 9307cd02b0ada7026be0732e5e405d1ae91e8f77 ]
+          [ "$(git write-tree)" = 611b59bf1e2e175da128ba7a14beff177f907b93 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -162,7 +162,7 @@ jobs:
           git checkout -q --detach b940b8120e67ba497728bfdbc05dcadea9e14695
           git apply "$RUNNER_TEMP/p_reader4.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 9307cd02b0ada7026be0732e5e405d1ae91e8f77 ]
+          [ "$(git write-tree)" = 611b59bf1e2e175da128ba7a14beff177f907b93 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
