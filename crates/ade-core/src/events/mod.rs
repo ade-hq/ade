@@ -59,6 +59,7 @@ impl StoppedLimitView {
     }
 }
 
+#[cfg_attr(test, derive(Clone))]
 struct Entry {
     ev: Seq,
     at: Instant,
@@ -169,6 +170,10 @@ struct Outbox {
     inflight: HashSet<u32>,
     next_sub: u32,
     subscriptions: BTreeMap<u32, Subscription>,
+    #[cfg(test)]
+    probe_limit: Option<(u32, String, Entry)>,
+    #[cfg(test)]
+    probe_held_limit: Option<(u32, Entry)>,
 }
 
 pub(crate) enum Output {
@@ -523,6 +528,11 @@ impl Hub {
             ));
         }
         outbox.push(Output::Response { id, text, written }, &self.limits);
+        #[cfg(test)]
+        if let Some((sub, entry)) = outbox.probe_held_limit.take() {
+            eprintln!("ADE1071 released update {} after response {id}", entry.ev);
+            outbox.event(sub, &entry, &self.epoch, &self.limits);
+        }
         too_large
     }
 
@@ -665,6 +675,50 @@ impl Hub {
                 })
                 .collect();
             for sub in matches {
+                #[cfg(test)]
+                if only_limit_change
+                    && let TerminalUpdated { terminal } = &entry.data
+                    && terminal.limit_goes_on == Some(true)
+                    && terminal.account_move_blocked.as_ref().is_some_and(|block| {
+                        block
+                            .skipped
+                            .iter()
+                            .any(|skip| skip.client_version.is_some())
+                    })
+                    && outbox
+                        .probe_limit
+                        .as_ref()
+                        .is_some_and(|(target, _, _)| *target == sub)
+                    && let Some((_, mode, earlier)) = outbox.probe_limit.take()
+                {
+                    eprintln!("ADE1071 forwarding update {} in {mode} order", entry.ev);
+                    match mode.as_str() {
+                        "read-first" => {
+                            outbox.probe_held_limit = Some((sub, entry.clone()));
+                            continue;
+                        }
+                        "duplicate" => {
+                            let mut repeated = entry.clone();
+                            repeated.data = earlier.data;
+                            outbox.event(sub, &repeated, &self.epoch, &self.limits);
+                            continue;
+                        }
+                        "no-successor" => {
+                            let mut missing = entry.clone();
+                            if let TerminalUpdated { terminal } = &mut missing.data
+                                && let Some(block) = &mut terminal.account_move_blocked
+                            {
+                                block.skipped.retain(|skip| skip.client_version.is_none());
+                            }
+                            outbox.event(sub, &missing, &self.epoch, &self.limits);
+                            continue;
+                        }
+                        "third-update" => {
+                            outbox.event(sub, &entry, &self.epoch, &self.limits);
+                        }
+                        _ => {}
+                    }
+                }
                 outbox.event(sub, &entry, &self.epoch, &self.limits);
             }
         }
@@ -695,6 +749,30 @@ impl Hub {
         self.evict(&mut state, Instant::now());
         let head = state.head;
         let start = args.cursor.as_ref().map_or(head, |cursor| cursor.ev);
+        // Match the earlier stopped-tab fact used in the original order probe.
+        #[cfg(test)]
+        let probe = std::env::var("ADE_1071_ORDER").ok().and_then(|mode| {
+            if args.cursor.is_some() || args.topics.as_slice() != [Topic::Terminals] {
+                return None;
+            }
+            state
+                .journal
+                .iter()
+                .rfind(|entry| {
+                    matches!(&entry.data, SubscriptionData::TerminalUpdated { terminal }
+                    if terminal.limit_goes_on == Some(true)
+                    && terminal.account_move_blocked.as_ref().is_some_and(|block| {
+                        block.skipped.iter().any(|skip| skip.until.is_some())
+                    }))
+                })
+                .cloned()
+                .map(|entry| (mode, entry))
+        });
+        #[cfg(test)]
+        let start = probe.as_ref().map_or(start, |(_, entry)| {
+            eprintln!("ADE1071 replaying update {}", entry.ev);
+            entry.ev - 1
+        });
         if args
             .cursor
             .as_ref()
@@ -750,6 +828,10 @@ impl Hub {
             return Ok(());
         }
         outbox.next_sub = sub;
+        #[cfg(test)]
+        {
+            outbox.probe_limit = probe.map(|(mode, entry)| (sub, mode, entry));
+        }
         let filter = Subscription {
             agents: outbox.agents,
             accounts: outbox.accounts,

@@ -895,6 +895,9 @@ async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
         .pty
         .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
     let updates = limit_updates_for(&mut events, &worker.started["terminal"]).await;
+    if std::env::var_os("ADE_1071_ORDER").is_some() {
+        eprintln!("ADE1071 observed {} stopped-tab updates", updates.len());
+    }
     assert!(
         updates.len() <= 2,
         "expected at most two stopped-tab updates: {updates:?}"

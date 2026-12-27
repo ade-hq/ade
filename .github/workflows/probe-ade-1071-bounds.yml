@@ -1,0 +1,53 @@
+name: ADE-1071 bounded stopped-tab updates
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1071-stopped-updates"]
+permissions:
+  contents: read
+jobs:
+  trace:
+    name: Both event orders and the assertion controls
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - name: Verify the approved case and merge parents
+        run: |
+          test "$(git rev-parse HEAD^)" = 7a7578e1f578c09e4503ab10f81710ac9af0c506
+          test "$(git rev-parse HEAD^^)" = 3e16d24fb239c5c43c3b6d300087f8ad4359cfe9
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Build the web assets embedded by the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Compile the test harness
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run \
+            --message-format=json-render-diagnostics > cargo-artifacts.jsonl
+          binary=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "ade_core" and .profile.test and .executable != null) | .executable' cargo-artifacts.jsonl)
+          test -x "$binary"
+          echo "ADE_1071_BINARY=$binary" >> "$GITHUB_ENV"
+      - name: The distinct events pass in either order
+        run: bash scripts/ci/probe-ade-1071-bounds.sh orders
+      - name: A duplicate payload fails the distinctness assertion
+        if: ${{ !cancelled() && env.ADE_1071_BINARY != '' }}
+        run: bash scripts/ci/probe-ade-1071-bounds.sh duplicate
+      - name: The last update must name the successor
+        if: ${{ !cancelled() && env.ADE_1071_BINARY != '' }}
+        run: bash scripts/ci/probe-ade-1071-bounds.sh no-successor
+      - name: A third update fails the count bound
+        if: ${{ !cancelled() && env.ADE_1071_BINARY != '' }}
+        run: bash scripts/ci/probe-ade-1071-bounds.sh third-update
