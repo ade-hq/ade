@@ -167,21 +167,51 @@ fn block_signal(core: &Core, role: &Role) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_cut_turn_keeps_its_worktree_and_is_named_in_the_pack() {
-    pack_and_return(None, false).await;
+    pack_and_return(None, None).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_cut_turn_return_waits_for_its_observed_model() {
-    pack_and_return(Some("claude-opus-5-5"), false).await;
+    pack_and_return(Some("claude-opus-5-5"), None).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_cut_turn_return_stays_due_through_a_core_restart() {
-    pack_and_return(Some("claude-opus-5-5"), true).await;
+    pack_and_return(Some("claude-opus-5-5"), Some(RebootTurn::Finished)).await;
 }
 
-async fn pack_and_return(observed: Option<&str>, restart: bool) {
-    let mut core = if restart {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cut_turn_return_after_restart_waits_for_the_resumed_codex_turn() {
+    pack_and_return(Some("claude-opus-5-5"), Some(RebootTurn::Interrupted)).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RebootTurn {
+    Finished,
+    Interrupted,
+}
+
+fn record_codex_turn(rollout: &Path, turn: &str, prompt: &str, reply: Option<&str>) {
+    let mut rows = fs::OpenOptions::new().append(true).open(rollout).unwrap();
+    let began_at = now();
+    let began = json!({"type":"event_msg", "timestamp":timestamp(began_at),
+        "payload":{"type":"task_started","turn_id":turn}});
+    writeln!(rows, "{began}").unwrap();
+    let user = json!({"type":"response_item","timestamp":timestamp(now()),
+        "payload":{"type":"message","role":"user","content":[{"type":"input_text","text":prompt}]}});
+    writeln!(rows, "{user}").unwrap();
+    if let Some(reply) = reply {
+        let assistant = json!({"type":"response_item","timestamp":timestamp(now()),
+            "payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":reply}]}});
+        writeln!(rows, "{assistant}").unwrap();
+        let ended = json!({"type":"event_msg", "timestamp":timestamp(now().max(began_at + 1)),
+            "payload":{"type":"task_complete","turn_id":turn}});
+        writeln!(rows, "{ended}").unwrap();
+    }
+}
+
+async fn pack_and_return(observed: Option<&str>, restart: Option<RebootTurn>) {
+    let mut core = if restart.is_some() {
         Core::start_fixture(
             FakeContainment::Cgroup,
             "recovery_watch_ms = 200\n",
@@ -190,17 +220,19 @@ async fn pack_and_return(observed: Option<&str>, restart: bool) {
     } else {
         Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS)
     };
-    let processes = restart.then(|| {
+    let processes = restart.map(|turn| {
         let processes = Arc::new(RebootCodexProcesses {
             machine: core.machine.clone(),
             program: core.root.path().canonicalize().unwrap().join("bin/codex"),
             interactive: Mutex::default(),
         });
         core.service().set_test_codex_processes(processes.clone());
-        processes
+        (turn, processes)
     });
     let launches = fake_codex_with_hooks(&core, |_| {}, {
-        let processes = processes.as_ref().map(Arc::downgrade);
+        let processes = processes
+            .as_ref()
+            .map(|(_, processes)| Arc::downgrade(processes));
         move |pid, _| {
             if let Some(processes) = processes.as_ref().and_then(std::sync::Weak::upgrade) {
                 let stamp = processes.live_stamp(pid).unwrap();
@@ -213,7 +245,7 @@ async fn pack_and_return(observed: Option<&str>, restart: bool) {
         }
     });
     let mut owner = core.owner().await;
-    let (pair, mut role, target, _) = setup_with_codex(&core, &mut owner, restart).await;
+    let (pair, mut role, target, _) = setup_with_codex(&core, &mut owner, restart.is_some()).await;
     if let Some(model) = observed {
         status_line(&mut role, json!({"model":{"id":model}})).await;
         wait("the original Claude model from the status line", || {
@@ -271,7 +303,7 @@ async fn pack_and_return(observed: Option<&str>, restart: bool) {
     assert!(launched.args.iter().any(|arg| arg.contains("handover.md")));
 
     let terminal = json!({"id":role.terminal["id"], "generation":2});
-    if let Some(processes) = &processes {
+    if let Some((_, processes)) = &processes {
         wait("the running Codex generation", || {
             terminal_generation(&core, &terminal, 2)
         })
@@ -379,7 +411,15 @@ async fn pack_and_return(observed: Option<&str>, restart: bool) {
         assert!(terminal_generation(&core, &terminal, 2).is_some());
         assert_no_launch(&core);
     }
-    let return_generation = if let Some(processes) = processes {
+    let return_generation = if let Some((turn, processes)) = processes {
+        if turn == RebootTurn::Interrupted {
+            record_codex_turn(
+                &rollout,
+                "interrupted-turn",
+                "Check the remaining work.",
+                None,
+            );
+        }
         reboot_policy(&mut owner, &started).await;
         tokio::time::timeout(BOUND, async {
             owner.stream.shutdown().await?;
@@ -404,7 +444,11 @@ async fn pack_and_return(observed: Option<&str>, restart: bool) {
             Some(target.home.as_os_str())
         );
         let line = restart_line(&core);
-        assert_eq!(first_message(&resumed), Some(line.as_str()));
+        let expected = match turn {
+            RebootTurn::Finished => None,
+            RebootTurn::Interrupted => Some(line.as_str()),
+        };
+        assert_eq!(first_message(&resumed), expected);
         let terminal = json!({"id":terminal["id"],"generation":3});
         wait("the resumed Codex generation", || {
             terminal_generation(&core, &terminal, 3)
@@ -420,48 +464,48 @@ async fn pack_and_return(observed: Option<&str>, restart: bool) {
         .await;
         let mut owner = core.owner().await;
         wait_recovery(&mut owner, &pair.project, &started, "recovered").await;
-        wait("the resumed Codex at rest", || {
-            (adapter(&core, &terminal)?["binding"]["state"] == "waiting_input").then_some(())
-        })
-        .await;
-        assert_no_launch(&core);
-        {
-            let mut rows = fs::OpenOptions::new().append(true).open(&rollout).unwrap();
-            let began_at = now();
-            let turn = "restart-turn";
-            let began = json!({"type":"event_msg", "timestamp":timestamp(began_at),
-                "payload":{"type":"task_started","turn_id":turn}});
-            writeln!(rows, "{began}").unwrap();
-            for (role, kind, words) in [
-                ("user", "input_text", line.as_str()),
-                (
-                    "assistant",
-                    "output_text",
-                    "I checked the work after the restart.",
-                ),
-            ] {
-                let entry = json!({"type":"response_item","timestamp":timestamp(now()),
-                    "payload":{"type":"message","role":role,"content":[{"type":kind,"text":words}]}});
-                writeln!(rows, "{entry}").unwrap();
+        let resumed_adapter = adapter(&core, &terminal).unwrap();
+        assert_eq!(
+            resumed_adapter["continuation"],
+            match turn {
+                RebootTurn::Finished => "nothing_open",
+                RebootTurn::Interrupted => "sent",
             }
-            let ended = json!({"type":"event_msg", "timestamp":timestamp(now().max(began_at + 1)),
-                "payload":{"type":"task_complete","turn_id":turn}});
-            writeln!(rows, "{ended}").unwrap();
-        }
-        let quiet = codex_notify(&mut owner, &terminal, &resumed.session).await;
-        assert!(
-            quiet["met"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|met| met["condition"] == "turn_ended"),
-            "{quiet}"
         );
+        if turn == RebootTurn::Finished {
+            wait("the resumed Codex at rest", || {
+                (adapter(&core, &terminal)?["binding"]["state"] == "waiting_input").then_some(())
+            })
+            .await;
+        }
+        assert_no_launch(&core);
+        window_ends(&core, &pair.first, &started, 1);
+        if turn == RebootTurn::Interrupted {
+            policy(&core, |_| {});
+            check_gates(&core, &pair.project);
+            assert_no_launch(&core);
+            assert!(pending_failback(&core, &started));
+            record_codex_turn(
+                &rollout,
+                "restart-turn",
+                &line,
+                Some("I checked the work after the restart."),
+            );
+            let quiet = codex_notify(&mut owner, &terminal, &resumed.session).await;
+            assert!(
+                quiet["met"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|met| met["condition"] == "turn_ended"),
+                "{quiet}"
+            );
+        }
         4
     } else {
         3
     };
-    if observed.is_some() {
+    if observed.is_some() && restart != Some(RebootTurn::Interrupted) {
         policy(&core, |_| {});
     }
     let returned = wait("the single return from the cut-turn handover", || {
