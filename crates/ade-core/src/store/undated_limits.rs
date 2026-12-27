@@ -63,6 +63,28 @@ impl Store {
             &state.binding.session,
             Some(&account.account_id),
         )?;
+        #[cfg(test)]
+        {
+            use crate::wire::accounts::parse_limit_timestamp;
+
+            let row = self.account(&account.account_id)?;
+            let reading = row.as_ref().and_then(|row| row.account.limits.as_ref());
+            let known_reset =
+                reading.and_then(|reading| limits::Policy::default().closed_until(reading));
+            let read_at = reading.and_then(|reading| parse_limit_timestamp(&reading.read_at));
+            let asked_at = self.limits_asked_at(&account.account_id)?;
+            let marked_reset = self.recovery_mark(terminal, generation)?.resets_at;
+            let since = limit.as_ref().map(|limit| limit.since);
+            let carried_reset = limit.as_ref().and_then(|limit| limit.resets_at);
+            let undated_limit = limit
+                .as_ref()
+                .is_some_and(|limit| limit.resets_at.is_none());
+            eprintln!(
+                "ADE996 standing terminal={terminal} generation={generation} at={} undated_limit={undated_limit} known_reset={known_reset:?} marked_reset={marked_reset:?} carried_reset={carried_reset:?} since={since:?} state_since={} read_at={read_at:?} asked_at={asked_at:?}",
+                crate::supervisor::now(),
+                state.binding.state_since,
+            );
+        }
         Ok(limit
             .filter(|limit| limit.resets_at.is_none())
             .map(|limit| (account.account_id, limit)))

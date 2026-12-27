@@ -1,0 +1,64 @@
+name: ADE-996 standing reset diagnostics
+on:
+  push:
+    branches: ["DXVSI/probe-ade-996-standing-dates"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  NO_COLOR: "1"
+jobs:
+  trace:
+    name: Print the stored stop and known reset in four standing scenes
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the only core delta is instrumentation
+        run: |
+          test "$(git rev-parse HEAD^)" = 888f569601fb5ac5742332933e21fd632bad8b2e
+          test "$(git diff --name-only HEAD^ HEAD -- crates)" = crates/ade-core/src/store/undated_limits.rs
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install locked dependencies and build the web UI
+        run: |
+          node scripts/check-public.mjs
+          bun install --frozen-lockfile
+          bun run build
+      - name: Run the existing assertions with the stop print
+        run: |
+          mkdir -p artifacts/ade-996
+          failed=0
+          for case in \
+            standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_without_it \
+            a_window_used_up_again_is_read_once_after_its_reset_and_the_agent_goes_on \
+            a_window_used_up_during_a_hold_is_awaited_when_the_hold_is_over \
+            a_reading_that_comes_during_an_attempt_wakes_its_wait
+          do
+            log="artifacts/ade-996/$case.log"
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case" -- --show-output > "$log" 2>&1 || failed=1
+            grep -aE '^running 1 test$' "$log" || failed=1
+            grep -aE '^test result:|panicked at|ms before the reset|^error:' "$log" || true
+            grep -a 'ADE996 standing' "$log" | tail -n 10 || failed=1
+          done
+          test "$failed" = 0
+      - name: Upload the four case logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-standing-dates
+          path: artifacts/ade-996/
+          if-no-files-found: ignore
+          retention-days: 7
