@@ -214,6 +214,9 @@ interface Feed {
   warned: Map<string, HolderWarning | null>;
   /** The tasks of the questions that went up to the owner (tasks.md 3.6). */
   raised: ReadonlySet<string>;
+  /** The owner's open questions as last read; `turn` tells which read is the newer one. */
+  open: { turn: number; mail: readonly Common_TaskMail[] };
+  questionTurns: number;
   /** The questions as the core gave them, for an answer being written. */
   questions: Map<string, Common_TaskMail>;
   /** Role ids whose names the window has read, and their names. */
@@ -306,6 +309,8 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         ended: new Map(),
         warned: new Map(),
         raised: new Set(),
+        open: { turn: 0, mail: [] },
+        questionTurns: 0,
         questions: new Map(),
         named: new Set(),
         names: {},
@@ -570,12 +575,16 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     }
   }
 
-  /** The owner's unanswered questions, as the core keeps them. */
+  /**
+   * The owner's unanswered questions, as the core keeps them. Of two reads the one asked for later
+   * counts, whichever is answered first.
+   */
   async function readQuestionMail(
     client: CoreClient,
     feed: Feed,
-  ): Promise<Common_TaskMail[]> {
+  ): Promise<readonly Common_TaskMail[]> {
     const epoch = feed.epoch;
+    const turn = ++feed.questionTurns;
     const { messages } = await client.request(
       "mail.list",
       {
@@ -589,6 +598,8 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     );
     const questions = messages.filter((mail) => mail.kind === "question");
     if (epoch !== feed.epoch) return questions;
+    if (turn < feed.open.turn) return feed.open.mail;
+    feed.open = { turn, mail: questions };
     for (const mail of questions) feed.questions.set(mail.id, mail);
     feed.raised = new Set(
       questions
@@ -812,9 +823,13 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
       emit(feed, { kind: "task", task: row(feed, summary) });
     }
     // The keys of the tasks just listed are known now, those created while
-    // the window was away included.
+    // the window was away included. A message may have had the questions read
+    // again meanwhile.
     if (mail)
-      emit(feed, { kind: "questions", questions: questionsOf(feed, mail) });
+      emit(feed, {
+        kind: "questions",
+        questions: questionsOf(feed, feed.open.mail),
+      });
     // A step can have changed while the connection was away.
     if (feed.synced >= 0) feed.policyRevision[1]((revision) => revision + 1);
     // Every row is this connection's: the owner may act and write again.

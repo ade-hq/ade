@@ -861,6 +861,49 @@ describe("the core-backed team source", () => {
     ]);
   });
 
+  test("a question answered while a reconnect reads does not come back with the older list (ADE-1024)", async () => {
+    const first = new FakeCore();
+    first.tasks = [summary("t1", "ALPHA-1")];
+    const { changes, connect } = await follow(first);
+    await connect(null);
+
+    const second = new FakeCore();
+    const asked = mail("q1", "t1");
+    second.tasks = first.tasks;
+    second.questions = [asked];
+    // The questions of the reconnect are answered at once and shown after the list of tasks.
+    second.holding.add("task.list");
+    await connect(second);
+    second.questions = [];
+    second.mailUpdated(asked);
+    await tick();
+    second.answerHeld("task.list");
+    await tick();
+    expect(lastOf(changes, "ready")?.ready).toBe(true);
+    const shown = lastOf(changes, "questions")?.questions;
+    expect(shown, "the answered question is back").toEqual([]);
+  });
+
+  test("a stream of messages has the questions read one at a time (ADE-1024)", async () => {
+    const core = new FakeCore();
+    core.tasks = [summary("t1", "ALPHA-1")];
+    const { changes } = await follow(core);
+    const before = core.sent("mail.list").length;
+    core.holding.add("mail.list");
+    for (let event = 1; event <= 100; event += 1) {
+      core.questions = [mail(`q${event}`, "t1")];
+      core.mailUpdated(mail(`q${event}`, "t1"));
+    }
+    await tick();
+    while (core.held.length) {
+      core.answerHeld("mail.list");
+      await tick();
+    }
+    const shown = lastOf(changes, "questions")?.questions;
+    expect(shown?.map((item) => item.id)).toEqual(["q100"]);
+    expect(core.sent("mail.list").length - before).toBe(2);
+  });
+
   test("a question that went up comes and goes with its own message and with its task (ADE-523)", async () => {
     const core = new FakeCore();
     const task = summary("t1", "ALPHA-1");

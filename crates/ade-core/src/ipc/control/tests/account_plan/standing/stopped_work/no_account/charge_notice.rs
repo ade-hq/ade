@@ -146,9 +146,11 @@ async fn a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer() {
     if !has_a_probe() {
         return;
     }
+    // Drive the initial recovery look explicitly. This test clears the charge answer to
+    // seed a vendor-only confirmation and needs the same episode to stay open during that setup.
     let core = Core::start_fixture(
         FakeContainment::Cgroup,
-        RECOVERY,
+        "recovery_tick_ms = 600000\n",
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
     let (core, vendor, mut owner, pair) = with_pair(core).await;
@@ -162,6 +164,7 @@ async fn a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer() {
     account.reading(&core, 100, reset);
     check_gates(&core, &pair.project);
     stopped(&core, terminal).await;
+    crate::supervisor::duty::tick(&core.service());
     waits_for(&core, "limit").await;
 
     // With no answer from the person, only the vendor's confirmation allows recovery.
@@ -251,11 +254,10 @@ async fn a_read_after_the_stopped_tabs_charge_answer_aged_out(credits: Value, ex
     assert_eq!(requests.load(Ordering::SeqCst), 1);
     let after = listed_account(&mut owner, &account).await;
     assert_eq!(after["overage"], expected, "{after}");
-    assert_eq!(
-        after["extra_charges"]["last_known"]["check_failed"],
-        expected == "unknown",
-        "{after}"
-    );
+    // The wire omits check_failed after a successful read.
+    let last_known: crate::wire::accounts::LastKnownExtraCharges =
+        serde_json::from_value(after["extra_charges"]["last_known"].clone()).unwrap();
+    assert_eq!(last_known.check_failed, expected == "unknown", "{after}");
     assert_eq!(
         limit_answers_for(&mut events, terminal).await,
         vec![json!(false)],

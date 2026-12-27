@@ -78,9 +78,16 @@ function expired() {
   });
 }
 
-function mount(file: FakeFile, options: { atEnd?: () => boolean } = {}) {
+function mount(
+  file: FakeFile,
+  options: { atEnd?: () => boolean; answered?: () => Promise<void> } = {},
+) {
   const client = {
-    request: async (_op: string, args: object) => file.read(args),
+    request: async (_op: string, args: object) => {
+      const page = file.read(args);
+      await options.answered?.();
+      return page;
+    },
   } as unknown as CoreClient;
   return createRoot((dispose) => {
     const [grown, setGrown] = createSignal<unknown>(undefined);
@@ -191,6 +198,81 @@ test("events taken up again after a gap read what the journal lost", async () =>
   flush();
   await until(() => expect(dialogue.feed.blocks()).toHaveLength(6));
   expect(texts(dialogue.feed.blocks()).at(-1)).toBe("missed 5");
+  dispose();
+});
+
+test("growth that is told while the newest page loads is read after it", async () => {
+  const file = new FakeFile();
+  file.add(3);
+  let answer = () => {};
+  const { dialogue, setGrown, dispose } = mount(file, {
+    // The page is of before the growth, and its answer comes after the event.
+    answered: () => new Promise<void>((done) => (answer = done)),
+  });
+  flush();
+  await until(() => expect(file.requests).toHaveLength(1));
+  file.add(1, "later");
+  setGrown({ size: file.lines.length * 10 });
+  flush();
+  expect(file.requests, "the first page is still awaited").toHaveLength(1);
+  answer();
+  await until(() => expect(file.requests).toHaveLength(2));
+  answer();
+  await until(() =>
+    expect(texts(dialogue.feed.blocks())).toEqual([
+      "line 0",
+      "line 1",
+      "line 2",
+      "later 3",
+    ]),
+  );
+  expect(file.requests, "one read more, from the end held").toHaveLength(2);
+  expect(file.requests.at(-1)?.after).toBe(30);
+  dispose();
+});
+
+test("a stream of growth under one read gives one read more", async () => {
+  const file = new FakeFile();
+  file.add(3);
+  let answer = () => {};
+  const { dialogue, setGrown, dispose } = mount(file, {
+    answered: () => new Promise<void>((done) => (answer = done)),
+  });
+  flush();
+  await until(() => expect(file.requests).toHaveLength(1));
+  for (let event = 0; event < 100; event += 1) {
+    file.add(1, "later");
+    setGrown({ size: file.lines.length * 10 });
+    flush();
+  }
+  answer();
+  await until(() => expect(file.requests).toHaveLength(2));
+  answer();
+  await until(() => expect(dialogue.feed.blocks()).toHaveLength(103));
+  await new Promise<void>((done) => setTimeout(done, 20));
+  flush();
+  expect(file.requests, "the reading ends with the stream").toHaveLength(2);
+  dispose();
+});
+
+test("a record that comes while its absence is answered is read after it", async () => {
+  const file = new FakeFile();
+  file.add(3);
+  file.missing = true;
+  let answer = () => {};
+  const { dialogue, setGrown, dispose } = mount(file, {
+    answered: () => new Promise<void>((done) => (answer = done)),
+  });
+  flush();
+  await until(() => expect(file.requests).toHaveLength(1));
+  file.missing = false;
+  setGrown({ size: file.lines.length * 10 });
+  flush();
+  answer();
+  await until(() => expect(file.requests).toHaveLength(2));
+  answer();
+  await until(() => expect(dialogue.state().phase).toBe("ready"));
+  expect(dialogue.feed.blocks()).toHaveLength(3);
   dispose();
 });
 

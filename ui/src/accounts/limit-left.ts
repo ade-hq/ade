@@ -1,3 +1,4 @@
+import { quotaRemaining } from "../i18n/quota";
 import type {
   Common_Account,
   Common_AccountLimitWindow,
@@ -45,7 +46,7 @@ function relevant(
   return true;
 }
 
-function period(window: Common_AccountLimitWindow): string {
+function accountLimitPeriod(window: Common_AccountLimitWindow) {
   const name = window.name.split(".").at(-1) ?? window.name;
   if (isWeek(window)) return text.week;
   if (
@@ -60,7 +61,7 @@ function period(window: Common_AccountLimitWindow): string {
     return strings.usage.limits.names[name].toLowerCase();
   if (window.window_minutes !== null)
     return windowLength(window.window_minutes);
-  return name;
+  return undefined;
 }
 
 function isWeek(window: Common_AccountLimitWindow): boolean {
@@ -88,12 +89,29 @@ function duration(window: Common_AccountLimitWindow): number {
 }
 
 const remainingPercent = (window: Common_AccountLimitWindow) =>
-  window.reached ? 0 : Math.max(0, 100 - (window.used_percent ?? 100));
+  quotaRemaining(window.used_percent ?? 100, window.reached);
 
-function windowLabel(window: Common_AccountLimitWindow): string {
-  const name = period(window);
+export function windowLabel(
+  window: Common_AccountLimitWindow,
+  inParentheses = false,
+): string {
+  const name =
+    accountLimitPeriod(window) ?? window.name.split(".").at(-1) ?? window.name;
   const scope = window.model ?? windowGroup(window.name);
-  return scope ? `${name} (${scope})` : name;
+  if (!scope) return name;
+  return inParentheses ? `${name}, ${scope}` : `${name} (${scope})`;
+}
+
+export function accountLimitWindows(
+  account: LimitAccount | undefined,
+  model: string,
+): Common_AccountLimitWindow[] {
+  if (!account) return [];
+  return (
+    account.limits?.windows.filter((window) =>
+      relevant(account, window, model),
+    ) ?? []
+  );
 }
 
 function limitLeft(
@@ -106,9 +124,7 @@ function limitLeft(
   const reading = account.limits;
   if (!reading) return undefined;
 
-  const relevantWindows = reading.windows.filter((window) =>
-    relevant(account, window, model),
-  );
+  const relevantWindows = accountLimitWindows(account, model);
   const current = relevantWindows.filter(
     ({ resets_at }) => !resets_at || Date.parse(resets_at) > now,
   );
@@ -134,24 +150,20 @@ function limitLeft(
       continue;
     }
 
-    const displayedRemaining = Math.floor(remaining);
-    const lowReset = displayedRemaining <= 10 ? reset : "";
+    const lowReset = remaining < 11 ? reset : "";
     if (
       preview &&
       measured.length === 1 &&
       isWeek(window) &&
       !window.model &&
       !windowGroup(window.name) &&
-      displayedRemaining >= 1
+      remaining >= 1
     ) {
-      const line = text.weekLeft(100 - displayedRemaining);
+      const line = text.weekLeft(remaining);
       previewWeek = lowReset ? `${line}, ${lowReset}` : line;
       continue;
     }
-    const value =
-      displayedRemaining < 1
-        ? text.lessThanOne
-        : strings.percentOf(displayedRemaining);
+    const value = strings.quota.amount(remaining);
     const line = `${windowLabel(window)} ${value}`;
     left.push(lowReset ? `${line} (${lowReset})` : line);
   }

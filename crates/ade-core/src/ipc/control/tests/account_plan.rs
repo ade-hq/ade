@@ -7,6 +7,7 @@ mod client_prompts;
 mod codex_rights;
 mod dispatch_wake;
 mod extra_usage;
+mod failback_reset;
 mod failed_answers;
 mod forbidden;
 mod history;
@@ -15,6 +16,7 @@ mod introduction;
 mod keep_model;
 mod kept_client;
 mod kept_reserve;
+mod late_or_never;
 mod mail_wake;
 mod model_rows;
 mod named_model;
@@ -236,10 +238,15 @@ fn assert_model(launch: &Launch, model: &str) {
     );
 }
 
+/// A start that does not come within the bound fails the case. What the core decided is printed
+/// then, and whether the start came late or never.
 fn last_launch(core: &Core) -> Launch {
-    core.launches
-        .recv_timeout(BOUND)
-        .expect("the selected Claude generation started")
+    let began = now();
+    let launch = core.launches.recv_timeout(BOUND);
+    if launch.is_err() {
+        late_or_never::print(core, began);
+    }
+    launch.expect("the selected Claude generation started")
 }
 
 fn assert_no_launch(core: &Core) {
