@@ -769,6 +769,12 @@ impl Manager {
                             stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
                         });
                     let mut db = store.lock().expect("store poisoned");
+                    // Another move has the agent, as one that a person has asked for: what this try
+                    // found is no end. If that move fails, a later look goes on from the times that
+                    // still stand.
+                    if at_limit && self.moves(terminal_id) {
+                        return Err(cause);
+                    }
                     let from = source.account_id.as_str();
                     let keys = managed_plan::kept_off::named_keys(
                         service, &db, from, &excluded, &skipped,
@@ -1190,6 +1196,9 @@ impl Manager {
         let store = store.clone();
         let id = row.id.clone();
         let generation = row.generation;
+        // A stopped agent is on its way from here, before its move is written: the client is asked
+        // first.
+        let moving = prompt.is_none().then(|| self.gate_move(&id));
         drop(tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             service.pty.pass_gate(&format!("{id}/tries"));
@@ -1210,6 +1219,7 @@ impl Manager {
             if tried.is_err() {
                 service.trace("account.managed_successor_unavailable");
             }
+            drop(moving);
             service.pty.stays_down(&service, &store, &id);
         }));
         true
@@ -2225,17 +2235,30 @@ impl Run {
     }
 
     fn drive(self) {
-        let own = self.automatic.is_some().then(|| {
-            (
-                self.service.clone(),
-                self.store.clone(),
-                self.record.terminal_id.clone(),
-            )
-        });
-        self.drive_and_retry();
-        if let Some((service, store, terminal)) = own {
-            service.pty.stays_down(&service, &store, &terminal);
+        if self.automatic.is_none() {
+            self.drive_on_request(None);
+            return;
         }
+        let service = self.service.clone();
+        let store = self.store.clone();
+        let terminal = self.record.terminal_id.clone();
+        self.drive_and_retry();
+        service.pty.stays_down(&service, &store, &terminal);
+    }
+
+    /// A move that somebody asked for. Once it has failed and the agent is down, the stop from before
+    /// it stands on the work again (`failed_press`): nobody asks for it later, unlike after a try of
+    /// the core (`stays_down`).
+    fn drive_on_request(self, hold: Option<relaunch::InputHold>) {
+        let service = self.service.clone();
+        let store = self.store.clone();
+        let terminal = self.record.terminal_id.clone();
+        let stood = crate::tasks::ended::stood(&store.lock().expect("store poisoned"), &terminal);
+        if self.drive_with_hold(hold) || service.pty.check_stopping().is_err() {
+            return;
+        }
+        let mut store = store.lock().expect("store poisoned");
+        crate::tasks::ended::failed_press(&service, &mut store, &terminal, stood);
     }
 
     fn drive_and_retry(self) {
@@ -2711,6 +2734,9 @@ impl Run {
             sha256: carried.sha256.clone(),
         }]);
         self.save(&[])?;
+        #[cfg(test)]
+        self.manager()
+            .pass_gate(&format!("{}/carried", self.record.terminal_id));
         Ok(Verify::File(Expected {
             path: carried.path,
             bytes: carried.bytes,
@@ -3395,6 +3421,7 @@ pub(super) fn carry_failure(cause: carry::CarryError) -> Failure {
     match cause {
         carry::CarryError::Missing => not_resumable("missing"),
         carry::CarryError::Conflict => unsupported("history_conflict"),
+        carry::CarryError::Changed => not_resumable("changed"),
         carry::CarryError::Io(_) => internal(),
     }
 }

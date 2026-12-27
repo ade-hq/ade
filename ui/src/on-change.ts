@@ -1,6 +1,6 @@
 import { createEffect, createMemo } from "solid-js";
 
-const same = (before: unknown, after: unknown): boolean =>
+export const same = (before: unknown, after: unknown): boolean =>
   before === after ||
   (Array.isArray(before) &&
     Array.isArray(after) &&

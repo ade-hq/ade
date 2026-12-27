@@ -455,19 +455,42 @@ impl Selection {
         self.moving() && self.binding.client == AccountClient::ClaudeCode
     }
 
-    pub(super) fn copy_history(&self, target: &Path) -> Result<()> {
+    /// The copy that a start on another account needs, whole and beside its place. It takes as long
+    /// as the disk needs, so the caller has no lock of the store.
+    pub(super) fn stage_history(&self, target: &Path) -> Result<carry::Staged> {
         let origin = &self.origin;
         let route = carry::route(&origin.root, target, &origin.row.session_id)
             .map_err(moves::carry_failure)?;
         if route.source != origin.path {
             return Err(not_resumable("missing"));
         }
-        let carried = carry::carry(&route).map_err(moves::carry_failure)?;
-        if carry::digest(&carried.path).map_err(|_| internal())? != (carried.bytes, carried.sha256)
-        {
+        let staged = carry::stage(&route).map_err(moves::carry_failure)?;
+        if !staged.verified().map_err(|_| internal())? {
             return Err(moves::unsupported("history_conflict"));
         }
-        Ok(())
+        Ok(staged)
+    }
+
+    /// The copy is made, and the start has not taken the store yet.
+    #[cfg(test)]
+    pub(super) fn pass_copied(&self, service: &Service) {
+        let id = &self.origin.row.session_id;
+        service.pty.pass_gate(&format!("{id}/copied"));
+    }
+
+    /// The same for a plain terminal. An account that is gone is refused by the checks of the start.
+    pub(super) fn stage_for_shell(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+    ) -> Option<Result<carry::Staged>> {
+        let id = self.account_id.as_ref().filter(|_| self.carries_file())?;
+        let account = store.lock().expect("store poisoned").account(id);
+        let home = service.account_home(&account.ok()??)?;
+        let staged = self.stage_history(&home);
+        #[cfg(test)]
+        self.pass_copied(service);
+        Some(staged)
     }
 
     pub(super) fn prepare(
@@ -530,6 +553,14 @@ impl Selection {
         }
         Ok(())
     }
+}
+
+/// Puts the copy in its place once the start has passed its checks under the lock of the store, or
+/// refuses it where somebody has gone on with the conversation since.
+pub(super) fn place(staged: carry::Staged) -> Result<()> {
+    staged.check().map_err(moves::carry_failure)?;
+    staged.place().map_err(moves::carry_failure)?;
+    Ok(())
 }
 
 pub(super) fn project_mode(store: &Store, project: &str) -> Result<AdapterAgentMode> {
@@ -669,6 +700,7 @@ impl Selection {
         store: &Store,
         row: &TerminalRecord,
         env: &mut Environment,
+        staged: Option<Result<carry::Staged>>,
     ) -> Result<()> {
         self.check(service, store)?;
         if project_mode(store, row.project_id.as_deref().ok_or_else(internal)?)?
@@ -707,8 +739,7 @@ impl Selection {
                 return Err(refusal);
             }
             if self.carries_file() {
-                let target = service.account_home(&account).ok_or_else(internal)?;
-                self.copy_history(&target)?;
+                place(staged.ok_or_else(internal)??)?;
             }
         } else if let Some(name) = self.binding.client.home_variable() {
             env.remove(OsStr::new(name));

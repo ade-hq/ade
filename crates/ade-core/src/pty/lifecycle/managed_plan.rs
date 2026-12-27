@@ -1681,7 +1681,7 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
     if service.pty.check_stopping().is_err() {
         return;
     }
-    let ended = ended_waits(service, &mut shared.lock().expect("store poisoned"));
+    let ended = ended_waits(service, &mut shared.lock().expect("store poisoned"), now());
     let Ok(ended) = ended else {
         service.trace("account.end_follow_failed");
         return;
@@ -1699,12 +1699,12 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
 }
 
 /// The tabs with an end that has come, each with the accounts whose kept reserve ended, and without
-/// those whose own look is still to come.
+/// those whose own look is still to come. `at`: the time of this look.
 fn ended_waits(
     service: &std::sync::Arc<Service>,
     store: &mut Store,
+    at: i64,
 ) -> Result<Vec<(TerminalRecord, Apart)>> {
-    let at = now();
     let mut ended = Vec::new();
     let mut blocks = Vec::<AccountMoveBlocked>::new();
     for reason in [
@@ -1720,6 +1720,12 @@ fn ended_waits(
         }
     }
     for mut block in blocks {
+        // The try for it can outlive the time that was written before it, as where the computer
+        // sleeps meanwhile. Until it is over the agent may still start, and nothing is asked or
+        // told; what stands then is looked at by a later pass.
+        if service.pty.on_its_way(&block.terminal_id) {
+            continue;
+        }
         let mut changed = false;
         let mut waited = BTreeSet::new();
         // While a time is still to come, nobody is told that the questions are over.
@@ -1761,7 +1767,7 @@ fn ended_waits(
                 store
                     .update_move_block_skips(&block)
                     .map_err(store_failure)?;
-                crate::tasks::ended::account_follows(service, store, &block.terminal_id);
+                crate::tasks::ended::account_follows_at(service, store, &block.terminal_id, at);
                 let row = super::terminal(store, &block.terminal_id)?;
                 service.pty.publish_updated(service, store, row)?;
                 continue;
@@ -1803,11 +1809,18 @@ fn ended_waits(
             };
             ended.push((row, apart));
         } else if (block.skipped.iter()).any(|skip| gives_a_try(skip) && skip.until.is_some()) {
-            // The project can stop moving its agents while this one waits.
-            crate::tasks::ended::account_follows(service, store, &block.terminal_id);
+            // The project can stop moving its agents while this one waits. By a later time than this
+            // look's own the wait could seem over, and no try has begun.
+            crate::tasks::ended::account_follows_at(service, store, &block.terminal_id, at);
         }
     }
     Ok(ended)
+}
+
+/// One look at the waits at this time. Whether it found nothing to try.
+#[cfg(test)]
+pub(crate) fn looks_at(service: &std::sync::Arc<Service>, store: &mut Store, at: i64) -> bool {
+    ended_waits(service, store, at).is_ok_and(|ended| ended.is_empty())
 }
 
 /// A plan change can remove a potential successor even from a stopped tab without a retry block.

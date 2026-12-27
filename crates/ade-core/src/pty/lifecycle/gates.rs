@@ -3,7 +3,7 @@
 //! of every account a role runs on at the reading interval (accounts.md 4.4).
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{Condvar, Weak},
 };
 
@@ -39,8 +39,9 @@ const CLOCK_NAP: Duration = Duration::from_secs(60);
 pub(crate) struct GateClock {
     state: Mutex<Clock>,
     wake: Condvar,
-    /// The terminals that a stop of a gate is moving now.
-    moving: Mutex<HashSet<String>>,
+    /// The terminals that the core moves now after a stop of a gate or looks for an account for
+    /// once more, with how many such ways are under way.
+    moving: Mutex<HashMap<String, usize>>,
     #[cfg(test)]
     queued_turns: Mutex<Option<Vec<GateScope>>>,
 }
@@ -52,13 +53,19 @@ struct Clock {
     running: bool,
 }
 
-/// The move that follows a stop of a gate, for as long as this is held.
-struct GateMove(Arc<GateClock>, String);
+/// The move that follows a stop of a gate, or a later try of it, for as long as this is held.
+pub(super) struct GateMove(Arc<GateClock>, String);
 
 impl Drop for GateMove {
     fn drop(&mut self) {
         let mut moving = self.0.moving.lock().expect("gate moves poisoned");
-        moving.remove(&self.1);
+        // A person who changes the plan can begin a second try beside the first.
+        if let Some(count) = moving.get_mut(&self.1) {
+            *count -= 1;
+            if *count == 0 {
+                moving.remove(&self.1);
+            }
+        }
     }
 }
 
@@ -1127,18 +1134,19 @@ impl Manager {
         after_stop(service, &store, terminal, none_free).unwrap_or_default()
     }
 
-    /// Whether a stop of a gate is moving this agent now.
+    /// Whether the core is moving this agent now after a stop of a gate, or looks for an account
+    /// for it once more.
     pub(crate) fn gate_moves(&self, terminal: &str) -> bool {
         self.gate_clock
             .moving
             .lock()
             .expect("gate moves poisoned")
-            .contains(terminal)
+            .contains_key(terminal)
     }
 
-    fn gate_move(&self, terminal: &str) -> GateMove {
+    pub(super) fn gate_move(&self, terminal: &str) -> GateMove {
         let mut moving = self.gate_clock.moving.lock().expect("gate moves poisoned");
-        moving.insert(terminal.to_owned());
+        *moving.entry(terminal.to_owned()).or_default() += 1;
         GateMove(self.gate_clock.clone(), terminal.to_owned())
     }
 }

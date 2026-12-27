@@ -1054,6 +1054,8 @@ export const ru: typeof en = {
     /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
     conversationOpen: (terminal: string) =>
       `Этот разговор открыт в терминале «${terminal}». Завершите его там, потом продолжите здесь.`,
+    /** Without the last sentence a person whose conversation is at work would press in circles. */
+    conversationChanged: `Разговор изменился, пока ${appName} его копировал. Запустите ещё раз. Если он открыт где-то ещё, сначала остановите его там.`,
     /** An older Antigravity takes the person's own settings, which lead off the subscription. */
     antigravityRoute: {
       provider: (version: string) =>
@@ -2819,6 +2821,14 @@ export const ru: typeof en = {
     startAgent: "Запустить агента",
     dismissResult: "Скрыть результат запуска",
     openOutput: "Открыть вывод последнего запуска",
+    /** A press on a palette row that is older than the button's state. */
+    late: {
+      ended: "Команда уже завершилась.",
+      another:
+        "Тот запуск уже завершился. Сейчас идёт новый, он не остановлен.",
+      running: "Команда уже выполняется.",
+      changed: "Команду этой кнопки изменили. Ничего не запущено.",
+    },
   },
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {
