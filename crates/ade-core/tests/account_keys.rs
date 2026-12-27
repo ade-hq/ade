@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use ade_core::supervisor::run_with_account_key_vendor;
+use ade_core::{supervisor::run_with_account_key_vendor, wire::accounts::AccountClient};
 use ade_platform::{
     BaseEnvironment, Environment, Interaction, IpcStream, Platform, PlatformError, SecretKey,
     SecretList, SecretStore, SecretStoreState, SecretValue, ShellInfo, Shells,
@@ -559,6 +559,24 @@ fn startup_removes_a_stage_written_before_the_replacement_commit() {
         )
         .unwrap();
 
+    machine.lock_secrets(true);
+    let (mut blocked, machine, mut stream) = serve(machine.another_instance(), machine, &vendor);
+    let receipt = blocked.request(&mut *stream, 3, "operation.get", json!({"op_id": op}));
+    assert_eq!(
+        receipt["result"]["operation"]["state"], "running",
+        "an interrupted key replacement must stay running while its staged slot cannot be removed"
+    );
+    assert_eq!(machine.prompts_shown(), 0);
+    blocked.stop(&mut *stream);
+    drop(blocked);
+    machine.lock_secrets(false);
+    assert!(
+        secrets
+            .get(&staged, Interaction::NotAllowed)
+            .unwrap()
+            .is_some()
+    );
+
     let (mut restarted, _, mut stream) = serve(machine.another_instance(), machine, &vendor);
     let receipt = restarted.request(&mut *stream, 3, "operation.get", json!({"op_id": op}));
     assert_eq!(receipt["result"]["operation"]["state"], "failed");
@@ -579,6 +597,74 @@ fn startup_removes_a_stage_written_before_the_replacement_commit() {
         json!({"account_id": id}),
     );
     assert_eq!(checked["result"]["payer"], "key");
+    restarted.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn startup_removes_the_slot_and_home_of_an_interrupted_key_add() {
+    let root = tempfile::tempdir().unwrap();
+    let original = synthetic_key();
+    let vendor = Vendor::start(vec![(&original, 200)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let (first, existing) = add(&core, &mut *stream, &original);
+    let paths = core.client.paths.dirs();
+    let id = Uuid::now_v7().to_string();
+    let homes = paths
+        .data
+        .join("accounts")
+        .join(AccountClient::ClaudeCode.slug());
+    let home = homes.join(&id);
+    let database = paths.state.join("ade.sqlite3");
+    core.stop(&mut *stream);
+    drop(core);
+
+    // A crash left the admitted ADD, its home and its key before writing the account row.
+    let op = Uuid::now_v7();
+    let db = rusqlite::Connection::open(database).unwrap();
+    db.execute(
+        "INSERT INTO operations (op_id, op, args_hash, target_kind, target_id, scope,
+            principal, state, trees, core_instance, created_at, updated_at)
+         SELECT ?1, op, args_hash, target_kind, ?2, scope,
+            principal, 'running', trees, core_instance, created_at, updated_at
+         FROM operations WHERE op_id = ?3",
+        [op.to_string(), id.clone(), first.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("settings.json"), "{}").unwrap();
+    let staged = SecretKey {
+        account: format!("account-key:{id}:{op}"),
+    };
+    let secrets = machine.another_instance().secrets;
+    secrets
+        .set(
+            &staged,
+            "Stand-in stage",
+            &SecretValue::new(synthetic_key().into_bytes()).unwrap(),
+            Interaction::NotAllowed,
+        )
+        .unwrap();
+
+    let (mut restarted, _, mut stream) = serve(machine.another_instance(), machine, &vendor);
+    let receipt = restarted.request(&mut *stream, 3, "operation.get", json!({"op_id": op}));
+    assert_eq!(receipt["result"]["operation"]["state"], "failed");
+    assert_eq!(
+        receipt["result"]["operation"]["error"]["code"],
+        "interrupted"
+    );
+    assert!(
+        secrets
+            .get(&staged, Interaction::NotAllowed)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !home.exists(),
+        "the interrupted key add must remove its staged home"
+    );
+    assert!(homes.join(existing.as_str().unwrap()).is_dir());
     restarted.stop(&mut *stream);
     vendor.finish();
 }
