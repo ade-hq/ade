@@ -1,0 +1,100 @@
+name: ADE-1023 refusal and recovery cases
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1023-refusal-scenes]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  ADE_1023_PRODUCT: ed18593c8e455b1f47555103ba4dbfe40a5c9af7
+
+jobs:
+  clippy:
+    name: Core Clippy (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults: &bash
+      run:
+        shell: bash
+    steps:
+      - &windows-checkout
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 5
+      - &source
+        name: Check the product commit
+        run: |
+          test "$(git rev-parse HEAD^)" = "$ADE_1023_PRODUCT"
+          git diff --exit-code "$ADE_1023_PRODUCT" -- crates contracts docs ui/src
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &public
+        run: node scripts/check-public.mjs
+      - &linux-setup
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &windows-setup
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &install
+        run: bun install --frozen-lockfile
+      - &build
+        run: bun run build
+      - &registry-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+
+  cases:
+    name: Named core cases and controls (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults: *bash
+    steps:
+      - *windows-checkout
+      - *checkout
+      - *source
+      - *node
+      - *public
+      - *linux-setup
+      - *windows-setup
+      - *install
+      - *build
+      - *registry-cache
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Use the short temporary path for core cases
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - run: node scripts/ci/ade-1023-refusal-scenes.mjs

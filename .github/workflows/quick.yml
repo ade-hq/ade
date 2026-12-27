@@ -13,7 +13,14 @@ on:
   # Every branch but main, full/** and real/**, no tags. A real/** branch only
   # starts its own workflow; the quick run of its head is the work branch's.
   push:
-    branches: ["**", "!main", "!full/**", "!real/**"]
+    branches:
+      [
+        "**",
+        "!main",
+        "!full/**",
+        "!real/**",
+        "!DXVSI/probe-ade-1023-refusal-scenes",
+      ]
 
 permissions:
   contents: read
