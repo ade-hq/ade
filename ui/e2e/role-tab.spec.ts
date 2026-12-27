@@ -12,9 +12,13 @@ import {
   releaseAnswers,
   sentTimes,
 } from "./support/late-answer";
+import * as control from "./support/control-core";
 import { pressInPlace } from "./support/press";
+import { en } from "../src/i18n/en";
+import { ru } from "../src/i18n/ru";
 import type {
   Common_Account,
+  Common_AccountGateStop,
   Common_AccountProjectSettings,
   Common_AccountProjectShare,
   Common_AdapterRole,
@@ -3150,6 +3154,266 @@ test.describe("limit gates", () => {
         await update(passed);
         await expect(line).toHaveText(lines.passed);
       }
+    });
+  }
+
+  // ADE-1075: a stop at a bound of the person's names what the person does next, and only that.
+  for (const language of ["ru", "en"] as const) {
+    const words = { ru, en }[language];
+    const { gate } = words.accounts;
+    const inTerminals = (page: Page) =>
+      page
+        .getByRole("tabpanel", {
+          name: { ru: "Терминалы", en: "Terminals" }[language],
+          exact: true,
+        })
+        .locator(".role-tab-header");
+    const at90: Common_AccountGateStop = {
+      gate: "ceiling",
+      limit_percent: 90,
+      percent: 95,
+      window: "five_hour",
+      resets_at: reset,
+    };
+    const stoppedAt = (
+      stop: Common_AccountGateStop,
+      answer: Partial<Common_Terminal> = {},
+    ): Common_Terminal => ({
+      ...terminal,
+      survivors: "none",
+      limit_goes_on: false,
+      ...answer,
+      agent: {
+        ...terminal.agent!,
+        session: { ...terminal.agent!.session, resumable: true },
+        notes: [],
+        gate_stop: stop,
+      },
+    });
+    const later = "2026-12-10T19:00:00.000Z";
+    const share: Common_AccountGateStop = { ...at90, gate: "project_share" };
+    const overflow: Common_AccountGateStop = {
+      ...at90,
+      gate: "overflow_maximum",
+      limit_percent: 80,
+    };
+    const nothing = {
+      limit_percent: 0,
+      percent: 0,
+      window: null,
+      resets_at: null,
+    };
+    const states: [name: string, tab: Common_Terminal, line: string][] = [
+      [
+        "reset-known",
+        stoppedAt({ ...at90, resets_at: later }),
+        gate.startAfterReset,
+      ],
+      [
+        "reset-unknown",
+        stoppedAt({ ...at90, resets_at: null }),
+        `${gate.ceilingReached(90, null)}. ${gate.raiseAndStart.ceiling}`,
+      ],
+      [
+        "ceiling-zero",
+        stoppedAt({ ...at90, ...nothing }),
+        gate.nothingStarts.ceiling,
+      ],
+      [
+        "share-zero",
+        stoppedAt({ ...share, ...nothing }),
+        gate.nothingStarts.share,
+      ],
+      [
+        "time-passed",
+        stoppedAt({ ...share, limit_percent: 40 }),
+        gate.boundTimePassed.share(40),
+      ],
+      [
+        "room",
+        stoppedAt(overflow, { limit_room: true }),
+        gate.boundHasRoom.overflow(80),
+      ],
+      [
+        "lifted",
+        stoppedAt({ ...at90, resets_at: later }, { bound_lifted: true }),
+        gate.boundLifted.ceiling(90),
+      ],
+    ];
+
+    test(`after a stop at a bound the tab says what the person does, ${language}`, async ({
+      page,
+    }, info) => {
+      await page.clock.setFixedTime(new Date("2026-12-10T14:05:00.000Z"));
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        language,
+      );
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: states[0]![1],
+        epoch,
+        at,
+        accounts: [subscription],
+        limitAnswer: true,
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+      );
+      const update = (next: Common_Terminal) =>
+        page.evaluate((value) => {
+          const send = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+            terminal: Common_Terminal,
+          ) => void;
+          send(value);
+        }, next);
+      const line = inTerminals(page).locator(".role-tab-gate");
+      for (const width of [390, 1200]) {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        for (const [name, tab, text] of states) {
+          await update(tab);
+          if (name === "reset-known") await expect(line).toContainText(text);
+          else await expect(line).toHaveText(text);
+          await expectColumns(page);
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBeLessThanOrEqual(width);
+          await page.evaluate(() => document.fonts.ready);
+          await shot(page, {
+            path: info.outputPath(`ade-1075-${language}-${width}-${name}.png`),
+            animations: "disabled",
+          });
+        }
+      }
+      // adehq starts the agent itself, or has not said yet.
+      const passed = stoppedAt(at90);
+      for (const limit_goes_on of [true, undefined]) {
+        await update({ ...passed, limit_goes_on });
+        await expect(line).toHaveCount(0);
+        await update(passed);
+        await expect(line).toHaveText(gate.boundTimePassed.ceiling(90));
+      }
+    });
+
+    test(`a signed-out account asks for the sign-in once, ${language}`, async ({
+      page,
+    }, info) => {
+      await page.clock.setFixedTime(new Date("2026-12-10T14:05:00.000Z"));
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        language,
+      );
+      await addCoreBridge(page, coreBridge, {
+        project,
+        terminal: stoppedAt(at90),
+        epoch,
+        at,
+        accounts: [
+          {
+            ...subscription,
+            sign_in: { ...subscription.sign_in, state: "signed_out" },
+          },
+        ],
+        limitAnswer: true,
+      });
+      await page.goto(
+        `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+      );
+      const header = inTerminals(page);
+      const link = header.getByRole("link", {
+        name: words.accounts.plan.signIn,
+        exact: true,
+      });
+      for (const width of [390, 1200]) {
+        await page.setViewportSize({
+          width,
+          height: width === 390 ? 844 : 900,
+        });
+        await expect(header.locator(".role-tab-gate")).toHaveText(
+          `${gate.signInAndStart} ${words.accounts.plan.signIn}`,
+        );
+        await expect(link).toHaveCount(1);
+        await expect(link).toHaveAttribute(
+          "href",
+          new RegExp(`#account-${accountId}$`),
+        );
+        await expectColumns(page);
+        await page.evaluate(() => document.fonts.ready);
+        await shot(page, {
+          path: info.outputPath(`ade-1075-${language}-${width}-sign-in.png`),
+          animations: "disabled",
+        });
+      }
+    });
+
+    test(`the plan's own link is the only one to sign in, ${language}`, async ({
+      page,
+    }) => {
+      const tab = control.terminals[0]!;
+      const role = control.roles[1]!;
+      const account = control.accounts[0]!;
+      await page.addInitScript(
+        (value) => localStorage.setItem("ade.ui.language.v1", value),
+        language,
+      );
+      await control.addControlCore(page, {
+        available: true,
+        approvals: [],
+        sessions: [],
+        consents: [],
+        roles: [role],
+        terminals: [
+          {
+            ...tab,
+            state: "exited",
+            limit_goes_on: false,
+            bound_lifted: true,
+            agent: { ...tab.agent!, notes: [], gate_stop: at90 },
+          },
+        ],
+        accounts: [
+          {
+            ...account,
+            sign_in: { ...account.sign_in, state: "signed_out" },
+          },
+        ],
+        launches: [],
+        planPreviews: {
+          [role.id]: {
+            next: null,
+            active: null,
+            outcome: null,
+            limits: [],
+            skipped: [{ account_id: account.id, reason: "signed_out" }],
+            reason: "signed_out",
+            retry_at: null,
+            auto_move: false,
+            choice: null,
+          },
+        },
+      });
+      await page.goto(
+        `/?project=${role.project_id}&tab=terminals&terminal=${tab.id}`,
+      );
+      const header = page.locator(".project-terminals .role-tab-header");
+      await expect(
+        header.locator(".account-plan-status").getByRole("link", {
+          name: words.accounts.plan.signIn,
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(header.locator(".role-tab-gate")).toHaveText(
+        gate.signInAndStart,
+      );
+      await expect(
+        header.getByRole("link", {
+          name: words.accounts.plan.signIn,
+          exact: true,
+        }),
+      ).toHaveCount(1);
     });
   }
 

@@ -2,6 +2,8 @@
 //! (docs/contracts/core-ipc.md, `limit_room`): room counts only from the stop on.
 use super::*;
 
+mod bounds;
+
 /// The agent has stopped at the limit of its only account, and nothing brings it back.
 async fn stays_stopped() -> (Core, Client, Pair, Worker) {
     let (core, mut owner, pair, worker) = team().await;
@@ -157,4 +159,82 @@ async fn rooms(window: &mut Client, terminal: &Value) -> Vec<Value> {
             rooms.push(tab["limit_room"].clone());
         }
     }
+}
+
+/// Event: the tab says that the limit has reset, and then Claude Code refuses a turn of another
+/// session at the next limit. Nobody can ask for the limits of this account, so the status line and
+/// that refusal are all that is known of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_no_longer_speaks_of_room_after_a_refusal_at_the_limit() {
+    let (core, _owner, pair, worker) = stays_stopped().await;
+    let terminal = &worker.started["terminal"];
+    never_asked(&core, &pair.first);
+    let mut events = limit_tab_events(&core).await;
+    let ended = ended_at(&core, &worker);
+    wait("a later moment", || (now() > ended).then_some(())).await;
+    status_line(&core, &pair.first, terminal, 20, now());
+    assert_eq!(rooms(&mut events, terminal).await, [json!(true)]);
+    let told = {
+        let service = core.service();
+        let store = store(&core);
+        let mut store = store.lock().unwrap();
+        service.record_claude_refusal(
+            &mut store,
+            terminal["id"].as_str().unwrap(),
+            terminal["generation"].as_u64().unwrap(),
+            Some(now() + 2 * HOUR),
+        )
+    };
+    assert_eq!(told.unwrap().as_deref(), Some(pair.first.id.as_str()));
+    assert_eq!(rooms(&mut events, terminal).await, [Value::Null]);
+}
+
+/// Event: the person has signed the account out, and its limits are opened. The numbers are taken
+/// away without a question, and with them the room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_no_longer_speaks_of_room_after_a_sign_out() {
+    for state in ["signed_out", "expired"] {
+        let (core, mut owner, pair, worker) = room_after_the_stop().await;
+        let terminal = &worker.started["terminal"];
+        let mut events = limit_tab_events(&core).await;
+        let says = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', ?1) WHERE id = ?2";
+        let changed = under_lock(&core, || {
+            core.db().execute(says, params![state, pair.first.id])
+        });
+        assert_eq!(changed.unwrap(), 1);
+        let read = json!({"account_id": pair.first.id});
+        ok(&owner.req("account.read_limits", read).await);
+        assert_eq!(
+            rooms(&mut events, terminal).await,
+            [Value::Null],
+            "the account is {state}"
+        );
+    }
+}
+
+/// The agent has stopped for good, and its tab says that there is room again.
+async fn room_after_the_stop() -> (Core, Client, Pair, Worker) {
+    let (core, owner, pair, worker) = stays_stopped().await;
+    let ended = ended_at(&core, &worker);
+    under_lock(&core, || {
+        pair.first.reading_at(&core, 20, now() + HOUR, ended + 1)
+    });
+    core.service().pty.publish_limit_answer_change(
+        &core.service(),
+        &store(&core).lock().unwrap(),
+        worker.started["terminal"]["id"].as_str().unwrap(),
+    );
+    let mut window = window_with_limit_answer(&core).await;
+    let tab = tab_after_limit(&mut window, &pair, &worker).await;
+    assert_eq!(tab["limit_room"], true, "{tab}");
+    (core, owner, pair, worker)
+}
+
+/// Claude Code gives no limits for a plan of this kind, which adehq knows from an earlier question.
+fn never_asked(core: &Core, account: &Account) {
+    let store = store(core);
+    let mut db = store.lock().unwrap();
+    let mut row = db.account(&account.id).unwrap().unwrap();
+    let why = crate::wire::usage::UsageNoneWhy::ClaudePlanUnsupported;
+    db.save_claude_limit_failure(&mut row, why, now()).unwrap();
 }

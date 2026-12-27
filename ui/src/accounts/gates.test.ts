@@ -11,8 +11,10 @@ import {
   commandWaitLine,
   limitOverLine,
   nextGateReset,
+  ownStartLine,
   roleGateLine,
   type RoleGate,
+  type StopFacts,
 } from "./gates";
 
 const now = Date.parse("2026-12-10T10:00:00.000Z");
@@ -161,5 +163,135 @@ describe("the role header's gate line", () => {
     expect(commandWaitLine(null, until, due - 1)).toBe(waits);
     expect(commandWaitLine(reason, until, due)).toBe(reason);
     expect(commandWaitLine(reason, undefined, due - 1)).toBe(reason);
+  });
+});
+
+// ADE-1075: a line that leaves the start to the person while the account
+// refuses it, or while adehq starts the agent itself, sends them for nothing.
+describe("a bound after which only the person starts the agent", () => {
+  const after = Date.parse(reset);
+  const kinds = [
+    ["ceiling", "ceiling"],
+    ["project_share", "share"],
+    ["five_hour_share", "share"],
+    ["overflow_maximum", "overflow"],
+  ] as const;
+  const facts = (change: Partial<StopFacts>): StopFacts => ({
+    stop: shareStop,
+    now,
+    goesOn: false,
+    room: undefined,
+    lifted: undefined,
+    gates: [],
+    plan: [],
+    full: false,
+    signedOut: false,
+    ...change,
+  });
+  const line = (change: Partial<StopFacts>) =>
+    ownStartLine(facts(change))?.line;
+
+  test.each(kinds)("%s: each state has its own line", (gate, words) => {
+    const stop = { ...shareStop, gate, limit_percent: 80 };
+    const undated = { ...stop, resets_at: null };
+    const reached = {
+      ceiling: text.ceilingReached,
+      share: text.shareReached,
+      overflow: text.overflowExceeded,
+    }[words];
+    expect(line({ stop })).toBe(
+      `${reached(80, reset)}. ${text.startAfterReset}`,
+    );
+    expect(line({ stop: undated })).toBe(
+      `${reached(80, null)}. ${text.raiseAndStart[words]}`,
+    );
+    expect(line({ stop: undated, now: after })).toBe(
+      `${reached(80, null)}. ${text.raiseAndStart[words]}`,
+    );
+    expect(line({ stop, now: after })).toBe(text.boundTimePassed[words](80));
+    for (const at of [now, after]) {
+      expect(line({ stop, now: at, room: true })).toBe(
+        text.boundHasRoom[words](80),
+      );
+      expect(line({ stop, now: at, lifted: true })).toBe(
+        text.boundLifted[words](80),
+      );
+    }
+  });
+
+  test.each(kinds)("%s of nothing", (gate, words) => {
+    const stop = { ...shareStop, gate, limit_percent: 0 };
+    if (words === "overflow") {
+      expect(line({ stop })).toBe(
+        `${text.overflowExceeded(0, reset)}. ${text.startAfterReset}`,
+      );
+      expect(line({ stop, room: true })).toBe(text.boundHasRoom.overflow(0));
+    } else {
+      expect(line({ stop: { ...stop, resets_at: null } })).toBe(
+        text.nothingStarts[words],
+      );
+    }
+    expect(line({ stop, lifted: true })).toBe(text.boundLifted[words](0));
+  });
+
+  test("nothing where adehq starts the agent, or has not said yet", () => {
+    for (const [gate] of kinds)
+      for (const goesOn of [true, undefined])
+        for (const at of [now, after])
+          expect(
+            ownStartLine(
+              facts({ stop: { ...shareStop, gate }, now: at, goesOn }),
+            ),
+          ).toBeNull();
+    expect(ownStartLine(facts({ stop: undefined }))).toBeNull();
+  });
+
+  test("a bound that holds the account now comes before the one that is over", () => {
+    const later = "2026-12-10T19:00:00.000Z";
+    const held = { state: "at", percent: 96, window: null } as const;
+    const ceiling: RoleGate = {
+      kind: "ceiling",
+      limit: 95,
+      gate: { ...held, resets_at: later },
+    };
+    const planned = {
+      kind: "overflow_maximum",
+      limit_percent: 70,
+      gate: { ...held, resets_at: null },
+      vendor_percent: null,
+    } as const;
+    for (const over of [{ lifted: true }, { room: true }, { now: after }]) {
+      expect(line({ ...over, gates: [ceiling] })).toBe(
+        `${text.ceilingReached(95, later)}. ${text.startAfterReset}`,
+      );
+      expect(line({ ...over, plan: [planned] })).toBe(
+        `${text.overflowExceeded(70, null)}. ${text.raiseAndStart.overflow}`,
+      );
+      expect(line({ ...over, gates: [unknownCeiling] })).toBe(
+        text.ceilingUnknown(90),
+      );
+      expect(line({ ...over, full: true })).toBeNull();
+    }
+    expect(line({ now: after, gates: [reachedShare] })).toBe(
+      text.boundTimePassed.share(50),
+    );
+  });
+
+  test("a signed-out account asks for the sign-in before the start", () => {
+    const signIn = { line: text.signInAndStart, signIn: true };
+    const vendor = { ...shareStop, gate: "vendor_limit" as const };
+    for (const over of [
+      { now: after },
+      { lifted: true },
+      { now: after, gates: [unknownCeiling] },
+      { now: after, stop: vendor },
+    ])
+      expect(ownStartLine(facts({ ...over, signedOut: true }))).toEqual(signIn);
+    // The bound still holds: the sign-in alone would not start the agent.
+    expect(ownStartLine(facts({ signedOut: true }))).toEqual({
+      line: `${text.shareReached(50, reset)}. ${text.startAfterReset}`,
+      signIn: false,
+    });
+    expect(ownStartLine(facts({ stop: vendor, signedOut: true }))).toBeNull();
   });
 });

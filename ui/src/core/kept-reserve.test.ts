@@ -215,6 +215,15 @@ describe("the tab of an agent that waits says each thing once (ADE-549)", () => 
     );
   });
 
+  test("a bound that the line above already names is not said again (ADE-1075)", () => {
+    const named = role.moveKeepsReserve("Account b", early);
+    for (const [gate, reason] of bounds) {
+      const tab = withoutItsLine(waiting(gate, ["b", "slowed", early]));
+      expect(notice(tab)).toBe(`${role.sentence(reason)} ${named}`);
+      expect(moveNoticeText(tab, label, Date.now(), false, true)).toBe(named);
+    }
+  });
+
   test("the list leaves out only the account that the sentence names", () => {
     const ids = (...skips: Skip[]) =>
       noticeSkips(waiting("ceiling", ...skips)).map(
