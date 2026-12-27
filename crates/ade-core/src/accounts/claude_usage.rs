@@ -185,9 +185,9 @@ pub(super) fn told_since_refused(row: &AccountRecord) -> bool {
     }
 }
 
-/// Whether a start that nobody pressed asks the client nothing here, and goes by the stored sign-in
-/// and the settings (accounts.md 4.4).
-pub(crate) fn goes_by_stored(row: &AccountRecord) -> bool {
+/// Whether nobody can ask the client for new numbers (accounts.md 4.4). It is only asked who is
+/// signed in, and a reading there grows old.
+pub(crate) fn gets_no_numbers(row: &AccountRecord) -> bool {
     row.account.client == AccountClient::ClaudeCode
         && (version_refused(row) || unaskable(row).is_some() && !told_since_refused(row))
 }

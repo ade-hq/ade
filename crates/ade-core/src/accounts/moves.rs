@@ -13,7 +13,7 @@ use super::{
     Result,
     billing_route::NoPlan,
     claude_question::{Live, Start},
-    claude_usage,
+    claude_usage::gets_no_numbers,
     departure::By,
     gate::Gates,
     get, invalid,
@@ -104,6 +104,8 @@ fn plain_refusal() -> crate::wire::common::Error<ErrorCode> {
     )
 }
 
+/// Why a route is given up for an account whose client gives no numbers.
+const NO_NUMBERS: &str = "reading_unknown";
 /// In the details of a skip: the client on the account did not answer in time.
 const UNANSWERED: &str = "unanswered";
 /// The client was asked for its status alone, and no later step for the account asks at all: whether
@@ -532,14 +534,22 @@ impl Service {
         // Qwen Code has no status command to ask (accounts.md 5.3): check 1 has read its stored
         // sign-in, and no program of it runs here.
         if asks != Asks::Nothing && request.client == AccountClient::ClaudeCode {
+            // Nobody can renew the numbers there, and without room in them no move goes on.
+            if !request.by_hand && gets_no_numbers(&row) {
+                match self.target_verdict(&row) {
+                    LimitVerdict::Room => {}
+                    LimitVerdict::Full => return Err(skipped(id, MoveSkipReason::ReadingFull)),
+                    LimitVerdict::Unknown => {
+                        return Err(skipped(id, MoveSkipReason::ReadingUnknown));
+                    }
+                }
+            }
             let start = if request.billing.is_some() {
                 Start::Automatic
             } else {
                 Start::ByHand
             };
-            let alone = asks == Asks::SignIn
-                && start == Start::ByHand
-                && super::claude_usage::goes_by_stored(&row);
+            let alone = asks == Asks::SignIn && start == Start::ByHand && gets_no_numbers(&row);
             let said = |mut refusal: crate::wire::common::Error<ErrorCode>| {
                 if alone {
                     refusal.details.insert(ASKED_ALONE.into(), json!(false));
@@ -556,6 +566,7 @@ impl Service {
                 }
                 Live::SignIn(_) => return said(metered(id, request.confirm_spend)),
                 Live::Nobody => return said(skipped(id, MoveSkipReason::SignedOut)),
+                Live::NoNumbers => return Err(skipped(id, MoveSkipReason::ReadingUnknown)),
                 live @ (Live::NoAnswer | Live::Silent) => {
                     let row = get(&handle.lock().expect("store poisoned"), id)?;
                     let reason = match self.target_verdict(&row) {
@@ -727,10 +738,8 @@ impl Service {
     }
 
     /// The same where the room is judged elsewhere, and only who pays is asked. The question about the
-    /// limits goes first here too: the status alone can lose a sign-in that has to be renewed
-    /// (accounts.md 1.5, rule 3). So a folder that gets no such question is not asked here yet, and
-    /// goes by what is stored and by the settings. On a plan without such numbers the status alone is
-    /// asked once a session has told them, since the client has run there (4.1).
+    /// limits goes first here too; a folder that gets none is asked who is signed in beside a client
+    /// that is only introduced (accounts.md 1.5, rule 3).
     pub(crate) fn check_payer(
         &self,
         row: &AccountRecord,
@@ -758,23 +767,6 @@ impl Service {
         billing: BillingCheck<'_>,
         whose: Whose,
     ) -> Result<()> {
-        if crate::supervisor::duty::cannot_be_asked(row) && !claude_usage::told_since_refused(row) {
-            self.route_stands(row, cwd, billing, whose)
-                .map_err(|cause| left_out(row, cause))?;
-            // Another road can have asked, and reading its answer asks nobody.
-            return match self.accounts.proofs.denied(row) {
-                None => Ok(()),
-                Some(live) if whose == Whose::AgentsOwn && names_a_token(row, &live) => Ok(()),
-                Some(live) if live.state == SignInState::SignedIn => Err(left_out(
-                    row,
-                    RouteFailure::GiveUp(RecoveryEndReason::BillingRoute),
-                )),
-                Some(_) => Err(left_out(
-                    row,
-                    RouteFailure::GiveUp(RecoveryEndReason::SignIn),
-                )),
-            };
-        }
         self.route(row, cwd, billing, Start::Unpressed, whose)
             .map_err(|cause| left_out(row, cause))
     }
@@ -840,6 +832,11 @@ impl Service {
             AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
                 Ok(Live::SignIn(live)) => Some((live, "claude.ai")),
                 Ok(Live::Nobody) => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
+                // The client has answered, so nobody waits for it.
+                Ok(Live::NoNumbers) => {
+                    let why = RecoveryEndReason::Forwarded(NO_NUMBERS.into());
+                    return Err(RouteFailure::GiveUp(why));
+                }
                 Ok(Live::NoAnswer | Live::Silent) | Err(_) => {
                     // A program that is not there gives no answer either, and no later check
                     // brings one: a launch would be refused for good, and so is this.

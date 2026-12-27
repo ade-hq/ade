@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::{
-    accounts::claude_usage::goes_by_stored,
+    accounts::claude_usage::gets_no_numbers,
     supervisor::{duty, timestamp},
     wire::{accounts::UnansweredSignIn, events::SubscriptionData, terminals::State},
 };
@@ -89,7 +89,7 @@ pub(in crate::pty::lifecycle) fn mark(
         };
         if known.unanswered.is_some() && known.until.is_some() && !skipped.iter().any(waits) {
             let account = store.account(id).map_err(store_failure)?;
-            if account.is_some_and(|account| goes_by_stored(&account)) {
+            if account.is_some_and(|account| gets_no_numbers(&account)) {
                 silent.insert(id.clone(), true);
             }
         }
@@ -103,7 +103,7 @@ pub(in crate::pty::lifecycle) fn mark(
         };
         // The clock can have been set back since.
         let first = (before(&account_id).and_then(since)).map_or(at, |first| first.min(at));
-        let asks: &[i64] = if once || goes_by_stored(&row) {
+        let asks: &[i64] = if once || gets_no_numbers(&row) {
             &ONCE_MS
         } else {
             &ASKS_MS
