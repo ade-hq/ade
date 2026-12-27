@@ -2,29 +2,48 @@
 
 use std::{borrow::Cow, sync::Arc};
 
-use super::{Language, Notifications, client_name};
-use crate::{supervisor::Service, wire::agents::AccountClient};
+use super::{Asks, Language, Notifications, client_name};
+use crate::{remote, supervisor::Service, wire::accounts::Account, wire::agents::AccountClient};
 
 impl Notifications {
     pub(crate) fn recovery_waiting_for_charges(
         &self,
         service: &Arc<Service>,
-        account: String,
-        client: AccountClient,
-        link: Option<String>,
+        account: &Account,
+        count: usize,
+        single: Option<(&str, &str)>,
+        (terminal, project): (&str, &str),
     ) {
         service.trace("notifications.recovery_waiting_for_charges");
         let language = Language::chosen(service);
-        let program = client_name(client);
+        let program = client_name(account.client);
+        let account = &account.label;
+        let title = match (single, language) {
+            (Some((agent, project)), _) => format!("{agent}, {project}"),
+            (None, Language::English) => format!("Agents waiting: {count}"),
+            (None, Language::Russian) => format!("Агенты ждут: {count}"),
+        };
         let text = match language {
             Language::English => {
-                format!("The agent comes back once {program} says whether there are extra charges.")
+                let agents = if count == 1 { "agent" } else { "agents" };
+                format!(
+                    "{program} has not said for half an hour whether “{account}” has extra charges. adehq will ask again, or start the {agents} yourself."
+                )
             }
             Language::Russian => {
-                format!("Агент вернётся, когда {program} ответит, есть ли доплата.")
+                format!(
+                    "{program} полчаса не отвечает, есть ли доплата на «{account}». adehq спросит ещё, или запустите сами."
+                )
             }
         };
-        self.deliver(service, language, (account, text), link);
+        let (_, label) = Asks::TurnEnded.words(language);
+        self.deliver_labelled(
+            service,
+            (title, text),
+            service.remote.terminal_link(terminal, project),
+            label,
+            Some(remote::terminal_address(terminal, project)),
+        );
     }
 
     /// The names are `None` where the record cannot be read. The link opens the role's tab.

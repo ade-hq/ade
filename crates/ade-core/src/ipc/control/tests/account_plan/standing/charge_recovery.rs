@@ -123,12 +123,8 @@ async fn know_charges(owner: &mut Client, account: &Account, answer: &str) {
 
 fn waiting_role(core: &Core, started: &Value) -> crate::store::Episode {
     let id = started["role"]["id"].as_str().unwrap();
-    let waiting = store(core)
-        .lock()
-        .unwrap()
-        .open_episode(id)
-        .unwrap()
-        .expect("silence keeps the recovery open");
+    let waiting = store(core).lock().unwrap().open_episode(id);
+    let waiting = waiting.unwrap().expect("silence keeps the recovery open");
     assert_eq!(waiting.wait_reason.as_deref(), Some(WAIT));
     waiting
 }
@@ -220,6 +216,81 @@ async fn silent_charge_read_retries_once_for_two_recoveries_after_a_restart() {
         vendor.asked_of(account),
         before + 3,
         "the clean answer also serves both roles"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_charge_wait_notice_names_its_only_agent_and_opens_that_tab() {
+    if !has_a_probe() {
+        return;
+    }
+    assert_charge_wait_notice(
+        &["one"],
+        "en",
+        "one, team",
+        "Claude Code has not said for half an hour whether “first” has extra charges. adehq will ask again, or start the agent yourself.",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_charge_wait_notice_counts_three_agents_and_opens_the_first() {
+    if !has_a_probe() {
+        return;
+    }
+    assert_charge_wait_notice(
+        &["one", "two", "three"],
+        "ru",
+        "Агенты ждут: 3",
+        "Claude Code полчаса не отвечает, есть ли доплата на «first». adehq спросит ещё, или запустите сами.",
+    )
+    .await;
+}
+
+async fn assert_charge_wait_notice(keys: &[&str], language: &str, title: &str, text: &str) {
+    let (mut core, _, mut owner, pair) = claude_wait_scene().await;
+    let account = &pair.first;
+    let mut agents = Vec::new();
+    for key in keys {
+        agents.push(start_claude_for_reboot(&core, &mut owner, &pair, key).await);
+    }
+    know_charges(&mut owner, account, "unknown").await;
+    restart_and_look(&mut core).await;
+    let first = agents
+        .iter()
+        .map(|(started, _)| waiting_role(&core, started))
+        .min_by_key(|episode| (episode.opened_at, episode.id.clone()))
+        .unwrap();
+    let service = core.service();
+    let paths = service.platform.paths.as_ref();
+    crate::lan::records::save_json(
+        paths,
+        &paths.dirs().state.join("ui-settings.json"),
+        &json!({"language":language}),
+    )
+    .unwrap();
+    service.notifications.test_capture(&service);
+    core.db()
+        .execute(
+            "UPDATE accounts SET extra_charge_evidence = json_set(extra_charge_evidence,
+                '$.recovery_wait.started_at', ?2) WHERE id = ?1",
+            params![account.id, now() - 30 * MINUTE],
+        )
+        .unwrap();
+    look(&core);
+    look(&core);
+    let notices = service.notifications.test_desktop_notices();
+    assert_eq!(notices.len(), 1, "one charge notice for the account");
+    let notice = &notices[0];
+    assert_eq!(notice.title, title, "charge notice title");
+    assert_eq!(notice.text, text, "charge notice body");
+    assert_eq!(
+        notice.address,
+        Some(format!(
+            "?project={}&tab=worktree&terminal={}",
+            pair.project, first.terminal_id
+        )),
+        "pressing the charge notice opens the first waiting agent"
     );
 }
 
@@ -363,10 +434,8 @@ async fn a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait(
     restart_and_look(&mut core).await;
 
     let role = started["role"]["id"].as_str().unwrap();
-    let waiting = store(&core)
-        .lock()
-        .unwrap()
-        .open_episode(role)
+    let waiting = store(&core).lock().unwrap().open_episode(role);
+    let waiting = waiting
         .unwrap()
         .expect("a missing credits block keeps recovery open");
     assert_eq!(waiting.wait_reason.as_deref(), Some(WAIT));
