@@ -1,0 +1,53 @@
+name: Group 89b compile
+on:
+  push:
+    branches: ["DXVSI/probe-ade-89b-compile"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  CARGO_INCREMENTAL: "1"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  core:
+    name: Compile ADE core (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the source
+        run: |
+          git diff --exit-code HEAD^ HEAD -- crates ui contracts docs Cargo.toml Cargo.lock package.json bun.lock rust-toolchain.toml
+          git show -s --format='%H %s' HEAD^
+          node scripts/check-public.mjs
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Prepare compile inputs
+        run: mkdir -p ui/dist artifacts/group89b
+      - name: Clippy with loopback and sandbox
+        run: |
+          cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings 2>&1 | tee artifacts/group89b/clippy.log
+      - name: Compile core library cases
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run 2>&1 | tee artifacts/group89b/core-compile.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: group89b-compile-${{ matrix.os }}
+          path: artifacts/group89b/
+          if-no-files-found: warn
