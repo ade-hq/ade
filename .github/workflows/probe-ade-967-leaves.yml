@@ -1,0 +1,73 @@
+name: probe ADE-967 the held client leaves
+on:
+  push:
+    branches: ["DXVSI/probe-ade-967-leaves-a"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  leaves:
+    name: the two of goes_on with and without the line on Windows
+    if: github.repository == 'ade-hq/ade'
+    timeout-minutes: 60
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    env:
+      WITHOUT: 181ae5b26fbf6c63f95601c140abd993619e5ba2
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --test conformance --no-run
+      - name: Green with the line, red without it at the wait of main
+        run: |
+          grep_shown() { grep "$@" || [ $? = 1 ]; }
+          export CARGO_TERM_COLOR=never
+          at=crates/ade-core/src/ipc/control/tests/account_plan/standing/goes_on.rs
+          m=ipc::control::tests::account_plan::standing::goes_on::
+          wrong=0
+          for form in with without; do
+            if [ "$form" = without ]; then git checkout -q "$WITHOUT" -- "$at"; fi
+            git diff --stat "$WITHOUT" -- "$at"
+            grep -n 'wait_idle' "$at"
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+            for name in a_restart_retries_an_attempt_that_had_not_proved_its_session a_watch_in_flight_during_an_orderly_stop_leaves_the_return_to_the_next_core; do
+              for round in 1 2 3; do
+                came=ok
+                cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- --exact "$m$name" > one.log 2>&1 || came=red
+                echo "LINE $form | $name | round $round | $came | $(grep -a '^test result' one.log || echo 'NO RESULT')"
+                grep_shown -aE -A1 'panicked at' one.log | cut -c1-300
+                if [ "$form" = with ]; then
+                  grep -aq '^test result: ok. 1 passed' one.log || { echo "NOT AS EXPECTED: it has to be green"; wrong=1; }
+                else
+                  { grep -aq '0 passed; 1 failed' one.log && grep -aqF 'goes_on.rs:159:' one.log && grep -aqF 'folders.wait_idle(BOUND)' one.log; } || { echo "NOT AS EXPECTED: it has to be red at the wait"; wrong=1; }
+                fi
+              done
+            done
+          done
+          exit $wrong
+      - name: The ordered stop beside them
+        if: ${{ !cancelled() }}
+        run: |
+          export CARGO_TERM_COLOR=never
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance -- --exact accounts_registry::claude_introduction::a_stop_of_the_core_lets_the_introduced_client_go_and_waits_for_its_end --nocapture > stop.log 2>&1 || { cat stop.log; exit 1; }
+          grep -aE 'closed|^test result' stop.log
+          grep -aq '^test result: ok. 1 passed' stop.log
