@@ -81,9 +81,12 @@ use crate::{
 
 type Result<T> = std::result::Result<T, Error<ErrorCode>>;
 
+pub(crate) mod unknown_limit;
+
 pub(crate) struct Registry {
     pub(crate) vendor_timeout: Duration,
     pub(crate) limits: limits::Policy,
+    pub(crate) unknown_limits: unknown_limit::Offers,
     pub(crate) moves: moves::Policy,
     // The latest install of each client (accounts.md 2.7), in memory.
     pub(crate) installs: install::Installs,
@@ -146,6 +149,7 @@ impl Default for Registry {
         Self {
             vendor_timeout: Duration::from_secs(15),
             limits: limits::Policy::default(),
+            unknown_limits: unknown_limit::Offers::default(),
             moves: moves::Policy::default(),
             installs: install::Installs::default(),
             folders: Arc::default(),
@@ -430,13 +434,33 @@ impl Service {
         args: &ResolveArgs,
         gates: gate::Gates,
         managed_claude: bool,
-        asked_account: Option<&str>,
+        prior_read: Option<gate::StartLimitCheck<'_>>,
     ) -> Result<ResolveResult> {
         require_launch_available(args.client, "account.resolve")?;
         let store = self.store_handle().ok_or_else(internal)?;
         let account = {
             let store = store.lock().expect("store poisoned");
-            let (id, resolved_by) = select(&store, args)?;
+            let (id, resolved_by) = match select(&store, args) {
+                Ok(selected) => selected,
+                Err(mut refusal) => {
+                    drop(store);
+                    if gates.direct_press()
+                        && refusal.code == ErrorCode::NoAccount
+                        && refusal
+                            .details
+                            .get("reason")
+                            .and_then(serde_json::Value::as_str)
+                            == Some("no_default")
+                    {
+                        self.offer_full_without_default(
+                            args,
+                            &mut refusal,
+                            prior_read.unwrap_or_default(),
+                        )?;
+                    }
+                    return Err(refusal);
+                }
+            };
             let row = get(&store, &id)?;
             if row.account.client != args.client {
                 return Err(invalid("/args/account_id", "client_mismatch"));
@@ -474,9 +498,71 @@ impl Service {
         if gates != gate::Gates::Skipped {
             let project = args.project_id.as_deref();
             let id = account.binding.account_id.as_str();
-            self.check_start_gates_with_read(id, project, gates, asked_account == Some(id))?;
+            self.check_start_gates_with_read(id, project, gates, prior_read.unwrap_or_default())?;
         }
         Ok(account)
+    }
+
+    /// Where no account was selected, offer a full account only if nothing can start now.
+    fn offer_full_without_default(
+        &self,
+        args: &ResolveArgs,
+        refusal: &mut Error<ErrorCode>,
+        prior_read: gate::StartLimitCheck<'_>,
+    ) -> Result<()> {
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let mut asked = prior_read
+            .account
+            .map(|id| (id.to_owned(), prior_read.fresh.map(str::to_owned)));
+        loop {
+            let store = handle.lock().expect("store poisoned");
+            let at = now();
+            let mut offers = Vec::new();
+            for row in store.registered_accounts().map_err(store_error)? {
+                if row.account.client != args.client
+                    || row.profile_retired
+                    || unusable_reason(&row.account).is_some()
+                    || gate::refuse_held(&store, &row.account.id).is_err()
+                {
+                    continue;
+                }
+                let Some(found) = gate::asked_refusal(
+                    self,
+                    &store,
+                    &row,
+                    args.project_id.as_deref(),
+                    at,
+                    gate::Gates::Pressed,
+                )
+                .map_err(store_error)?
+                else {
+                    return Ok(());
+                };
+                if found.details.contains_key("confirm_full_limit") {
+                    offers.push((row, found));
+                }
+            }
+            match offers.as_mut_slice() {
+                [] => {}
+                [(row, offer)] => {
+                    if asked.is_none() && gate::refresh_full_before_press(self, row, at) {
+                        let id = row.account.id.clone();
+                        drop(store);
+                        let read_at = self.read_limits_for_press(&id, prior_read.wait);
+                        asked = Some((id, read_at));
+                        continue;
+                    }
+                    if let Some((id, fresh)) = &asked
+                        && *id == row.account.id
+                    {
+                        gate::mark_full_offer_fresh(offer, fresh.as_deref());
+                    }
+                    gate::copy_full_offer(refusal, args.client, offer);
+                }
+                [(_, first), (_, second), ..] => gate::note_ambiguous_full(refusal, first, second),
+            }
+            return Ok(());
+        }
     }
 
     pub(crate) fn register_account(

@@ -37,6 +37,7 @@ pub(crate) fn claude_probe_unavailable(row: &AccountRecord) -> Option<UsageNoneW
 
 #[derive(Default)]
 pub(super) struct LimitRead {
+    pub(super) fresh: Option<String>,
     pub(super) floor_until: Option<i64>,
     /// Present only for a recovery that needs the charge answer.
     pub(super) charge_question: Option<Arc<AtomicBool>>,
@@ -217,7 +218,11 @@ enum Beside {
 }
 
 impl Service {
-    fn read_opencode_limits(&self, initial: &AccountRecord) -> Result<ReadLimitsResult> {
+    fn read_opencode_limits(
+        &self,
+        initial: &AccountRecord,
+        fresh: &mut Option<String>,
+    ) -> Result<ReadLimitsResult> {
         let id = &initial.account.id;
         let handle = self.store_handle().ok_or_else(internal)?;
         let endpoint = {
@@ -242,11 +247,18 @@ impl Service {
         if row.account.updated_at == initial.account.updated_at
             && row.file_id == initial.file_id
             && let Some(answer) = answer
-            && self
+        {
+            let read_at = match &answer {
+                quota::Answer::Windows(reading) => Some(reading.read_at.clone()),
+                _ => None,
+            };
+            if self
                 .save_opencode_answer(&mut store, &mut row, answer, asked_at, at)
                 .map_err(store_error)?
-        {
-            self.publish_account(row.clone(), false);
+            {
+                *fresh = read_at;
+                self.publish_account(row.clone(), false);
+            }
         }
         Ok(self.limit_result(id, row.account.limits, at))
     }
@@ -298,8 +310,10 @@ impl Service {
 
     /// For a start, or the choice of an account, that has no reading to go by (4.3): the same
     /// probe beside a session that stands idle and reports nothing new.
-    pub(crate) fn read_limits_for_start(&self, id: &str) -> Result<ReadLimitsResult> {
-        self.read_limits(id, Beside::Start)
+    pub(crate) fn read_limits_for_start(&self, id: &str) -> Result<Option<String>> {
+        let mut read = LimitRead::default();
+        self.read_limits_with(id, Beside::Start, &mut read, None)?;
+        Ok(read.fresh)
     }
 
     /// Share the reader's interval and report whether the question reached the program.
@@ -316,9 +330,14 @@ impl Service {
     pub(super) fn read_pressed_limits(
         &self,
         id: &str,
-        proof: &mut Option<super::agy_usage::Proof>,
-    ) -> Result<ReadLimitsResult> {
-        self.read_limits_with(id, Beside::Start, &mut LimitRead::default(), Some(proof))
+    ) -> Result<super::extra_usage::PressedLimitAnswer> {
+        let mut read = LimitRead::default();
+        let mut proof = None;
+        self.read_limits_with(id, Beside::Start, &mut read, Some(&mut proof))?;
+        Ok(super::extra_usage::PressedLimitAnswer {
+            fresh: read.fresh,
+            proof,
+        })
     }
 
     fn read_limits(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
@@ -384,10 +403,20 @@ impl Service {
                     source != LimitSource::OpenCode2Console || !reading.windows.is_empty()
                 })
                 .and_then(|reading| reading.age_ms(at));
-            // A press needs its own proof. The other reads keep the reader's interval.
+            let failed_start_at = (source == LimitSource::CodexAppServer
+                && beside == Beside::Start)
+                .then_some(row.limit_failure)
+                .flatten()
+                .filter(|(why, _)| *why == UsageNoneWhy::NoReading)
+                .map(|(_, when)| at.saturating_sub(when));
             let interval = self.accounts.limits.min_interval_ms;
+            // A press needs its own Antigravity proof. Other reads keep the interval.
             if !(source == LimitSource::AgyUsage && proof.is_some())
-                && let Some(age) = failure_age.or(reading_age).filter(|age| *age < interval)
+                && let Some(age) = [failure_age, reading_age, failed_start_at]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .filter(|age| *age < interval)
             {
                 read.floor_until = Some(at.saturating_add(interval.saturating_sub(age)));
                 return Ok(self.limit_result(id, row.account.limits, at));
@@ -396,7 +425,7 @@ impl Service {
         };
 
         if source == LimitSource::OpenCode2Console {
-            return self.read_opencode_limits(&row);
+            return self.read_opencode_limits(&row, &mut read.fresh);
         }
         if source == LimitSource::AgyUsage {
             // The one run that checks the sign-in also gives the reading, and both are stored
@@ -407,6 +436,7 @@ impl Service {
                 None,
                 After::Request,
                 proof.is_some().then_some(&mut inspection),
+                &mut read.fresh,
             )?;
             if let Some(proof) = proof {
                 *proof = inspection.proof;
@@ -444,6 +474,19 @@ impl Service {
             && current.account.kind == row.account.kind
             && current.account.sign_in == row.account.sign_in;
         if same_home {
+            if windows.is_none()
+                && beside == Beside::Start
+                && super::gate::refresh_full_before_press(self, &current, at)
+            {
+                let saved = current.account.limits.clone();
+                if store
+                    .save_claude_limits(&mut current, saved, Some(UsageNoneWhy::NoReading), at)
+                    .map_err(store_error)?
+                {
+                    self.publish_account(current.clone(), false);
+                }
+                return Ok(self.limit_result(id, current.account.limits, at));
+            }
             let complete = windows.is_some();
             let mut reading =
                 self.accounts
@@ -455,6 +498,7 @@ impl Service {
                 .and_then(|credits| super::extra_usage::Observation::codex(credits, asked_at));
             reading.codex_credits = credits;
             reading.codex_reset_grants = reset_grants;
+            let read_at = complete.then(|| reading.read_at.clone());
             let previous = current.account.overage;
             if store
                 .save_limit_answer_and_charges(
@@ -466,6 +510,7 @@ impl Service {
                 )
                 .map_err(store_error)?
             {
+                read.fresh = read_at;
                 self.notify_extra_charges(previous, &current.account);
                 self.publish_account_after_limit_answer(&store, current.clone());
             }
@@ -591,6 +636,7 @@ impl Service {
         Ok(Some(id))
     }
 
+    #[cfg(test)]
     pub(crate) fn record_claude_limits(
         &self,
         store: &mut Store,
@@ -606,6 +652,26 @@ impl Service {
         else {
             return Ok(None);
         };
+        self.record_claude_reported_limits(
+            store,
+            (terminal, generation),
+            rate_limits,
+            (at, None),
+            &mut None,
+        )
+    }
+
+    pub(crate) fn record_claude_reported_limits(
+        &self,
+        store: &mut Store,
+        (terminal, generation): (&str, u64),
+        rate_limits: &serde_json::Map<String, Value>,
+        (at, began_at): (i64, Option<i64>),
+        confirmed_at: &mut Option<i64>,
+    ) -> std::result::Result<Option<String>, StoreError> {
+        if rate_limits.is_empty() {
+            return Ok(None);
+        }
         let Some(binding) = store.claude_account(terminal, generation)? else {
             return Ok(None);
         };
@@ -618,12 +684,57 @@ impl Service {
         let (windows, complete) = claude_windows(rate_limits);
         let verdict = |row: &AccountRecord| Some(row.account.limits.as_ref()?.verdict);
         let before = verdict(&row);
+        let revokes = began_at
+            .zip(*confirmed_at)
+            .is_some_and(|(began, confirmed)| {
+                began >= confirmed && windows.iter().any(|window| full_claude_window(window, at))
+            });
+        if revokes {
+            *confirmed_at = None;
+        }
+        if let Some(kept) = row.account.limits.as_ref()
+            && began_at.is_none()
+            && kept
+                .windows
+                .iter()
+                .any(|window| full_claude_window(window, at))
+            && !windows.iter().any(|window| {
+                full_claude_window(window, at)
+                    && !kept.windows.iter().any(|old| {
+                        full_claude_window(old, at)
+                            && old.name == window.name
+                            && old.resets_at == window.resets_at
+                    })
+            })
+        {
+            // A cached line cannot advance the cutoff for a question or another session's turn.
+            return Ok(None);
+        }
+        if lowers_full_claude_window(&row, &windows, at) {
+            let Some(began_at) = began_at else {
+                return Ok(None);
+            };
+            let Some(sample_at) = row
+                .account
+                .limits
+                .as_ref()
+                .and_then(|reading| parse_limit_timestamp(&reading.read_at))
+            else {
+                return Ok(None);
+            };
+            let cutoff = store
+                .claude_vendor_stop_since(&row.account.id, sample_at)?
+                .unwrap_or(sample_at);
+            if began_at <= cutoff {
+                return Ok(revokes.then_some(row.account.id));
+            }
+        }
         let reading =
             self.accounts
                 .limits
                 .reading(LimitSource::ClaudeStatusline, windows, complete, at);
         if !save_told(store, &mut row, reading, at)? {
-            return Ok(None);
+            return Ok(revokes.then_some(row.account.id));
         }
         let id = row.account.id.clone();
         if verdict(&row) == before {
@@ -635,6 +746,40 @@ impl Service {
         // The caller checks the gates of 4.4 for the generations on this account.
         Ok(Some(id))
     }
+}
+
+/// A session can repeat cached figures or omit a window. Keep a full vendor window until
+/// its reset unless a quota answer or a verified later turn establishes newer evidence.
+pub(super) fn lowers_full_claude_window(
+    row: &AccountRecord,
+    windows: &[AccountLimitWindow],
+    at: i64,
+) -> bool {
+    let reset =
+        |window: &AccountLimitWindow| window.resets_at.as_deref().and_then(parse_limit_timestamp);
+    row.account
+        .limits
+        .iter()
+        .flat_map(|one| &one.windows)
+        .any(|kept| {
+            full_claude_window(kept, at)
+                && !windows.iter().any(|next| {
+                    next.name == kept.name
+                        && full_claude_window(next, at)
+                        && reset(kept).is_none_or(|same| reset(next) == Some(same))
+                })
+        })
+}
+
+fn full_claude_window(window: &AccountLimitWindow, at: i64) -> bool {
+    matches!(window.name.as_str(), "five_hour" | "seven_day")
+        && window.model.is_none()
+        && (window.reached || used(window).is_some_and(|value| value >= 100.0))
+        && window
+            .resets_at
+            .as_deref()
+            .and_then(parse_limit_timestamp)
+            .is_none_or(|reset| reset > at)
 }
 
 /// Stores what a session of the account told. It says nothing of the account's plan, so the reason

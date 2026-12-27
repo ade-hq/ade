@@ -117,6 +117,8 @@ pub(crate) struct Manager {
     histories: Mutex<HashMap<String, usize>>,
     standing: crate::agents::standing::Standings,
     unanswered: Mutex<HashMap<String, lifecycle::Unanswered>>,
+    /// The agents of the queued tasks, as the first pass read each.
+    seen_dispatches: Mutex<HashMap<String, lifecycle::First>>,
     kept_off: Mutex<lifecycle::KeptOff>,
 }
 
@@ -136,6 +138,10 @@ struct Session {
     move_cancelled: AtomicBool,
     /// Stops of the role that wait until its turn ends.
     pending_stops: std::sync::atomic::AtomicUsize,
+    /// How often somebody stopped or removed the role. A start that asks a client meanwhile compares.
+    stops: std::sync::atomic::AtomicU64,
+    /// Restarts that wait for the download of the dialogue's Claude Code.
+    downloads: std::sync::atomic::AtomicUsize,
     /// The generation that ends to make room for the next one, while that one is not stored yet, and
     /// whether its agent was at rest.
     replaced: Mutex<Option<(u64, bool)>>,
@@ -298,6 +304,10 @@ impl Running {
 }
 
 impl Session {
+    fn stops(&self) -> u64 {
+        self.stops.load(Ordering::Acquire)
+    }
+
     /// The id of the move that owns the tab now.
     fn moving(&self) -> Option<String> {
         self.moving.lock().expect("PTY move poisoned").clone()
@@ -707,6 +717,10 @@ impl Manager {
         }
         open_wait::note_wait(service, store, &mut state, report)?;
         let verified = state.binding.session.verification == AdapterVerification::Verified;
+        let vendor_sample =
+            (accepted && verified && state.binding.client == AccountClient::ClaudeCode)
+                .then(|| state.observe_vendor_turn(report, &before, at))
+                .flatten();
         let effects = state.take_effects();
         // A long prompt cuts its report down to the name, and the line went out all the same.
         if accepted || report.truncated {
@@ -775,20 +789,37 @@ impl Manager {
                 )?;
             }
         }
-        if accepted
-            && verified
-            && state.profile.current()
-            && report.source == AdapterReportSource::ClaudeStatusline
-            && state.saw_new_api_response(&before)
-            && let Some(account) = service.record_claude_limits(
-                store,
-                &report.terminal_id,
-                report.generation,
-                &report.payload,
-                at,
-            )?
-        {
-            *gates = Some(GateScope::Account(account));
+        if accepted && verified && state.profile.current() {
+            let sample = vendor_sample
+                .as_ref()
+                .map(|(sample, began_at)| (&sample.rates, (sample.at, Some(*began_at))))
+                .or_else(|| {
+                    if report.source != AdapterReportSource::ClaudeStatusline
+                        || !state.saw_new_api_response(&before)
+                    {
+                        return None;
+                    }
+                    report
+                        .payload
+                        .get("rate_limits")?
+                        .as_object()
+                        .map(|rates| (rates, (at, None)))
+                });
+            if let Some((rates, time)) = sample {
+                let confirmed_at = state.vendor_quota_confirmed_at;
+                if let Some(account) = service.record_claude_reported_limits(
+                    store,
+                    (&report.terminal_id, report.generation),
+                    rates,
+                    time,
+                    &mut state.vendor_quota_confirmed_at,
+                )? {
+                    *gates = Some(GateScope::Account(account));
+                }
+                if confirmed_at != state.vendor_quota_confirmed_at {
+                    store.save_claude(&report.terminal_id, &state)?;
+                }
+            }
         }
         // A dialogue draws no status line, and its proof of a limit may be completed by a hook.
         // A terminal's limits come by its status line, above.
@@ -850,6 +881,7 @@ impl Manager {
             histories: Mutex::default(),
             standing: Default::default(),
             unanswered: Mutex::default(),
+            seen_dispatches: Mutex::default(),
             kept_off: Mutex::default(),
         }
     }
@@ -1034,6 +1066,8 @@ impl Manager {
             moving: Mutex::new(None),
             move_cancelled: AtomicBool::new(false),
             pending_stops: Default::default(),
+            stops: Default::default(),
+            downloads: Default::default(),
             replaced: Mutex::default(),
             wait_changed: self.wait_changed.clone(),
         })
@@ -1125,6 +1159,7 @@ impl Manager {
             terminal.seq_head = 0;
         }
         if let Some(session) = self.get(&terminal.id) {
+            terminal.dialogue_downloading = session.downloads.load(Ordering::Acquire) > 0;
             if let Some(running) = session
                 .running()
                 .filter(|running| running.generation == terminal.generation)

@@ -1415,7 +1415,10 @@ impl Manager {
         // The client whose numbers have no time is still held in the folder, and nothing newer
         // comes from it.
         let told = unknown && ran && service.undated_verdict(&account).is_some();
-        if !told && !heard.limits && (unknown || unknown_gate(&account)?) {
+        if !told
+            && !heard.limits
+            && (unknown || gate::needs_full_answer(&account, now()) || unknown_gate(&account)?)
+        {
             heard.open = Some(Question::Limits(account.account.id.clone()));
             return Ok(Attempt::busy(source));
         }
@@ -1591,7 +1594,7 @@ impl Manager {
                 // look here could ask the client under the project's lock.
                 gated: false,
                 gates_judged: false,
-                asked_account: None,
+                limit_check: None,
                 gates: Gates::Strict,
                 codex_rights: None,
             },
@@ -2174,7 +2177,7 @@ impl Manager {
                 resume: Some(&exact.binding),
                 gated: true,
                 gates_judged: admission.by_time,
-                asked_account: None,
+                limit_check: None,
                 gates: Gates::Strict,
                 codex_rights: None,
             },

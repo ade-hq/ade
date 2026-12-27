@@ -1213,7 +1213,12 @@ impl Manager {
                 trigger: MoveTrigger::Relaunch,
                 evidence: None,
                 vendor_session_id: id.into(),
-                state: MoveState::Stopping,
+                // An agent that its gate has stopped has nothing left to stop.
+                state: if at_limit {
+                    MoveState::Preparing
+                } else {
+                    MoveState::Stopping
+                },
                 outcome: None,
                 lost: Vec::new(),
                 carried: None,
@@ -2948,7 +2953,9 @@ impl Run {
     /// `preparing`: check shared history or carry it into the target home.
     fn prepare(&mut self) -> Step<Verify> {
         self.begin_step()?;
-        self.enter(MoveState::Preparing)?;
+        if self.record.state != MoveState::Preparing {
+            self.enter(MoveState::Preparing)?;
+        }
         if self.record.client == AccountClient::Codex {
             codex_shared_session(&self.service, &self.record.vendor_session_id)
                 .map_err(Exit::Failed)?;
@@ -2977,15 +2984,12 @@ impl Run {
         let carried = carry::carry(&route)
             .map_err(carry_failure)
             .map_err(Exit::Failed)?;
+        // Stored with the next state: every write waits for the disk under the store's lock.
         self.record.carried = Some(vec![CarriedFile {
             path: carried.path.to_string_lossy().into_owned(),
             bytes: carried.bytes,
             sha256: carried.sha256.clone(),
         }]);
-        self.save(&[])?;
-        #[cfg(test)]
-        self.manager()
-            .pass_gate(&format!("{}/carried", self.record.terminal_id));
         Ok(Verify::File(Expected {
             path: carried.path,
             bytes: carried.bytes,
@@ -2997,6 +3001,9 @@ impl Run {
     fn start(&mut self) -> Step<u64> {
         self.begin_step()?;
         self.enter(MoveState::Starting)?;
+        #[cfg(test)]
+        self.manager()
+            .pass_gate(&format!("{}/carried", self.record.terminal_id));
         let account = self.record.to_account_id.clone();
         self.launch(&account, false)
     }
@@ -3100,7 +3107,7 @@ impl Run {
                 // agent has been stopped, so only the look right before the spawn is left.
                 gated: false,
                 gates_judged: false,
-                asked_account: None,
+                limit_check: None,
                 gates: Gates::Strict,
                 codex_rights: if rollback {
                     self.codex_rights.source.as_ref()
