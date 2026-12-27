@@ -239,6 +239,11 @@ export function uncheckedCharges(accounts: Accounts) {
   };
 }
 
+export const automaticCount = (rows: readonly AutomaticAccount[]) =>
+  rows.some(({ catalogue_pending }) => catalogue_pending)
+    ? null
+    : rows.filter(({ reason }) => reason === null).length;
+
 /**
  * The line over the list: how many of its subscriptions adehq picks by itself, and why not the rest.
  * One that can charge extra counts, and only its own row says why. One signed in with a paid key does
@@ -249,7 +254,8 @@ export function chargesLine(
   rows: readonly AutomaticAccount[],
   words: typeof strings.accounts,
 ): string | null {
-  const checked = rows.filter(({ reason }) => reason === null).length;
+  const checked = automaticCount(rows);
+  if (checked === null) return null;
   const unchecked = rows.filter(
     ({ charge_note }) => charge_note === "unchecked",
   ).length;

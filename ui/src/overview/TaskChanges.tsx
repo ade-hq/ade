@@ -32,6 +32,7 @@ import {
   type Issue,
 } from "./task-changes";
 import { shownRoleTitle } from "../team/role-titles";
+import { createPacer } from "../usage/refresh";
 import { changesClient, watchChanges } from "./task-changes-client";
 import { changesText as t } from "./task-changes-text";
 import { ChangesView } from "./task-changes-view";
@@ -97,7 +98,6 @@ export function TaskChanges(props: {
   const blocked = () => access(client(), project);
   const canSend = () => client()?.allowed(project, "mail.send") ?? false;
   const liveRoster = () => core.liveRoles?.(project) ?? null;
-  const listRoles = () => core.listRoles(project);
   const recipientTitle = (roleId: string) =>
     roleTitle(liveRoster() ?? fallbackRoster(), project, roleId);
   const locked = () => result() === "unknown" || result() === "failed";
@@ -115,6 +115,10 @@ export function TaskChanges(props: {
   let writing = false;
   let opener: HTMLElement | undefined;
   let field: HTMLTextAreaElement | undefined;
+  let refresh: (() => void) | undefined;
+  let visit: AbortController | undefined;
+  const listRoles = (background = false) =>
+    core.listRoles(project, { background, signal: visit?.signal });
 
   function invalidate(reason?: Issue) {
     generation++;
@@ -141,7 +145,13 @@ export function TaskChanges(props: {
     // The hand-in that the words promise is read by itself, and a read starts
     // again. It does not go round: the core tells of each new commit once, also
     // when it first sees it for this very read.
-    if (update && (wentOn || loading())) return void load(selected());
+    if (update && (wentOn || loading())) {
+      // Invalidate the displayed proof now, even if the read still has an
+      // answer on the way. Only the newest refresh needs a follow-up.
+      generation++;
+      refresh?.();
+      return;
+    }
     invalidate(reason);
   }
 
@@ -156,8 +166,25 @@ export function TaskChanges(props: {
       setTasks([]);
       setNext(null);
       if (!raw || blocked()) return;
-      onCleanup(watchChanges(raw, project, selected, follow));
+      const opened = new AbortController();
+      visit = opened;
+      let requested = -1;
+      const reads = createPacer(0, async () => {
+        if (requested === generation) await load(selected(), undefined, true);
+      });
+      refresh = () => {
+        requested = generation;
+        void reads.poke();
+      };
+      const stop = watchChanges(raw, project, selected, follow);
       void load(selected());
+      return () => {
+        refresh = undefined;
+        visit = undefined;
+        opened.abort();
+        reads.stop();
+        stop();
+      };
     },
   );
   onCleanup(() => generation++);
@@ -167,11 +194,12 @@ export function TaskChanges(props: {
     return token === generation && !!root && isRendered(root);
   }
 
-  async function load(id: string, before?: string) {
-    const api = client();
-    if (!api || blocked()) return;
+  async function load(id: string, before?: string, background = false) {
+    const raw = connection();
+    if (!raw || blocked()) return;
+    const api = changesClient(raw, background, visit?.signal);
     const token = ++generation;
-    const valid = () => current(token) && client() === api;
+    const valid = () => current(token) && connection() === raw;
     select(id);
     show(undefined);
     setFallbackRoster(undefined);
@@ -219,7 +247,7 @@ export function TaskChanges(props: {
         !liveRoster() &&
         api.allowed(project, "role.list")
       ) {
-        const roles = await listRoles().catch(() => undefined);
+        const roles = await listRoles(background).catch(() => undefined);
         if (valid() && !liveRoster()) setFallbackRoster(roles);
       }
       if (valid()) show(comparison);

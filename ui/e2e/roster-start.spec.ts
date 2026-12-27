@@ -1652,7 +1652,7 @@ test(
   async ({ page }) => {
     const tab = stopped(1, "Разработчик");
     const accountWords = ru.core.launchAccount;
-    const hint = "Нажмите, чтобы начать по плану или сменить аккаунт.";
+    const hint = "Нажмите, чтобы отдать выбор adehq или сменить аккаунт.";
     await open(page, [tab], {
       planPreviews: {
         [tab.agent.role_id]: {

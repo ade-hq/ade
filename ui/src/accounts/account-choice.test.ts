@@ -297,7 +297,7 @@ function automaticRows(
     const charge_note =
       account.client === "antigravity"
         ? "payer_unseen"
-        : account.overage === "unknown" && account.sign_in.method !== "new_way"
+        : account.overage === "unknown"
           ? "unchecked"
           : account.overage === "possible"
             ? "possible"
@@ -306,9 +306,7 @@ function automaticRows(
       ? charge_note === "payer_unseen"
         ? "billing_unverified"
         : "metered"
-      : account.sign_in.method === "new_way"
-        ? "vendor_limit_unknown"
-        : null;
+      : null;
     return [{ account_id: account.id, reason, charge_note }];
   });
 }
@@ -379,6 +377,24 @@ test("a subscription with unverified billing is excluded from the core's automat
   ];
   expect(chargesLine([one, unverified], rows, en.accounts)).toBe(
     "adehq picks only 1 of 2 accounts by itself.",
+  );
+});
+
+test("the automatic count waits for the cold Codex catalogue", () => {
+  const rows: AutomaticAccount[] = [
+    { account_id: one.id, reason: null, charge_note: null },
+    {
+      account_id: two.id,
+      reason: null,
+      charge_note: null,
+      catalogue_pending: true,
+    },
+    { account_id: three.id, reason: "billing_unverified", charge_note: null },
+  ];
+  expect(chargesLine([one, two, three], rows, en.accounts)).toBeNull();
+  delete rows[1]!.catalogue_pending;
+  expect(chargesLine([one, two, three], rows, en.accounts)).toBe(
+    "adehq picks only 2 of 3 accounts by itself.",
   );
 });
 

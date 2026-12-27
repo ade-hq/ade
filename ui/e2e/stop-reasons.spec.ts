@@ -883,8 +883,8 @@ const ownStops: Stop[] = [
     record: { evidence: "adapter_state" },
     state: "ended",
     words: {
-      ru: "аккаунт убран из плана проекта",
-      en: "its account was taken out of the project's plan",
+      ru: "аккаунт убран из проекта",
+      en: "its account was removed from the project",
     },
   },
   {

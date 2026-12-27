@@ -15,7 +15,11 @@ import { needsSignIn } from "../usage/refresh";
 import { windowName } from "../usage/texts";
 import type { LimitsAccount } from "../usage/usage-source";
 import type { ChosenAccount } from "./account-choice";
-import { accountSettingsId, planReason } from "./AccountPlanStatus";
+import {
+  accountPlanReason,
+  accountSettingsId,
+  planReason,
+} from "./AccountPlanStatus";
 import { reportedKind } from "./clients";
 import {
   askedAccounts,
@@ -239,7 +243,9 @@ export function AccountChoiceRow(props: {
         case "unchecked":
           return words.unchecked;
         default:
-          return reason ? planReason(reason, account().client) : null;
+          return reason && reason !== "project_paused"
+            ? accountPlanReason(reason, account().client)
+            : null;
       }
     }
     if (askedAccounts([account()]).length > 0) {
@@ -390,6 +396,9 @@ export function AccountChoiceRow(props: {
         </p>
       </Show>
       <Show when={ceilingLine()}>{(line) => <p>{line()}</p>}</Show>
+      <Show when={props.automatic?.reason === "project_paused"}>
+        <p class="muted">{text.paused}</p>
+      </Show>
       <Show when={chargeExclusion()}>
         {(line) => <p class="muted">{line()}</p>}
       </Show>

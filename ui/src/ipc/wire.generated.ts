@@ -1955,6 +1955,7 @@ export type Common_Terminal = {
   unread_mail_count?: number;
   deaf?: true;
   gate_waits_until?: Common_Timestamp;
+  limit_goes_on?: boolean;
   background?: Common_Background;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
@@ -5208,6 +5209,7 @@ export type Common_AccountPlanChoice = {
 export type Common_AccountPlanAutomaticAccount = {
   account_id: Common_Uuid7;
   reason: string | null;
+  catalogue_pending?: boolean;
   charge_note: "unchecked" | "possible" | "token" | "payer_unseen" | null;
 };
 
@@ -7345,6 +7347,7 @@ export type Common_AccountMoveSkip = {
     client: Common_AccountClient;
     since: Common_Timestamp;
   };
+  unread_since?: Common_Timestamp;
   client_version?: "too_old" | "blocked";
   asked?: "no_room" | "no_answer";
 };

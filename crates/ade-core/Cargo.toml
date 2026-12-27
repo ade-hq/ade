@@ -60,7 +60,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # SQLite is built from the bundled source on every platform, so each build runs the same SQLite;
 # system libraries lag behind the API `modern_sqlite` uses (macOS 15's lacks
 # sqlite3_set_clientdata).
-rusqlite = { version = "0.43", default-features = false, features = ["bundled", "modern_sqlite"] }
+# `trace` times the store's writes for the log (logging.md 3.3).
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "modern_sqlite", "trace"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 # The source repository's rule and skill front matter (docs/contracts/homes.md 1.6): which items ask for an output S11 does not project.

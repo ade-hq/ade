@@ -45,6 +45,7 @@ mod other_model;
 pub(super) mod route;
 pub(super) mod silence;
 mod successor;
+pub(super) mod unread;
 
 pub(super) use bans::Launching;
 use history::{Asked, Made};
@@ -379,6 +380,7 @@ struct AccountModels {
     id: String,
     models: Vec<ModelSupport>,
     unread: Option<&'static str>,
+    pending_version: bool,
 }
 
 struct ModelSupport {
@@ -1161,6 +1163,7 @@ pub(super) fn move_skips(
                 unanswered: None,
                 asked: None,
                 client_version: None,
+                unread_since: None,
             });
             continue;
         }
@@ -1176,6 +1179,7 @@ pub(super) fn move_skips(
                 unanswered: None,
                 asked: None,
                 client_version: None,
+                unread_since: None,
             });
             continue;
         }
@@ -1189,6 +1193,7 @@ pub(super) fn move_skips(
                 unanswered: None,
                 asked: None,
                 client_version: None,
+                unread_since: None,
             });
             continue;
         }
@@ -1224,6 +1229,7 @@ pub(super) fn move_skips(
             unanswered: None,
             asked: None,
             client_version: None,
+            unread_since: None,
         });
     }
 }
@@ -1291,6 +1297,7 @@ pub(super) fn held_skip(store: &Store, account: &str) -> Result<Option<AccountMo
         unanswered: None,
         asked: None,
         client_version: None,
+        unread_since: None,
     }))
 }
 
@@ -1446,6 +1453,7 @@ fn look_again(
             let until = skip.until.as_deref().and_then(parse_limit_timestamp);
             if skip.keeps_reserve()
                 && skip.unanswered.is_none()
+                && skip.unread_since.is_none()
                 && until.is_some_and(|until| until < earliest)
             {
                 skip.until = Some(crate::supervisor::timestamp(earliest));
@@ -1505,6 +1513,9 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
             continue;
         }
         let mut store = shared.lock().expect("store poisoned");
+        if unread::give_up(service, &mut store, &row).is_err() {
+            service.trace("account.end_follow_failed");
+        }
         crate::tasks::ended::account_follows(service, &mut store, &row.id);
     }
 }
@@ -1535,6 +1546,9 @@ fn ended_waits(
         let mut waited = BTreeSet::new();
         // While a time is still to come, nobody is told that the questions are over.
         let end_told = !silence::brings_a_try(&block.skipped);
+        let (unread, ends) = unread::due(store, &mut block, at)?;
+        changed |= !unread.is_empty();
+        waited.extend(unread);
         for skip in &mut block.skipped {
             let until = skip.until.as_deref().and_then(parse_limit_timestamp);
             // No overload lasts longer: this end was written by a clock that has been set back.
@@ -1542,7 +1556,7 @@ fn ended_waits(
                 MoveSkipReason::ModelOverloaded => at.saturating_add(pick::CAPACITY_BLOCK_MS),
                 _ => i64::MAX,
             };
-            if skip.unanswered.is_some() {
+            if skip.unanswered.is_some() || skip.unread_since.is_some() {
                 continue;
             }
             if gives_a_try(skip) && until.is_some_and(|until| until <= at || until > latest) {
@@ -1579,12 +1593,30 @@ fn ended_waits(
                 continue;
             }
         }
+        if ends && !changed {
+            if silence::left(store, &block)? {
+                // A person has stopped the agent within that try, or its recovery is on by now.
+                for skip in &mut block.skipped {
+                    skip.unread_since = None;
+                }
+            } else if !silence::brings_a_try(&block.skipped) {
+                silence::end_block(service, store, block)?;
+                continue;
+            }
+            store
+                .update_move_block_skips(&block)
+                .map_err(store_failure)?;
+            let row = super::terminal(store, &block.terminal_id)?;
+            service.pty.publish_updated(service, store, row)?;
+        }
         if changed {
             store
                 .update_move_block_skips(&block)
                 .map_err(store_failure)?;
             let row = super::terminal(store, &block.terminal_id)?;
-            service.pty.publish_updated(service, store, row.clone())?;
+            if !service.pty.refresh_stopped_limit(service, store, &row)? {
+                service.pty.publish_updated(service, store, row.clone())?;
+            }
             let apart = Apart {
                 excluded: silence::asked_later(store, &block, &waited)?,
                 waited,
@@ -1600,8 +1632,7 @@ fn ended_waits(
     Ok(ended)
 }
 
-/// The project's plan has changed: a stopped agent that waits for the end of a reserve goes on
-/// there only while the plan has that account and moves its agents, and its tab says so.
+/// A plan change can remove a potential successor even from a stopped tab without a retry block.
 pub(super) fn follow_plan(service: &Service, shared: &SharedStore, project: &str) {
     let store = shared.lock().expect("store poisoned");
     if publish_waits(service, &store, project).is_err() {
@@ -1610,12 +1641,22 @@ pub(super) fn follow_plan(service: &Service, shared: &SharedStore, project: &str
 }
 
 fn publish_waits(service: &Service, store: &Store, project: &str) -> Result<()> {
+    let tabs = store
+        .stopped_terminals(Some(project))
+        .map_err(store_failure)?;
+    service.pty.refresh_limit_tabs(service, store, &tabs);
+    let mut published: BTreeSet<_> = tabs.into_iter().map(|row| row.id).collect();
     for reason in [MoveSkipReason::Slowed, MoveSkipReason::ReadingUnknown] {
         for block in store.move_blocks_naming(reason).map_err(store_failure)? {
             let row = super::terminal(store, &block.terminal_id)?;
-            if row.project_id.as_deref() == Some(project)
-                && (block.skipped.iter()).any(|skip| skip.reason == reason && skip.until.is_some())
-            {
+            if row.project_id.as_deref() != Some(project) || published.contains(&row.id) {
+                continue;
+            }
+            let timed = (block.skipped.iter()).any(|skip| {
+                skip.reason == reason && (skip.until.is_some() || skip.unread_since.is_some())
+            });
+            if timed {
+                published.insert(row.id.clone());
                 service.pty.publish_updated(service, store, row)?;
             }
         }
@@ -1983,9 +2024,9 @@ fn model_support(
     row: &crate::store::AccountRecord,
     cwd: &Path,
     probe: bool,
-) -> Result<(Vec<ModelSupport>, Option<&'static str>)> {
+) -> Result<(Vec<ModelSupport>, Option<&'static str>, bool)> {
     if let Some(reason) = service.plan_home_blocker(row) {
-        return Ok((Vec::new(), Some(reason)));
+        return Ok((Vec::new(), Some(reason), false));
     }
     if args.client == AccountClient::ClaudeCode && row.account.kind == AccountKind::Subscription {
         let efforts = levels(args.client);
@@ -1997,9 +2038,9 @@ fn model_support(
                 efforts: efforts.clone(),
             })
             .collect();
-        return Ok((models, None));
+        return Ok((models, None, false));
     }
-    let catalogue = service.read_model_catalog_at_cwd(args, cwd, probe)?;
+    let (catalogue, pending_version) = service.read_model_catalog_at_cwd(args, cwd, probe)?;
     let unread = (args.client == AccountClient::Codex
         && row.account.sign_in.state == crate::wire::accounts::SignInState::Unknown
         && catalogue.catalog.as_ref().and_then(|status| status.error)
@@ -2019,7 +2060,7 @@ fn model_support(
                 .collect(),
         })
         .collect();
-    Ok((models, unread))
+    Ok((models, unread, pending_version))
 }
 
 /// A session already runs on the agent's own model, or a start names one. Claude Code lists no
@@ -2133,7 +2174,7 @@ fn prepare(
             role_id: None,
             project_id: (!scan.new_project).then(|| request.project_id.clone()),
         };
-        let Ok((mut account_models, unread)) =
+        let Ok((mut account_models, unread, pending_version)) =
             model_support(service, &args, &row, cwd, !scan.passive_catalogue)
         else {
             continue;
@@ -2225,6 +2266,7 @@ fn prepare(
             id: row.account.id,
             models: account_models,
             unread,
+            pending_version,
         });
     }
     if directory.is_some()
@@ -2868,7 +2910,7 @@ pub(crate) fn preview(
     let drafted = |criteria: &Criteria| criteria.drafted(&store, &policy, inputs.clone());
     let mut decision = drafted(&criteria)?;
     let automatic_accounts = automatic
-        .then(|| automatic_rows(&store, &criteria.plan.plan, &decision))
+        .then(|| automatic_rows(&store, &criteria, &decision))
         .transpose()?;
     // What the next press would take. A running agent's next account is a move, which looks
     // strictly.
@@ -2959,11 +3001,18 @@ pub(crate) fn preview(
 
 fn automatic_rows(
     store: &Store,
-    plan: &crate::store::account_plan::AccountPlan,
+    criteria: &Criteria,
     decision: &Decision,
 ) -> Result<Vec<serde_json::Value>> {
     let mut rows = Vec::new();
-    for (id, _) in gate::managed::entries(plan) {
+    let paused = matches!(
+        decision.outcome,
+        pick::Outcome::Refused {
+            code: "project_paused",
+            ..
+        }
+    );
+    for (id, _) in gate::managed::entries(&criteria.plan.plan) {
         let Some(row) = store.account(id).map_err(store_failure)? else {
             continue;
         };
@@ -2971,37 +3020,83 @@ fn automatic_rows(
         if account.has_no_plan() {
             continue;
         }
+        let pending_version = criteria
+            .models
+            .iter()
+            .any(|models| models.id == id && models.pending_version);
         let candidates = decision
             .candidates
             .iter()
             .filter(|candidate| candidate.account_id.as_deref() == Some(id));
-        let (reason, charge_note) = if candidates.clone().any(pick::Candidate::eligible) {
-            (None, None)
-        } else {
-            let mut blockers = candidates.flat_map(|candidate| &candidate.blockers);
-            let reason = blockers
-                .clone()
-                .find(|blocker| matches!(blocker.reason, "metered" | "billing_unverified"))
-                .or_else(|| blockers.next())
-                .map_or("no_eligible_option", |blocker| blocker.reason);
-            let note = match reason {
-                "metered" if account.overage == AccountOverage::Possible => Some("possible"),
-                "metered" | "billing_unverified" if account.payer() == Payer::Token => {
-                    Some("token")
-                }
-                "metered" | "billing_unverified"
-                    if !account.client.definition().capabilities.payer_shown =>
-                {
-                    Some("payer_unseen")
-                }
-                "metered" if account.overage == AccountOverage::Unknown => Some("unchecked"),
-                _ => None,
-            };
-            (Some(reason), note)
+        let blocks_admission = |blocker: &pick::Blocker| blocker.reason != "primary_available";
+        let needs_catalogue = |blocker: &pick::Blocker| {
+            matches!(
+                blocker.reason,
+                "account_model_unavailable" | "model_unsupported"
+            )
         };
-        rows.push(json!({"account_id": id, "reason": reason, "charge_note": charge_note}));
+        let admitted = candidates
+            .clone()
+            .any(|candidate| !candidate.blockers.iter().any(blocks_admission));
+        let catalogue_pending = pending_version
+            && candidates.clone().any(|candidate| {
+                candidate.blockers.iter().any(needs_catalogue)
+                    && candidate
+                        .blockers
+                        .iter()
+                        .filter(|blocker| blocks_admission(blocker))
+                        .all(needs_catalogue)
+            });
+        let reason = if paused {
+            Some("project_paused")
+        } else if admitted || catalogue_pending {
+            None
+        } else {
+            let mut blockers = candidates
+                .flat_map(|candidate| &candidate.blockers)
+                .filter(|blocker| blocks_admission(blocker))
+                .filter(|blocker| !pending_version || !needs_catalogue(blocker));
+            Some(
+                blockers
+                    .clone()
+                    .find(|blocker| matches!(blocker.reason, "metered" | "billing_unverified"))
+                    .or_else(|| blockers.next())
+                    .map_or("no_eligible_option", |blocker| blocker.reason),
+            )
+        };
+        let charge_note = automatic_charge_note(account, reason);
+        let mut answer = json!({"account_id": id, "reason": reason, "charge_note": charge_note});
+        if catalogue_pending {
+            answer["catalogue_pending"] = json!(true);
+        }
+        rows.push(answer);
     }
     Ok(rows)
+}
+
+fn automatic_charge_note(
+    account: &crate::wire::accounts::Account,
+    reason: Option<&str>,
+) -> Option<&'static str> {
+    match reason {
+        Some("metered" | "project_paused") if account.overage == AccountOverage::Possible => {
+            Some("possible")
+        }
+        Some("metered" | "billing_unverified" | "project_paused")
+            if account.payer() == Payer::Token =>
+        {
+            Some("token")
+        }
+        Some("metered" | "billing_unverified" | "project_paused")
+            if !account.client.definition().capabilities.payer_shown =>
+        {
+            Some("payer_unseen")
+        }
+        Some("metered" | "project_paused") if account.overage == AccountOverage::Unknown => {
+            Some("unchecked")
+        }
+        _ => None,
+    }
 }
 
 fn stored_role_terminal(

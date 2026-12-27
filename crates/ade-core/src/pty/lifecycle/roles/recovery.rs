@@ -2549,6 +2549,9 @@ impl Manager {
                 SubscriptionData::RoleUpdated { role: role.clone() },
                 Some(project),
             );
+            if let Some(terminal) = role.terminal_id.as_deref() {
+                self.publish_limit_answer_change(service, &store, terminal);
+            }
         } else {
             self.live_role_view(&store, &mut role);
         }

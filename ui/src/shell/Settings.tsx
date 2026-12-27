@@ -48,6 +48,7 @@ import {
 import { isRendered } from "../format";
 import { LanSettings } from "../lan/LanSettings";
 import { language, strings } from "../strings";
+import { pollRead } from "../usage/refresh";
 import {
   TerminalFontSetting,
   TerminalSizeSetting,
@@ -232,11 +233,10 @@ function General(props: { offerDeveloper: boolean; panelKey: string }) {
   const answer = createAnswerView(action.error, action.running);
   onSettled(() => {
     if (!core) return;
-    const timer = setInterval(() => {
+    return pollRead(2000, (signal) => {
       if (core.closeBehavior() !== undefined)
-        void core.readCloseStatus().catch(() => undefined);
-    }, 2000);
-    return () => clearInterval(timer);
+        return core.readCloseStatus(true, signal);
+    });
   });
   const save = (
     id: Parameters<typeof savePreference>[1],

@@ -1026,6 +1026,7 @@ async fn a_codex_move_refuses_separate_history(configure_source: bool) {
     let source = Account::create_codex(&mut owner, "source").await;
     let target = Account::create_codex(&mut owner, "target").await;
     source.catalogue(&["gpt-6.2-sol"]);
+    target.catalogue(&["gpt-6.2-sol"]);
     let started = start_codex(&mut owner, &project, &source, "worker").await;
     let terminal = &started["terminal"];
     let launch = launches.recv_timeout(BOUND).unwrap();

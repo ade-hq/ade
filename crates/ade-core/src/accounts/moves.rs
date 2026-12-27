@@ -1016,13 +1016,14 @@ impl Service {
         let handle = self.store_handle().ok_or_else(internal)?;
         let mut store = handle.lock().expect("store poisoned");
         let mut current = get(&store, &row.account.id)?;
+        let limit_terms = crate::tasks::ended::limit_account_terms(&current);
         if current.file_id == row.file_id
             && current.account.sign_in == row.account.sign_in
             && store
                 .save_account_sign_in(&mut current, live, now())
                 .map_err(super::store_error)?
         {
-            self.publish_account(current, false);
+            self.publish_account_with_limit_answer(&store, current, limit_terms);
         }
         Ok(())
     }
