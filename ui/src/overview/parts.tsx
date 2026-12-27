@@ -240,7 +240,10 @@ export function Empty(props: { title: string; text: string }) {
 
 /** A usage bar, decorative: the number beside it carries the value. */
 export function Bar(props: { value: number; tone?: "warn" | "danger" }) {
-  const width = () => `${String(Math.max(0, Math.min(100, props.value)))}%`;
+  const width = () => {
+    const value = Math.min(100, props.value);
+    return value > 0 ? `max(4px, ${value}%)` : "0%";
+  };
   return (
     <span
       class="ov-bar"
