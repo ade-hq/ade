@@ -72,6 +72,15 @@ road)
   echo "=== one case after another, the road beside its case"
   cargo test --locked -p ade-core $F --lib -- unpressed::reopened:: --nocapture --test-threads 1 > run.log 2>&1 || failed=1
   grep -aE "^error|^test |ROAD|REFUSED|^(ClaudeCode|Codex|the person)|panicked at|^waiting for|^these agents|^nobody waits" run.log | sed 's/ipc::control::tests::account_plan::paid_sign_in::unpressed:://g' | cut -c1-600 ;;
+old-base|old-mend)
+  if [ $PART = old-base ]; then
+    s=crates/ade-core/src
+    git checkout -q 244c95d0a320639b6ea11ccbd14ca017f5e9b357 -- $s/pty/lifecycle/roles/window_close.rs $s/store/window_close.rs $s/supervisor || exit 1
+  else marks; fi
+  git diff HEAD --stat -- crates | tail -6
+  for n in 1 2 3 4 5; do
+    run --no-fail-fast --lib -- the_restore_of_the_window_looks_as_strictly_as_before an_agent_that_the_close_finds a_second_close_while --nocapture; grep -aE "ROAD|REFUSED" run.log | cut -c1-300
+  done ;;
 half-each)
   change $w "let told = self.pty.ask_who_pays(self, store, first);" "let mut told = self.pty.ask_who_pays(self, store, first); for one in &waiting[1..] { told = self.pty.ask_who_pays(self, store, one); }"
   half "one question for each agent" the_agents_of_a_reopened_window_go_on_only_where_the_plan_pays_{claude,codex} ;;
