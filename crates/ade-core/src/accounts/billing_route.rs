@@ -639,9 +639,10 @@ fn claude_file(fs: &dyn HomeFs, root: &Path, file: &str) -> Says {
         let named = |name: &&str| {
             env.is_some_and(|env| env.keys().any(|key| key.eq_ignore_ascii_case(name)))
         };
-        token = named(&CLAUDE_TOKEN);
-        let others = claude_names().filter(|name| *name != CLAUDE_TOKEN);
-        let kinds: Vec<_> = others.filter(named).map(claude_kind).collect();
+        let names: Vec<_> = claude_names().filter(named).collect();
+        token = names.contains(&CLAUDE_TOKEN);
+        let others = names.into_iter().filter(|name| *name != CLAUDE_TOKEN);
+        let kinds: Vec<_> = others.map(claude_kind).collect();
         // While another address or provider stands there, a key beside it does not say who pays.
         for kind in [Kind::Way, Kind::Address, Kind::Key] {
             if kinds.contains(&kind) {
