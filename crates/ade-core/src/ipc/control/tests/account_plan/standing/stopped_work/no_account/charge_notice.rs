@@ -250,10 +250,7 @@ async fn a_reset_recovery_outlives_a_cleared_charge_answer_and_resumes_after_a_c
     crate::supervisor::duty::tick(&service);
     let waiting = episode().expect("clearing the answer keeps the same recovery open");
     assert_eq!(waiting.id, original.id);
-    assert_eq!(
-        waiting.wait_reason.as_deref(),
-        Some("extra_charges_unanswered")
-    );
+    assert_eq!(waiting.wait_reason.as_deref(), Some("limit"));
     assert!(terminal_generation(&core, terminal, 2).is_none());
 
     under_lock(&core, || {

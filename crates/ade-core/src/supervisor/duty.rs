@@ -1425,15 +1425,15 @@ pub(crate) struct ChargeLook {
     service: Arc<Service>,
     account: AccountRecord,
     began: i64,
-    finished: Option<(i64, Option<i64>)>,
+    finished: Option<(i64, bool, Option<i64>)>,
 }
 
 impl ChargeLook {
     pub(crate) fn ask(&mut self) {
-        let floor = self
+        let (sent, floor) = self
             .service
             .read_recovery_charge_limits(&self.account.account.id);
-        self.finished = Some((now(), floor));
+        self.finished = Some((now(), sent, floor));
     }
 
     fn matches(&self, row: &AccountRecord) -> bool {
@@ -1446,27 +1446,29 @@ impl ChargeLook {
 
     fn finish(&self, store: &Store, row: &AccountRecord) -> Result<Option<RecoveryWait>> {
         let previous = live_charge_wait(store, row)?;
-        let Some((finished, floor)) = self.finished else {
+        let Some((finished, sent, floor)) = self.finished else {
             return Ok(previous.cloned());
         };
         if self.service.pty.check_stopping().is_err() {
             return Ok(previous.cloned());
         }
         let asked = previous.map_or(0, |wait| wait.asked_at);
-        let delay = if asked == 0 {
+        let delay = if !sent || asked == 0 {
             FIRST_CHARGE_RECHECK_MS
         } else {
             CHARGE_RECHECK_MS
         };
+        let next_at = floor.unwrap_or_else(|| {
+            finished.saturating_add(delay.max(self.service.accounts.limits.min_interval_ms))
+        });
         let wait = RecoveryWait {
             home: row.canonical.clone(),
             file_id: row.file_id.clone(),
             started_at: previous.map_or(self.began, |wait| wait.started_at),
-            asked_at: floor.map_or(finished, |_| asked),
-            next_at: floor.unwrap_or_else(|| {
-                finished.saturating_add(delay.max(self.service.accounts.limits.min_interval_ms))
-            }),
-            floor_until: floor,
+            asked_at: if sent { finished } else { asked },
+            next_at,
+            // A reset that brought this look forward must not bypass its short retry too.
+            floor_until: (!sent).then_some(next_at),
             notified: previous.is_some_and(|wait| wait.notified),
         };
         store.save_extra_charge_recovery_wait(row, Some(wait.clone()))?;

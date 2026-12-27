@@ -488,3 +488,107 @@ async fn a_newer_status_line_does_not_skip_the_waiting_roles_charge_question() {
     );
     assert_eq!(waiting_role(&core, &stopped).id, waiting.id);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_busy_claude_folder_does_not_consume_the_charge_retry() {
+    if !has_a_probe() {
+        return;
+    }
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\nvendor_command_timeout_ms = 6000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let (mut core, vendor, mut owner, pair) = with_pair(core).await;
+    recovery_repo(&core);
+    vendor.updated.store(true, Ordering::SeqCst);
+    vendor.says(30, now() + 60 * MINUTE);
+    let account = &pair.first;
+    let (started, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "worker").await;
+    know_charges(&mut owner, account, "unknown").await;
+    restart_and_look(&mut core).await;
+    let waiting = waiting_role(&core, &started);
+    let (previous_question, _) = next_look(&core, account);
+    assert!(previous_question > 0);
+
+    let service = core.service();
+    let id = account.id.clone();
+    let before = vendor.asked_of(account);
+    vendor.silent.store(true, Ordering::SeqCst);
+    let read = tokio::task::spawn_blocking(move || service.read_account_limits(&id));
+    wait(
+        "the ordinary reader reaches the stand-in and holds the home",
+        || (vendor.asked_of(account) == before + 1).then_some(()),
+    )
+    .await;
+    read.await.unwrap().unwrap();
+    let finished = now();
+    wait("the ordinary reader's one-millisecond floor passes", || {
+        (now() > finished + 1).then_some(())
+    })
+    .await;
+
+    move_due_look_into_the_past(&core, account, 1);
+    let began = now();
+    look(&core);
+    let ended = now();
+    vendor.silent.store(false, Ordering::SeqCst);
+    assert!(core.service().accounts.folders.wait_idle(BOUND));
+    assert_eq!(vendor.asked_of(account), before + 1);
+    let (asked_at, next_at) = next_look(&core, account);
+    assert_eq!(
+        asked_at, previous_question,
+        "the busy home sent no charge question"
+    );
+    assert!((began + MINUTE..=ended + MINUTE).contains(&next_at));
+    assert_eq!(waiting_role(&core, &started).id, waiting.id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_server_that_never_initializes_still_sends_one_wait_notice() {
+    let (mut core, account, started, _) = codex_reboot_scene().await;
+    let unfinished = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&unfinished);
+    let program = core.root.path().join("bin/codex");
+    core.machine.register_program(
+        program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"codex-cli 0.177.0\n").unwrap();
+            } else if args.last().is_some_and(|arg| arg == "app-server")
+                && protocol_line(&ctx, &mut Vec::new())
+                    .is_some_and(|request| request["method"] == "initialize")
+            {
+                observed.fetch_add(1, Ordering::SeqCst);
+                // The server exits before it can receive a limits request.
+            }
+        }),
+    );
+    restart_and_look(&mut core).await;
+    let waiting = waiting_role(&core, &started);
+    assert_eq!(next_look(&core, &account).0, 0);
+    assert_eq!(traced(&core, NOTICE), 0);
+    age_account_wait(&core, &account);
+
+    for notices in [1, 1] {
+        let before = unfinished.load(Ordering::SeqCst);
+        account.reading_at(&core, 20, now() + 60 * MINUTE, now() - 2 * MINUTE);
+        move_due_look_into_the_past(&core, &account, 1);
+        core.db()
+            .execute(
+                "UPDATE accounts SET extra_charge_evidence = json_set(extra_charge_evidence,
+                    '$.recovery_wait.floor_until', NULL) WHERE id = ?1",
+                [&account.id],
+            )
+            .unwrap();
+        look(&core);
+        assert_eq!(unfinished.load(Ordering::SeqCst), before + 1);
+        assert_eq!(next_look(&core, &account).0, 0);
+        assert_eq!(
+            traced(&core, NOTICE),
+            notices,
+            "one notice after half an hour even if no charge question could be sent"
+        );
+        assert_eq!(waiting_role(&core, &started).id, waiting.id);
+    }
+}
