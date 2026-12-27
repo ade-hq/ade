@@ -392,7 +392,7 @@ function ProposalList(props: {
       >
         <p class="muted">{text.emptyProposalsHelp}</p>
         <Show when={props.canImport}>
-          <p class="muted">{text.importEmptyHint}</p>
+          <p class="muted">{text.importEmptyHint(text.importTitle)}</p>
         </Show>
       </Show>
     </div>
@@ -561,7 +561,7 @@ function DecisionLog(props: {
         }
         emptyHint={
           props.canImport && !history() && !withdrawn()
-            ? text.importEmptyHint
+            ? text.importEmptyHint(text.importTitle)
             : undefined
         }
       />

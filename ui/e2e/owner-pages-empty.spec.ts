@@ -15,7 +15,7 @@ const copy = {
       "Your decisions are kept here, in your own words, so that agents do not ask the same thing twice. They appear when the PM records them from your talks. If one is missing, ask the PM to record it.",
     withdrawnEmpty: "No withdrawn decisions.",
     importHint:
-      "Bring in proposals and decisions your team kept in files before adehq.",
+      'If your team kept proposals and decisions in files before adehq, "Import team records" brings them in.',
     answeredEmpty: "No proposals here.",
   },
   ru: {
@@ -29,7 +29,7 @@ const copy = {
       "Здесь хранятся ваши решения, вашими словами, чтобы агенты не спрашивали об одном и том же. Они появляются, когда PM записывает их из разговора с вами. Если какого-то нет, попросите PM его записать.",
     withdrawnEmpty: "Отозванных решений нет.",
     importHint:
-      "Перенесите предложения и решения, которые команда вела в файлах до adehq.",
+      "Если команда вела предложения и решения в файлах до adehq, их перенесёт кнопка «Импорт записей команды».",
     answeredEmpty: "Здесь пока нет предложений.",
   },
 } as const;
