@@ -15,13 +15,19 @@ pub(crate) struct CarriedLimit {
     /// The generation whose turn the limit cut, and when.
     pub(crate) generation: u64,
     pub(crate) since: i64,
-    pub(crate) resets_at: i64,
+    pub(crate) resets_at: Option<i64>,
     /// A person stopped it since, so adehq does not make it go on by itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) by_person: bool,
 }
 
 impl Generation {
+    pub(crate) fn unfinished_undated_carry(&self) -> Option<&CarriedLimit> {
+        self.carried_limit.as_ref().filter(|limit| {
+            limit.resets_at.is_none() && self.turn.done_at.is_none_or(|at| at <= limit.since)
+        })
+    }
+
     /// Show the saved limit while the resumed generation has had no message.
     pub(crate) fn takes_up_limit(&mut self, at: i64) {
         let Some(carried) = self.carried_limit.clone() else {
@@ -29,7 +35,7 @@ impl Generation {
         };
         self.binding.limit = Some(AdapterLimit {
             kind: AdapterLimitKind::UsageLimit,
-            resets_at: Some(timestamp(carried.resets_at)),
+            resets_at: carried.resets_at.map(timestamp),
             source: AdapterLimitSource::Forwarder,
         });
         self.state(AdapterState::AtLimit, at);

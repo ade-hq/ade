@@ -340,6 +340,25 @@ fn fake_codex_at_version(
     on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
     on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
 ) -> mpsc::Receiver<Launch> {
+    fake_codex_with_version_and_limit(core, version, on_request, on_launch, || 20)
+}
+
+fn fake_codex_with_limit(
+    core: &Core,
+    on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
+    on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+    used_percent: impl Fn() -> usize + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
+    fake_codex_with_version_and_limit(core, "0.177.0", on_request, on_launch, used_percent)
+}
+
+fn fake_codex_with_version_and_limit(
+    core: &Core,
+    version: &'static str,
+    on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
+    on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+    used_percent: impl Fn() -> usize + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
     let program = core.root.path().join("bin/codex");
     // The fake process table runs this program. Give the launcher a native shape
     // so the test can supply its observation of the spawned Codex process.
@@ -359,7 +378,7 @@ fn fake_codex_at_version(
                     "account/rateLimits/read" if ctx.environment().get(OsStr::new("CODEX_HOME"))
                         .is_some_and(|home| Path::new(home).join(TELLS_NO_LIMITS).exists()) => return,
                     "account/rateLimits/read" => json!({"rateLimits":{"limitId":"codex","primary":{
-                        "usedPercent":20,"windowDurationMins":300,"resetsAt":now()/1000+3600,
+                        "usedPercent":used_percent(),"windowDurationMins":300,"resetsAt":now()/1000+3600,
                     }}}),
                     "config/read" => match codex_settings(&ctx) {
                         Some(settings) => settings,

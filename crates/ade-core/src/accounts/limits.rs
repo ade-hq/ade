@@ -1,7 +1,7 @@
 //! Account-level readings from admitted adapter reports and one-shot probes.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
@@ -37,6 +37,7 @@ pub(crate) fn claude_probe_unavailable(row: &AccountRecord) -> Option<UsageNoneW
 
 #[derive(Default)]
 pub(super) struct LimitRead {
+    pub(super) after_stop: Option<i64>,
     pub(super) floor_until: Option<i64>,
     /// Present only for a recovery that needs the charge answer.
     pub(super) charge_question: Option<Arc<AtomicBool>>,
@@ -47,6 +48,7 @@ pub(crate) struct Policy {
     pub(crate) fresh_ms: i64,
     pub(crate) min_interval_ms: i64,
     probes: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    message_reads: Mutex<HashSet<(String, i64)>>,
     /// When each account was last asked beside its live session, as it counts for a start. The
     /// store keeps no time of a question that failed there.
     beside: Mutex<HashMap<String, i64>>,
@@ -63,6 +65,7 @@ impl Default for Policy {
             fresh_ms: super::extra_usage::DEFAULT_FRESH_MS,
             min_interval_ms: 60_000,
             probes: Mutex::default(),
+            message_reads: Mutex::default(),
             beside: Mutex::default(),
             agy_asked: Mutex::default(),
             qwen_console: super::qwen_console::Readings::default(),
@@ -92,18 +95,36 @@ impl Policy {
         asked.insert(id.into(), at);
     }
 
-    fn asked_agy(&self, id: &str, at: i64) -> bool {
-        let asked = self.agy_asked.lock().expect("account probes poisoned");
-        asked
-            .get(id)
-            .is_some_and(|last| at.saturating_sub(*last) < self.min_interval_ms)
+    pub(super) fn asked_after_stop(
+        &self,
+        store: &Store,
+        id: &str,
+        stop: i64,
+        at: i64,
+    ) -> Result<bool> {
+        Ok(store
+            .limits_asked_at(id)
+            .map_err(store_error)?
+            .is_some_and(|asked| {
+                asked > stop && (0..self.min_interval_ms).contains(&at.saturating_sub(asked))
+            }))
     }
 
-    fn beside_floor(&self, id: &str, at: i64, within: i64) -> Option<i64> {
+    fn asked_agy(&self, id: &str, at: i64, after: Option<i64>) -> bool {
+        let asked = self.agy_asked.lock().expect("account probes poisoned");
+        asked.get(id).is_some_and(|last| {
+            after.is_none_or(|stop| *last > stop) && at.saturating_sub(*last) < self.min_interval_ms
+        })
+    }
+
+    fn beside_floor(&self, id: &str, at: i64, within: i64, after: Option<i64>) -> Option<i64> {
         let beside = self.beside.lock().expect("account probes poisoned");
         beside
             .get(id)
-            .filter(|asked| (0..within).contains(&at.saturating_sub(**asked)))
+            .filter(|asked| {
+                after.is_none_or(|stop| **asked > stop)
+                    && (0..within).contains(&at.saturating_sub(**asked))
+            })
             .map(|asked| asked.saturating_add(within))
     }
 
@@ -302,6 +323,52 @@ impl Service {
         self.read_limits(id, Beside::Start)
     }
 
+    /// A recent question from before the stop cannot stand in for this one.
+    pub(crate) fn read_limits_after_stop(&self, id: &str, since: i64) -> Result<ReadLimitsResult> {
+        self.read_limits_with(
+            id,
+            Beside::Start,
+            &mut LimitRead {
+                after_stop: Some(since),
+                ..LimitRead::default()
+            },
+            None,
+        )
+    }
+
+    /// A person's accepted message also asks about the live session's hold. The message and
+    /// other terminal input can proceed while the reader works.
+    pub(crate) fn read_limits_after_message(&self, question: Option<(String, i64)>) {
+        let (Some(question), Some(runtime), Some(service)) = (
+            question,
+            self.runtime_handle.get(),
+            self.self_weak.get().and_then(Weak::upgrade),
+        ) else {
+            return;
+        };
+        let reads = &self.accounts.limits.message_reads;
+        if !reads
+            .lock()
+            .expect("message quota reads poisoned")
+            .insert(question.clone())
+        {
+            return;
+        }
+        runtime.spawn_blocking(move || {
+            let (account, since) = &question;
+            if let Ok(_active) = service.active_requests.try_read() {
+                let _ = service.read_limits_after_stop(account, *since);
+            }
+            service
+                .accounts
+                .limits
+                .message_reads
+                .lock()
+                .expect("message quota reads poisoned")
+                .remove(&question);
+        });
+    }
+
     /// Share the reader's interval and report whether the question reached the program.
     pub(crate) fn read_recovery_charge_limits(&self, id: &str) -> (bool, Option<i64>) {
         let sent = Arc::new(AtomicBool::new(false));
@@ -363,7 +430,7 @@ impl Service {
             self.require_account_home(&row)?;
             if source == LimitSource::AgyUsage
                 && proof.is_none()
-                && self.accounts.limits.asked_agy(id, at)
+                && self.accounts.limits.asked_agy(id, at, read.after_stop)
             {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
@@ -387,9 +454,18 @@ impl Service {
             // A press needs its own proof. The other reads keep the reader's interval.
             let interval = self.accounts.limits.min_interval_ms;
             if !(source == LimitSource::AgyUsage && proof.is_some())
-                && let Some(age) = failure_age.or(reading_age).filter(|age| *age < interval)
+                && if let Some(stop) = read.after_stop {
+                    self.accounts
+                        .limits
+                        .asked_after_stop(&store, id, stop, at)?
+                } else {
+                    read.floor_until = failure_age
+                        .or(reading_age)
+                        .filter(|age| *age < interval)
+                        .map(|age| at.saturating_add(interval.saturating_sub(age)));
+                    read.floor_until.is_some()
+                }
             {
-                read.floor_until = Some(at.saturating_add(interval.saturating_sub(age)));
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
             (row, source)
@@ -492,7 +568,7 @@ impl Service {
             let row = get(&handle.lock().expect("store poisoned"), id)?;
             // Whether the stored reading is enough is for the caller to say: one that shows room can
             // lack the window that a share needs.
-            if let Some(until) = limits.beside_floor(id, at, interval) {
+            if let Some(until) = limits.beside_floor(id, at, interval, read.after_stop) {
                 read.floor_until = Some(until);
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
@@ -501,7 +577,7 @@ impl Service {
             // Such roles can ask one after another. That must not hold a start back for longer
             // than one interval.
             limits
-                .beside_floor(id, at, interval.saturating_mul(2))
+                .beside_floor(id, at, interval.saturating_mul(2), read.after_stop)
                 .is_none()
         };
         if counts {
@@ -830,6 +906,10 @@ mod qwen_tests {
 
     /// A stored Qwen Code account whose home is `<root>/home`.
     fn fixture() -> Fixture {
+        account_fixture(AccountClient::QwenCode)
+    }
+
+    fn account_fixture(client: AccountClient) -> Fixture {
         let root = tempfile::tempdir().unwrap();
         let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
         let guard = platform.lifetime.acquire_instance().unwrap();
@@ -840,7 +920,7 @@ mod qwen_tests {
         let row = AccountRecord {
             account: Account {
                 id: "01a254bc-f780-7003-8003-5eed00000003".into(),
-                client: AccountClient::QwenCode,
+                client,
                 label: "Qwen".into(),
                 kind: AccountKind::Subscription,
                 limit_ceiling_percent: None,
@@ -906,6 +986,133 @@ mod qwen_tests {
             let sign_in = &self.row.account.sign_in;
             (sign_in.state, sign_in.source)
         }
+    }
+
+    fn keeps_the_stop(client: AccountClient, source: LimitSource) {
+        use crate::agents::standing::Standing;
+
+        let mut fx = account_fixture(client);
+        let reading = |percent: u32, at| {
+            Policy::default().reading(
+                source,
+                vec![AccountLimitWindow {
+                    name: "primary".into(),
+                    model: None,
+                    used_percent: Some(Number::from(percent)),
+                    resets_at: Some(timestamp(AT + 60_000)),
+                    window_minutes: None,
+                    reached: percent == 100,
+                }],
+                true,
+                at,
+            )
+        };
+        let full = reading(100, AT + 10);
+        fx.store
+            .save_limit_answer(&mut fx.row, full.clone(), None, AT + 8, AT + 10)
+            .unwrap();
+        let late = reading(20, AT + 20);
+        fx.store
+            .save_limit_answer(&mut fx.row, late.clone(), None, AT - 1, AT + 20)
+            .unwrap();
+
+        let id = fx.row.account.id.clone();
+        let mut stored = fx.store.account(&id).unwrap().unwrap();
+        assert_eq!(stored.account.limits.as_ref(), Some(&full));
+        assert_eq!(fx.store.limits_asked_at(&id).unwrap(), Some(AT + 8));
+        let mut standing = Standing::new(1, AT);
+        standing.observe(Some(&late), Some(AT - 1), AT + 20);
+        assert!(!standing.proved());
+        standing.observe(stored.account.limits.as_ref(), Some(AT + 8), AT + 20);
+        assert!(!standing.proved());
+
+        let room = reading(20, AT + 30);
+        fx.store
+            .save_limit_answer(&mut stored, room.clone(), None, AT + 24, AT + 30)
+            .unwrap();
+        let saved = fx.store.account(&id).unwrap().unwrap().account.limits;
+        assert_eq!(saved.as_ref(), Some(&room));
+        let evidence = fx.store.limit_evidence_at(&id, &room).unwrap();
+        standing.observe(saved.as_ref(), evidence, AT + 30);
+        assert!(standing.proved());
+    }
+
+    #[test]
+    fn codex_room_asked_before_the_stop_does_not_replace_it() {
+        keeps_the_stop(AccountClient::Codex, LimitSource::CodexAppServer);
+    }
+
+    #[test]
+    fn claude_room_asked_before_the_stop_does_not_replace_it() {
+        keeps_the_stop(AccountClient::ClaudeCode, LimitSource::ClaudeUsageControl);
+    }
+
+    #[test]
+    fn antigravity_room_asked_before_the_stop_does_not_replace_it() {
+        keeps_the_stop(AccountClient::Antigravity, LimitSource::AgyUsage);
+    }
+
+    #[test]
+    fn opencode_room_asked_before_the_stop_does_not_replace_it() {
+        keeps_the_stop(AccountClient::OpenCode2, LimitSource::OpenCode2Console);
+    }
+
+    #[test]
+    fn a_quota_answer_from_the_future_does_not_block_a_write_after_a_clock_correction() {
+        let mut fx = account_fixture(AccountClient::Codex);
+        let answer = |at| Policy::default().reading(LimitSource::CodexAppServer, vec![], false, at);
+        fx.store
+            .save_limit_answer(
+                &mut fx.row,
+                answer(AT + 60_000),
+                None,
+                AT + 60_000,
+                AT + 60_000,
+            )
+            .unwrap();
+        assert!(
+            fx.store
+                .save_limit_answer(&mut fx.row, answer(AT + 2), None, AT + 1, AT + 2)
+                .unwrap()
+        );
+        assert_eq!(
+            fx.store.limits_asked_at(&fx.row.account.id).unwrap(),
+            Some(AT + 1)
+        );
+    }
+
+    #[test]
+    fn stale_account_and_charge_writes_keep_the_quota_handoff() {
+        let mut fx = account_fixture(AccountClient::Codex);
+        let id = fx.row.account.id.clone();
+        let due = AT + 30 * 60_000;
+        assert_eq!(
+            fx.store
+                .claim_undated_limit_read(&id, AT, Some(due))
+                .unwrap(),
+            Some(true)
+        );
+        fx.store
+            .change_accounts(&[Change::PutAccount(&fx.row)])
+            .unwrap();
+        let answer = Policy::default().reading(LimitSource::CodexAppServer, vec![], false, AT + 1);
+        fx.store
+            .save_limit_answer(&mut fx.row, answer, None, AT + 1, AT + 1)
+            .unwrap();
+        assert_eq!(fx.store.undated_limit_due(&id).unwrap(), Some(due));
+        assert_eq!(
+            fx.store
+                .claim_undated_limit_read(&id, due, Some(due + 1))
+                .unwrap(),
+            Some(false)
+        );
+        assert_eq!(fx.store.undated_limit_due(&id).unwrap(), Some(due + 1));
+        let stale = fx.store.account(&id).unwrap().unwrap();
+        fx.store.clear_undated_limit_account(&id).unwrap();
+        fx.store
+            .change_accounts(&[Change::PutAccount(&stale)])
+            .unwrap();
+        assert!(!fx.store.undated_limit_handed_off(&id).unwrap());
     }
 
     /// Event: another program holds the store for a moment, and the quota answer comes then. The

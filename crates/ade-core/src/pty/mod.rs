@@ -70,7 +70,7 @@ use crate::{
             AccountClient, AdapterNote, AdapterReportSource, AdapterSession, AdapterSessionMode,
             AdapterState, AdapterVerification, ReportArgs,
         },
-        common::{Error, ErrorCode, Principal, Size},
+        common::{Error, ErrorCode, Principal, PrincipalKind, Size},
         envelope::Success,
         events::SubscriptionData,
         terminals::{
@@ -1233,6 +1233,29 @@ impl Manager {
                         )
                 })
                 .map(|reading| reading.wait);
+            // The resumed tab can show its held letters before the account handoff is due.
+            if terminal.waits.as_ref().is_none_or(|wait| {
+                wait.reason == WaitReason::Limit
+                    && !wait
+                        .id
+                        .starts_with(crate::agents::waits::UNDATED_LIMIT_WAIT)
+            }) && unread > 0
+                && adapter.pressed_with_held_dispatch
+                && let Some(limit) = adapter.carried()
+                && (limit.resets_at.is_some_and(|reset| reset > at)
+                    || store
+                        .undated_limit(&terminal.id, terminal.generation)?
+                        .is_some())
+            {
+                terminal.waits = Some(crate::wire::terminals::Waits {
+                    id: format!("limit_dispatch:{}:{}", limit.generation, limit.since),
+                    reason: WaitReason::Limit,
+                    since: crate::supervisor::timestamp(limit.since),
+                    obstacle: None,
+                    paid_elsewhere: None,
+                    by_room: false,
+                });
+            }
             // Whatever waits for the person goes first. A letter does not: the tab's header keeps
             // the agent's state beside it (waiting.md 2).
             let waits = &terminal.waits;
@@ -1663,7 +1686,15 @@ impl Manager {
                 service.trace("size_owner_resize_failed");
             }
         }
-        let _pass = enter(fence, principal)?;
+        let quota = (matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone)
+            && input::presses_enter(&data))
+        .then(|| {
+            let shared = service.store_handle()?;
+            let store = shared.lock().expect("store poisoned");
+            message_limit_question(service, &store, &session.id, process.generation)
+        })
+        .flatten();
+        let pass = enter(fence, principal)?;
         let stood = process.writer.line_stands();
         let completion = reserved.submit(data)?;
         if process.writer.line_stands() != stood {
@@ -1672,6 +1703,8 @@ impl Manager {
         if let Some(agent) = &process.agent {
             agent.input();
         }
+        drop(pass);
+        service.read_limits_after_message(quota);
         Ok(completion)
     }
 
@@ -1896,6 +1929,21 @@ impl Manager {
     }
 
     pub(crate) fn follow_limit_account(&self, service: &Service, store: &Store, account: &str) {
+        let publish_resolved = || -> std::result::Result<(), StoreError> {
+            if store.undated_limit_handed_off(account)? {
+                for (id, generation, _, _) in store.undated_limit_candidates(Some(account))? {
+                    if store.undated_limit(&id, generation)?.is_none()
+                        && let Some(row) = store.terminal(&id)?
+                    {
+                        let _ = self.publish_updated(service, store, row);
+                    }
+                }
+            }
+            Ok(())
+        };
+        if publish_resolved().is_err() {
+            service.trace("recovery.undated_limit_publish_failed");
+        }
         match self.limit_tabs_for_account(store, account) {
             Ok(tabs) => self.refresh_limit_tabs(service, store, &tabs),
             Err(_) => service.trace("account.limit_notice_follow_failed"),
@@ -2054,6 +2102,27 @@ impl Manager {
         }
         Ok(())
     }
+}
+
+fn message_limit_question(
+    service: &Service,
+    store: &Store,
+    terminal: &str,
+    generation: u64,
+) -> Option<(String, i64)> {
+    let question = || -> std::result::Result<_, StoreError> {
+        let Some((id, limit)) = store.undated_limit(terminal, generation)? else {
+            return Ok(None);
+        };
+        Ok(store
+            .account(&id)?
+            .filter(|row| row.reads_undated_limits())
+            .map(|_| (id, limit.since)))
+    };
+    question().unwrap_or_else(|_| {
+        service.trace("recovery.message_limit_read_failed");
+        None
+    })
 }
 
 fn terminal(store: &Store, id: &str) -> Result<TerminalRecord> {

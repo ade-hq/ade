@@ -46,7 +46,7 @@ fn tell_start(
         let ended = limit.as_ref().map(|limit| TaskWorkerEnded {
             at: stopped.at.clone(),
             ..Stop {
-                until: Some(timestamp(limit.resets_at)),
+                until: limit.resets_at.map(timestamp),
                 ..Stop::new(
                     TaskWorkerEndedReason::AtLimit,
                     TaskWorkerEndedEvidence::AdapterState,

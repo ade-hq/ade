@@ -1273,10 +1273,26 @@ fn schedule_wait(
     at: i64,
     charge_look: Option<&ChargeLook>,
 ) -> Result<()> {
+    let undated_due = if reason == "limit"
+        && evidence
+        && let Some(account) = account.as_deref()
+        && store
+            .undated_limit(&episode.terminal_id, episode.current_generation)?
+            .is_some_and(|(bound, _)| bound == account)
+    {
+        store
+            .undated_limit_due(account)?
+            .filter(|due| Some(*due) == until)
+    } else {
+        None
+    };
     // A wait for a sign-in shows no time. It keeps the known end of another account all the same:
     // until then the day is not counted, and the next look comes by it.
     let shown = |until: Option<i64>| {
-        until.filter(|_| !matches!(reason, "sign_in" | SIGN_IN_CHECK | EXTRA_CHARGES_UNANSWERED))
+        until.filter(|_| {
+            undated_due.is_none()
+                && !matches!(reason, "sign_in" | SIGN_IN_CHECK | EXTRA_CHARGES_UNANSWERED)
+        })
     };
     // The next step of the looks for which no time is known: 1, 5, then 15 minutes.
     let next_step = |episode: &mut Episode| {
@@ -1341,6 +1357,12 @@ fn schedule_wait(
             .filter(|reset| *reset > at)
             .map_or(next, |reset| next.min(reset));
         next.max(shared.and_then(|wait| wait.floor_until).unwrap_or(at))
+    } else if let Some(next) = undated_due {
+        // The account keeps asking after the handoff. Its room may come after the usual
+        // episode deadline, and the ordinary recovery checks still decide then.
+        episode.wait_started_at = None;
+        episode.deadline_at = episode.deadline_at.max(next.saturating_add(DAY_MS));
+        next
     } else if evidence && let Some(until) = until {
         // A known future reset: wait for it, looking again now and then.
         episode.wait_started_at = None;

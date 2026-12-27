@@ -449,6 +449,24 @@ impl Store {
         if row.profile_retired || !self.account_can_observe(&row.account.id)? {
             return Ok(false);
         }
+        // A reply cannot replace quota evidence newer than the question that produced it.
+        // Charge evidence has its own ordering and can still be saved independently.
+        let evidence_at = asked_at.map(|asked| {
+            reading
+                .as_ref()
+                .and_then(|reading| parse_limit_timestamp(&reading.read_at))
+                .map_or(asked, |sample| sample.min(asked))
+        });
+        if let (Some(incoming), Some(current)) = (evidence_at, row.account.limits.as_ref())
+            && self
+                .limit_evidence_at(&row.account.id, current)?
+                .is_some_and(|current| current > incoming && current <= at)
+        {
+            return match program.flatten() {
+                Some(observation) => self.save_charge_observation(row, observation, at),
+                None => Ok(false),
+            };
+        }
         let observation = match program {
             Some(Some(answer)) => Some(answer),
             Some(None) => row
@@ -984,7 +1002,12 @@ fn write_charge_evidence(
 ) -> Result<(), StoreError> {
     connection.execute(
         "UPDATE accounts SET updated_at = MAX(updated_at, ?2),
-            extra_charge_contradicted = ?3, extra_charge_evidence = ?4 WHERE id = ?1",
+            extra_charge_contradicted = ?3,
+            extra_charge_evidence = CASE
+              WHEN json_type(extra_charge_evidence, '$.undated_limit_wait') = 'object'
+              THEN json_set(?4, '$.undated_limit_wait', json_extract(extra_charge_evidence, '$.undated_limit_wait'))
+              ELSE json_remove(?4, '$.undated_limit_wait') END
+         WHERE id = ?1",
         params![id, at, contradicted, to_json(evidence)?],
     )?;
     Ok(())
@@ -1080,7 +1103,13 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
           sign_in = excluded.sign_in, updated_at = excluded.updated_at, removed_at = excluded.removed_at,
           profile_retired = excluded.profile_retired, codex_top_up = excluded.codex_top_up,
           extra_charge_contradicted = excluded.extra_charge_contradicted,
-          extra_charge_evidence = excluded.extra_charge_evidence
+          extra_charge_evidence = CASE
+            WHEN accounts.home_file_id = excluded.home_file_id
+              AND excluded.removed_at IS NULL AND excluded.profile_retired = 0
+              AND json_type(accounts.extra_charge_evidence, '$.undated_limit_wait') = 'object'
+            THEN json_set(excluded.extra_charge_evidence, '$.undated_limit_wait',
+                          json_extract(accounts.extra_charge_evidence, '$.undated_limit_wait'))
+            ELSE json_remove(excluded.extra_charge_evidence, '$.undated_limit_wait') END
          WHERE accounts.profile_retired = 0 OR excluded.profile_retired = 1",
         params![
             account.id, enum_text(account.client)?, account.label, enum_text(account.kind)?,

@@ -390,9 +390,8 @@ impl Manager {
         let shared = service.store_handle().ok_or_else(internal)?;
         let row = terminal(&shared.lock().expect("store poisoned"), &args.terminal_id)?;
         let session = self.session(&row)?;
-        let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        let _pass = super::enter(&service.lan.fence, principal)?;
-        let (adapter, lease_ended, may_move) = {
+        let lifecycle = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        let (adapter, lease_ended, may_move, quota) = {
             let store = shared.lock().expect("store poisoned");
             let row = terminal(&store, &args.terminal_id)?;
             ensure_open(&row)?;
@@ -413,6 +412,7 @@ impl Manager {
                         .contains(&AdapterNote::ManagedDialogue)
                 });
             if adapter.is_none() {
+                let _pass = super::enter(&service.lan.fence, principal)?;
                 if store
                     .role_id(&row.id)
                     .map_err(super::store_failure)?
@@ -436,32 +436,48 @@ impl Manager {
                 return Ok(queue.view(id, false));
             }
             let adapter = adapter.ok_or_else(internal)?;
-            (adapter, ended, may_move(&store, &row)?)
+            let quota = if row.state == super::State::Running
+                && matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone)
+                && matches!(
+                    args.action,
+                    DialogueTurnAction::Submit { .. } | DialogueTurnAction::SendWaiting { .. }
+                ) {
+                super::message_limit_question(service, &store, &row.id, row.generation)
+            } else {
+                None
+            };
+            (adapter, ended, may_move(&store, &row)?, quota)
         };
+        let pass = super::enter(&service.lan.fence, principal)?;
         if let Some(process) = session
             .running()
             .filter(|process| process.generation == args.expect_generation)
-            && let Some(runtime) = process
-                .managed
-                .lock()
-                .expect("managed transport poisoned")
-                .as_mut()
         {
-            if !matches!(
-                args.action,
-                DialogueTurnAction::Status { .. } | DialogueTurnAction::Input { .. }
-            ) {
-                session.refuse_moving()?;
-                if process.writer.handover_held() {
-                    return Err(super::input::handover_conflict());
+            let mut managed = process.managed.lock().expect("managed transport poisoned");
+            if let Some(runtime) = managed.as_mut() {
+                if !matches!(
+                    args.action,
+                    DialogueTurnAction::Status { .. } | DialogueTurnAction::Input { .. }
+                ) {
+                    session.refuse_moving()?;
+                    if process.writer.handover_held() {
+                        return Err(super::input::handover_conflict());
+                    }
                 }
+                let sends = quota.is_some() && runtime.sends_message(&args.action);
+                let mut result = runtime.action(&args.action)?;
+                result.hold = runtime.held_until().map(|until| ManagedHold {
+                    until: timestamp(until),
+                    may_move,
+                });
+                drop(managed);
+                drop(pass);
+                drop(lifecycle);
+                if sends {
+                    service.read_limits_after_message(quota);
+                }
+                return Ok(result);
             }
-            let mut result = runtime.action(&args.action)?;
-            result.hold = runtime.held_until().map(|until| ManagedHold {
-                until: timestamp(until),
-                may_move,
-            });
-            return Ok(result);
         }
         let vendor = adapter
             .binding

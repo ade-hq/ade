@@ -154,6 +154,11 @@ const roleQuotaUsage = (fiveHour: number, week: number) => {
 const atReady = (time: string) =>
   /^\d{2}:\d{2}$/.test(time) ? `в ${time}` : time;
 
+const accountLimitReset = (iso: string, now: number) => {
+  const time = moment(iso, new Date(now)).replace(/,? (\d{2}:\d{2})$/, " в $1");
+  return `сброс ${atReady(time).replace(/в (?=\d{2}:\d{2}$)/, "в\u00a0")}`;
+};
+
 /** Behind the reason of a blocked move, or alone where that stands above. */
 const noMoveTarget = "Нет подходящего аккаунта для автоматического переноса.";
 
@@ -1171,13 +1176,7 @@ export const ru: typeof en = {
       left: (windows: string) => `Осталось: ${windows}`,
       reached: "Лимит исчерпан",
       reachedWindow: (window: string) => `Лимит исчерпан (${window})`,
-      reset: (iso: string, now: number) => {
-        const time = moment(iso, new Date(now)).replace(
-          /,? (\d{2}:\d{2})$/,
-          " в $1",
-        );
-        return `сброс ${atReady(time).replace(/в (?=\d{2}:\d{2}$)/, "в\u00a0")}`;
-      },
+      reset: accountLimitReset,
       unknown: "Лимит неизвестен",
       awaitingReading: "Лимит сбросился, ждём новых данных",
       asOf: (line: string, iso: string, now: number) =>
@@ -2892,6 +2891,22 @@ export const ru: typeof en = {
   },
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {
+    undatedLimit: {
+      lettersWaiting: "Письма ждут.",
+      many: (count: number) => `Агенты ждут: ${count}`,
+      advice: (program: string) =>
+        `Лимит ${program} исчерпан, время сброса неизвестно. Письма ждут, adehq проверяет сам. Можно продолжить и раньше, во вкладке агента.`,
+      adviceWithoutReader: (program: string) =>
+        `Лимит ${program} исчерпан, время сброса неизвестно. Письма ждут. Продолжите сами, во вкладке агента.`,
+      tab: (program: string) =>
+        `Когда сбросится лимит ${program}, неизвестно. Письма ждут, adehq проверяет сам.`,
+      tabWithoutReader: (program: string) =>
+        `Когда сбросится лимит ${program}, неизвестно. Письма ждут, продолжите сами.`,
+      sender: (program: string, reset?: string | null) =>
+        reset
+          ? `Письмо ждёт: агент на лимите ${program}, ${accountLimitReset(reset, Date.now())}.`
+          : `Письмо ждёт: агент на лимите ${program}, время сброса неизвестно.`,
+    },
     kinds: {
       proposals: "Предложения",
       questions: "Вопросы",
@@ -3793,7 +3808,7 @@ export const ru: typeof en = {
           few: "сообщения",
           many: "сообщений",
           other: "сообщения",
-        })} · последнее от ${from}`,
+        })} · последнее: ${from}`,
       answer: {
         label: (asker: string) => `Ваш ответ роли «${asker}»`,
         send: "Ответить",

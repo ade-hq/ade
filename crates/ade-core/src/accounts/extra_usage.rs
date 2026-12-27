@@ -109,6 +109,9 @@ pub(crate) struct Evidence {
     sign_in: Option<SignInScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recovery_wait: Option<RecoveryWait>,
+    /// Presence records the handoff notice, even when this client has no quota reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) undated_limit_wait: Option<UndatedLimitWait>,
 }
 
 /// One retry schedule for all recoveries on this account and sign-in.
@@ -123,6 +126,11 @@ pub(crate) struct RecoveryWait {
     pub(crate) floor_until: Option<i64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) notified: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct UndatedLimitWait {
+    pub(crate) due_at: Option<i64>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

@@ -64,10 +64,12 @@ impl Down {
             return None;
         }
         let until = millis(previous.until.as_deref()?).ok()?;
+        let since = millis(&previous.at).unwrap_or(until);
+        let answer = self.answer_at.filter(|at| *at >= since);
         let proved = self
             .reading
             .as_ref()
-            .is_some_and(|reading| proves_reset(reading, self.answer_at, until));
+            .is_some_and(|reading| proves_reset(reading, answer, until));
         // The recovery starts it after the reset, and not before the core runs again.
         let bound = if self.goes_on {
             until.max(started).saturating_add(DECIDE_BOUND)
@@ -82,7 +84,6 @@ impl Down {
         Some(if proved {
             Stop::new(LimitReset, ProcessExit, until, bound)
         } else {
-            let since = millis(&previous.at).unwrap_or(until);
             Stop {
                 until: previous.until.clone(),
                 goes_on: self.goes_on,

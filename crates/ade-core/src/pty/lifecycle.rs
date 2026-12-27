@@ -657,7 +657,7 @@ impl Manager {
                     .ok()
                     .flatten()
             })
-            .map(|limit| limit.resets_at);
+            .and_then(|limit| limit.resets_at);
         let agent = project_name.and_then(|project| {
             let legacy_title = row.title_user.as_deref().and_then(|title| {
                 crate::role_titles::alias(title)?;

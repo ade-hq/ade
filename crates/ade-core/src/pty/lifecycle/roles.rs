@@ -3751,7 +3751,7 @@ impl Manager {
                             });
                     Some(UnreadDispatchAfterReset {
                         by_itself,
-                        at: Some(timestamp(limit.resets_at)),
+                        at: limit.resets_at.map(timestamp),
                     })
                 } else {
                     None
@@ -4536,30 +4536,57 @@ fn plan_launch(
         check_transcript(&home, session)?;
     }
     let mut held_dispatch_for_reset = false;
+    let mut released_undated_resume = false;
     let mail_prompt = if let (Some(output), Some(binding)) = (mail_prompt, options.resume) {
-        let store = service.store_handle().ok_or_else(internal)?;
-        let store = store.lock().expect("store poisoned");
+        let handle = service.store_handle().ok_or_else(internal)?;
+        let mut store = handle.lock().expect("store poisoned");
+        let previous_limit = |store: &Store| {
+            store
+                .limit_before_resume(&row.id, row.generation, binding, Some(&account.account_id))
+                .map_err(store_failure)
+        };
+        let (mut limit, room) = previous_limit(&store)?;
+        released_undated_resume = room;
+        if options.gates == Gates::Pressed
+            && let Some(stopped) = limit.as_ref().filter(|limit| limit.resets_at.is_none())
+            && let Some(record) = store.account(&account.account_id).map_err(store_failure)?
+        {
+            if record.reads_undated_limits() {
+                let since = stopped.since;
+                drop(store);
+                // The reader coalesces recent questions since the stop. Judge what it saved.
+                let _ = service.read_limits_after_stop(&account.account_id, since);
+                store = handle.lock().expect("store poisoned");
+                (limit, released_undated_resume) = previous_limit(&store)?;
+            } else {
+                released_undated_resume = record.keeps_undated_limit();
+            }
+        }
         let mail = read_dispatch_mail(&store, &role.id)?;
         if mail.is_some() {
-            let limit = store
-                .limit_left_by_session(&row.id, row.generation, binding, Some(&account.account_id))
-                .map_err(store_failure)?;
-            if let Some(limit) = limit {
+            if let Some(limit) =
+                limit.filter(|limit| limit.resets_at.is_some() || !released_undated_resume)
+            {
                 // The explicit resume is the person's try after the announced time. Account
                 // admission still decides whether this launch can take place.
-                let can_continue = if limit.resets_at <= now() {
-                    true
-                } else if let Some(reading) = store
-                    .account(&account.account_id)
-                    .map_err(store_failure)?
-                    .and_then(|account| account.account.limits)
-                {
-                    let answer_at = store
-                        .limit_evidence_at(&account.account_id, &reading)
-                        .map_err(store_failure)?;
-                    crate::agents::standing::proves_reset(&reading, answer_at, limit.resets_at)
-                } else {
-                    false
+                let can_continue = match limit.resets_at {
+                    Some(reset) if reset <= now() => true,
+                    Some(reset) => {
+                        if let Some(reading) = store
+                            .account(&account.account_id)
+                            .map_err(store_failure)?
+                            .and_then(|account| account.account.limits)
+                        {
+                            let answer_at = store
+                                .limit_evidence_at(&account.account_id, &reading)
+                                .map_err(store_failure)?
+                                .filter(|at| *at >= limit.since);
+                            crate::agents::standing::proves_reset(&reading, answer_at, reset)
+                        } else {
+                            false
+                        }
+                    }
+                    None => false,
                 };
                 held_dispatch_for_reset = !can_continue;
                 if can_continue {
@@ -4628,6 +4655,9 @@ fn plan_launch(
         None => client.adapter.launch(request, env, row.updated_at),
     }
     .map_err(|cause| not_launched(role.client, &cause))?;
+    plan.generation.released_undated_resume = released_undated_resume;
+    plan.generation.pressed_with_held_dispatch =
+        options.gates == Gates::Pressed && held_dispatch_for_reset;
     if options.resume.is_some() && scenario.is_none() && codex_rights::asked_for(&role) {
         let rights = match options.codex_rights {
             Some(rights) => rights.clone(),
