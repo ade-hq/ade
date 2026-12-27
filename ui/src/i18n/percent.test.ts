@@ -20,7 +20,7 @@ const said = (language: "ru" | "en") => {
     gate.overflowExceeded(50, null),
     gate.used(50, null),
     gate.used(50, 50),
-    plan.switchedShare("A", "B", 50),
+    text.quota.projectUsed(50, null, null),
     plan.total(50),
     plan.use("", 50, 50),
     importRouter.ceilingHint(50),

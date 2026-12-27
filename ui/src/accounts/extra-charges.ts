@@ -43,6 +43,13 @@ export const askedAccounts = (accounts: readonly Common_Account[]) =>
 export const programChecksCharges = ({ client }: Common_Account) =>
   client === "claude_code" || client === "codex";
 
+export function lastNoWithoutCurrentAnswer(account: Common_Account) {
+  const last = account.extra_charges?.last_known;
+  return account.overage === "unknown" && last?.overage === "none"
+    ? last
+    : undefined;
+}
+
 export function programChargeLine(account: Common_Account) {
   const result = account.extra_charges;
   const words = strings.accounts.extraCharges;

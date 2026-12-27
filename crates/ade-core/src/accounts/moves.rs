@@ -223,8 +223,9 @@ fn may_spend(account: &str, confirm_spend: bool) -> crate::wire::common::Error<E
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Whose {
     Any,
-    /// The one that the agent works on already. The token of a subscription pays for it there as
-    /// before, while no agent is brought to an account with one: adehq cannot tell whose plan it is.
+    /// The one that the agent works on already. The token of a subscription that stands in the
+    /// settings pays for it there as before, while no agent is brought to an account with one: adehq
+    /// cannot tell whose plan it is.
     AgentsOwn,
 }
 
@@ -236,7 +237,9 @@ pub(crate) enum OwnRecoveryRoute {
     ByTime,
 }
 
-/// Whether the client names the token of a subscription.
+/// Whether the client names a token. It gives the same name to a sign-in of the Console without a
+/// key, which is billed by use, so the name alone does not say that a subscription pays
+/// (`Service::token_in_settings`).
 fn names_a_token(row: &AccountRecord, live: &AccountSignIn) -> bool {
     row.account.client == AccountClient::ClaudeCode
         && live.state == SignInState::SignedIn
@@ -273,59 +276,46 @@ impl Service {
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> bool {
-        self.billing_verified(row, cwd, billing, Whose::Any)
+        let codex = CodexBilling::Move {
+            openai: billing.codex_openai_thread,
+        };
+        self.prepare_billing(row, cwd, &mut billing.env.clone(), codex, Whose::Any)
     }
 
-    /// The same for the account that the agent works on already, where the token of a subscription
-    /// pays too.
-    pub(crate) fn own_billing_verified(
-        &self,
-        row: &AccountRecord,
-        cwd: &Path,
-        billing: BillingCheck<'_>,
-    ) -> bool {
-        self.billing_verified(row, cwd, billing, Whose::AgentsOwn)
-    }
-
-    /// Whether only the token of a subscription can pay there: it is stored, stands in the settings,
-    /// or the client has named it since.
+    /// Whether the token of a subscription pays there: it stands in the settings, and nothing beside
+    /// it names another payer.
     pub(crate) fn pays_by_token(
         &self,
         row: &AccountRecord,
         cwd: &Path,
         billing: BillingCheck<'_>,
     ) -> bool {
-        self.own_billing_verified(row, cwd, billing)
-            && match row.account.payer() {
-                Payer::Token => true,
-                Payer::Plan => {
-                    self.token_named(row) || !self.move_billing_verified(row, cwd, billing)
-                }
-                Payer::Key | Payer::Untold => false,
+        matches!(row.account.payer(), Payer::Token | Payer::Plan)
+            && non_metered(row)
+            && self.token_in_settings(row, cwd, billing.env)
+    }
+
+    /// Whether the settings that count in this folder name the token of a subscription and no other
+    /// payer. A launch takes it out of the environment, so the client has it from nowhere else. Only
+    /// that it is named is read, never its value.
+    fn token_in_settings(&self, row: &AccountRecord, cwd: &Path, env: &Environment) -> bool {
+        let shown = |whose| {
+            let env = &mut env.clone();
+            self.route_shown(row, cwd, env, CodexBilling::New, whose)
+        };
+        row.account.client == AccountClient::ClaudeCode
+            && shown(Whose::AgentsOwn).is_ok()
+            && shown(Whose::Any).is_err()
+    }
+
+    /// Whether Claude Code signs in with a token there, by what it said last or by what is stored.
+    pub(crate) fn signed_in_by_token(&self, row: &AccountRecord) -> bool {
+        match self.accounts.proofs.denied(row) {
+            Some(live) => names_a_token(row, &live),
+            None => {
+                row.account.payer() == Payer::Token && !self.accounts.proofs.names_the_plan(row)
             }
-    }
-
-    /// Whether the client named the token of a subscription when it was last asked.
-    pub(crate) fn token_named(&self, row: &AccountRecord) -> bool {
-        (self.accounts.proofs.denied(row)).is_some_and(|live| names_a_token(row, &live))
-    }
-
-    fn billing_verified(
-        &self,
-        row: &AccountRecord,
-        cwd: &Path,
-        billing: BillingCheck<'_>,
-        whose: Whose,
-    ) -> bool {
-        self.prepare_billing(
-            row,
-            cwd,
-            &mut billing.env.clone(),
-            CodexBilling::Move {
-                openai: billing.codex_openai_thread,
-            },
-            whose,
-        )
+        }
     }
 
     /// What the account, its settings, those of the project and the environment name in place of the
@@ -351,7 +341,8 @@ impl Service {
             return Some(named);
         }
         if row.account.client != AccountClient::Codex {
-            return None;
+            let unknown = self.signed_in_by_token(row) && !self.token_in_settings(row, cwd, env);
+            return unknown.then(PaidElsewhere::unnamed);
         }
         let id = session?;
         let home = self.account_home(row)?;
@@ -974,7 +965,9 @@ impl Service {
         if let Some((live, method)) = self.live_sign_in(row, cwd, start)? {
             match live.state {
                 SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
-                _ if whose == Whose::AgentsOwn && names_a_token(row, &live) => {}
+                _ if whose == Whose::AgentsOwn
+                    && names_a_token(row, &live)
+                    && self.token_in_settings(row, cwd, env) => {}
                 // No answer from the client: ask again at the next check.
                 SignInState::Unknown => return Err(RouteFailure::Wait("sign_in_check")),
                 SignInState::SignedIn => {

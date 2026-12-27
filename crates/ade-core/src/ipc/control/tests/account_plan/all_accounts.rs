@@ -591,6 +591,9 @@ async fn a_refused_start_says_who_can_start_on_the_account_that_waits_for_its_na
         signed_in_with(&core, &mut owner, &left, Some(method)).await;
         let answer = json!({"account_id":left.id, "overage":overage});
         ok(&owner.req("account.update", answer).await);
+        if method == "oauth_token" {
+            payer_files::Names::Token.written(&core, &left);
+        }
         // The agent that asks works on another one, which starts nobody without its name either.
         let seat = unchecked(&core, &mut owner, "seat").await;
         can_charge(&mut owner, &seat).await;

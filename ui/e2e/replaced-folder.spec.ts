@@ -378,11 +378,11 @@ test("a replaced folder is named on both pages and taken by one press", async ({
   await expect(limitsOf(page, qwenId)).toContainText(
     "Папки аккаунта нет: лимиты не читаются",
   );
-  await expect(limitsOf(page, antigravityId)).toContainText("21");
+  await expect(limitsOf(page, antigravityId)).toContainText("79");
   await row.locator("[data-usage-row]").first().click();
   await expect(row.getByText("Папка аккаунта недоступна")).toBeVisible();
   // The former folder's numbers are nowhere, in the opened row too.
-  await expect(row).not.toContainText("34");
+  await expect(row).not.toContainText(/34|66/);
   await row.getByRole("link", { name: "Открыть в «Аккаунтах»" }).click();
 
   const claude = accountOf(page, claudeId);
@@ -426,7 +426,7 @@ test("a replaced folder is named on both pages and taken by one press", async ({
   expect(asked.map(({ args }) => args)).toEqual([press, press]);
 
   await page.goBack();
-  await expect(row).toContainText("34");
+  await expect(row).toContainText("66");
   await expect(row).not.toContainText(replaced);
 });
 
@@ -454,7 +454,7 @@ test("the looks of a replaced folder, before and after the press", async ({
     await expect(claude.locator(".account-chip")).toHaveText("Вход выполнен");
     await draw(page, info, "accounts-after");
     await page.goBack();
-    await expect(row).toContainText("34");
+    await expect(row).toContainText("66");
     await draw(page, info, "limits-after");
   }
 });
