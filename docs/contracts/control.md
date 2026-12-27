@@ -493,7 +493,7 @@ Approving each start is right for API credit, which every start spends. For a su
 - The consent stores the `overage` value it was given for. If that value was `unknown` and ADE later sets `possible` on evidence (accounts 1.4), the consent no longer counts and the next start asks again. Event: the owner consented because they believed the account could not spend.
 - It ends when the owner takes it back, when the account's kind changes, and with the account or the project. It allows nothing else: it is no preference, no target for a move and no cap.
 - `api_key` and `prepaid` accounts take no consent (`invalid_argument`, `reason: "not_a_subscription"`).
-- It says nothing of who pays. Where `payer_unknown` stands, the approval has no second button, and with a consent the start asks as before. So a consent for an account of Antigravity counts only for a start that names it or is on the account the person chose for the role, in every kind of project.
+- It says nothing of who pays. Where `payer_unknown` stands, the approval has no second button, and with a consent the start asks as before. A consent takes away `overage_account` where that stands. It never takes away `payer_unknown`, and it never takes the place of its approval, in every kind of project.
 - A start that relied on a consent checks it again at admission, like the terms.
 
 ## 6. Operations
