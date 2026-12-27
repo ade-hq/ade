@@ -16,7 +16,7 @@ use crate::{
     supervisor::Service,
     wire::{
         accounts::{AccountClient, PaidElsewhere, PaidElsewhereKind as Kind},
-        common::ErrorCode,
+        common::{Error, ErrorCode},
     },
 };
 
@@ -54,9 +54,8 @@ const CODEX_OWNED_PROVIDER: &str = "adehq_key";
 /// Why the plan is not shown to pay for a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum NoPlan {
-    /// A settings file or the environment names something else. Only the name of the file or of the
-    /// variable is kept, never what is written there.
-    Named(PaidElsewhere),
+    /// The settings source and, for an address, its host without the rest of the URL.
+    Named(PaidElsewhere, Option<String>),
     /// It could not be shown, and there is no file or variable to name.
     Unproven,
 }
@@ -86,17 +85,31 @@ pub(crate) enum CodexResumeStore {
 }
 
 fn in_file(kind: Kind, path: &Path) -> NoPlan {
-    NoPlan::Named(PaidElsewhere {
-        kind,
-        path: Some(path.to_string_lossy().into_owned()),
-        variable: None,
-    })
+    in_file_with_host(kind, path, None)
+}
+
+fn in_file_with_host(kind: Kind, path: &Path, host: Option<String>) -> NoPlan {
+    NoPlan::Named(
+        PaidElsewhere {
+            kind,
+            path: Some(path.to_string_lossy().into_owned()),
+            variable: None,
+        },
+        host,
+    )
+}
+
+fn route_host(address: Option<&str>) -> Option<String> {
+    url::Url::parse(address?)
+        .ok()?
+        .host_str()
+        .map(str::to_owned)
 }
 
 /// The one to tell the person of. While something hides who pays, a key beside it does not say it.
 fn first_of(found: impl IntoIterator<Item = Shown>) -> Shown {
     let rank = |found: &NoPlan| match found {
-        NoPlan::Named(named) => match named.kind {
+        NoPlan::Named(named, _) => match named.kind {
             Kind::Unreadable => 0,
             Kind::Way => 1,
             Kind::Address => 2,
@@ -278,22 +291,31 @@ pub(crate) fn require_owned_key_route(
     env: &Environment,
 ) -> super::Result<()> {
     let fs = StdFs::new(service.platform.paths.clone());
-    owned_key_settings(&fs, client, home, cwd, env).map_err(|cause| {
-        let path = match cause {
-            NoPlan::Named(named) => named.path,
-            NoPlan::Unproven => None,
-        };
-        let mut details = json!({"account_id": id, "reason": "key_route"});
-        if let Some(path) = path {
+    owned_key_settings(&fs, client, home, cwd, env)
+        .map_err(|cause| owned_key_route_error(client, id, cause))
+}
+
+fn owned_key_route_error(client: AccountClient, id: &str, cause: NoPlan) -> Error<ErrorCode> {
+    let mut details = json!({"account_id": id, "reason": "key_route"});
+    match client {
+        AccountClient::ClaudeCode => details["vendor"] = json!("Anthropic"),
+        AccountClient::Codex => details["vendor"] = json!("OpenAI"),
+        _ => {}
+    }
+    if let NoPlan::Named(named, host) = cause {
+        if let Some(path) = named.path.or(named.variable) {
             details["path"] = json!(path);
         }
-        crate::ipc::error(
-            ErrorCode::AccountUnusable,
-            "The key cannot start until the settings leave it on its own vendor",
-            false,
-            details,
-        )
-    })
+        if let Some(host) = host {
+            details["host"] = json!(host);
+        }
+    }
+    crate::ipc::error(
+        ErrorCode::AccountUnusable,
+        "The key cannot start until the settings leave it on its own vendor",
+        false,
+        details,
+    )
 }
 
 fn owned_key_settings(
@@ -311,29 +333,34 @@ fn owned_key_settings(
             {
                 found.push(claude_config(fs, &main, claude::LOCAL_SETTINGS, false));
             }
-            first_of(found)
+            first_of(claude_environment(env).into_iter().chain(found))
         }
         AccountClient::Codex => first_of(
-            std::iter::once((home, "config.toml"))
-                .chain(codex_outer_configs(fs, home, cwd))
-                .map(|(root, file)| {
-                    let Some(config) = read_codex_config(fs, root, file)? else {
-                        return Ok(());
-                    };
-                    if config
-                        .get("model_providers")
-                        .and_then(toml::Value::as_table)
-                        .is_some_and(|providers| providers.contains_key(CODEX_OWNED_PROVIDER))
-                    {
-                        return Err(in_file(Kind::Way, &root.join(file)));
-                    }
-                    codex_config_shown(&config, root, file, &mut Vec::new(), true).map_err(
-                        |cause| match cause {
-                            NoPlan::Unproven => in_file(Kind::Way, &root.join(file)),
-                            NoPlan::Named(_) => cause,
-                        },
-                    )
-                }),
+            codex_environment(env).chain(
+                std::iter::once((home, "config.toml"))
+                    .chain(codex_outer_configs(fs, home, cwd))
+                    .map(|(root, file)| {
+                        let Some(config) = read_codex_config(fs, root, file)? else {
+                            return Ok(());
+                        };
+                        let overrides_provider = config
+                            .get("model_providers")
+                            .and_then(toml::Value::as_table)
+                            .is_some_and(|providers| providers.contains_key(CODEX_OWNED_PROVIDER));
+                        if overrides_provider
+                            || codex_config_shown(&config, root, file, &mut Vec::new(), true)
+                                .is_err()
+                        {
+                            Err(in_file_with_host(
+                                Kind::Way,
+                                &root.join(file),
+                                codex_route_host(&config),
+                            ))
+                        } else {
+                            Ok(())
+                        }
+                    }),
+            ),
         ),
         _ => Err(NoPlan::Unproven),
     }
@@ -404,7 +431,9 @@ pub(super) fn prepare(
                         .zip(path.file_name())
                         .ok_or(NoPlan::Unproven)?;
                     json_config(&fs, parent, Path::new(name), |settings| {
-                        qwen_subscription(settings).then_some(()).ok_or(Kind::Way)
+                        qwen_subscription(settings)
+                            .then_some(())
+                            .ok_or((Kind::Way, None))
                     })
                 }),
         ),
@@ -439,16 +468,31 @@ fn claude_settings(
 fn claude_environment(env: &Environment) -> Vec<Shown> {
     claude_names()
         .filter(|name| env.get(OsStr::new(name)).is_some())
-        .map(|name| Err(in_environment(claude_kind(name), name)))
+        .map(|name| Err(in_environment(claude_kind(name), name, env, CLAUDE_ADDRESS)))
         .collect()
 }
 
-fn in_environment(kind: Kind, name: &str) -> NoPlan {
-    NoPlan::Named(PaidElsewhere {
-        kind,
-        path: None,
-        variable: Some(name.into()),
-    })
+fn in_environment(kind: Kind, name: &str, env: &Environment, address: &str) -> NoPlan {
+    let host = if name == address {
+        route_host(env.get(OsStr::new(name)).and_then(OsStr::to_str))
+    } else {
+        None
+    };
+    NoPlan::Named(
+        PaidElsewhere {
+            kind,
+            path: None,
+            variable: Some(name.into()),
+        },
+        host,
+    )
+}
+
+fn codex_environment(env: &Environment) -> impl Iterator<Item = Shown> + '_ {
+    CODEX_ROUTE
+        .iter()
+        .filter(|name| env.get(OsStr::new(name)).is_some())
+        .map(|name| Err(in_environment(Kind::Way, name, env, "OPENAI_BASE_URL")))
 }
 
 fn claude_names() -> impl Iterator<Item = &'static str> {
@@ -474,11 +518,7 @@ fn prepare_codex(
     env: &mut Environment,
     codex: CodexBilling<'_>,
 ) -> Shown {
-    let mut found: Vec<Shown> = CODEX_ROUTE
-        .iter()
-        .filter(|name| env.get(OsStr::new(name)).is_some())
-        .map(|name| Err(in_environment(Kind::Way, name)))
-        .collect();
+    let mut found: Vec<Shown> = codex_environment(env).collect();
     let mut names = Vec::new();
     let check = |root: &Path, file, names: &mut Vec<String>, allow_sqlite| {
         if allow_sqlite {
@@ -568,7 +608,7 @@ fn json_config(
     fs: &dyn HomeFs,
     root: &Path,
     file: &Path,
-    check: impl FnOnce(&Value) -> Result<(), Kind>,
+    check: impl FnOnce(&Value) -> Result<(), (Kind, Option<String>)>,
 ) -> Shown {
     let settings = match config_bytes(fs, root, file) {
         Ok(None) => return Ok(()),
@@ -577,9 +617,9 @@ fn json_config(
     };
     settings
         .filter(Value::is_object)
-        .ok_or(Kind::Unreadable)
+        .ok_or((Kind::Unreadable, None))
         .and_then(|settings| check(&settings))
-        .map_err(|kind| in_file(kind, &root.join(file)))
+        .map_err(|(kind, host)| in_file_with_host(kind, &root.join(file), host))
 }
 
 fn codex_config(fs: &dyn HomeFs, root: &Path, file: &str, names: &mut Vec<String>) -> Shown {
@@ -669,6 +709,28 @@ fn selected_profile(config: &toml::Table) -> Option<&toml::Table> {
     config.get("profiles")?.as_table()?.get(name)?.as_table()
 }
 
+fn codex_route_host(config: &toml::Table) -> Option<String> {
+    let profile = selected_profile(config);
+    let provider = profile
+        .and_then(|profile| profile.get("model_provider"))
+        .or_else(|| config.get("model_provider"));
+    let address = if let Some(provider) = provider.filter(|value| value.as_str() != Some("openai"))
+    {
+        config
+            .get("model_providers")?
+            .as_table()?
+            .get(provider.as_str()?)?
+            .as_table()?
+            .get("base_url")
+    } else {
+        profile
+            .and_then(|profile| profile.get("chatgpt_base_url"))
+            .or_else(|| config.get("openai_base_url"))
+            .or_else(|| config.get("chatgpt_base_url"))
+    };
+    route_host(address.and_then(toml::Value::as_str))
+}
+
 fn codex_plan(config: &toml::Table, names: &mut Vec<String>) -> bool {
     let selected = config
         .get("model_provider")
@@ -737,7 +799,7 @@ fn claude_config(fs: &dyn HomeFs, root: &Path, file: &str, token: bool) -> Shown
     json_config(fs, root, Path::new(file), |settings| {
         let env = match settings.get("env") {
             None => None,
-            Some(env) => Some(env.as_object().ok_or(Kind::Unreadable)?),
+            Some(env) => Some(env.as_object().ok_or((Kind::Unreadable, None))?),
         };
         let named = |name: &&str| {
             !(token && *name == CLAUDE_TOKEN)
@@ -745,13 +807,20 @@ fn claude_config(fs: &dyn HomeFs, root: &Path, file: &str, token: bool) -> Shown
         };
         let kinds: Vec<_> = claude_names().filter(named).map(claude_kind).collect();
         // While another address or provider stands there, a key beside it does not say who pays.
-        for kind in [Kind::Way, Kind::Address, Kind::Key] {
-            if kinds.contains(&kind) {
-                return Err(kind);
-            }
+        if let Some(kind) = [Kind::Way, Kind::Address, Kind::Key]
+            .into_iter()
+            .find(|kind| kinds.contains(kind))
+        {
+            let address = env
+                .and_then(|env| {
+                    env.iter()
+                        .find(|(key, _)| key.eq_ignore_ascii_case(CLAUDE_ADDRESS))
+                })
+                .and_then(|(_, value)| value.as_str());
+            return Err((kind, route_host(address)));
         }
         match settings.get("apiKeyHelper") {
-            Some(_) => Err(Kind::KeyCommand),
+            Some(_) => Err((Kind::KeyCommand, None)),
             None => Ok(()),
         }
     })

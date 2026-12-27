@@ -1075,8 +1075,10 @@ export const en = {
       wentOnSet: (model: string, before: string) =>
         `The agent went on with ${model} from OpenCode's settings. Before the restart it ran on ${before}.`,
     },
-    unusableKeyRoute: (path: string) =>
-      `The settings in ${path} prevent this key from starting on its vendor.`,
+    unusableKeyRoute: (path: string, vendor: string, host?: string) =>
+      host
+        ? `${path} sets another service address: ${host}. The key would go there and not to ${vendor}, so the agent was not started. Remove that address or choose another account.`
+        : `Because of the settings in ${path} the key could go somewhere other than ${vendor}, so the agent was not started. Remove them or choose another account.`,
     /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
     unusable: {
       home_missing:

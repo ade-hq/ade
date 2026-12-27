@@ -2903,6 +2903,7 @@ mod tests {
                         Value::Null,
                         Value::Integer(0),
                         Value::Null,
+                        Value::Null,
                     ]);
                 }
             }

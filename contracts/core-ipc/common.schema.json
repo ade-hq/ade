@@ -1398,6 +1398,8 @@
                   "percent": { "type": "integer", "minimum": 0, "maximum": 100 },
                   "window": { "type": "string", "maxLength": 64 },
                   "path": { "$ref": "#/$defs/DisplayPath" },
+                  "host": { "description": "key_route: the hostname of the alternate service, when readable.", "type": "string", "minLength": 1 },
+                  "vendor": { "description": "key_route: the linked key's vendor.", "enum": ["Anthropic", "OpenAI"] },
                   "holder": {
                     "oneOf": [
                       { "type": "null" },

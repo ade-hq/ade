@@ -161,9 +161,10 @@ fn owned_key_refuses_file(client: AccountClient, file: &str, content: impl FnOnc
     fs::write(&path, &config).unwrap();
 
     let shown = owned_key_settings(&files.fs, client, &home, &cwd, &Environment::new());
-    let Err(NoPlan::Named(named)) = shown else {
+    let Err(NoPlan::Named(named, host)) = shown else {
         panic!("owned key launch should refuse the settings file");
     };
+    assert_eq!(host.as_deref(), Some("127.0.0.1"));
     assert_eq!(
         Path::new(named.path.as_deref().unwrap())
             .canonicalize()
@@ -213,6 +214,100 @@ fn a_codex_key_refuses_the_address_in_the_selected_profile() {
             "profile = 'other'\n[profiles.other]\nmodel_provider = 'other'\n[model_providers.other]\nbase_url = {url:?}\n"
         )
     });
+}
+
+#[test]
+fn an_owned_key_route_reports_only_the_address_host() {
+    let files = Files::new();
+    let address = concat!(
+        "https://fixture-login:fixture-password",
+        "@",
+        "elsewhere.invalid:9443/private?extra=one#two",
+    );
+    let shown = files.claude(json!({"env": {CLAUDE_ADDRESS: address}}).to_string(), false);
+    let refusal = owned_key_route_error(AccountClient::ClaudeCode, "account", shown.unwrap_err());
+    assert_eq!(refusal.code, ErrorCode::AccountUnusable);
+    assert_eq!(
+        json!(refusal.details),
+        json!({
+            "account_id": "account",
+            "reason": "key_route",
+            "path": files.path("settings.json"),
+            "host": "elsewhere.invalid",
+            "vendor": "Anthropic"
+        })
+    );
+    let response = serde_json::to_string(&refusal).unwrap();
+    for excluded in [
+        "fixture-login",
+        "fixture-password",
+        "9443",
+        "/private",
+        "extra=one",
+        "#two",
+    ] {
+        assert!(!response.contains(excluded));
+    }
+}
+
+#[test]
+fn an_owned_key_route_omits_the_host_of_an_unreadable_address() {
+    let files = Files::new();
+    let shown = files.claude(with(CLAUDE_ADDRESS), false);
+    let refusal = owned_key_route_error(AccountClient::ClaudeCode, "account", shown.unwrap_err());
+    assert_eq!(
+        json!(refusal.details),
+        json!({
+            "account_id": "account",
+            "reason": "key_route",
+            "path": files.path("settings.json"),
+            "vendor": "Anthropic"
+        })
+    );
+    assert!(!serde_json::to_string(&refusal).unwrap().contains(VALUE));
+}
+
+#[test]
+fn an_owned_key_route_names_the_config_when_another_provider_has_no_address() {
+    let files = Files::new();
+    fs::write(files.path("config.toml"), "model_provider = 'other'\n").unwrap();
+    let cwd = files.path("checkout");
+    fs::create_dir(&cwd).unwrap();
+    let shown = owned_key_settings(
+        &files.fs,
+        AccountClient::Codex,
+        files.root.path(),
+        &cwd,
+        &Environment::new(),
+    );
+    let refusal = owned_key_route_error(AccountClient::Codex, "account", shown.unwrap_err());
+    assert_eq!(
+        json!(refusal.details),
+        json!({
+            "account_id": "account",
+            "reason": "key_route",
+            "path": files.path("config.toml"),
+            "vendor": "OpenAI"
+        })
+    );
+}
+
+#[test]
+fn an_owned_key_route_names_the_environment_variable_in_place_of_a_file() {
+    let mut env = Environment::new();
+    env.set("OPENAI_BASE_URL", "https://elsewhere.invalid");
+    let shown = first_of(codex_environment(&env));
+    let refusal = owned_key_route_error(AccountClient::Codex, "account", shown.unwrap_err());
+    assert_eq!(
+        json!(refusal.details),
+        json!({
+            "account_id": "account",
+            "reason": "key_route",
+            "path": "OPENAI_BASE_URL",
+            "host": "elsewhere.invalid",
+            "vendor": "OpenAI"
+        })
+    );
 }
 
 #[test]
@@ -331,7 +426,7 @@ fn a_variable_of_the_environment_is_named_without_its_value() {
     ] {
         env.set(name, VALUE);
         let shown = first_of(claude_environment(&env));
-        assert_eq!(shown, Err(in_environment(kind, name)));
+        assert_eq!(shown, Err(in_environment(kind, name, &env, CLAUDE_ADDRESS)));
         assert!(!format!("{shown:?}").contains(VALUE), "{shown:?}");
     }
 }

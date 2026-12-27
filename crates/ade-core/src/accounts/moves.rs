@@ -339,7 +339,7 @@ impl Service {
             CodexBilling::New,
             Whose::AgentsOwn,
         );
-        if let Err(NoPlan::Named(named)) = shown {
+        if let Err(NoPlan::Named(named, _)) = shown {
             return Some(named);
         }
         if row.account.client != AccountClient::Codex {
@@ -984,7 +984,7 @@ impl Service {
             CodexBilling::New,
             Whose::AgentsOwn,
         );
-        if matches!(shown, Err(NoPlan::Named(_))) {
+        if matches!(shown, Err(NoPlan::Named(..))) {
             return Ok(());
         }
         let live = match self.live_sign_in(row, cwd, Start::Unpressed) {
