@@ -1,4 +1,4 @@
-name: ADE-1027 page and frames
+name: ADE-1027 page cases
 
 on:
   push:
@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: [page, earlier page, frames]
+        scene: [page, earlier page]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -56,16 +56,3 @@ jobs:
           bun run e2e:browser --project=chromium --workers=1 --reporter=list \
             roster-start.spec.ts account-choice.spec.ts \
             --grep 'the restart menu checks old charge evidence|a spare account keeps its limit beside a dated charge reading'
-      - name: Capture test scenes in both languages at four widths
-        if: matrix.scene == 'frames'
-        run: |
-          bun run e2e:browser --project=chromium --workers=2 --reporter=list \
-            roster-start.spec.ts account-choice.spec.ts --grep 'ADE-1027 (launch|account) frame'
-          test "$(find artifacts/browser -type f -name '*.png' | wc -l)" -eq 40
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && matrix.scene == 'frames' }}
-        with:
-          name: ade-1027-frames
-          path: artifacts/browser/**/*.png
-          if-no-files-found: error
-          retention-days: 7

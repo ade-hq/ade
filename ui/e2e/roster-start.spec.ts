@@ -1748,7 +1748,7 @@ for (const stale of [true, false]) {
     await opener(page, tab).click();
     await expect(page).toHaveURL(/[?&]tab=terminals(?:&|$)/);
     const section = page.locator(".terminal-head");
-    const button = section.locator(".role-tab-lead button");
+    const button = page.locator(".stopped-role .role-tab-action > button");
     await expect(button).toBeEnabled();
     const reads = async () =>
       (await controlRequests(page))
@@ -1776,7 +1776,7 @@ for (const stale of [true, false]) {
     await button.dispatchEvent("click");
     expect(await heldRelaunches(page, true)).toBe(1);
     await expect(
-      section.getByText(ru.core.launchAccount.checkingCharges, { exact: true }),
+      page.getByText(ru.core.launchAccount.checkingCharges, { exact: true }),
     ).toHaveCount(0);
     expect(await starts(page)).toHaveLength(1);
     expect(await reads()).toEqual(stale ? [account.id] : []);
