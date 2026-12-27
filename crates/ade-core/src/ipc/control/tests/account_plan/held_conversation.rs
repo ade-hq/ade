@@ -57,7 +57,10 @@ async fn a_tab_is_held_by_its_own_end_and_not_by_that_of_a_later_tab() {
             .await;
         let mut window = core.owner().await;
         let snapshot = window
-            .req("events.subscribe", json!({"topics": ["terminals"]}))
+            .req(
+                "events.subscribe",
+                json!({"topics": ["terminals"], "snapshot": true}),
+            )
             .await;
         let of = |tabs: &Value| {
             let mut tabs = tabs.as_array().unwrap().iter();
