@@ -1696,9 +1696,12 @@ fn codex_key_models_are_in_both_the_vendor_and_installed_catalogues() {
     let vendor = Vendor::openai(vec![(&stand_in, 200)]);
     let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
     fs::create_dir_all(platform.paths.home()).unwrap();
-    let program = root
-        .path()
-        .join(if cfg!(windows) { "codex.exe" } else { "codex" });
+    let filename = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        "codex.exe"
+    } else {
+        "codex"
+    };
+    let program = root.path().join(filename);
     fs::write(&program, "fixture executable").unwrap();
     platform.shells = Arc::new(CodexOnPath {
         delegate: platform.shells.clone(),
