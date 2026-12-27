@@ -2,6 +2,7 @@
 # Probe for who pays when a closed window is opened again (ADE-1004), on its own branch only.
 set -uo pipefail
 failed=0
+broken=0
 F="--features test-loopback,sandbox"
 run() {
   echo "=== $*"
@@ -45,7 +46,8 @@ half() {
   local fell; fell=$(sed -n "/^failures:$/,\$p" run.log | grep -aE "^    [a-z_:]+$" | sed "s/.*:://" | sort -u)
   local due; due=$(printf "%s\n" "$@" | sort -u)
   if [ -n "$fell" ] && [ "$fell" = "$due" ]; then echo "HALF RED: exactly the named cases fell"; failed=0
-  else echo "HALF PROVES NOTHING, fell:"; echo "$fell"; echo "due:"; echo "$due"; failed=1; fi
+  else echo "HALF PROVES NOTHING, fell:"; echo "$fell"; echo "due:"; echo "$due"; failed=1; broken=1; fi
+  git checkout -q HEAD -- crates
 }
 told() { grep -aE "REFUSED" run.log | cut -c1-900; grep -aE "^(ClaudeCode|Codex|the person's press)" run.log | cut -c1-900; }
 case $PART in
@@ -74,8 +76,9 @@ new-base)
   run --no-fail-fast --lib -- unpressed::reopened:: the_restore_of_the_window_looks an_agent_that_the_close_finds --nocapture; told; grep -aE "open after" run.log ;;
 new-mend)
   marks
-  run --no-fail-fast --lib -- unpressed::reopened:: the_restore_of_the_window_looks an_agent_that_the_close_finds --nocapture --test-threads 2
-  told; grep -aE "ROAD|open after|one account" run.log | cut -c1-300 ;;
+  echo "=== one case after another, the road beside its case"
+  cargo test --locked -p ade-core $F --lib -- unpressed::reopened:: the_restore_of_the_window_looks an_agent_that_the_close_finds --nocapture --test-threads 1 > run.log 2>&1 || failed=1
+  grep -aE "^error|^test |ROAD|REFUSED|^(ClaudeCode|Codex|one account|one of two)|panicked at|^waiting for|^these agents|^nobody waits" run.log | sed 's/ipc::control::tests::account_plan:://g' | cut -c1-400 ;;
 road)
   marks
   echo "=== one case after another, the road beside its case"
@@ -90,18 +93,41 @@ old-base|old-mend)
   for n in 1 2 3 4 5; do
     run --no-fail-fast --lib -- the_restore_of_the_window_looks_as_strictly_as_before an_agent_that_the_close_finds a_second_close_while --nocapture; grep -aE "ROAD|REFUSED" run.log | cut -c1-300
   done ;;
-half-each)
-  change $w "let told = self.pty.ask_who_pays(self, store, first);" "let mut told = self.pty.ask_who_pays(self, store, first); for one in &waiting[1..] { told = self.pty.ask_who_pays(self, store, one); }"
-  half "one question for each agent" the_agents_of_a_reopened_window_go_on_only_where_the_plan_pays_{claude,codex} ;;
-half-silent)
-  change $w "if told.as_ref().is_err_and(no_answer) {" "if false && told.as_ref().is_err_and(no_answer) {"
-  half "a silent client gives the agents up" the_agents_wait_for_a_client_that_gives_no_answer_yet_{claude,codex} an_agent_that_the_person_starts_meanwhile_is_not_started_again a_second_close_while_the_agents_wait_loses_none_of_them_{claude,codex} ;;
-half-second)
-  change crates/ade-core/src/pty/lifecycle/roles/window_close.rs "role in earlier.roles.into_iter().filter(|role| role.waits)" "role in earlier.roles.into_iter().filter(|_| false)"
-  half "a second close forgets who waits" a_second_close_while_the_agents_wait_loses_none_of_them_{claude,codex} ;;
-half-project)
-  change crates/ade-core/src/pty/lifecycle/roles/window_close.rs "if paid_elsewhere(service, &account, session, cwd).is_some() {" "if false && paid_elsewhere(service, &account, session, cwd).is_some() {"
-  half "the settings of the project are not read" the_agents_of_a_reopened_window_go_on_only_where_the_plan_pays_claude ;;
+halves)
+  R=crates/ade-core/src/pty/lifecycle/roles/window_close.rs
+  long="a_client_that_is_silent_for_long_is_named_and_asked_on_claude a_client_that_is_silent_for_long_is_named_and_asked_on_codex"
+  change $R "if paid_elsewhere(service, &account, session, cwd).is_some() {" "if false && paid_elsewhere(service, &account, session, cwd).is_some() {"
+  half "the settings of the project are not read" a_key_in_one_project_holds_only_the_agents_of_that_project
+  change $w "if now() - since >= SILENT_AFTER_MS" "if false && now() - since >= SILENT_AFTER_MS"
+  half "a client that stays silent is never named" $long
+  change $w "if std::mem::replace(&mut reopened.noticed, true) {" "if false && std::mem::replace(&mut reopened.noticed, true) {"
+  half "the notice goes out again" $long
+  change $w "        for entry in list.iter().flat_map(|list| &list.roles) {
+            let row = " "        self.notice_reopened(store);
+        for entry in list.iter().flat_map(|list| &list.roles) {
+            let row = "
+  half "the notice waits for nobody" $long one_notice_tells_of_all_the_agents_once_each_is_settled ;;
+frames)
+  s=ui/e2e/reopened-agents.spec.ts
+  browser() {
+    bun run e2e:browser --project=webkit --retries=0 --reporter=list $s > run.log 2>&1; local status=$?; echo "exit $status"
+    sed -E 's/\x1b\[[0-9;]*m//g' run.log | grep -aE "^ +(✓|✘|x|ok|-) |^ +[0-9]+ (passed|failed|skipped)|Error:|^ +Expected|^ +Received|^ +> +[0-9]+ [|]" | cut -c1-600 | head -80
+    return $status
+  }
+  echo "=== THE CASE"; browser || failed=1
+  change $s 'const views = [{ width: 390, language: "ru" as "ru" | "en" }];' 'const views = [390, 1200].flatMap((width) => (["ru", "en"] as const).map((language) => ({ width, language })));'
+  change $s "of an agent that waits leads to its button, \${state}" "of an agent that waits leads to its button, \${state} \${language} \${String(width)}"
+  change $s "restoreSummary: [line(state)]," 'restoreSummary: [line(state), { ...line(state), title: "Reviewer", role_id: "01a254bc-f780-7003-8003-5eed000000aa", terminal_id: "01a254bc-f780-7002-8002-5eed000000aa" }],'
+  change $s ".filter({ hasText: says });" ".filter({ hasText: says }).first();"
+  echo "=== THE FRAMES"; browser || failed=1
+  mkdir -p frames; find artifacts/browser -name 'ade-1004-*.png' -exec cp {} frames/ \;
+  ls frames; [ "$(ls frames | wc -l)" = 16 ] || failed=1
+  git checkout -q HEAD -- ui
+  change ui/src/core/RoleTabHeader.tsx 'entry.state === "checking_payer" ||' 'false ||'
+  change ui/src/core/RoleTabHeader.tsx 'entry.state === "payer_silent") &&' 'false) &&'
+  bun run build > build.log 2>&1 || { tail -30 build.log; exit 1; }
+  echo "=== HALF the tab does not say it"; if browser; then echo "HALF PROVES NOTHING"; failed=1; else echo "HALF RED"; fi ;;
 *) echo "no such part: $PART"; failed=1 ;;
 esac
+((broken)) && failed=1
 exit "$failed"
