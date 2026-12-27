@@ -1,0 +1,151 @@
+name: ADE-1072 recovery review cases
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1072-review-fixes"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  BASE: 0b9abe8f88abf50f311af73ec5aaa28d62972f97
+  PRE_NO_LOOK: dec4d4e0ad5084fd5aaeeab6a517fd5563681b6e
+  RECOVERY: ipc::control::tests::account_plan::standing::charge_recovery
+  OR_LEFT: pty::lifecycle::roles::recovery::charge_wait_tests::another_accounts_reset_preserves_the_charge_wait_and_its_account
+  AGY: ipc::control::tests::account_plan::standing::stopped_work::own_stops::command::antigravity::antigravity_with_no_charge_answer_ends_recovery_as_unchecked
+  NO_LOOK: a_charge_wait_entered_after_an_ordinary_read_does_not_revive_an_old_notice
+jobs:
+  recovery:
+    if: github.repository == 'ade-hq/ade'
+    name: Recovery (${{ matrix.lane }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { lane: linux, runner: ubuntu-24.04, features: "test-loopback,sandbox" }
+          - { lane: windows, runner: windows-2025, features: test-loopback }
+          - { lane: before-review, runner: ubuntu-24.04, features: "test-loopback,sandbox" }
+          - { lane: before-no-look, runner: ubuntu-24.04, features: "test-loopback,sandbox" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      LANE: ${{ matrix.lane }}
+      FEATURES: ${{ matrix.features }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Clippy
+        if: matrix.lane == 'linux' || matrix.lane == 'windows'
+        run: cargo clippy --locked -p ade-core --features "$FEATURES" --all-targets -- -D warnings
+      - name: Recovery cases on Linux
+        if: matrix.lane == 'linux'
+        run: |
+          result=0
+          cargo test --locked -p ade-core --features "$FEATURES" --lib "$RECOVERY" -- --nocapture || result=1
+          for test in "$OR_LEFT" "$AGY" an_agent_that_would_cost_money_after_a_restart_is_told_with_that_word; do
+            log=$(mktemp)
+            if ! cargo test --locked -p ade-core --features "$FEATURES" --lib "$test" -- --nocapture 2>&1 | tee "$log" ||
+               ! grep -Eq "test (.*::)?${test} \.\.\. ok" "$log"; then
+              echo "::error::The case did not pass: $test"
+              result=1
+            fi
+          done
+          exit "$result"
+      - name: Project status wording
+        if: matrix.lane == 'linux'
+        run: bun run test:ui src/team/owner-recovery-copy.test.ts src/core/comes-back.test.ts
+      - name: Restore the reviewed product without the mends
+        if: matrix.lane == 'before-review'
+        run: |
+          recovery_file=crates/ade-core/src/pty/lifecycle/roles/recovery.rs
+          sed -n '/^mod charge_wait_tests {$/,$p' "$recovery_file" > "$RUNNER_TEMP/charge-wait-tests.rs"
+          grep -q 'fn another_accounts_reset_preserves_the_charge_wait_and_its_account' "$RUNNER_TEMP/charge-wait-tests.rs"
+          git fetch --depth=1 origin "$BASE"
+          git restore --source "$BASE" --worktree -- \
+            crates/ade-core/src/accounts/{claude_question,extra_usage,limits}.rs \
+            "$recovery_file" crates/ade-core/src/store/recovery.rs \
+            crates/ade-core/src/supervisor/duty.rs ui/src/team/OwnerPages.tsx
+          printf '\n#[cfg(test)]\n' >> "$recovery_file"
+          cat "$RUNNER_TEMP/charge-wait-tests.rs" >> "$recovery_file"
+      - name: Restore only the stale no-look schedule
+        if: matrix.lane == 'before-no-look'
+        run: |
+          git fetch --depth=1 origin "$PRE_NO_LOOK"
+          git restore --source "$PRE_NO_LOOK" --worktree -- crates/ade-core/src/supervisor/duty.rs
+      - name: Confirm the old account status copy fails
+        if: matrix.lane == 'before-review'
+        run: |
+          log=$(mktemp)
+          if bun run test:ui src/team/owner-recovery-copy.test.ts 2>&1 | tee "$log"; then
+            echo '::error::The old status copy passed its control.'
+            exit 2
+          fi
+          grep -qF 'project status supplies the program name for charge-wait recovery copy' "$log"
+          grep -qiF 'AssertionError' "$log"
+          exit 1
+      - name: Confirm the prior behavior fails at each named assertion
+        if: always() && !cancelled() && (matrix.lane == 'before-review' || matrix.lane == 'before-no-look')
+        run: |
+          if [[ "$LANE" == before-no-look ]]; then
+            cases=("$RECOVERY::review::$NO_LOOK")
+            markers=('an old account record cannot send a notice')
+          else
+            cases=(
+              "$RECOVERY::review::the_first_repeat_reaches_the_program_after_the_default_reader_interval"
+              "$RECOVERY::review::a_new_wait_after_switching_off_the_last_waiter_gets_its_own_minute"
+              "$RECOVERY::review::one_episode_gets_a_new_charge_schedule_after_its_limit_wait"
+              "$RECOVERY::review::an_unknown_charge_answer_does_not_replace_a_reached_limit_reason"
+              "$RECOVERY::review::the_charge_notice_ignores_a_removed_project_and_opens_the_live_agent"
+              "$RECOVERY::review::a_charge_wait_pauses_the_deadline_for_an_integrated_duty"
+              "$RECOVERY::review::a_shared_charge_schedule_does_not_age_a_new_waiting_episode"
+              "$OR_LEFT" "$AGY"
+            )
+            markers=(
+              'the first scheduled repeat reaches the stand-in program'
+              'account_held|the old wait cannot send an immediate notice'
+              'a limit ends the earlier charge wait'
+              'the reached limit names its own reason'
+              'a removed project contributes no waiter'
+              'the duty keeps waiting past the ordinary deadline'
+              'the second role has just begun waiting'
+              "the earlier reset keeps the wait for the own account's charge answer"
+              'a subscription without an answer is unchecked'
+            )
+          fi
+          mismatch=0
+          for index in "${!cases[@]}"; do
+            test=${cases[index]}
+            marker=${markers[index]}
+            log=$(mktemp)
+            if cargo test --locked -p ade-core --features "$FEATURES" --lib "$test" -- --exact --nocapture 2>&1 | tee "$log"; then
+              echo "::error::The prior behavior passed $test."
+              mismatch=1
+            elif grep -qF "test $test ... FAILED" "$log" && grep -Eq "$marker" "$log"; then
+              echo "Observed the rule fail in $test: $marker"
+            else
+              echo "::error::Expected $test to fail at $marker."
+              mismatch=1
+            fi
+          done
+          if (( mismatch )); then exit 2; fi
+          exit 1
