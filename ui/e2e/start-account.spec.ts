@@ -158,6 +158,7 @@ type Setup = FixtureBuild & {
   secondPlanRead?: "refuse";
   /** The core names an account for a client asked about by itself. */
   resolves?: true;
+  resolveAntigravity?: Result<"account.resolve">;
   /**
    * Why the core names no account: by the client for its launch order, by the id for an account that
    * is asked for. Without it the client's first account is the answer to both.
@@ -350,6 +351,8 @@ function bridge(setup: Setup) {
       }
       case "account.resolve": {
         const { client, account_id } = args as Args<"account.resolve">;
+        if (client === "antigravity" && !account_id && setup.resolveAntigravity)
+          return result(setup.resolveAntigravity);
         const refusal = setup.unusable?.[account_id ?? client];
         if (refusal)
           return send({
@@ -555,6 +558,7 @@ async function open(
   scene: Pick<Setup, "previews" | "refusals" | "after" | "naming"> &
     Pick<Setup, "byRole" | "named" | "models" | "secondPlanRead" | "resolves"> &
     Pick<Setup, "byClient" | "past" | "unplanned" | "control" | "planOf"> &
+    Pick<Setup, "resolveAntigravity"> &
     Pick<Setup, "planStays" | "unusable"> &
     Partial<Pick<Setup, "project" | "accounts" | "roles" | "terminal">>,
   /** A tab of the project, or the common «Агенты». */
@@ -2085,6 +2089,7 @@ async function openPlanForm(
   kind: "new role" | "project agent",
   language: Language,
   scene: Pick<Setup, "previews" | "refusals" | "naming" | "secondPlanRead"> &
+    Pick<Setup, "unplanned" | "resolveAntigravity"> &
     Pick<Setup, "byClient" | "past" | "planOf" | "planStays" | "models"> & {
       /** An account beside the ones that every such form has. */
       also?: Common_Account;
@@ -7848,3 +7853,134 @@ test.describe("ADE-1019 account quota", () => {
     await shot(page, { path: info.outputPath("ade-1019-handover-en-800.png") });
   });
 });
+
+const antigravitySubscription: Common_Account = {
+  ...account("Antigravity Work", 8),
+  client: "antigravity",
+  overage: "unknown",
+  sign_in: { ...claude.sign_in, method: null },
+};
+
+for (const kind of ["new role", "project agent"] as const)
+  test(
+    `ADE-1023 warns about Google Cloud on the ${kind} launch order account`,
+    { tag: "@nightly-webkit" },
+    async ({ context }) => {
+      const googleCloud = {
+        ...antigravitySubscription,
+        antigravity_google_cloud: true,
+      };
+      for (const language of ["ru", "en"] as const) {
+        const page = await context.newPage();
+        try {
+          const form = await openPlanForm(page, kind, language, {
+            also: googleCloud,
+            unplanned: true,
+            previews: {
+              new: preview(null, "start"),
+              resume: preview(null, "resume"),
+            },
+            resolveAntigravity: {
+              account: googleCloud,
+              binding: {
+                client: "antigravity",
+                account_id: googleCloud.id,
+                resolved_by: "client_default",
+              },
+            },
+          });
+          await form.pick(form.client, "Antigravity");
+          await expect(
+            page.getByText(catalogs[language].core.antigravityRoute.warning, {
+              exact: true,
+            }),
+          ).toBeVisible();
+        } finally {
+          await page.close();
+        }
+      }
+    },
+  );
+
+test(
+  "ADE-1023 a plan missing the Antigravity answer opens the extra charges dialog on a phone",
+  { tag: "@nightly-webkit" },
+  async ({ context }) => {
+    const agy = antigravitySubscription;
+    const role: Common_AdapterRole = { ...upperRole, client: agy.client };
+    const unanswered: Preview = {
+      ...preview(null, "start"),
+      reason: "no_eligible_option",
+      skipped: [{ account_id: agy.id, reason: "metered" }],
+    };
+    const allowed = preview(agy, "start");
+    for (const language of ["ru", "en"] as const) {
+      const page = await context.newPage();
+      const text = catalogs[language].accounts.extraCharges;
+      try {
+        await addLateAnswers(page);
+        const view = await open(
+          page,
+          language,
+          390,
+          {
+            previews: { new: unanswered, resume: unanswered },
+            accounts: [agy],
+            planOf: [agy],
+            roles: [role],
+          },
+          "agents",
+        );
+        const { row, start } = waitingRow(page, language, role);
+        const card = row.locator(".saved-role-start");
+        const check = card.getByRole("button", {
+          name: text.check,
+          exact: true,
+        });
+        await expect(check).toBeVisible();
+        await expect(
+          card.getByText(text.unchecked, { exact: true }),
+        ).toBeVisible();
+        expect(await view.changed()).toEqual([]);
+        await answerWith(page, "account.read_limits", {
+          account_id: agy.id,
+          reading: null,
+        });
+        await check.click();
+        const dialog = page.getByRole("dialog", { name: text.title });
+        const answers = dialog.getByRole("group", {
+          name: agy.label,
+          exact: true,
+        });
+        await expect(
+          answers.getByRole("radio", { name: text.answers.unknown }),
+        ).toBeChecked();
+        await answers
+          .getByRole("radio", { name: text.answers.none, exact: true })
+          .check();
+        const confirmed: Common_Account = { ...agy, overage: "none" };
+        await answerWith(page, "account.update", { account: confirmed });
+        await dialog
+          .getByRole("button", { name: text.save, exact: true })
+          .click();
+        await expect(dialog).toHaveCount(0);
+        expect(await view.changes()).toContainEqual({
+          op: "account.update",
+          args: { account_id: agy.id, overage: "none" },
+        });
+        await answerWith(page, "account.plan.preview", allowed);
+        await publishEvent(page, "account.updated", 2, { account: confirmed });
+        await expect(start).toBeEnabled();
+        await start.click();
+        await expect.poll(view.changed).toContain("agent.start");
+        const request = (await view.changes()).find(
+          ({ op }) => op === "agent.start",
+        )!;
+        expect(request.args).toMatchObject({ expect_account_id: agy.id });
+        expect(request.args).not.toHaveProperty("account_id");
+      } finally {
+        await page.close();
+      }
+    }
+  },
+);

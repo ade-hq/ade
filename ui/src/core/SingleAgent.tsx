@@ -782,6 +782,19 @@ function HandAgent(props: {
                   <span>{live.confirmStop}</span>
                 </label>
                 <p class="muted">{live.confirmStopHint}</p>
+                <Show
+                  when={
+                    props.controls
+                      .accounts()
+                      ?.list()
+                      .find((account) => account.id === defaults().account_id)
+                      ?.antigravity_google_cloud
+                  }
+                >
+                  <p class="role-launch-cost">
+                    {strings.core.antigravityRoute.warning}
+                  </p>
+                </Show>
                 <HooksQuestion live={options} />
                 <div class="core-form-actions">
                   <button
@@ -1447,6 +1460,20 @@ export function StartForm(props: {
       ? text.launchOrderAccount(start.label)
       : text.launchOrder;
   };
+  const launchAccount = () => {
+    if (local()) return;
+    const resume = past.resume();
+    const order = resolved();
+    const id = resume
+      ? (past.destination() ?? resume.account_id)
+      : account() ||
+        shownPlanned() ||
+        (order?.kind === "account" ? order.id : undefined);
+    return props.controls
+      .accounts()
+      ?.list()
+      .find((row) => row.id === id);
+  };
   /** What stops the default start before the core is asked. */
   const blocked = () => {
     if (local() || selection()?.managed) return undefined;
@@ -1842,7 +1869,7 @@ export function StartForm(props: {
         <Show when={!local()}>
           <PastSessions picker={past} disabled={busy()} />
         </Show>
-        <Show when={!local() && pickedAccount()?.antigravity_google_cloud}>
+        <Show when={launchAccount()?.antigravity_google_cloud}>
           <p class="role-launch-cost">
             {strings.core.antigravityRoute.warning}
           </p>

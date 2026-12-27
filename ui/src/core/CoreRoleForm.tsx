@@ -82,6 +82,7 @@ import {
   usesAccountLaunchOrder,
 } from "./launch-account";
 import { createClientPrompts } from "./client-prompts";
+import { createLegacyResolution } from "./legacy-launch";
 import {
   createChargeProgress,
   createEarlyChargeCheck,
@@ -411,6 +412,34 @@ export function CoreRoleForm(props: {
         chargesToCheck()?.client ||
         client(),
   );
+  const launchOrder = createLegacyResolution({
+    actions: props.controls.accounts,
+    request: () =>
+      !local() &&
+      !resume() &&
+      !selectedAccount() &&
+      planMode() === "none" &&
+      startClient() === "antigravity"
+        ? { client: "antigravity", project_id: props.controls.projectId() }
+        : undefined,
+    session: () => "new",
+    refusal: props.controls.operationError,
+    retry: () => undefined,
+    version: () =>
+      props.controls.accounts()?.projectRevision(props.controls.projectId()),
+  });
+  const launchAccount = () => {
+    if (local()) return;
+    const id = resume()
+      ? props.defaults?.account_id
+      : selectedAccount() ||
+        shownPlanAccount() ||
+        launchOrder.shown()?.resolution.account.id;
+    return props.controls
+      .accounts()
+      ?.list()
+      .find((row) => row.id === id);
+  };
   // ADE-550: what «Как у клиента» means for the start that a press would make.
   const clientPrompts = press.hold(
     createClientPrompts({
@@ -1027,7 +1056,7 @@ export function CoreRoleForm(props: {
           {strings.core.pickPolicy.chooseModel}
         </p>
       </Show>
-      <Show when={!local() && pickedAccount()?.antigravity_google_cloud}>
+      <Show when={launchAccount()?.antigravity_google_cloud}>
         <p class="role-launch-cost">{strings.core.antigravityRoute.warning}</p>
       </Show>
       <Show when={!lacking() && unnamedWhy()}>

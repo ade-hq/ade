@@ -79,6 +79,7 @@ import {
   planChanges,
   isSetUp,
   leftProblem,
+  uncheckedChargeProblem,
   repositoryChanges,
   plannedSteps,
   problemActions,
@@ -992,8 +993,12 @@ function Problems(props: {
   };
   const charged = (problem: Problem) => {
     const role = problemRole(problem, props.plan.roles);
-    const left = role && leftProblem(problem, role.client, props.accounts);
-    if (!role || !left) return null;
+    if (!role) return null;
+    const left = leftProblem(problem, role.client, props.accounts);
+    if (!left)
+      return uncheckedChargeProblem(problem, role.client, props.accounts)
+        ? { role, only: undefined, check: true }
+        : null;
     const found = leftAccounts(left);
     const only = props.editable && found.length === 1 ? found[0] : undefined;
     /** An answer about extra charges changes nothing for a token. */

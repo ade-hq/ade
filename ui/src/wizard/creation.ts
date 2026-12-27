@@ -21,6 +21,7 @@ import {
   labelsOf,
   leftToPerson,
   leftWithStart,
+  needsAntigravityChargeAnswer,
   type LeftToPerson,
   type PassedOver,
 } from "../accounts/extra-charges";
@@ -412,6 +413,15 @@ export const leftProblem = (
     ? leftToPerson(passedOver(problem), client, accounts)
     : undefined;
 
+/** The plan can ask for the missing answer in the existing charges dialog. */
+export const uncheckedChargeProblem = (
+  problem: Common_ProjectCreateProblem,
+  client: Common_AccountClient,
+  accounts: readonly Common_Account[],
+) =>
+  Boolean(listRefusal(problem)) &&
+  needsAntigravityChargeAnswer(passedOver(problem), client, accounts);
+
 /** A problem of the plan in words (projects.md 2.2 check 3). `role`: the one it is about. */
 export function problemText(
   problem: Common_ProjectCreateProblem,
@@ -423,6 +433,8 @@ export function problemText(
   const refusal = role && listRefusal(problem);
   const left = role && leftProblem(problem, role.client, accounts);
   if (left) return leftWithStart(labelsOf(left));
+  if (role && uncheckedChargeProblem(problem, role.client, accounts))
+    return strings.accounts.extraCharges.unchecked;
   if (refusal) {
     const line =
       refusal.cause === "limits"

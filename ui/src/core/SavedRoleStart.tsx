@@ -15,6 +15,7 @@ import {
   leftAccounts,
   leftToPerson,
   leftWithStart,
+  needsAntigravityChargeAnswer,
 } from "../accounts/extra-charges";
 import { ExtraChargesDialog } from "../accounts/ExtraCharges";
 import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
@@ -359,11 +360,15 @@ export function SavedRoleStart(props: {
   const charged = props.hold(() => {
     if (chargeHint()) return;
     const preview = launch.refusal();
-    const left = leftToPerson(
-      preview?.skipped ?? [],
-      props.role.client,
-      controls.accounts()?.list() ?? [],
-    );
+    const skipped = preview?.skipped ?? [];
+    const accounts = controls.accounts()?.list() ?? [];
+    if (needsAntigravityChargeAnswer(skipped, props.role.client, accounts))
+      return {
+        line: strings.accounts.extraCharges.unchecked,
+        check: true,
+        start: undefined,
+      };
+    const left = leftToPerson(skipped, props.role.client, accounts);
     if (!left) return;
     const found = leftAccounts(left);
     const picked = accountChoice();

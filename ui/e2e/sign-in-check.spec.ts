@@ -8,6 +8,8 @@ import {
   type Route,
   type TestInfo,
 } from "@playwright/test";
+import { en } from "../src/i18n/en";
+import { ru } from "../src/i18n/ru";
 import { expectColumns } from "./support/columns";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
@@ -70,6 +72,7 @@ interface Bridge {
   installed: boolean;
   /** The time of Claude Code's new answer; without one the core keeps the stored sign-in. */
   answered: string | undefined;
+  register(): void;
   finishSignIn(status: Common_ExitStatus): void;
   reportSignIn(signIn: Partial<Common_Account["sign_in"]>): void;
   refuseHome(): void;
@@ -80,6 +83,7 @@ type Setup = FixtureBuild & {
   account: Common_Account;
   epoch: string;
   acceptTerminalResize?: boolean;
+  beforeRegistration?: boolean;
 };
 
 /** How often the page asked the core for a check. */
@@ -144,11 +148,16 @@ function coreBridge(setup: Setup) {
   }
   let tab: Common_Terminal | undefined;
   let signInCount = 0;
+  let registered = !setup.beforeRegistration;
   const bridge: Bridge = {
     checks: 0,
     detections: 0,
     installed: true,
     answered: undefined,
+    register() {
+      registered = true;
+      emit("accounts", "account.added", { account });
+    },
     finishSignIn(status) {
       if (!tab) throw new Error("No sign-in tab");
       const exit = {
@@ -222,12 +231,12 @@ function coreBridge(setup: Setup) {
             terminals: [],
             operations: [],
             worktrees: [],
-            accounts: [account],
+            accounts: registered ? [account] : [],
           },
         };
       }
       case "account.list":
-        return { accounts: [account] };
+        return { accounts: registered ? [account] : [] };
       case "terminal.list":
         return { terminals: tab ? [tab] : [] };
       case "account.sign_in": {
@@ -296,6 +305,10 @@ function coreBridge(setup: Setup) {
         };
       case "account.client_icons":
         return { icons: [] };
+      case "account.read_limits":
+        if (setup.beforeRegistration)
+          return { account_id: account.id, reading: null };
+        return undefined;
       case "account.check_sign_in":
         return check();
     }
@@ -1362,5 +1375,91 @@ test(
           (window as unknown as { ADE_BRIDGE: Bridge }).ADE_BRIDGE.detections,
       ),
     ).toBe(2);
+  },
+);
+
+test(
+  "ADE-1023 Antigravity and Codex offer the same charges dialog after registration and a sign-in check",
+  { tag: "@nightly-webkit" },
+  async ({ context }) => {
+    for (const [language, words] of [
+      ["ru", ru.accounts],
+      ["en", en.accounts],
+    ] as const) {
+      for (const client of ["codex", "antigravity"] as const) {
+        const page = await context.newPage();
+        const label = "Work subscription";
+        try {
+          await page.setViewportSize({ width: 390, height: 844 });
+          await page.addInitScript(
+            (value) => localStorage.setItem("ade.ui.language.v1", value),
+            language,
+          );
+          await addCoreBridge(page, coreBridge, {
+            account: { ...account, client, label, overage: "unknown" },
+            epoch,
+            beforeRegistration: true,
+          });
+          await page.goto("/?section=settings&settings=accounts");
+          await expect(
+            page.getByRole("region", {
+              name: words.clients[client],
+              exact: true,
+            }),
+          ).toBeVisible();
+          await page.evaluate(() => {
+            const fixture = (window as unknown as { ADE_BRIDGE: Bridge })
+              .ADE_BRIDGE;
+            fixture.register();
+            fixture.answered = "2026-12-25T02:01:00.000Z";
+          });
+          const row = page.locator(`#account-${account.id}`);
+          const details = row.getByRole("button", {
+            name: words.details(label),
+            exact: true,
+          });
+          const check = row.getByRole("button", {
+            name: words.extraCharges.check,
+            exact: true,
+          });
+          const dialog = page.getByRole("dialog", {
+            name: words.extraCharges.title,
+            exact: true,
+          });
+          const unsure = dialog.getByRole("radio", {
+            name: words.extraCharges.answers.unknown,
+            exact: true,
+          });
+          async function question() {
+            await check.click();
+            await expect(dialog).toBeVisible();
+            await expect(unsure).toBeChecked();
+            await dialog
+              .getByRole("button", {
+                name: words.extraCharges.later,
+                exact: true,
+              })
+              .click();
+            await expect(dialog).toHaveCount(0);
+          }
+          await details.click();
+          await question();
+          await details.click();
+          await row
+            .getByRole("button", { name: words.more(label), exact: true })
+            .click();
+          await row
+            .getByRole("button", {
+              name: labels[language].check,
+              exact: true,
+            })
+            .click();
+          await expect.poll(() => checksOf(page)).toBe(1);
+          await question();
+        } finally {
+          await page.close();
+        }
+      }
+    }
   },
 );

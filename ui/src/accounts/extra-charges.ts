@@ -127,6 +127,22 @@ export function chargedAccounts(
   );
 }
 
+/** The plan needs the person's answer before it may take this subscription. */
+export const needsAntigravityChargeAnswer = (
+  passed: readonly PassedOver[],
+  client: Common_AccountClient | undefined,
+  accounts: readonly Common_Account[],
+) =>
+  (!client || client === "antigravity") &&
+  askedAccounts(accounts).some(
+    (account) =>
+      account.client === "antigravity" &&
+      account.overage === "unknown" &&
+      passed.some(
+        (row) => row.account_id === account.id && row.reason === "metered",
+      ),
+  );
+
 /** What the core says first of a token, by the answer on extra charges. */
 const tokenReasons: readonly unknown[] = ["metered", "billing_unverified"];
 
