@@ -216,7 +216,7 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
               <div id={details}>
                 <p>
                   {question().staleUndated
-                    ? text.stale(text.resetMoment(question().readAt))
+                    ? text.stale(question().readAt)
                     : reset(question().resetsAt)}
                 </p>
                 <Show when={question().cost}>{(cost) => <p>{cost()}</p>}</Show>

@@ -95,6 +95,7 @@ const {
   clock,
   moment,
   datedMoment,
+  longDate,
   wholeDay,
   ago,
   when,
@@ -1140,8 +1141,13 @@ export const en = {
           name
             ? `The account “${name}” is at its limit.`
             : "This account is at its limit.",
-        stale: (time: string) =>
-          `At ${time} the limit was used up; there is no newer data.`,
+        stale: (readAt: string) => {
+          const date = new Date(readAt);
+          const time = clock.format(date);
+          return isToday(readAt)
+            ? `At ${time} the limit was used up; there is no newer data.`
+            : `On ${longDate(date)} at ${time} the limit was used up; there is no newer data.`;
+        },
         resetMoment: (time: string) => moment(time),
         reset: (time: string) => `Expected reset: ${time}.`,
         noReset: "The reset time is unknown.",

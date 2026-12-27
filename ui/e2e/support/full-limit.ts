@@ -142,22 +142,14 @@ export async function openFullLimit(
     await expect(
       dialog.getByText(text.resumeQuestion, { exact: true }),
     ).toBeVisible();
-    if (access === "stale-undated") {
+    if (access !== "stale-undated") {
+      const reset = shown
+        ? text.reset(shown.formattedReset)
+        : resetAt
+          ? text.reset("").slice(0, -1).trim()
+          : text.noReset;
       await expect(
-        dialog.getByText(text.stale(text.resetMoment(readAt)), { exact: true }),
-        "the warning dates the stale undated reading",
-      ).toBeVisible();
-    } else if (shown) {
-      await expect(
-        dialog.getByText(text.reset(shown.formattedReset), { exact: true }),
-      ).toBeVisible();
-    } else if (resetAt) {
-      await expect(
-        dialog.getByText(text.reset("").slice(0, -1).trim(), { exact: false }),
-      ).toBeVisible();
-    } else {
-      await expect(
-        dialog.getByText(text.noReset, { exact: true }),
+        dialog.getByText(reset, { exact: !!shown || !resetAt }),
       ).toBeVisible();
     }
     const cost = dialog.getByText(words.overageStart, { exact: true });

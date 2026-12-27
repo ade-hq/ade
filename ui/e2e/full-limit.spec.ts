@@ -45,40 +45,80 @@ test(
   },
 );
 
-test(
-  "a stale undated full reading dates the charge warning",
-  { tag: "@webkit" },
-  async ({ page }) => {
-    const { dialog, snapshot, text } = await openFullLimit(
-      page,
-      390,
-      "ru",
-      true,
-      undefined,
-      "global",
-      "stale-undated",
-    );
-    await expect(
-      dialog.getByText(/^В .+ лимит был исчерпан, новее данных нет\.$/),
-    ).toBeVisible();
-    await dialog
-      .getByRole("button", { name: text.resume, exact: true })
-      .click();
-    const relaunches = async () =>
-      (await controlRequests(page)).filter(({ op }) => op === "agent.relaunch");
-    await expect.poll(relaunches).toHaveLength(2);
-    expect((await relaunches())[0]?.args).not.toHaveProperty(
-      "confirm_full_limit",
-    );
-    expect((await relaunches())[1]?.args).toMatchObject({
-      expect_account_id: snapshot.account,
-      confirm_full_limit: {
-        read_at: snapshot.readAt,
-        confirm_extra_charge: true,
-      },
-    });
-  },
-);
+test.describe("historical full readings", () => {
+  test.use({ timezoneId: "Asia/Bangkok" });
+
+  test(
+    "a stale undated full reading dates the charge warning",
+    { tag: "@webkit" },
+    async ({ page }) => {
+      await page.clock.setFixedTime(new Date("2026-12-27T08:00:00.000Z"));
+      const { dialog, snapshot, text } = await openFullLimit(
+        page,
+        390,
+        "ru",
+        true,
+        undefined,
+        "global",
+        "stale-undated",
+      );
+      await expect(
+        dialog.getByText("В 14:00 лимит был исчерпан, новее данных нет.", {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await dialog
+        .getByRole("button", { name: text.resume, exact: true })
+        .click();
+      const relaunches = async () =>
+        (await controlRequests(page)).filter(
+          ({ op }) => op === "agent.relaunch",
+        );
+      await expect.poll(relaunches).toHaveLength(2);
+      expect((await relaunches())[0]?.args).not.toHaveProperty(
+        "confirm_full_limit",
+      );
+      expect((await relaunches())[1]?.args).toMatchObject({
+        expect_account_id: snapshot.account,
+        confirm_full_limit: {
+          read_at: snapshot.readAt,
+          confirm_extra_charge: true,
+        },
+      });
+    },
+  );
+
+  test(
+    "a stale undated full reading names an earlier day in both languages",
+    { tag: "@webkit" },
+    async ({ context }) => {
+      for (const [language, warning] of [
+        ["ru", "27 декабря в 14:00 лимит был исчерпан, новее данных нет."],
+        [
+          "en",
+          "On December 27 at 14:00 the limit was used up; there is no newer data.",
+        ],
+      ] as const) {
+        const page = await context.newPage();
+        await page.clock.setFixedTime(new Date("2026-12-28T08:00:00.000Z"));
+        const { dialog } = await openFullLimit(
+          page,
+          390,
+          language,
+          true,
+          undefined,
+          "global",
+          "stale-undated",
+        );
+        await expect(
+          dialog.getByText(warning, { exact: true }),
+          "the historical warning uses the reading's calendar day",
+        ).toBeVisible();
+        await page.close();
+      }
+    },
+  );
+});
 
 test(
   "a full account asks once about resuming and extra charges",

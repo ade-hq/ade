@@ -109,6 +109,7 @@ export function createFormatters(locale: string, justNow: string) {
     day: "numeric",
     month: "long",
   });
+  const longDate = (date: Date) => longDayMonth.format(date);
   const calendarClock = new Intl.DateTimeFormat(locale, {
     ...dayClockOptions,
     timeZone: "UTC",
@@ -137,7 +138,7 @@ export function createFormatters(locale: string, justNow: string) {
   function longMoment(iso: string, now: Date = new Date()): string {
     const date = new Date(iso);
     const time = clock.format(date);
-    return isToday(iso, now) ? time : `${longDayMonth.format(date)}, ${time}`;
+    return isToday(iso, now) ? time : `${longDate(date)}, ${time}`;
   }
 
   /** A `moment` whose day and month stay on one line. */
@@ -199,6 +200,7 @@ export function createFormatters(locale: string, justNow: string) {
     moment,
     datedMoment,
     longMoment,
+    longDate,
     wholeDay,
     ago,
     when,
