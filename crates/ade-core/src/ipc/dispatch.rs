@@ -1475,6 +1475,9 @@ impl Service {
                         .set_role_recovery(self, &store, principal, &call.args)?,
                 )
             }
+            Request::ProjectRunShow(call) => self.read_rows(&mut effects.read_at, |store| {
+                crate::project_run::show(self, store, &call.args.project_id)
+            })?,
             Request::RoleRecoveryHistory(call) => {
                 object(self.read_rows(&mut effects.read_at, |store| {
                     crate::supervisor::duty::history(store, &call.args)
@@ -2373,11 +2376,6 @@ fn dispatch_module(
         | Request::OwnerPagesImportPreview(_)
         | Request::OwnerPagesImportConfirm(_)
         | Request::OwnerPagesImportCancel(_) => Err(internal()),
-        Request::ProjectRunShow(call) => crate::project_run::show(
-            service,
-            &store.lock().expect("store poisoned"),
-            &call.args.project_id,
-        ),
         Request::ProjectRunSet(call) => crate::project_run::set(
             service,
             &mut store.lock().expect("store poisoned"),

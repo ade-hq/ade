@@ -3,15 +3,29 @@ use super::*;
 
 const HOUR: i64 = 3_600_000;
 
-/// The operations that read this way. No move and no role has the ids, and the usage has the rows of
-/// `spends`.
-fn reads() -> [(&'static str, Value); 3] {
+/// The operations that read this way. Nothing has the ids, and the usage has the rows of `spends`.
+fn reads() -> [(&'static str, Value); 8] {
     let nobody = Uuid::now_v7();
     [
         ("account.move.get", json!({"move_id": nobody})),
         ("role.recovery.history", json!({"role_id": nobody})),
         ("agent.usage", json!({"from": "2026-12-01T00:00:00.000Z"})),
+        ("sprint.list", json!({"project_id": nobody})),
+        (
+            "sprint.get",
+            json!({"project_id": nobody, "sprint_id": nobody}),
+        ),
+        ("task.events", json!({"task_id": nobody})),
+        ("mail.list", json!({"project_id": nobody})),
+        ("project.run.show", json!({"project_id": nobody})),
     ]
+}
+
+/// The owner's window, which also asks for the project's run.
+async fn window(core: &Core) -> Client {
+    drop(core.owner().await);
+    let features = [FEATURES, &["project_run"]].concat();
+    core.hello(core.owner_pid, None, &features).await.0
 }
 
 /// One more hour with usage.
@@ -44,7 +58,7 @@ async fn what_only_shows_rows_waits_for_no_write() {
     let core = Core::start(FakeContainment::Cgroup);
     let mut asks = Vec::new();
     for read in reads() {
-        asks.push((core.owner().await, read));
+        asks.push((window(&core).await, read));
     }
     spends(&core.db());
     let (begun, has_begun) = mpsc::channel();
@@ -84,9 +98,9 @@ async fn what_only_shows_rows_waits_for_no_write() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_has_the_number_of_the_last_event_before_its_rows() {
     let core = Core::start(FakeContainment::Cgroup);
-    let mut again = core.owner().await;
+    let mut again = window(&core).await;
     for (rows, (op, args)) in reads().into_iter().enumerate() {
-        let mut person = core.owner().await;
+        let mut person = window(&core).await;
         let service = core.service();
         let gate = service.pty.park_read();
         let asked = args.clone();
@@ -117,7 +131,7 @@ async fn an_answer_has_the_number_of_the_last_event_before_its_rows() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_view_is_left_open_after_an_answer() {
     let core = Core::start(FakeContainment::Cgroup);
-    let mut owner = core.owner().await;
+    let mut owner = window(&core).await;
     for (op, args) in reads() {
         shows(op, &owner.req(op, args).await, 0);
     }

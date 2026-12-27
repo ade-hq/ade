@@ -145,6 +145,9 @@ impl Service {
         {
             return Err(tasks::denied(caller, op, "owner_only"));
         }
+        if let Some(rows) = self.dispatch_rows(caller, op, request, effects) {
+            return rows;
+        }
         if let Request::TaskDiff(call) = request {
             return task_diff::read(self, &store, caller, &call.args).map(object);
         }
@@ -201,10 +204,7 @@ impl Service {
         }
         if matches!(
             request,
-            Request::MailSend(_)
-                | Request::MailInbox(_)
-                | Request::MailAck(_)
-                | Request::MailList(_)
+            Request::MailSend(_) | Request::MailInbox(_) | Request::MailAck(_)
         ) {
             return self.dispatch_mail(caller, principal, call, request, &mut effects.written);
         }
@@ -293,9 +293,6 @@ impl Service {
             | Request::TaskGet(_)
             | Request::TaskNotDoneSeen(_)
             | Request::StrictnessSet(_)
-            | Request::SprintList(_)
-            | Request::SprintGet(_)
-            | Request::TaskEvents(_)
             | Request::TaskReport(_) => None,
             _ => return Err(tasks::unsupported()),
         };
@@ -340,9 +337,7 @@ impl Service {
             return Ok(result);
         }
         match request {
-            Request::SprintList(_)
-            | Request::SprintGet(_)
-            | Request::SprintCreate(_)
+            Request::SprintCreate(_)
             | Request::SprintUpdate(_)
             | Request::SprintStart(_)
             | Request::SprintPreview(_)
@@ -418,20 +413,6 @@ impl Service {
                 detail.verifications = journal.verifications;
                 detail.same_maker = journal.same_maker;
                 Ok(object(TaskGetResult { task: detail }))
-            }
-            Request::TaskEvents(request) => {
-                record::find(
-                    &store,
-                    caller,
-                    op,
-                    &TaskRef::Id {
-                        task_id: request.args.task_id.clone(),
-                    },
-                )?;
-                store
-                    .task_events(&request.args)
-                    .map(object)
-                    .map_err(|_| internal())
             }
             Request::TaskReport(request) => {
                 let id = &request.args.report_id;
@@ -623,6 +604,38 @@ impl Service {
         }
     }
 
+    /// What only shows stored rows, read beside the store's lock (core-ipc.md 7.2). `None`: another
+    /// operation.
+    fn dispatch_rows(
+        &self,
+        caller: &Caller,
+        op: &str,
+        request: &Request,
+        effects: &mut ReplyEffects,
+    ) -> Option<Result<JsonObject, TaskFault>> {
+        let at = &mut effects.read_at;
+        Some(match request {
+            Request::SprintList(call) => self.read_rows(at, |store| {
+                sprint_calls::list(store, caller, op, &call.args)
+            }),
+            Request::SprintGet(call) => {
+                self.read_rows(at, |store| sprint_calls::get(store, caller, op, &call.args))
+            }
+            Request::TaskEvents(call) => self.read_rows(at, |store| {
+                let task_id = call.args.task_id.clone();
+                record::find(store, caller, op, &TaskRef::Id { task_id })?;
+                store
+                    .task_events(&call.args)
+                    .map(object)
+                    .map_err(|_| internal())
+            }),
+            Request::MailList(call) => self.read_rows(at, |store| {
+                mail::list(self, store, caller, &call.args).map(object)
+            }),
+            _ => return None,
+        })
+    }
+
     fn dispatch_mail(
         self: &Arc<Self>,
         caller: &Caller,
@@ -633,9 +646,6 @@ impl Service {
     ) -> Result<JsonObject, TaskFault> {
         let shared = self.store_handle().ok_or_else(internal)?;
         let mut store = shared.lock().expect("store poisoned");
-        if let Request::MailList(request) = request {
-            return mail::list(self, &store, caller, &request.args).map(object);
-        }
         let pass = self
             .lan
             .fence
