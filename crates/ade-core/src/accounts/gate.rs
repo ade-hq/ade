@@ -1419,7 +1419,9 @@ impl Service {
                 let store = handle.lock().expect("store poisoned");
                 let row = get(&store, id)?;
                 let (limits, at) = (&self.accounts.limits, now());
-                if (first && gates.checks_full_window()) || gates.offers_unknown_confirmation() {
+                if (first && gates.offers_full_confirmation())
+                    || gates.offers_unknown_confirmation()
+                {
                     refuse_held(&store, id)?;
                 }
                 if let Some(refusal) = full_press_refusal(self, &row, at, gates) {
