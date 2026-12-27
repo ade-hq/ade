@@ -879,7 +879,7 @@ async fn a_restored_limit_without_a_plan_offers_confirmation() {
     args["account_id"] = json!(pair.first.id);
     let refused = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     assert_eq!(
-        refused["error"]["details"]["reason"], "vendor_limit_reached",
+        refused["error"]["details"]["reason"], "restore_limit",
         "{refused}"
     );
     assert_eq!(

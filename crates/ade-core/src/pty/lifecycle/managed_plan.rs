@@ -208,52 +208,75 @@ pub(super) fn unchecked_account(
     Ok(at.map(|at| open.swap_remove(at)))
 }
 
-/// The unchecked path can name one subscription by default. Where several full
-/// subscriptions could otherwise start, the person has to name one themselves.
+/// The unchecked path may offer its full subscription only if no eligible account has room.
 pub(super) fn refuse_ambiguous_full(
     service: &Service,
     store: &Store,
     (project, plan): (&str, &AccountPlan),
-    (client, selected): (AccountClient, &str),
+    (kind, bound): (Kind, Option<AccountClient>),
+    selected: &str,
     gates: gate::Gates,
 ) -> Result<()> {
     if gates != gate::Gates::Pressed {
         return Ok(());
     }
     let at = now();
-    let offer = |id: &str| -> Result<Option<super::Failure>> {
+    let project_id = Some(project);
+    let Some(row) = store.account(selected).map_err(store_failure)? else {
+        return Ok(());
+    };
+    let Some(refused) = gate::asked_refusal(service, store, &row, project_id, at, gates)
+        .map_err(store_failure)?
+        .filter(|refused| refused.details.contains_key("confirm_full_limit"))
+    else {
+        return Ok(());
+    };
+    let policy = load(service, store)?;
+    let options = policy.options(project, kind);
+    let does = |client| match bound {
+        Some(wanted) => wanted == client,
+        None => options.iter().any(|option| option.client == client),
+    };
+    let mut another = None;
+    let mut failure = error(
+        ErrorCode::NoAccount,
+        "Choose an account to start at its full limit",
+        false,
+        json!({"reason": "vendor_limit_reached"}),
+    );
+    for (id, _) in gate::managed::entries(plan) {
+        if id == selected {
+            continue;
+        }
         let Some(row) = store.account(id).map_err(store_failure)? else {
-            return Ok(None);
+            continue;
         };
-        if row.account.client != client
+        if !does(row.account.client)
             || row.profile_retired
             || crate::accounts::unusable_reason(&row.account).is_some()
             || gate::refuse_held(store, id).is_err()
         {
-            return Ok(None);
+            continue;
         }
-        Ok(
-            gate::asked_refusal(service, store, &row, Some(project), at, gates)
-                .map_err(store_failure)?
-                .filter(|refused| refused.details.contains_key("confirm_full_limit")),
-        )
-    };
-    let Some(refused) = offer(selected)? else {
-        return Ok(());
-    };
-    for (id, _) in gate::managed::entries(plan) {
-        if id != selected
-            && let Some(other) = offer(id)?
+        match gate::asked_refusal(service, store, &row, project_id, at, gates)
+            .map_err(store_failure)?
         {
-            let mut failure = error(
-                ErrorCode::NoAccount,
-                "Choose an account to start at its full limit",
-                false,
-                json!({"reason": "vendor_limit_reached"}),
-            );
-            gate::note_ambiguous_full(&mut failure, &refused, &other);
-            return Err(failure);
+            Some(other) if other.details.contains_key("confirm_full_limit") => {
+                if another.is_none() {
+                    another = Some(other);
+                }
+            }
+            None => {
+                failure.message = "Choose an eligible account for this start".into();
+                failure.details.clear();
+                return Err(failure);
+            }
+            _ => {}
         }
+    }
+    if let Some(other) = &another {
+        gate::note_ambiguous_full(&mut failure, &refused, other);
+        return Err(failure);
     }
     Ok(())
 }
@@ -292,6 +315,7 @@ struct AccountModels {
     id: String,
     models: Vec<ModelSupport>,
     unread: Option<&'static str>,
+    limits_asked: bool,
     fresh_read_at: Option<String>,
 }
 
@@ -529,16 +553,19 @@ impl Criteria {
         Ok(())
     }
 
-    /// Offer a full account only if one plan candidate could start after that confirmation.
+    /// Offer one eligible full account. If it still needs a fresh check, return its id first.
     fn offer_full_account(
         &self,
         service: &Service,
         store: &Store,
         decision: &Decision,
         failure: &mut super::Failure,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
+        if failure.details.contains_key("by_hand") {
+            return Ok(None);
+        }
         let mut seen = BTreeSet::new();
-        let mut offer = None;
+        let mut offers = Vec::new();
         let project = Some(self.request.project_id.as_str());
         let at = now();
         for item in &decision.candidates {
@@ -566,34 +593,35 @@ impl Criteria {
             let refusal =
                 gate::asked_refusal(service, store, &row, project, at, gate::Gates::Pressed)
                     .map_err(store_failure)?;
-            let Some(mut refusal) =
-                refusal.filter(|refused| refused.details.contains_key("confirm_full_limit"))
-            else {
-                continue;
+            let Some(mut refusal) = refusal else {
+                return Ok(None);
             };
-            if let Some(fresh) = self
-                .models
-                .iter()
-                .find(|models| models.id == *id)
-                .and_then(|models| models.fresh_read_at.as_deref())
-                && let Some(confirmation) = refusal.details.get_mut("confirm_full_limit")
-                && confirmation
-                    .get("read_at")
-                    .and_then(serde_json::Value::as_str)
-                    == Some(fresh)
-            {
-                confirmation["fresh"] = json!(true);
+            if refusal.details.contains_key("confirm_full_limit") {
+                let fresh = self
+                    .models
+                    .iter()
+                    .find(|models| models.id == *id)
+                    .and_then(|models| models.fresh_read_at.as_deref());
+                gate::mark_full_offer_fresh(&mut refusal, fresh);
+                offers.push((row, refusal));
             }
-            if let Some((_, previous)) = &offer {
-                gate::note_ambiguous_full(failure, previous, &refusal);
-                return Ok(());
+        }
+        match offers.as_slice() {
+            [] => {}
+            [(row, offer)] => {
+                if self
+                    .models
+                    .iter()
+                    .any(|models| models.id == row.account.id && !models.limits_asked)
+                    && gate::refresh_full_before_press(service, row, at)
+                {
+                    return Ok(Some(row.account.id.clone()));
+                }
+                gate::copy_full_offer(failure, row.account.client, offer);
             }
-            offer = Some((row.account.client, refusal));
+            [(_, first), (_, second), ..] => gate::note_ambiguous_full(failure, first, second),
         }
-        if let Some((client, offer)) = offer {
-            gate::copy_full_offer(failure, client, &offer);
-        }
-        Ok(())
+        Ok(None)
     }
 
     /// A start that somebody asked for and that no account with known room takes goes to the first
@@ -1716,59 +1744,74 @@ fn choose_with(
     let asker = scan.asker.clone();
     let offer_full = scan.offer_full && asker == Asker::Person;
     let (policy, mut criteria) = prepare(service, db, plan, request, review, cwd, scan)?;
-    let mut store = db.lock().expect("store poisoned");
-    if let Some(account) = proven {
-        criteria.proven = Proven::of(service, &store, account)?;
-    }
-    if read(&store, &criteria.request.project_id)?.as_ref() != Some(&criteria.plan) {
-        return Err(changed());
-    }
-    let inputs = criteria.inputs_now(&store)?;
-    (criteria.inputs.capacity_blocks).clone_from(&inputs.capacity_blocks);
-    let mut decision = criteria.evaluate(&store, &policy, inputs.clone(), None, None)?;
-    if asker != Asker::Core && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
-        let evaluate =
-            |criteria: &Criteria| criteria.evaluate(&store, &policy, inputs.clone(), None, None);
-        let refused = (decision, inputs.at);
-        decision = criteria.or_unasked(service, &store, &asker, refused, evaluate)?;
-        if matches!(decision.outcome, pick::Outcome::Refused { .. }) {
+    loop {
+        let mut store = db.lock().expect("store poisoned");
+        if let Some(account) = &proven {
+            criteria.proven = Proven::of(service, &store, account.clone())?;
+        }
+        if read(&store, &criteria.request.project_id)?.as_ref() != Some(&criteria.plan) {
+            return Err(changed());
+        }
+        criteria.unasked.clear();
+        let inputs = criteria.inputs_now(&store)?;
+        (criteria.inputs.capacity_blocks).clone_from(&inputs.capacity_blocks);
+        let mut decision = criteria.evaluate(&store, &policy, inputs.clone(), None, None)?;
+        if asker != Asker::Core && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
+            let evaluate = |criteria: &Criteria| {
+                criteria.evaluate(&store, &policy, inputs.clone(), None, None)
+            };
             let refused = (decision, inputs.at);
-            decision = criteria.or_own_token(service, &store, &asker, refused, evaluate)?;
-        }
-    }
-    let mut made = Made::now(&store, &criteria, decision, asked)?;
-    if let Some(proven) = &criteria.proven {
-        proven.unnumbered(&mut made.decision);
-    }
-    for one in criteria.unasked.iter().filter(|one| one.past_reset) {
-        one.unnumbered(&mut made.decision);
-    }
-    for row in &mut made.decision.candidates {
-        row.gates.retain(|item| !gate::is_waived(item));
-    }
-    let decision = &made.decision;
-    match &decision.outcome {
-        pick::Outcome::Selected(selected) => {
-            drop(store);
-            #[cfg(test)]
-            pick::after_choice::run(&criteria.request.project_id, &selected.account_id);
-            Ok(Pick {
-                selected: selected.clone(),
-                policy: decision.policy.clone(),
-                criteria,
-                made,
-            })
-        }
-        pick::Outcome::Refused { .. } => {
-            history::refused(service, &mut store, &criteria, &made);
-            let chosen = criteria.request.chosen_client();
-            let mut failure = no_room(decision, chosen, own.as_ref());
-            criteria.name_by_hand(service, &store, &asker, &mut failure)?;
-            if offer_full && failure.code == ErrorCode::NoAccount {
-                criteria.offer_full_account(service, &store, decision, &mut failure)?;
+            decision = criteria.or_unasked(service, &store, &asker, refused, evaluate)?;
+            if matches!(decision.outcome, pick::Outcome::Refused { .. }) {
+                let refused = (decision, inputs.at);
+                decision = criteria.or_own_token(service, &store, &asker, refused, evaluate)?;
             }
-            Err(failure)
         }
+        let mut made = Made::now(&store, &criteria, decision, asked.clone())?;
+        if let Some(proven) = &criteria.proven {
+            proven.unnumbered(&mut made.decision);
+        }
+        for one in criteria.unasked.iter().filter(|one| one.past_reset) {
+            one.unnumbered(&mut made.decision);
+        }
+        for row in &mut made.decision.candidates {
+            row.gates.retain(|item| !gate::is_waived(item));
+        }
+        let decision = &made.decision;
+        return match &decision.outcome {
+            pick::Outcome::Selected(selected) => {
+                drop(store);
+                #[cfg(test)]
+                pick::after_choice::run(&criteria.request.project_id, &selected.account_id);
+                Ok(Pick {
+                    selected: selected.clone(),
+                    policy: decision.policy.clone(),
+                    criteria,
+                    made,
+                })
+            }
+            pick::Outcome::Refused { .. } => {
+                let chosen = criteria.request.chosen_client();
+                let mut failure = no_room(decision, chosen, own.as_ref());
+                criteria.name_by_hand(service, &store, &asker, &mut failure)?;
+                if offer_full
+                    && failure.code == ErrorCode::NoAccount
+                    && let Some(id) =
+                        criteria.offer_full_account(service, &store, decision, &mut failure)?
+                {
+                    drop(store);
+                    let fresh = service.read_limits_for_start(&id).ok().flatten();
+                    if let Some(models) = criteria.models.iter_mut().find(|models| models.id == id)
+                    {
+                        models.limits_asked = true;
+                        models.fresh_read_at = fresh;
+                    }
+                    continue;
+                }
+                history::refused(service, &mut store, &criteria, &made);
+                Err(failure)
+            }
+        };
     }
 }
 
@@ -1981,6 +2024,7 @@ fn prepare(
     let mut profiles = Vec::<Profile>::new();
     let mut models = Vec::new();
     let mut billing_verified = BTreeSet::new();
+    let offer_full = scan.offer_full && scan.asker == Asker::Person;
     let works_on = match scan.asker {
         Asker::Agent(own) if scan.new_agent && plan.plan.accounts.is_some() => own,
         _ => None,
@@ -2029,6 +2073,7 @@ fn prepare(
                 });
             }
         }
+        let mut limits_asked = false;
         let mut fresh_read_at = None;
         if installed {
             let env = billing_environment(service, client)?;
@@ -2061,8 +2106,10 @@ fn prepare(
                     pick::Purpose::Start => service.start_verdict(&row),
                     pick::Purpose::Move => service.recovery_verdict(&row),
                 } == LimitVerdict::Unknown
-                    || gate_unknown(service, db, &row, &request.project_id)?)
+                    || gate_unknown(service, db, &row, &request.project_id)?
+                    || offer_full && gate::refresh_full_before_press(service, &row, now()))
             {
+                limits_asked = true;
                 fresh_read_at = service
                     .read_limits_for_start(&row.account.id)
                     .ok()
@@ -2073,6 +2120,7 @@ fn prepare(
             id: row.account.id,
             models: account_models,
             unread,
+            limits_asked,
             fresh_read_at,
         });
     }

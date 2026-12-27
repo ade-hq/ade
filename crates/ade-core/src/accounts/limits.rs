@@ -358,9 +358,16 @@ impl Service {
                     source != LimitSource::OpenCode2Console || !reading.windows.is_empty()
                 })
                 .and_then(|reading| reading.age_ms(at));
-            if failure_age
-                .or(reading_age)
-                .is_some_and(|age| age < self.accounts.limits.min_interval_ms)
+            let failed_start_at = (source == LimitSource::CodexAppServer
+                && beside == Beside::Start)
+                .then_some(row.limit_failure)
+                .flatten()
+                .filter(|(why, _)| *why == UsageNoneWhy::NoReading)
+                .map(|(_, when)| at.saturating_sub(when));
+            if [failure_age, reading_age, failed_start_at]
+                .into_iter()
+                .flatten()
+                .any(|age| age < self.accounts.limits.min_interval_ms)
             {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
@@ -402,6 +409,19 @@ impl Service {
             && current.account.sign_in.state == row.account.sign_in.state
             && current.account.sign_in.identity == row.account.sign_in.identity;
         if same_home {
+            if windows.is_none()
+                && beside == Beside::Start
+                && super::gate::refresh_full_before_press(self, &current, at)
+            {
+                let saved = current.account.limits.clone();
+                if store
+                    .save_claude_limits(&mut current, saved, Some(UsageNoneWhy::NoReading), at)
+                    .map_err(store_error)?
+                {
+                    self.publish_account(current.clone(), false);
+                }
+                return Ok(self.limit_result(id, current.account.limits, at));
+            }
             let complete = windows.is_some();
             let mut reading =
                 self.accounts

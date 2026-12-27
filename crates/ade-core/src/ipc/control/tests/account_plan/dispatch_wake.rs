@@ -92,6 +92,38 @@ impl Team {
             .await;
         (ok(&resumed).clone(), launches.recv_timeout(BOUND).unwrap())
     }
+
+    async fn resume_with_full_limit_confirmation(
+        &mut self,
+        role: &Value,
+        account: &Account,
+        launches: &mpsc::Receiver<Launch>,
+    ) -> (Value, Launch) {
+        let mut args = stop(role);
+        args["session"] = json!("resume");
+        let refused = self
+            .owner
+            .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+            .await;
+        let details = &refused["error"]["details"];
+        assert_eq!(refused["error"]["admitted"], false, "{refused}");
+        assert_eq!(details["reason"], "vendor_limit_reached", "{refused}");
+        assert_eq!(details["account_id"], account.id, "{refused}");
+        let offer = &details["confirm_full_limit"];
+        assert!(offer["read_at"].is_string(), "{refused}");
+        assert_eq!(offer["may_charge_extra"], true, "{refused}");
+        assert!(launches.try_recv().is_err(), "started before confirmation");
+
+        args["confirm_full_limit"] =
+            json!({"read_at":offer["read_at"],"confirm_extra_charge":true});
+        let resumed = self
+            .owner
+            .mutation("agent.relaunch", args, Uuid::now_v7())
+            .await;
+        let launch = launches.recv_timeout(BOUND).unwrap();
+        assert!(launches.try_recv().is_err(), "confirmation started twice");
+        (ok(&resumed).clone(), launch)
+    }
 }
 
 async fn dispatch(client: &mut Client, args: Value) -> Value {
@@ -901,7 +933,9 @@ async fn codex_keeps_its_unread_task_at_its_own_limit_on_resume() {
     assert!(ok(&given)["assignment_id"].is_string(), "{given}");
     assert!(launches.try_recv().is_err());
 
-    let (held, launch) = team.resume(&worker, &launches).await;
+    let (held, launch) = team
+        .resume_with_full_limit_confirmation(&worker, &account, &launches)
+        .await;
     assert_eq!(launch.session, first.session);
     assert_eq!(
         launch.args.last(),
@@ -974,7 +1008,9 @@ async fn codex_does_not_keep_mail_unread_for_a_limit_from_an_older_rollout_turn(
     let given = dispatch(&mut team.owner, args).await;
     assert!(ok(&given)["assignment_id"].is_string(), "{given}");
 
-    let (continued, launch) = team.resume(&newer, &launches).await;
+    let (continued, launch) = team
+        .resume_with_full_limit_confirmation(&newer, &account, &launches)
+        .await;
     assert_eq!(launch.session, first.session);
     assert!(
         launch.args.last().unwrap().contains("ade mail inbox"),

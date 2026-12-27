@@ -682,7 +682,7 @@ impl Press {
         source: &Source,
         preview: bool,
     ) -> Result<()> {
-        window_close::check_pressed_resume_limit(
+        let restore_limit = window_close::check_pressed_resume_limit(
             service,
             &db.lock().expect("store poisoned"),
             &source.row,
@@ -696,6 +696,7 @@ impl Press {
             own,
             (preview, self.gates),
         )
+        .map_err(|cause| window_close::keep_restore_reason(restore_limit, cause))
     }
 
     fn own_account_by_plan(
@@ -898,12 +899,14 @@ impl Press {
             } else {
                 let to = (client, account_id.as_str());
                 if !preview && self.gates == Gates::Pressed {
+                    let (kind, _) = active_route(db, &self.role)?;
                     let store = db.lock().expect("store poisoned");
                     super::refuse_ambiguous_full(
                         service,
                         &store,
                         (&self.role.project_id, &self.plan.plan),
-                        to,
+                        (kind, self.client),
+                        &account_id,
                         self.gates,
                     )?;
                 }

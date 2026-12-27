@@ -834,7 +834,7 @@ impl Manager {
             let generation = terminal.generation;
             #[cfg(test)]
             self.pass_gate(&row.terminal_id);
-            plan_successor(
+            let successor = plan_successor(
                 service,
                 role,
                 terminal,
@@ -843,6 +843,9 @@ impl Manager {
                 &row,
                 false,
             )?;
+            if let Some(account) = &successor.account {
+                service.check_handover_full_limit(&account.account_id)?;
+            }
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             phase(
                 &mut row,

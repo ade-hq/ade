@@ -1258,13 +1258,14 @@ impl Manager {
                         None,
                         &asker,
                     )?;
-                    if let Some((client, account)) = &unchecked {
+                    if let Some((_, account)) = &unchecked {
                         if !args.by_plan {
                             super::managed_plan::refuse_ambiguous_full(
                                 service,
                                 &store,
                                 (&project.id, &all.plan),
-                                (*client, account),
+                                (kind, bound),
+                                account,
                                 gates,
                             )?;
                         }
@@ -2236,6 +2237,7 @@ impl Manager {
         let mut by_room = false;
         let mut pristine_account = None;
         let mut moved = false;
+        let mut restore_limit = None;
         let (mut role, row, location, resume, project_record, pristine) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -2303,6 +2305,9 @@ impl Manager {
                     )?;
                     moved = target != source;
                     if moved {
+                        if matches!(gates, Gates::PressedAtFull(_)) {
+                            return Err(invalid("/args/confirm_full_limit"));
+                        }
                         if binding.client == AccountClient::OpenCode2 {
                             return Err(not_resumable("account_mismatch"));
                         }
@@ -2322,7 +2327,13 @@ impl Manager {
                 }
                 // The route has weighed it for the session's own account.
                 if route.is_none() || args.go_on.is_some() {
-                    window_close::check_pressed_resume_limit(service, &store, &row, gates)?;
+                    let gates = if moved {
+                        gates.without_full_confirmation()
+                    } else {
+                        gates
+                    };
+                    restore_limit =
+                        window_close::check_pressed_resume_limit(service, &store, &row, gates)?;
                 }
                 Some(binding.clone())
             } else {
@@ -2449,7 +2460,7 @@ impl Manager {
                 .check(service, &db, &approval.request, terms)?;
         }
         let relaunch_account = args.account_id.as_ref().or(pristine_account.as_ref());
-        let gates = if route.as_ref().is_some_and(|route| route.pick.is_some()) {
+        let gates = if moved || route.as_ref().is_some_and(|route| route.pick.is_some()) {
             gates.without_full_confirmation()
         } else {
             gates
@@ -2475,7 +2486,8 @@ impl Manager {
             None,
             task_start.as_ref().map(|start| &start.args),
             (read_mail && prompt.is_none()).then_some(&mut mail_prompt),
-        )?;
+        )
+        .map_err(|cause| window_close::keep_restore_reason(restore_limit, cause))?;
         let prompt = prompt.or(mail_prompt);
         if resume.is_some() {
             launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;

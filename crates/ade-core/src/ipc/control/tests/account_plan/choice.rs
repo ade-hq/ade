@@ -226,6 +226,11 @@ async fn a_working_agent_runs_on_after_every_refusal_of_its_chosen_account() {
                 refused["error"]["details"]["confirm_full_limit"]["read_at"].is_string(),
                 "{refused}"
             );
+        } else {
+            assert!(
+                refused["error"]["details"]["confirm_full_limit"].is_null(),
+                "{refused}"
+            );
         }
         assert_eq!(refused["error"]["admitted"], false, "{refused}");
         role.assert_untouched(&core, 1);
@@ -1028,8 +1033,8 @@ async fn two_full_accounts_without_a_choice_still_refuse_the_start() {
     assert_eq!(
         no_account(&response, &[&pair.first, &pair.second]),
         [
-            json!(["vendor_limit_reached"]),
-            json!(["vendor_limit_reached"])
+            json!(["vendor_limit_reached", "no_room"]),
+            json!(["vendor_limit_reached", "no_room"])
         ],
         "{response}"
     );
@@ -1116,7 +1121,7 @@ async fn a_full_codex_subscription_without_a_plan_reports_possible_or_unknown_cr
             false,
         ),
     ] {
-        let read = now() - HOUR / 10;
+        let read = now() - 1_000;
         account.reading_at(&core, 100, read + HOUR, read);
         if !credits.is_null() {
             assert_eq!(
@@ -1129,16 +1134,13 @@ async fn a_full_codex_subscription_without_a_plan_reports_possible_or_unknown_cr
                 1,
             );
         }
+        let mut press = json!({
+            "project_id":project, "role":{"key":key,"title":key},
+            "client":"codex","account_id":account.id,"model":"gpt-6.2-sol",
+            "cwd":{"kind":"project"}, "control":{"set":"worker"},
+        });
         let refused = owner
-            .mutation(
-                "agent.start",
-                json!({
-                    "project_id":project, "role":{"key":key,"title":key},
-                    "client":"codex","account_id":account.id,"model":"gpt-6.2-sol",
-                    "cwd":{"kind":"project"}, "control":{"set":"worker"},
-                }),
-                Uuid::now_v7(),
-            )
+            .mutation("agent.start", press.clone(), Uuid::now_v7())
             .await;
         let details = &refused["error"]["details"];
         assert_eq!(
@@ -1152,5 +1154,267 @@ async fn a_full_codex_subscription_without_a_plan_reports_possible_or_unknown_cr
             "{refused}"
         );
         assert!(launches.try_recv().is_err());
+
+        press["confirm_full_limit"] = json!({"read_at":timestamp(read)});
+        let confirmed = owner
+            .mutation("agent.start", press.clone(), Uuid::now_v7())
+            .await;
+        if may_charge_extra {
+            assert_eq!(
+                confirmed["error"]["details"]["confirm_full_limit"]["may_charge_extra"], true,
+                "limit consent without the extra charge must be refused: {confirmed}"
+            );
+            assert!(launches.try_recv().is_err());
+            press["confirm_full_limit"]["confirm_extra_charge"] = json!(true);
+            let confirmed = owner.mutation("agent.start", press, Uuid::now_v7()).await;
+            assert_account(ok(&confirmed), &account);
+        } else {
+            assert_account(ok(&confirmed), &account);
+        }
+        assert_eq!(
+            launches
+                .recv_timeout(BOUND)
+                .unwrap()
+                .env
+                .get(OsStr::new("CODEX_HOME")),
+            Some(account.home.as_os_str())
+        );
     }
+}
+
+fn remove_plan(core: &Core, project: &str) {
+    let changed = core
+        .db()
+        .execute(
+            "DELETE FROM project_account_settings WHERE project_id = ?1",
+            [project],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_without_a_plan_offers_only_its_sole_eligible_full_account() {
+    for neighbour in ["room", "held", "full"] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        remove_plan(&core, &pair.project);
+        let at = now();
+        let reset = at + HOUR;
+        pair.first.reading_at(&core, 100, reset, at);
+        if neighbour == "held" {
+            ok(&owner
+                .mutation(
+                    "pick.hold.set",
+                    json!({"project_id":pair.project,"account_id":pair.second.id,
+                               "until":timestamp(reset),"why":"Reserved"}),
+                    Uuid::now_v7(),
+                )
+                .await);
+        } else if neighbour == "full" {
+            pair.second.reading(&core, 100, reset);
+        }
+        let refused = start(&mut owner, &pair.project, "worker").await;
+        let details = &refused["error"]["details"];
+        assert_eq!(
+            refused["error"]["code"], "no_account",
+            "{neighbour}: {refused}"
+        );
+        assert_eq!(details["reason"], "no_default", "{neighbour}: {refused}");
+        if neighbour == "held" {
+            assert_eq!(details["account_id"], pair.first.id, "{refused}");
+            assert_eq!(
+                details["confirm_full_limit"]["read_at"],
+                timestamp(at),
+                "{refused}"
+            );
+        } else {
+            assert!(
+                details["confirm_full_limit"].is_null(),
+                "{neighbour}: {refused}"
+            );
+            assert_eq!(
+                details["choose_full_account"] == true,
+                neighbour == "full",
+                "{refused}"
+            );
+        }
+        assert_no_launch(&core);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_full_account_outside_the_plan_can_start_without_saving_a_choice() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    plan(&core, &pair.project, &[(&pair.second, None)], &[], false);
+    let account = &pair.first;
+    let read = now();
+    account.reading_at(&core, 100, read + HOUR, read);
+    let mut args = json!({
+        "project_id":pair.project,"role":{"key":"worker","title":"Worker"},
+        "client":"claude_code","account_id":account.id,
+        "cwd":{"kind":"project"},"control":{"set":"worker"}
+    });
+    let offered = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(
+        offered["error"]["details"]["confirm_full_limit"]["read_at"],
+        timestamp(read),
+        "{offered}"
+    );
+    assert_no_launch(&core);
+    args["confirm_full_limit"] = json!({"read_at":timestamp(read)});
+    let started = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let started = ok(&started);
+    assert_account(started, account);
+    let launch = last_launch(&core);
+    assert_home(&launch, account);
+    assert_eq!(person_choice(&core, started), None);
+
+    let terminal = &started["terminal"];
+    core.service().pty.test_queue_turn_gates();
+    let mut peer = verified_claude(&core, terminal, &launch, false).await;
+    idle(&core, &mut peer, terminal, &launch).await;
+    let resumed = owner
+        .mutation(
+            "agent.relaunch",
+            json!({
+                "role_id":started["role"]["id"],"expect_generation":terminal["generation"],
+                "session":"resume","account_id":account.id,"grace_ms":0,
+                "confirm_full_limit":{"read_at":timestamp(read)}
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_account(ok(&resumed), account);
+    assert_resume(&last_launch(&core), account, &launch);
+    assert_eq!(person_choice(&core, started), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn confirming_a_full_reading_does_not_lift_the_ceiling_share_or_hold() {
+    for (blocker, reason) in [
+        ("ceiling", "ceiling_reached"),
+        ("share", "share_reached"),
+        ("hold", "account_held"),
+    ] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let account = &pair.first;
+        let read = now();
+        let reset = read + HOUR;
+        account.reading_at(&core, 100, reset, read);
+        match blocker {
+            "ceiling" => {
+                core.db()
+                    .execute(
+                        "UPDATE accounts SET limit_ceiling_percent = 80 WHERE id = ?1",
+                        [&account.id],
+                    )
+                    .unwrap();
+            }
+            "share" => plan(&core, &pair.project, &[(account, Some(0))], &[], false),
+            _ => {
+                ok(&owner
+                    .mutation(
+                        "pick.hold.set",
+                        json!({"project_id":pair.project,"account_id":account.id,
+                           "until":timestamp(reset),"why":"Reserved"}),
+                        Uuid::now_v7(),
+                    )
+                    .await);
+            }
+        }
+        let mut args = json!({
+            "project_id":pair.project,"role":{"key":"worker","title":"Worker"},
+            "client":"claude_code","account_id":account.id,
+            "cwd":{"kind":"project"},"control":{"set":"worker"}
+        });
+        for confirm in [false, true] {
+            if confirm {
+                args["confirm_full_limit"] = json!({"read_at":timestamp(read)});
+            }
+            let refused = owner
+                .mutation("agent.start", args.clone(), Uuid::now_v7())
+                .await;
+            let details = &refused["error"]["details"];
+            assert_eq!(
+                details["reason"], reason,
+                "{blocker}, confirm={confirm}: {refused}"
+            );
+            assert!(details["confirm_full_limit"].is_null(), "{refused}");
+            assert_no_launch(&core);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_handover_target_without_a_plan_is_refused_before_the_stop() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    remove_plan(&core, &pair.project);
+    let terminal = role.terminal().clone();
+    let prompt = json!({"hook_event_name":"UserPromptSubmit",
+        "session_id":role.launch.session,"prompt":"Keep working"});
+    hook(&mut role.peer, &terminal, "UserPromptSubmit", prompt).await;
+    let working = || adapter(&core, &terminal).unwrap()["binding"]["state"] == "running";
+    wait("the turn", || working().then_some(())).await;
+    pair.second.reading(&core, 100, now() + HOUR);
+    let refused = role
+        .relaunch(
+            &mut owner,
+            1,
+            json!({
+                "account_id":pair.second.id, "wait_ms":0,
+                "handover":{"note":"skip","confirm":true},
+            }),
+        )
+        .await;
+    let details = &refused["error"]["details"];
+    assert_eq!(
+        details["reason"], "vendor_limit_reached",
+        "the handover must stop at the vendor gate: {refused}"
+    );
+    assert!(details["confirm_full_limit"].is_null(), "{refused}");
+    assert_eq!(refused["error"]["admitted"], false, "{refused}");
+    role.assert_untouched(&core, 1);
+    assert!(working(), "the outgoing turn goes on");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_implicit_move_cannot_use_full_consent_from_a_resume() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    remove_plan(&core, &pair.project);
+    choose(&core, &role.started["role"]["id"], &pair.second);
+    let read = now();
+    pair.second.reading_at(&core, 100, read + HOUR, read);
+    let refused = role
+        .relaunch(
+            &mut owner,
+            1,
+            json!({
+                "session":"resume", "expect_account_id":pair.second.id,
+                "confirm_full_limit":{"read_at":timestamp(read)},
+            }),
+        )
+        .await;
+    assert_eq!(
+        refused["error"]["details"]["at"], "/args/confirm_full_limit",
+        "{refused}"
+    );
+    assert!(
+        refused["error"]["details"]["confirm_full_limit"].is_null(),
+        "{refused}"
+    );
+    role.assert_untouched(&core, 1);
 }
