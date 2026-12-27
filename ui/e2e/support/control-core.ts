@@ -26,6 +26,7 @@ import type {
   Common_Terminal,
   Common_Worktree,
   Owner_pages_proposal,
+  Session_RestoreEntry,
 } from "../../src/ipc/wire.generated";
 import { addCoreBridge, type FixtureBuild } from "./core-build";
 
@@ -634,6 +635,8 @@ type TeamChange =
 type TeamProbe = (change: TeamChange) => void;
 
 export type ControlSetup = {
+  /** What became of the agents after the window was opened again (core-ipc 4.10). */
+  restoreSummary?: Session_RestoreEntry[];
   unreadWait?: "unread_wait" | "unread_wait_routing";
   branchPicker?: {
     offered?: boolean;
@@ -1676,7 +1679,12 @@ function controlBridge(setup: BridgeSetup) {
       requests.push({ op, args });
     switch (op) {
       case "core.status":
-        return reply(id, { ...status, limits, control });
+        return reply(id, {
+          ...status,
+          limits,
+          control,
+          restore_summary: setup.restoreSummary,
+        });
       case "events.subscribe":
         return reply(id, {
           sub: 1,
