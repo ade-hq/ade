@@ -972,6 +972,7 @@ impl Manager {
         duty: Option<(&str, &Receipt)>,
         seen: &mut Option<i64>,
     ) -> Result<Attempt> {
+        let began = now();
         let mut heard = Heard::default();
         let mut timed = Timed::default();
         loop {
@@ -997,7 +998,20 @@ impl Manager {
                     attempt => attempt,
                 });
             };
+            let limits = match &question {
+                Question::Limits(account) => Some(account.clone()),
+                Question::Route(_) => None,
+            };
             heard.answer(service, question);
+            // The stop of the core cut the question off: the next core puts it again.
+            if self.check_stopping().is_err() {
+                if let Some(account) = limits {
+                    let db = store.lock().expect("store poisoned");
+                    duty::give_back_charge_look(&db, &account, &episode.id, began)
+                        .map_err(store_failure)?;
+                }
+                return Ok(Attempt::Later);
+            }
         }
     }
 

@@ -1015,9 +1015,10 @@ fn advance(
     else {
         return Ok(result);
     };
+    // A core that is closing writes no end and no wait of a recovery: the next one works it out anew.
     if matches!(
         result,
-        Attempt::GiveUp(_) | Attempt::Cancel(_) | Attempt::Failed(_)
+        Attempt::GiveUp(_) | Attempt::Cancel(_) | Attempt::Failed(_) | Attempt::Wait { .. }
     ) && service.pty.check_stopping().is_err()
     {
         return Ok(Attempt::Later);
@@ -1406,6 +1407,33 @@ pub(crate) fn claim_charge_look(
     };
     store.save_extra_charge_recovery_wait(&row, Some(wait))?;
     Ok(true)
+}
+
+/// The look that this recovery claimed since `began` was cut off by the stop of the core. It is due
+/// again, and does not count as one that brought no answer.
+pub(crate) fn give_back_charge_look(
+    store: &Store,
+    id: &str,
+    episode: &str,
+    began: i64,
+) -> Result<()> {
+    let Some(row) = store.account(id)? else {
+        return Ok(());
+    };
+    let Some(wait) = row
+        .extra_charge_recovery_wait()
+        .filter(|wait| wait.asked_by == episode && wait.asked_at >= began)
+        .cloned()
+    else {
+        return Ok(());
+    };
+    // Without an earlier look there is no wait yet.
+    let wait = (wait.started_at < wait.asked_at).then(|| RecoveryWait {
+        next_at: wait.asked_at,
+        ..wait
+    });
+    store.save_extra_charge_recovery_wait(&row, wait)?;
+    Ok(())
 }
 
 /// Whether the account that this wait is for has had the one try that its announced time allowed.

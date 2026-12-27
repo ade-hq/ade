@@ -55,9 +55,15 @@ async fn closed_within_the_question(
         fs::write(home.join("auth-method"), next).unwrap();
     });
     let terminal = role.terminal["id"].as_str().unwrap().to_owned();
-    let second = team.pair.second.id.clone();
-    team.restarts_after(move |db| rewrite(db, &terminal, &second, change))
-        .await;
+    let id = team.pair.second.id.clone();
+    let put = second(team, role);
+    team.restarts_after(move |db| {
+        rewrite(db, &terminal, &id, |skip| {
+            assert_eq!(*skip, put, "the closing core wrote over its question");
+            change(skip);
+        });
+    })
+    .await;
     leaves.join().unwrap();
 }
 
@@ -113,7 +119,8 @@ async fn a_repeat_that_is_cut_off_too_ends_the_wait_at_once() {
     let repeat = second(&team, &role);
     assert_eq!(repeat["asking"]["repeats"], true, "not noted: {repeat}");
 
-    let until = now() + 15_000;
+    // The core takes a time more than twelve seconds ahead for one of a clock set back since.
+    let until = now() + 11_000;
     closed_within_the_question(&mut team, &role, "claude.ai", |skip| {
         skip["unanswered"]["since"] = json!(timestamp(now()));
         skip["until"] = json!(timestamp(until));
@@ -166,8 +173,9 @@ async fn a_last_question_that_was_cut_off_ends_the_wait_at_the_first_look() {
     );
     let tries = traced(&team.core, TRIED);
     client_says(&team.pair.second, "claude.ai");
-    // The hour is twelve seconds and the time of a try six, so this is where both are over.
-    let until = now() + 17_000;
+    // The hour is twelve seconds and the time of a try six, so this is where both are over. A time
+    // more than twelve seconds ahead would be one of a clock set back since.
+    let until = now() + 11_000;
     team.restarts_after(move |db| {
         rewrite(db, &terminal, &second, |skip| {
             skip["unanswered"]["since"] = json!(timestamp(until - 18_000));
@@ -244,20 +252,21 @@ async fn a_try_for_another_account_leaves_the_repeat_its_time() {
 }
 
 /// Event: the client says neither who is signed in nor whether there are extra charges, and the
-/// recovery is on: from the start, or since the end of the questions was told. The recovery says
-/// itself what it waits for.
+/// recovery is on: from the start, or since the end of the questions was told. Without an answer
+/// about the charges nobody is asked who is signed in, so there they become unknown after that end.
+/// The recovery says itself what it waits for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_that_waits_has_no_end_of_these_questions_beside_it() {
     for told_first in [true, false] {
         let mut team = Team::of("recovery_tick_ms = 50\nmove_confirm_ms = 5000\n").await;
         let (role, work) = team.works("worker").await;
         let unknown = json!({"account_id": team.pair.second.id, "overage": "unknown"});
-        ok(&team.owner.req("account.update", unknown).await);
         client_says(&team.pair.second, "silent");
         team.core.service().accounts.proofs.age(MINUTE);
         let recovery = json!({"role_id": role.id, "on_reboot": false, "on_reset": true,
             "on_crash": false, "authority": "ade", "expect_revision": 0});
         if !told_first {
+            ok(&team.owner.req("account.update", unknown.clone()).await);
             ok(&team.owner.req("role.recovery.set", recovery.clone()).await);
         }
         under_lock(&team.core, || {
@@ -269,6 +278,7 @@ async fn a_recovery_that_waits_has_no_end_of_these_questions_beside_it() {
                 traced(&team.core, ASKED_LAST) > 0
             })
             .await;
+            ok(&team.owner.req("account.update", unknown).await);
             ok(&team.owner.req("role.recovery.set", recovery).await);
         }
         within_the_hour("the word that adehq goes on", || {

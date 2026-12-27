@@ -756,6 +756,9 @@ impl Manager {
             ) {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount && !at_limit => return Ok(false),
+                // The stop of the core cut this try off, so what a client did not say by now is no
+                // silence. The record keeps who asked and when, and the next core asks once more.
+                Err(cause) if at_limit && self.check_stopping().is_err() => return Err(cause),
                 Err(cause) => {
                     let mut skipped = Vec::new();
                     managed_plan::move_skips(&cause, &excluded, &waited, &mut skipped);
