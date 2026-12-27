@@ -1878,6 +1878,7 @@ fn choose_with(
             &store,
             &criteria.request.project_id,
             &decision,
+            Some(pressed),
             |_, row: AccountRecord, unread| {
                 let should_ask =
                     pressed.may_ask(&row.account.id) && (unread || stale_for_press(service, &row));
