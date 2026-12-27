@@ -820,31 +820,15 @@ impl Service {
         if row.account.client == AccountClient::Antigravity
             && row.account.kind == AccountKind::Subscription
         {
-            let credits = agy_usage::credits_at(row.canonical.as_path()).ok();
-            let new_answer = args.overage.is_some();
-            if credits == Some(true) {
+            // Off is a condition of the automatic launch, not an answer on the account.
+            if agy_usage::credits_at(row.canonical.as_path()).is_ok_and(|on| on) {
                 row.charges.evidence.program =
-                    Some(extra_usage::Observation::antigravity(true, at));
+                    Some(extra_usage::Observation::antigravity_credits_on(at));
                 row.charges.contradicted = true;
-            } else {
-                // Only a new quota check on a supported version can confirm credits are off.
-                // An earlier credits-on reading cannot contradict a new answer on its own.
-                if new_answer {
-                    row.charges.contradicted = false;
-                }
-                row.charges.evidence.program = row
-                    .charges
-                    .evidence
-                    .program
-                    .filter(|one| !new_answer || one.answer != extra_usage::ProgramAnswer::Possible)
-                    .map(|one| {
-                        if credits == Some(false) && one.answer == extra_usage::ProgramAnswer::None
-                        {
-                            one
-                        } else {
-                            one.without_confirmation()
-                        }
-                    });
+            } else if args.overage.is_some() {
+                // A new answer can replace an old contradiction if the settings do not say on.
+                row.charges.evidence.program = None;
+                row.charges.contradicted = false;
             }
         }
         row.charges

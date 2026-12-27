@@ -13,11 +13,11 @@ use super::{
     model_id,
 };
 use crate::{
-    accounts::{agy_usage, detection, vendor_output},
+    accounts::{agy_usage, vendor_output, versions},
     agents,
     store::AccountRecord,
     supervisor::{Service, now},
-    wire::accounts::AccountModelOption,
+    wire::accounts::{AccountClient, AccountModelOption},
 };
 
 const OUTPUT_BYTES: u64 = 256 * 1024;
@@ -133,7 +133,14 @@ pub(super) fn read(service: &Service, row: &AccountRecord) -> Result<Snapshot, W
     let (env, program) = agy_usage::command_environment(platform, row).ok_or(Why::Unsupported)?;
     let timeout = service.accounts.vendor_timeout;
     let until = Instant::now() + timeout;
-    let version = detection::version(platform, &env, &program, timeout).ok_or(Why::SourceFailed)?;
+    let version = versions::verified_program(
+        service,
+        AccountClient::Antigravity,
+        program.clone(),
+        &env,
+        timeout,
+    )
+    .ok_or(Why::SourceFailed)?;
     if !agents::antigravity::supported(Some(version.trim_start_matches('v'))) {
         return Err(Why::Unsupported);
     }

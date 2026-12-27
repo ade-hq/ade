@@ -408,8 +408,9 @@ impl Service {
         whose: Whose,
     ) -> std::result::Result<(), NoPlan> {
         if row.account.client == AccountClient::Antigravity {
-            return super::billing_route::antigravity_settings(self, row)
-                .map_err(|_| NoPlan::Unproven);
+            return super::billing_route::antigravity_can_prove_at_start(self, row, env)
+                .then_some(())
+                .ok_or(NoPlan::Unproven);
         }
         let home = self.account_home(row).ok_or(NoPlan::Unproven)?;
         super::billing_route::prepare(self, row.account.client, &home, cwd, env, codex, whose)

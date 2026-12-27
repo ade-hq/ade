@@ -172,6 +172,26 @@ pub(crate) fn antigravity_settings(
     Ok(())
 }
 
+/// Eligibility for an automatic choice. The launch still needs its own quota proof.
+pub(crate) fn antigravity_can_prove_at_start(
+    service: &Service,
+    row: &AccountRecord,
+    env: &Environment,
+) -> bool {
+    let client = AccountClient::Antigravity;
+    let version = detection::program(&service.platform, client, env).and_then(|program| {
+        service
+            .accounts
+            .versions
+            .observed(service.platform.paths.as_ref(), client, &program)
+    });
+    antigravity::supported(
+        version
+            .as_deref()
+            .map(|version| version.trim_start_matches('v')),
+    ) && antigravity_settings(service, row).is_ok()
+}
+
 pub(crate) enum AntigravityReading {
     FreshUntil(Instant),
     FromPress {

@@ -35,10 +35,10 @@ pub(crate) struct Observation {
 }
 
 impl Observation {
-    pub(super) fn antigravity(enabled: bool, at: i64) -> Self {
+    pub(super) fn antigravity_credits_on(at: i64) -> Self {
         Self {
             source: ExtraChargeSource::AntigravitySettings,
-            ..Self::claude(enabled, at)
+            ..Self::claude(true, at)
         }
     }
 
