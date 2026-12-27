@@ -814,6 +814,7 @@ async fn two_dispatches_to_a_pristine_resume_launch_only_once() {
 #[derive(Clone, Copy)]
 enum AgyDispatch {
     CreditsOn,
+    SourceChanged,
     SilentLead,
     SilentPerson,
 }
@@ -822,6 +823,12 @@ enum AgyDispatch {
 async fn a_queued_antigravity_dispatch_checks_credits_again() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     antigravity_queued_dispatch(&core, AgyDispatch::CreditsOn).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_antigravity_dispatch_reports_a_changed_source_before_credits() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    antigravity_queued_dispatch(&core, AgyDispatch::SourceChanged).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -842,7 +849,7 @@ async fn a_silent_antigravity_dispatch_by_the_person_ends_after_ten_checks() {
 
 async fn antigravity_queued_dispatch(core: &Core, scene: AgyDispatch) {
     use super::{
-        failed_answers::agy,
+        failed_answers::{agy, agy_usage},
         unseen_payer::{has_a_session, the_person_starts},
     };
 
@@ -861,7 +868,7 @@ async fn antigravity_queued_dispatch(core: &Core, scene: AgyDispatch) {
     launches.recv_timeout(BOUND).unwrap();
 
     plan(core, &team.project, &[(&account, None)], &[], false);
-    if matches!(scene, AgyDispatch::CreditsOn) {
+    if matches!(scene, AgyDispatch::CreditsOn | AgyDispatch::SourceChanged) {
         fs::write(
             account.home.join("settings.json"),
             r#"{"useG1Credits":true}"#,
@@ -873,6 +880,34 @@ async fn antigravity_queued_dispatch(core: &Core, scene: AgyDispatch) {
     let args = team.assignment(idle, "A task for the waiting worker").await;
     let task = args["task_id"].clone();
     let (mut lead, _) = core.capability(&team.lead_launch).await;
+    let changed = if matches!(scene, AgyDispatch::SourceChanged) {
+        let attached = terminal_call(
+            &mut team.owner,
+            "terminal.attach",
+            json!({"terminal_id":idle["terminal"]["id"],"mode":"control"}),
+        )
+        .await;
+        let (asked, question) = mpsc::channel();
+        let (release, kept) = mpsc::channel();
+        let kept = Mutex::new(Some(kept));
+        core.machine.register_program(
+            core.root.path().join("bin/agy"),
+            Arc::new(move |ctx: ProcCtx, args| match args.as_slice() {
+                [version] if version == "--version" => ctx.write_out(b"1.5.32\n").unwrap(),
+                [usage, format] if usage == "usage" && format == "--json" => {
+                    if let Some(kept) = kept.lock().unwrap().take() {
+                        asked.send(()).unwrap();
+                        kept.recv_timeout(BOUND).unwrap();
+                    }
+                    ctx.write_out(&agy_usage()).unwrap();
+                }
+                _ => panic!("the changed source launched: {args:?}"),
+            }),
+        );
+        Some((attached, question, release))
+    } else {
+        None
+    };
     let response = if matches!(scene, AgyDispatch::SilentPerson) {
         dispatch(&mut team.owner, args).await
     } else {
@@ -880,6 +915,19 @@ async fn antigravity_queued_dispatch(core: &Core, scene: AgyDispatch) {
     };
     let queue = &ok(&response)["queued_dispatch"];
     let op = queue["op_id"].as_str().expect("dispatch was not queued");
+    if let Some((attached, question, release)) = changed {
+        question
+            .recv_timeout(BOUND)
+            .expect("the queued dispatch asked for billing");
+        terminal_call(
+            &mut team.owner,
+            "terminal.input",
+            json!({"stream":attached["stream"],"expect_generation":idle["terminal"]["generation"],
+                "data":"VW5zZW50IHRleHQ="}),
+        )
+        .await;
+        release.send(()).unwrap();
+    }
     let service = core.service();
     let shared = service.store_handle().unwrap();
     let dispatch = wait("the queued dispatch was decided", || {
@@ -960,34 +1008,28 @@ async fn antigravity_queued_dispatch(core: &Core, scene: AgyDispatch) {
                 terminal_generation(core, &first["terminal"], 3)
             })
             .await;
-            let bindings = shared
+            let binding = shared
                 .lock()
                 .unwrap()
-                .terminal_accounts(first["terminal"]["id"].as_str().unwrap())
+                .claude_account(first["terminal"]["id"].as_str().unwrap(), 3)
+                .unwrap()
                 .unwrap();
-            assert!(
-                bindings
-                    .iter()
-                    .any(|binding| binding.account_id == account.id)
-            );
+            assert_eq!(binding.account_id, account.id);
             let detail = task_detail(&mut lead, &task).await;
             assert_eq!(detail["queued_dispatches"][0]["state"], "admitted");
         }
-        AgyDispatch::CreditsOn | AgyDispatch::SilentPerson => {
-            let reason = if matches!(scene, AgyDispatch::CreditsOn) {
-                "metered"
-            } else {
-                "antigravity_subscription_unverified"
+        AgyDispatch::CreditsOn | AgyDispatch::SourceChanged | AgyDispatch::SilentPerson => {
+            let reason = match scene {
+                AgyDispatch::CreditsOn => "metered",
+                AgyDispatch::SourceChanged => "changed",
+                _ => "antigravity_subscription_unverified",
             };
-            assert_eq!(
-                dispatch
-                    .error
-                    .as_ref()
-                    .and_then(|error| error.details.get("reason"))
-                    .and_then(Value::as_str),
-                Some(reason),
-                "{dispatch:?}"
-            );
+            let actual = dispatch
+                .error
+                .as_ref()
+                .and_then(|error| error.details.get("reason"))
+                .and_then(Value::as_str);
+            assert_eq!(actual, Some(reason), "{dispatch:?}");
             assert!(
                 approval.is_none(),
                 "the dispatch must stay refused: {approval_list}"

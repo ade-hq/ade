@@ -682,6 +682,7 @@ async fn a_saved_antigravity_account_needs_current_proof_for_a_start_and_a_new_s
         let mut owner = core.owner().await;
         let (project, account, launches, mut pm) = a_team(&core, &mut owner, "none", false).await;
         let first = the_person_starts(&mut owner, &project, &launches, (&account, true)).await;
+        says(&mut owner, &account, "possible").await;
         consents(&mut owner, &project, &account).await;
         if google_cloud {
             let directory = core.service().platform.paths.home().join(".gemini/config");
@@ -1123,8 +1124,14 @@ async fn an_antigravity_request_discloses_google_cloud_and_cannot_reuse_the_yes_
     .unwrap();
     let asked = restarts(&mut pm, ok(&started), 1, "new").await;
     let card = assert_asking_about_antigravity(&mut owner, &project, &account, &asked).await;
-    assert!(
-        card["subject"]["terms"]["paid_elsewhere"].is_null(),
+    assert_eq!(
+        card["reasons"],
+        json!(["overage_account", "payer_unknown"]),
+        "{card}"
+    );
+    assert_eq!(
+        card["subject"]["terms"]["paid_elsewhere"],
+        json!({"kind":"way"}),
         "{card}"
     );
     assert!(launches.try_recv().is_err());

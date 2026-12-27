@@ -78,10 +78,12 @@ impl Vendor {
 
 fn antigravity_first(core: &Core) {
     keep_model::policy(core, |policy| {
-        policy["kinds"]["implementation"] = json!([
+        let order = json!([
             {"client":"antigravity","model":MODEL,"tier":3,"effort":null},
             {"client":"claude_code","model":"claude-sonnet-5-5","tier":3,"effort":"high"}
         ]);
+        policy["kinds"]["research"] = order.clone();
+        policy["kinds"]["implementation"] = order;
     });
 }
 
@@ -184,7 +186,30 @@ async fn a_cold_antigravity_relaunch_reads_models_and_pins_credits_off() {
         )
         .await;
     assert_eq!(vendor.models.load(Ordering::Acquire), 1, "{second}");
-    assert_account(ok(&second), &account);
+    let second = ok(&second);
+    assert_account(second, &account);
+    vendor.pinned();
+
+    // Resuming the original account returns before the picker that can also read a model list.
+    super::super::unseen_payer::has_a_session(&core, &account, &second["terminal"]).await;
+    ok(&owner
+        .mutation("agent.stop", stop(second), Uuid::now_v7())
+        .await);
+    age_antigravity_reading(&core, &account);
+    core.restart();
+    let mut owner = core.owner().await;
+    let resumed = owner
+        .mutation(
+            "agent.relaunch",
+            json!({
+                "role_id":second["role"]["id"],"expect_generation":2,"grace_ms":0,
+                "session":"resume","by_plan":true
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(vendor.models.load(Ordering::Acquire), 2, "{resumed}");
+    assert_account(ok(&resumed), &account);
     vendor.pinned();
 }
 
@@ -199,6 +224,14 @@ struct CrossClient {
 
 impl CrossClient {
     async fn start(core: &Core, owner: &mut Client) -> Self {
+        let team = Self::start_before_idle(core, owner).await;
+        let terminal = &team.started["terminal"];
+        let mut peer = verified_claude(core, terminal, &team.launch, false).await;
+        idle(core, &mut peer, terminal, &team.launch).await;
+        team
+    }
+
+    async fn start_before_idle(core: &Core, owner: &mut Client) -> Self {
         core.service().pty.test_queue_turn_gates();
         pack_git(core, true);
         let project = core.project("team");
@@ -223,9 +256,6 @@ impl CrossClient {
         .clone();
         assert_account(&started, &claude);
         let launch = last_launch(core);
-        let terminal = &started["terminal"];
-        let mut peer = verified_claude(core, terminal, &launch, false).await;
-        idle(core, &mut peer, terminal, &launch).await;
         Self {
             project,
             claude,
@@ -263,6 +293,19 @@ fn credits_on(account: &Account) {
         r#"{"useG1Credits":true}"#,
     )
     .unwrap();
+}
+
+fn age_antigravity_reading(core: &Core, account: &Account) {
+    let old = now() - 360_000;
+    let aged = core
+        .db()
+        .execute(
+            "UPDATE account_readings SET read_at = ?1, reading = json_set(reading, '$.read_at', ?2)
+         WHERE account_id = ?3",
+            params![old, timestamp(old), account.id],
+        )
+        .unwrap();
+    assert_eq!(aged, 1, "age the Antigravity reading stored by the client");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -343,7 +386,20 @@ async fn reboot_recovers_onto_claude_when_the_antigravity_account_is_now_metered
     plan(&core, &project, &[(&antigravity, None)], &[&claude], true);
     let started = the_person_starts(&mut owner, &project, &launches, (&antigravity, true)).await;
     let terminal = &started["terminal"];
-    has_a_session(&core, &antigravity, terminal).await;
+    let session = has_a_session(&core, &antigravity, terminal).await;
+    let transcript = antigravity
+        .home
+        .join("brain")
+        .join(session)
+        .join(".system_generated/logs/transcript.jsonl");
+    let at = timestamp(now());
+    let request = json!({
+        "type":"USER_INPUT","source":"USER_EXPLICIT","content":"Check the build","created_at":at
+    });
+    let reply = json!({
+        "type":"PLANNER_RESPONSE","content":"I found the failing build step","created_at":at
+    });
+    fs::write(transcript, format!("{request}\n{reply}\n")).unwrap();
     reboot_policy(&mut owner, &started).await;
     credits_on(&antigravity);
 
@@ -358,16 +414,25 @@ async fn reboot_recovers_onto_claude_when_the_antigravity_account_is_now_metered
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_limit_recovery_waits_for_antigravity_and_starts_with_credits_off() {
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
     let mut owner = core.owner().await;
     let team = CrossClient::start(&core, &mut owner).await;
     let terminal = &team.started["terminal"];
+    let recovery = owner.req("role.recovery.set", json!({
+        "role_id":team.started["role"]["id"],"on_reboot":false,"on_crash":false,"on_reset":true,
+        "authority":"ade","expect_revision":0
+    })).await;
+    ok(&recovery);
+    check(&mut owner, &team.antigravity).await;
     team.vendor.silent.store(true, Ordering::Release);
     team.vendor.version_silent.store(true, Ordering::Release);
     // An updated executable has no version observation yet.
     fs::write(core.root.path().join("bin/agy"), b"updated").unwrap();
-    team.antigravity
-        .reading_at(&core, 10, now() + FIVE_HOURS, now() - 360_000);
+    age_antigravity_reading(&core, &team.antigravity);
     team.reaches_limit(&core);
 
     let deadline = Instant::now() + BOUND;
@@ -403,27 +468,74 @@ async fn a_limit_recovery_waits_for_antigravity_and_starts_with_credits_off() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_limit_move_leaves_out_antigravity_with_credits_on() {
+    use crate::ipc::control::tests::stop_reasons::Lead;
+
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
-    let team = CrossClient::start(&core, &mut owner).await;
+    let team = CrossClient::start_before_idle(&core, &mut owner).await;
     let terminal = &team.started["terminal"];
+    let (lead, launch) = core
+        .launch(&mut owner, &team.project, &team.claude.id, "lead", "lead")
+        .await;
+    let mut lead = Lead::of(&core, &team.project, &lead, &launch).await;
+    let work = lead.gives(&team.started).await;
+    let mut peer = verified_claude(&core, terminal, &team.launch, false).await;
+    idle(&core, &mut peer, terminal, &team.launch).await;
     credits_on(&team.antigravity);
     team.reaches_limit(&core);
 
-    let skipped = wait("the refused move names its reason", || {
-        let text: String = core
-            .db()
-            .query_row(
-                "SELECT skipped FROM account_move_blocks WHERE terminal_id = ?1 ORDER BY created_at DESC LIMIT 1",
-                [terminal["id"].as_str().unwrap()],
-                |row| row.get(0),
-            )
-            .ok()?;
-        let rows: Vec<Value> = serde_json::from_str(&text).unwrap();
-        rows.into_iter().find(|row| row["account_id"] == team.antigravity.id)
+    let shared = core.service().store_handle().unwrap();
+    let role = team.started["role"]["id"].as_str().unwrap();
+    let skipped = wait("the refused move records the account it considered", || {
+        let pick = shared
+            .lock()
+            .unwrap()
+            .last_pick(&team.project, role)
+            .unwrap()?;
+        pick.considered
+            .into_iter()
+            .find(|row| row.account_id.as_deref() == Some(team.antigravity.id.as_str()))
     })
     .await;
-    assert_eq!(skipped["reason"], "metered", "{skipped}");
+    let metered = skipped
+        .blockers
+        .iter()
+        .map(|reason| reason.reason.as_str())
+        .find(|reason| *reason == "metered");
+    assert_eq!(metered, Some("metered"), "{skipped:?}");
+
+    let ended = wait(
+        "the dispatcher hears that no account can take the work",
+        || {
+            let ended = work.ended(&core);
+            (ended["reason"] == "no_account").then_some(ended)
+        },
+    )
+    .await;
+    assert!(ended["goes_on"].is_null(), "{ended}");
+    assert!(ended["until"].is_null(), "{ended}");
+    wait("the dispatcher receives the final refusal", || {
+        work.told(&core)
+            .iter()
+            .any(|(notice, text)| {
+                notice["result"] == "no_account" && text.contains("no other account has room")
+            })
+            .then_some(())
+    })
+    .await;
+    let features = [FEATURES, &["limit_goes_on"]].concat();
+    let (mut window, _) = core.hello(core.owner_pid, None, &features).await;
+    let reply = window
+        .req("terminal.list", json!({"project_id":team.project}))
+        .await;
+    let tab = ok(&reply)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["id"] == terminal["id"])
+        .unwrap();
+    assert_eq!(tab["limit_goes_on"], false, "{tab}");
+    assert!(tab["account_move_blocked"].is_null(), "{tab}");
     assert!(team.vendor.launches.try_recv().is_err());
     assert!(terminal_generation(&core, terminal, 2).is_none());
 }
@@ -509,7 +621,9 @@ async fn a_queued_review_with_approved_strictness_still_asks_the_antigravity_pay
     let author = owner
         .mutation("agent.start", starts("author", "worker"), Uuid::now_v7())
         .await;
+    let author = ok(&author);
     let (_, process) = vendor.launches.recv_timeout(BOUND).unwrap();
+    has_a_session(&core, &account, &author["terminal"]).await;
     let (mut author_peer, _) = core.capability(&process).await;
     let reviewer = owner
         .mutation(
@@ -543,11 +657,26 @@ async fn a_queued_review_with_approved_strictness_still_asks_the_antigravity_pay
             Uuid::now_v7(),
         )
         .await;
-    ok(&delegated);
-    let assigned = lead_peer.mutation("task.dispatch", json!({
-        "task_id":task,"to":{"kind":"role","role_id":ok(&author)["role"]["id"]},"purpose":"work"
-    }), Uuid::now_v7()).await;
-    ok(&assigned);
+    let delegation = ok(&delegated);
+    assert_eq!(
+        delegation["task"]["holder"]["holder"]["role_id"], lead["role"]["id"],
+        "{delegated}"
+    );
+    let assigned = lead_peer
+        .mutation(
+            "task.dispatch",
+            json!({
+                "task_id":task,"to":{"kind":"role","role_id":author["role"]["id"]},"purpose":"work"
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let assignment = ok(&assigned);
+    assert!(assignment["assignment_id"].is_string(), "{assigned}");
+    assert_eq!(
+        assignment["task"]["holder"]["holder"]["role_id"], author["role"]["id"],
+        "{assigned}"
+    );
     let returned = author_peer
         .mutation(
             "task.return",
