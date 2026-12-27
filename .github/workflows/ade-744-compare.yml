@@ -2,7 +2,7 @@ name: ADE-744 cut-turn return and comparison
 
 on:
   push:
-    branches: [DXVSI/probe-ade-744-cut-turn-r14]
+    branches: [DXVSI/probe-ade-744-cut-turn-r15]
 
 permissions:
   contents: read
