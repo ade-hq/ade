@@ -26,7 +26,7 @@ pub(crate) use handovers::{
     cleanup as cleanup_handover, recovered_failure as recovered_handover_failure,
 };
 pub(crate) use moves::paid_elsewhere;
-pub(super) use moves::{check_own_account_pays, has_another_payer, named_in_settings};
+pub(super) use moves::{check_own_account_pays, has_another_payer, payers};
 
 use std::{
     collections::HashSet,
@@ -1097,12 +1097,8 @@ impl Manager {
             )
         });
         let launch_view = launch.as_ref().map(|launch| launch.view(Instant::now()));
-        if let Some(monitor) = &opencode
-            && let Some(message) = role.as_ref().and_then(|plan| plan.managed_prompt.clone())
-        {
-            monitor.send_first(message);
-        }
-        // From the launch, since a handover stores the account of its new session only later.
+        // From the launch, since a handover stores the account of its new session only later. Before the
+        // first message, so that nothing which comes during its work counts as there from the start.
         let payer = super::brought_back::Payer::at_start(
             service,
             &store.lock().expect("store poisoned"),
@@ -1110,6 +1106,11 @@ impl Manager {
                 .and_then(|plan| plan.recorded["account_id"].as_str()),
             row.cwd_canonical.as_path(),
         );
+        if let Some(monitor) = &opencode
+            && let Some(message) = role.as_ref().and_then(|plan| plan.managed_prompt.clone())
+        {
+            monitor.send_first(message);
+        }
         let process = Arc::new(Running {
             opencode: Mutex::new(opencode),
             server: Mutex::new(server),

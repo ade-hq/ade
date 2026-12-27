@@ -27,11 +27,17 @@ export function LettersHeldLine(props: {
   const [failed, setFailed] = createSignal<string>();
   /**
    * The `id` that was here as a press began. The button stays while the payer changes under it, and
-   * a press answers only for what the person saw when they began it.
+   * a press answers only for what the person saw when they began it. Of the keys only Enter and
+   * Space press a button.
    */
   let seen: string | undefined;
   const begins = (event: Event) => {
-    if (!(event instanceof KeyboardEvent && event.repeat)) seen = held()?.id;
+    if (
+      event instanceof KeyboardEvent &&
+      (event.repeat || !["Enter", " "].includes(event.key))
+    )
+      return;
+    seen = held()?.id;
   };
 
   async function goOn() {
@@ -45,7 +51,8 @@ export function LettersHeldLine(props: {
     try {
       await client.request("agent.go_on", { terminal_id: terminal.id, id });
     } catch {
-      // Where something else pays by now, its own line is here with another id.
+      // Where something else pays by now, its own line is here with another id, and its own press.
+      if (pressed() !== id) return;
       setPressed(undefined);
       setFailed(id);
     }

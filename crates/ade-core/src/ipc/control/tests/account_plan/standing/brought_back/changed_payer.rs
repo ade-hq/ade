@@ -1,6 +1,9 @@
 //! An agent whose payer changes while it works: the letters wait there, whoever put it to work
 //! (docs/contracts/accounts.md 1.7).
-use super::{changed_wait::queued, *};
+use super::{
+    changed_wait::{client_names, queued},
+    *,
+};
 
 /// The person starts the agent in the dialogue on the first account, which they name.
 pub(super) async fn starts(
@@ -260,6 +263,93 @@ async fn another_payer_than_the_one_from_the_start_keeps_the_letters() {
         let wait_now = changed_row(&core, &role).await;
         then.is_named(&wait_now["paid_elsewhere"], &file);
     }
+}
+
+/// Events: the agent was started on a key. Then the plan pays, or another payer comes, and the core sees
+/// it. The person's word at the start is over with that, so the same key holds the letter when it comes
+/// back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_payer_of_the_start_is_another_one_once_it_was_gone() {
+    for between in [None, Some(Names::Way)] {
+        let (core, _vendor, mut owner, pair) = fixture().await;
+        let Some(dialogue) = Dialogue::install(&core).await else {
+            return;
+        };
+        let file = Names::Key.written(&core, &pair.first);
+        let role = starts(&core, &mut owner, &pair, &dialogue).await;
+        letter(&core, &pair, &role);
+        is_told(&dialogue, 1).await;
+        println!("in between {between:?}");
+        match between {
+            Some(names) => {
+                names.written(&core, &pair.first);
+            }
+            None => fs::remove_file(&file).unwrap(),
+        }
+        later(&core, 2 * MINUTE);
+        some_looks().await;
+        some_looks().await;
+        let seen = changed_row(&core, &role).await;
+        assert_eq!(seen.is_object(), between.is_some(), "in between: {seen}");
+
+        Names::Key.written(&core, &pair.first);
+        later(&core, 2 * MINUTE);
+        letter(&core, &pair, &role);
+        some_looks().await;
+        some_looks().await;
+        assert_eq!(dialogue.told(), 1, "the key of the start came back");
+        let row = changed_row(&core, &role).await;
+        Names::Key.is_named(&row["paid_elsewhere"], &file);
+    }
+}
+
+/// Events: the agent was started where the settings name an address. Then the client names a key beside
+/// it, and the core sees that. The key goes again and the address is still there: the person's word at
+/// the start is over, so the next letter waits for them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_word_of_the_start_is_over_once_another_payer_came_beside_it() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let file = Names::Address.written(&core, &pair.first);
+    let role = starts(&core, &mut owner, &pair, &dialogue).await;
+    letter(&core, &pair, &role);
+    is_told(&dialogue, 1).await;
+
+    client_names(&vendor, &mut owner, &pair, "api_key").await;
+    later(&core, 2 * MINUTE);
+    some_looks().await;
+    let beside = changed_row(&core, &role).await;
+    assert_eq!(beside["paid_elsewhere"]["kind"], "key", "beside: {beside}");
+
+    client_names(&vendor, &mut owner, &pair, "claude.ai").await;
+    later(&core, 2 * MINUTE);
+    letter(&core, &pair, &role);
+    some_looks().await;
+    some_looks().await;
+    assert_eq!(dialogue.told(), 1, "the word of the start came back");
+    let row = changed_row(&core, &role).await;
+    Names::Address.is_named(&row["paid_elsewhere"], &file);
+}
+
+/// Event: the agent was started on a key, and the clock of the computer is set back. What the core read
+/// before that is no news from the future: another payer is seen as soon as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clock_that_was_set_back_keeps_no_old_payer() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    Names::Key.written(&core, &pair.first);
+    let role = starts(&core, &mut owner, &pair, &dialogue).await;
+    letter(&core, &pair, &role);
+    is_told(&dialogue, 1).await;
+    Names::Way.written(&core, &pair.first);
+    core.service().pty.sets_the_clock_back(60 * MINUTE);
+    letter(&core, &pair, &role);
+    some_looks().await;
+    assert_eq!(dialogue.told(), 1, "a letter on what was read before");
 }
 
 /// Event: the client says nothing when it is asked. That is no change of the payer: the letter waits

@@ -169,6 +169,110 @@ async fn the_word_is_for_the_payer_that_the_person_was_shown() {
     assert_eq!(dialogue.told(), 1, "the word went over to another payer");
 }
 
+/// Events: the client names a key, and the person lets the agent go on. Then a settings file names
+/// another payer, while that key is still signed in. And the other way round: an address in the settings
+/// first, and then the client names a key. Neither hides the other: each asks for a press of its own, and
+/// after both the letters come.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_payer_of_the_settings_and_one_of_the_client_do_not_hide_each_other() {
+    for client_first in [true, false] {
+        println!("the client first {client_first}");
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let Some(dialogue) = Dialogue::install(&core).await else {
+            return;
+        };
+        let role = starts(&core, &mut owner, &pair, &dialogue).await;
+        let names = if client_first {
+            Names::KeyCommand
+        } else {
+            Names::Address
+        };
+        let mut file = None;
+        for (told, client) in [(0, client_first), (1, !client_first)] {
+            if client {
+                client_names(&vendor, &mut owner, &pair, "api_key").await;
+            } else {
+                file = Some(names.written(&core, &pair.first));
+            }
+            later(&core, 2 * MINUTE);
+            letter(&core, &pair, &role);
+            some_looks().await;
+            some_looks().await;
+            assert_eq!(dialogue.told(), told, "one payer hides the other");
+            let why = held(&core, &role).await;
+            if client {
+                assert_eq!(why["paid_elsewhere"], json!({"kind": "key"}), "{why}");
+            } else {
+                names.is_named(&why["paid_elsewhere"], file.as_ref().unwrap());
+            }
+            ok(&press(&core, &role, &why).await);
+            is_told(&dialogue, told + 1).await;
+        }
+        letter(&core, &pair, &role);
+        is_told(&dialogue, 3).await;
+    }
+}
+
+/// Events: the client does not say who pays, and the tab says so. Then somebody signs in with a key. The
+/// person was asked about the sign-in before that, so the button of that line lets nothing through and
+/// the line is gone. The client is asked about the new one, and names the key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_on_silence_is_for_the_sign_in_that_was_asked_about() {
+    if ade_platform::host_os() == ade_platform::HostOs::Macos {
+        // The sign-in is in the keychain there, where adehq does not look.
+        return;
+    }
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = starts(&core, &mut owner, &pair, &dialogue).await;
+    *vendor.method.lock().unwrap() = Some("silent");
+    later(&core, 2 * MINUTE);
+    letter(&core, &pair, &role);
+    let mut silent = Value::Null;
+    for _ in 0..40 {
+        silent = held(&core, &role).await;
+        if silent.is_object() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(silent["id"].is_string(), "silence is not shown: {silent}");
+
+    signs_in_anew(&pair, "{ }");
+    let answer = press(&core, &role, &silent).await;
+    assert_eq!(
+        answer["error"]["details"]["reason"], "payer_changed",
+        "a press for another sign-in: {answer}"
+    );
+    some_looks().await;
+    some_looks().await;
+    assert_eq!(
+        dialogue.told(),
+        0,
+        "a letter on a sign-in that nobody knows"
+    );
+    let line = held(&core, &role).await;
+    assert_eq!(line, Value::Null, "a line about a sign-in that is gone");
+
+    *vendor.method.lock().unwrap() = Some("api_key");
+    later(&core, 2 * MINUTE);
+    let mut named = Value::Null;
+    for _ in 0..40 {
+        named = held(&core, &role).await;
+        if named.is_object() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(
+        named["paid_elsewhere"]["kind"], "key",
+        "the new one: {named}"
+    );
+    assert_eq!(dialogue.told(), 0, "a letter on the key");
+}
+
 /// Events: the client does not say who pays, and a letter waits. The tab says that nobody answered and
 /// names no payer. The person lets the agent go on. Then the client names a key: that is a change of
 /// its own, and the next letter waits.
