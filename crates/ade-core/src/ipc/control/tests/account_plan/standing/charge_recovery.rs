@@ -1,5 +1,7 @@
 use super::*;
 
+mod review;
+
 const WAIT: &str = "extra_charges_unanswered";
 
 fn look(core: &Core) {
@@ -8,13 +10,17 @@ fn look(core: &Core) {
 
 /// Other account tests use an empty .git placeholder. Reconciliation at startup
 /// needs a real repository in that same folder.
-fn recovery_repo(core: &Core) {
+pub(super) fn recovery_repo(core: &Core) {
+    recovery_repo_in(core, "team");
+}
+
+fn recovery_repo_in(core: &Core, project: &str) {
     let root = core.root.path().canonicalize().unwrap();
     let config = root.join("recovery-gitconfig");
     fs::write(&config, "").unwrap();
     let git = |args: &[&str]| {
         let output = std::process::Command::new("git")
-            .current_dir(root.join("team"))
+            .current_dir(root.join(project))
             .env("GIT_CONFIG_GLOBAL", &config)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .args(args)
