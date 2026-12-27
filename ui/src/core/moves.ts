@@ -192,28 +192,37 @@ export function returnDelayText(
       return text.onSpare(words.noReading(account));
     case "retry":
       return text.onSpare(words.retry(account));
-    case "blocked":
+    case "blocked": {
+      const until =
+        reason.until && Date.parse(reason.until) > now
+          ? reason.until
+          : undefined;
       switch (reason.reason) {
         case "reading_full":
-          return text.onSpare(words.noRoom(account, reason.until));
+          return text.onSpare(words.noRoom(account, until));
         case "reading_unknown":
           return text.onSpare(words.noReading(account));
         case "account_held":
-          return text.onSpare(words.held(account, reason.until));
+          return text.onSpare(words.held(account, until));
         case "billing_route_unknown":
         case "metered":
           return text.onSpare(words.billing(account));
         case "signed_out":
           return text.onSpare(words.signIn(account));
-        default: {
-          const existing = moveSkipText(reason.reason, reason.until);
-          if (!existing) return undefined;
-          const fragment = existing
-            .replace(/\.$/, "")
-            .replace(/^(?!Codex)./u, (first) => first.toLocaleLowerCase());
-          return text.onSpare(fragment);
-        }
+        case "home":
+          return text.onSpare(words.home(account));
+        case "left_on_limit":
+          return text.onSpare(words.leftOnLimit(account));
+        case "codex_trust_pending":
+          return text.onSpare(words.codexTrust(account));
+        case "slowed":
+          return text.onSpare(words.slowed(account));
+        case "model_overloaded":
+          return text.onSpare(words.overloaded(account));
+        case "unavailable":
+          return undefined;
       }
+    }
   }
 }
 

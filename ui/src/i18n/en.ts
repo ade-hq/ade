@@ -1929,6 +1929,16 @@ export const en = {
         billing: (account: string) =>
           `starting on “${account}” has not been verified to be free of extra charges`,
         signIn: (account: string) => `sign-in is needed on “${account}”`,
+        home: (account: string) =>
+          `the folder for account “${account}” is unavailable`,
+        leftOnLimit: (account: string) =>
+          `the limit on “${account}” has not reset yet`,
+        codexTrust: (account: string) =>
+          `Codex on “${account}” has not approved adehq's hooks yet`,
+        slowed: (account: string) =>
+          `“${account}” is close to its limit, and the rest is kept`,
+        overloaded: (account: string) =>
+          `the provider's model on “${account}” is overloaded right now`,
         retry: (account: string) =>
           `adehq will check again whether it can return to “${account}”`,
       },

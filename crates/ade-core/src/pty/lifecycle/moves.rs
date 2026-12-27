@@ -867,6 +867,7 @@ impl Manager {
                 let db = store.lock().expect("store poisoned");
                 let reason = pick
                     .return_skip(&checked_return.account)
+                    .filter(|skip| skip.reason != MoveSkipReason::Unavailable)
                     .map(|skip| super::gates::blocked(skip.reason, skip.until));
                 self.show_return_refusal(
                     service,
