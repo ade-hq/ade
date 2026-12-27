@@ -56,8 +56,11 @@ function core(exe, bytesFile, ends, cols, rows, dir) {
   });
 }
 
-const put = (terminal, bytes) =>
-  new Promise((done) => terminal.write(bytes, done));
+async function put(terminal, bytes) {
+  if (bytes.length !== 0) {
+    await new Promise((done) => terminal.write(bytes, done));
+  }
+}
 
 function grid(terminal, cols, rows, links) {
   const active = terminal.buffer.active;
