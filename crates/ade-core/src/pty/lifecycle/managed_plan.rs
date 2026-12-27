@@ -39,6 +39,7 @@ use super::{
 };
 
 mod bans;
+mod charge_check;
 pub(super) mod history;
 pub(super) mod kept_off;
 mod other_model;
@@ -230,24 +231,12 @@ impl PressedCharges {
         !self.seen.contains(account) && self.until.is_none_or(|until| Instant::now() < until)
     }
 
-    pub(super) fn ask(
-        &mut self,
-        service: &Service,
-        mut row: AccountRecord,
-        cwd: &Path,
-    ) -> Result<()> {
+    pub(super) fn ask(&mut self, service: &Service, row: AccountRecord, cwd: &Path) -> Result<()> {
         let id = row.account.id.clone();
         self.seen.insert(id.clone());
         // A metered row could also name another payer in its settings. Check the payer as if
         // the answer were no, solely to avoid asking a folder this plan could never take.
-        let client = row.account.client;
-        row.account.overage = AccountOverage::None;
-        let env = billing_environment(service, client)?;
-        let billing = BillingCheck {
-            env: &env,
-            codex_openai_thread: client == AccountClient::Codex,
-        };
-        if service.move_billing_verified(&row, cwd, billing) {
+        if charge_check::could_pay_by_plan(service, row, cwd)? {
             let until = *self
                 .until
                 .get_or_insert_with(|| Instant::now() + PRESSED_CHARGE_WAIT);
@@ -1819,6 +1808,15 @@ fn choose_with(
             let chosen = criteria.request.chosen_client();
             let mut failure = no_room(decision, chosen, own.as_ref());
             criteria.name_by_hand(service, &store, &asker, &mut failure)?;
+            if let Some(check) = charge_check::offer(
+                service,
+                &store,
+                (&criteria.request.project_id, cwd),
+                decision,
+                inputs.at,
+            )? {
+                failure.details.insert(charge_check::FIELD.into(), check);
+            }
             Err(failure)
         }
     }
@@ -2889,6 +2887,11 @@ pub(crate) fn preview(
             .then(|| json!({"account_id": id, "reason": blocker.reason}))
     }).collect();
 
+    let charge_check = if next.is_none() && (active_id.is_none() || criteria.plan.plan.auto_move) {
+        charge_check::offer(service, &store, (project_id, &cwd), &decision, inputs.at)?
+    } else {
+        None
+    };
     let active = active.map(|row| {
         let mut active = json!({"account_id": row.account_id, "client": row.client});
         if let Some(by) = chosen_by {
@@ -2908,6 +2911,9 @@ pub(crate) fn preview(
         "auto_move": criteria.plan.plan.auto_move, "skipped": skipped
     }));
     answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));
+    if let Some(check) = charge_check {
+        answer.insert(charge_check::FIELD.into(), check);
+    }
     Ok(answer)
 }
 

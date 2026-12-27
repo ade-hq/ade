@@ -12,6 +12,7 @@ import {
   labelsOf,
   leftReason,
   leftToPerson,
+  manualChargeQuestion,
   type LeftToPerson,
 } from "../accounts/extra-charges";
 import { paidBilling } from "../accounts/paid-billing";
@@ -75,7 +76,8 @@ export function withCharged(
   preview: Result<"account.plan.preview">,
   actions: Pick<AccountActions, "list">,
 ): LaunchPreview {
-  if (preview.next || !preview.skipped?.length) return preview;
+  if (preview.next || preview.move_charge_check || !preview.skipped?.length)
+    return preview;
   const found = leftToPerson(preview.skipped, undefined, actions.list());
   return found ? { ...preview, left: labelsOf(found) } : preview;
 }
@@ -182,6 +184,7 @@ export function accountCostHint(
   const billing = paidBilling(account);
   if (billing === "paid") return text.paidStart;
   if (billing === "unknown") return text.maybePaidStart;
+  if (!manualChargeQuestion(account)) return undefined;
   if (account.overage === "possible")
     return text.overagePossible(account.label);
   if (account.overage === "unknown") return text.overageUnknown(account.label);
@@ -197,6 +200,7 @@ export const startsNobody = (
 ) =>
   preview !== undefined &&
   !isPaused(preview) &&
+  preview.move_charge_check === undefined &&
   shownAccount(preview, byPlan) === undefined;
 
 /** The model and the effort of a role that waits: asked in the preview, then sent by the press. */
@@ -246,6 +250,7 @@ function noAccount(
 ): string {
   if (isPaused(preview)) return paused.planItem;
   if (isOverloaded(preview)) return text.byPlanOverloaded;
+  if (preview.move_charge_check) return text.checksChargesAtStart;
   if (preview.left) return leftReason(preview.left);
   const client = chosen && strings.accounts.clients[chosen];
   if (client && preview.reason === "no_account_in_plan")
@@ -265,6 +270,7 @@ export const isSlowed = (preview: LaunchPreview) =>
  */
 export const saysNoRoom = (preview: LaunchPreview | undefined) =>
   preview !== undefined &&
+  preview.move_charge_check === undefined &&
   (isSlowed(preview) || (!isPaused(preview) && endsWithReset(preview))) &&
   shownAccount(preview) === undefined;
 
@@ -274,6 +280,7 @@ function noAccountLine(
   chosen?: Common_AccountClient,
 ): string {
   const until = preview.retry_at ?? undefined;
+  if (preview.move_charge_check) return text.checksChargesAtStart;
   if (isSlowed(preview)) return text.byPlanSlowed(until);
   if (isOverloaded(preview)) return text.byPlanOverloadedLine(until);
   if (isPaused(preview)) return noAccount(preview);

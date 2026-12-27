@@ -42,7 +42,7 @@ test("shows the account named by the core alone and clears it when the answer is
   ).toBeUndefined();
   expect(moveChargeCheck(proof, [other, amber])).toEqual({
     accountId: amber.id,
-    line: strings.core.launchAccount.moveNeedsChargeCheck(
+    line: strings.core.launchAccount.moveChecksProgram(
       amber.label,
       strings.percentOf(90),
     ),

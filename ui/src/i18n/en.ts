@@ -1160,6 +1160,10 @@ export const en = {
         `Once the plan's limit is used up, “${account}” can spend money on top of it.`,
       moveNeedsChargeCheck: (account: string, quota: string) =>
         `${quota} is left on “${account}”, but adehq will not move there until you confirm that it has no extra charges.`,
+      moveChecksProgram: (account: string, quota: string) =>
+        `${quota} is left on “${account}”. adehq needs to check extra charges before moving there.`,
+      checksChargesAtStart:
+        "By the project plan: extra charges are checked at the start",
       currentLimitNearlyUsed: (account: string) =>
         `The limit on “${account}” is nearly used up.`,
       /** In a replacement the person picks the client. */

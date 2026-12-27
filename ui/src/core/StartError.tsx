@@ -382,6 +382,7 @@ export function StartError(props: {
             ref={(element) => props.place?.(element)}
           >
             <p>{check().line}</p>
+            <Show when={props.note}>{(note) => <p>{note()}</p>}</Show>
             <button
               type="button"
               class="quiet"
@@ -392,7 +393,7 @@ export function StartError(props: {
           </div>
         )}
       </Show>
-      <Show when={checkingCharges() && props.controls.accounts()}>
+      <Show when={checkingCharges() ? props.controls.accounts() : undefined}>
         {(actions) => (
           <ExtraChargesDialog
             actions={actions()}

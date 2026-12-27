@@ -6548,7 +6548,7 @@ function savedLegacyRole(terminal: Common_Terminal) {
 }
 
 test(
-  "ADE-1021 an unchecked subscription opens Check for just that account",
+  "ADE-1021 Check reads the named account before asking the person",
   { tag: "@webkit" },
   async ({ page }) => {
     await addLateAnswers(page, "account.resolve");
@@ -6589,8 +6589,19 @@ test(
         { exact: true },
       ),
     ).toBeVisible();
+    await holdAnswers(page, "account.read_limits");
     await page.getByRole("button", { name: "Check", exact: true }).click();
     const dialog = page.getByRole("dialog");
+    await answerIsLate(page);
+    await expect(
+      dialog.getByRole("group", { name: unchecked.label, exact: true }),
+    ).toHaveCount(0);
+    await expect(dialog.getByText(en.accounts.plan.checking)).toBeVisible();
+    await answerWith(page, "account.read_limits", {
+      account_id: unchecked.id,
+      reading: null,
+    } satisfies Result<"account.read_limits">);
+    await releaseAnswers(page);
     await expect(
       dialog.getByRole("group", { name: unchecked.label, exact: true }),
     ).toBeVisible();
@@ -6602,7 +6613,37 @@ test(
         name: en.accounts.extraCharges.answers.unknown,
       }),
     ).toBeChecked();
-    expect(await view.changed()).toEqual([]);
+    expect(await view.changes()).toEqual([
+      { op: "account.read_limits", args: { account_id: unchecked.id } },
+    ]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await holdAnswers(page, "account.read_limits");
+    await page.getByRole("button", { name: "Check", exact: true }).click();
+    await answerIsLate(page);
+    const checkedAt = new Date().toISOString();
+    const checked: Common_Account = {
+      ...unchecked,
+      overage: "possible",
+      extra_charges: {
+        source: "codex_credits",
+        last_known: {
+          checked_at: checkedAt,
+          source: "codex_credits",
+          overage: "possible",
+        },
+      },
+    };
+    await publishEvent(page, "account.updated", 10, { account: checked });
+    await releaseAnswers(page);
+    await expect(
+      dialog.getByText(en.accounts.extraCharges.creditsMayBeSpent(checkedAt)),
+    ).toBeVisible();
+    await expect(dialog.getByRole("radio")).toHaveCount(0);
+    expect(await view.changes()).toEqual([
+      { op: "account.read_limits", args: { account_id: unchecked.id } },
+      { op: "account.read_limits", args: { account_id: unchecked.id } },
+    ]);
   },
 );
 
@@ -7453,7 +7494,7 @@ test(
     } satisfies Common_Account;
     await publishEvent(page, "account.updated", 800, { account: renamed });
     await expect(start).toHaveAccessibleDescription(
-      `${view.words.startsOn(renamed.label, view.words.defaultAccount)} ${view.words.overageStart}`,
+      `${view.words.startsOn(renamed.label, view.words.defaultAccount)} ${view.words.overagePossible(renamed.label)}`,
     );
     await start.click();
     await expect

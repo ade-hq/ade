@@ -1162,6 +1162,9 @@ export const ru: typeof en = {
         `Когда лимит подписки кончится, «${account}» может тратить деньги сверх неё.`,
       moveNeedsChargeCheck: (account: string, quota: string) =>
         `На аккаунте «${account}» осталось ${quota}, но adehq туда не перейдёт, пока вы не подтвердите, что там нет доплаты.`,
+      moveChecksProgram: (account: string, quota: string) =>
+        `На аккаунте «${account}» осталось ${quota}. Перед переходом adehq проверит доплату.`,
+      checksChargesAtStart: "По плану проекта: доплату проверим при запуске",
       currentLimitNearlyUsed: (account: string) =>
         `Лимит «${account}» почти кончился.`,
       /** In a replacement the person picks the client. */

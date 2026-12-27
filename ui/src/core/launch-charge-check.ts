@@ -93,6 +93,16 @@ export function pressChargeAccount(
     preview.reason === "capacity_block"
   )
     return;
+  if (preview.move_charge_check) {
+    return accounts?.find(
+      (account) =>
+        account.id === preview.move_charge_check?.account_id &&
+        (!client || account.client === client) &&
+        canRead(account) &&
+        account.overage === "unknown" &&
+        !(Date.now() - checkedAt(account) <= CHARGE_FRESH_MS),
+    );
+  }
   const now = Date.now();
   if (preview.next) {
     return accounts?.find(

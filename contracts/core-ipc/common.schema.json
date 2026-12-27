@@ -4313,6 +4313,16 @@
       "required": ["from", "to"],
       "additionalProperties": false
     },
+    "MoveChargeCheck": {
+      "description": "The ranked subscription candidate blocked solely by an unresolved extra-charge check, with the smallest remaining percentage across its current model windows.",
+      "type": "object",
+      "properties": {
+        "account_id": {"$ref": "#/$defs/Uuid7"},
+        "remaining_percent": {"type": "number", "exclusiveMinimum": 0, "maximum": 100}
+      },
+      "required": ["account_id", "remaining_percent"],
+      "additionalProperties": false
+    },
     "account_plan_preview_result": {
       "type": "object",
       "properties": {
@@ -4325,7 +4335,8 @@
         "auto_move": {"type": "boolean"},
         "skipped": {"type": "array", "items": {"type": "object", "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}, "reason": {"type": "string"}}, "required": ["account_id", "reason"], "additionalProperties": false}},
         "slowed_from": {"description": "Only with next null: slowing down is why the plan gives no account now. Computed for this answer, not read from a record.", "$ref": "#/$defs/AccountPlanSlowedFrom"},
-        "choice": {"description": "Only for the preview of a press.", "anyOf": [{"$ref": "#/$defs/AccountPlanRoleChoice"}, {"type": "null"}]}
+        "choice": {"description": "Only for the preview of a press.", "anyOf": [{"$ref": "#/$defs/AccountPlanRoleChoice"}, {"type": "null"}]},
+        "move_charge_check": {"$ref": "#/$defs/MoveChargeCheck"}
       },
       "required": ["outcome", "active", "next", "reason", "retry_at", "limits", "auto_move", "skipped"],
       "additionalProperties": false

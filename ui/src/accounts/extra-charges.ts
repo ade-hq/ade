@@ -136,7 +136,9 @@ export function moveChargeCheck(
       : strings.percentOf(Math.floor(remaining));
   return {
     accountId: account.id,
-    line: strings.core.launchAccount.moveNeedsChargeCheck(account.label, quota),
+    line: programChecksCharges(account)
+      ? strings.core.launchAccount.moveChecksProgram(account.label, quota)
+      : strings.core.launchAccount.moveNeedsChargeCheck(account.label, quota),
   };
 }
 

@@ -263,10 +263,14 @@ export function AccountPlanEditor(props: {
     () => (dirty() && !nobody() ? planOf(choice(), accounts()) : undefined),
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
+  const moveRole = () =>
+    !legacy() && choice().autoMove
+      ? agents().find(({ roleId }) => roleId)?.roleId
+      : undefined;
   const preview = usePlanPreview({
-    actions: () => (sent() ? props.actions : null),
+    actions: () => (sent() || moveRole() ? props.actions : null),
     projectId,
-    roleId: () => saved()?.roles[0]?.id,
+    roleId: () => moveRole() ?? saved()?.roles[0]?.id,
     plan: sent,
     version: () => [
       saved(),
@@ -664,7 +668,7 @@ export function AccountPlanEditor(props: {
       : chargesLine(accountsOf(choice(), accounts()), strings.accounts);
   const moveCheck = () =>
     choice().autoMove
-      ? moveChargeCheck(dirty() ? preview.result() : saved(), accounts())
+      ? moveChargeCheck(preview.result(), accounts())
       : undefined;
   const moveHint = () => {
     if (!choice().autoMove) return words.moveOff;

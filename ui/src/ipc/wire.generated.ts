@@ -2660,6 +2660,7 @@ export type Common_account_plan_preview_result = {
   }[];
   slowed_from?: Common_AccountPlanSlowedFrom;
   choice?: Common_AccountPlanRoleChoice | null;
+  move_charge_check?: Common_MoveChargeCheck;
 };
 
 export type Accounts_profile_review_args = {
@@ -5167,6 +5168,11 @@ export type Common_AccountPlanRoleChoice = {
   applies: boolean;
   reason: string | null;
   retry_at: Common_Timestamp | null;
+};
+
+export type Common_MoveChargeCheck = {
+  account_id: Common_Uuid7;
+  remaining_percent: number;
 };
 
 export type Accounts_profile_choice = {
