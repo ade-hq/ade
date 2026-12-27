@@ -886,7 +886,7 @@ async fn a_queued_dispatch_in_another_project_starts_while_antigravity_is_silent
         // has an explicit task policy, so its tasks do not need to discover one from Git.
         let service = core.service();
         let shared = service.store_handle().unwrap();
-        let store = shared.lock().unwrap();
+        let mut store = shared.lock().unwrap();
         let mut policy = store.task_policy(&team.project).unwrap().unwrap();
         policy.prefix = "OTHER".into();
         store.put_task_policy(&project, &policy).unwrap();
