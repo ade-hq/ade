@@ -1068,10 +1068,17 @@ impl Manager {
             service.require_account_home(&record)?;
             let project = terminal_row(store, terminal)?.project_id;
             let (project, at) = (project.as_deref(), now());
-            if gate::confirmed_full_at(service, &record, at, gates).is_none()
-                && let Some(refusal) = metered_refusal(&record)
-            {
-                return Err(refusal);
+            let metered = if gate::confirmed_full_at(service, &record, at, gates).is_none() {
+                metered_refusal(&record)
+            } else {
+                None
+            };
+            let full_press = matches!(gates, Gates::PressedAtFull(_))
+                || (gates == Gates::Pressed
+                    && gate::can_offer_full_confirmation(service, store, &record, project, at)
+                        .map_err(store_failure)?);
+            if !full_press && let Some(refusal) = metered.as_ref() {
+                return Err(refusal.clone());
             }
             let refused = if core {
                 gate::start_refusal(
@@ -1085,6 +1092,9 @@ impl Manager {
                 gate::asked_refusal(service, store, &record, project, at, gates)
             };
             if let Some(refusal) = refused.map_err(store_failure)? {
+                return Err(refusal);
+            }
+            if let Some(refusal) = metered {
                 return Err(refusal);
             }
             let target = (terminal, generation);

@@ -575,17 +575,20 @@ impl Manager {
             } else {
                 Vec::new()
             };
-            if let Some(read_at) = account
-                .as_ref()
-                .and_then(|row| row.account.limits.as_ref())
-                .and_then(|reading| crate::wire::accounts::parse_limit_timestamp(&reading.read_at))
+            if let Some(reading) = account.as_ref().and_then(|row| row.account.limits.as_ref())
                 && checks
                     .iter()
                     .any(|check| check.kind == LimitGateKind::VendorLimit)
                 && store
                     .claude_generation(&session.id, target.generation)
                     .map_err(store_failure)?
-                    .is_some_and(|own| own.vendor_quota_confirmed_at == Some(read_at))
+                    .is_some_and(|own| {
+                        own.vendor_quota_confirmed_at.is_some_and(|confirmed| {
+                            reading.source == crate::wire::accounts::LimitSource::ClaudeStatusline
+                                || crate::wire::accounts::parse_limit_timestamp(&reading.read_at)
+                                    == Some(confirmed)
+                        })
+                    })
             {
                 checks.retain(|check| check.kind != LimitGateKind::VendorLimit);
             }

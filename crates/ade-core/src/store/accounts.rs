@@ -458,12 +458,14 @@ impl Store {
             params![id, sample_at],
             |row| {
                 let ended: Option<Millis> = row.get("ended_at")?;
-                let gate =
+                let saved: Option<Millis> = row.get("gate_at")?;
+                let gate = saved.or(
                     if row.get::<_, Option<String>>("gate")?.as_deref() == Some("vendor_limit") {
-                        row.get::<_, Option<Millis>>("gate_at")?.or(ended)
+                        ended
                     } else {
                         None
-                    };
+                    },
+                );
                 let native = if row.get::<_, Option<String>>("limit_kind")?.as_deref()
                     == Some("usage_limit")
                 {

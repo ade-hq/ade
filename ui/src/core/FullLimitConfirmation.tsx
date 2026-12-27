@@ -73,7 +73,8 @@ export function fullLimitRefusal(
   };
 }
 
-const Context = createContext<(offer: Offer) => Promise<boolean>>();
+const Context =
+  createContext<(offer: Offer, signal: AbortSignal) => Promise<boolean>>();
 
 export const useFullLimitConfirmation = () => useContext(Context);
 
@@ -82,23 +83,26 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
   const heading = createUniqueId();
   const details = createUniqueId();
   let dialog: HTMLDialogElement | undefined;
-  let opener: HTMLElement | undefined;
-  const ask = (offer: Offer) =>
+  const ask = (offer: Offer, signal: AbortSignal) =>
     new Promise<boolean>((answer) => {
-      if (pending()) {
+      if (pending() || signal.aborted) {
         answer(false);
         return;
       }
-      const active = document.activeElement;
-      opener = active instanceof HTMLElement ? active : undefined;
-      setPending({ ...offer, answer });
+      const dismiss = () => finish(false);
+      signal.addEventListener("abort", dismiss, { once: true });
+      setPending({
+        ...offer,
+        answer: (yes) => {
+          signal.removeEventListener("abort", dismiss);
+          answer(yes);
+        },
+      });
     });
   const finish = (yes: boolean) => {
     const question = pending();
     setPending(undefined);
     if (dialog?.open) dialog.close();
-    if (opener?.isConnected) opener.focus({ preventScroll: true });
-    opener = undefined;
     question?.answer(yes);
   };
   createEffect(pending, (question) => {
@@ -122,6 +126,9 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
         onCancel={(event) => {
           event.preventDefault();
           finish(false);
+        }}
+        onClose={() => {
+          if (!dialog?.open && pending()) finish(false);
         }}
       >
         <Show when={pending()}>

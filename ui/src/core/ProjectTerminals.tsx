@@ -263,6 +263,7 @@ export function createProjectTerminals(
   let mounted = true;
   onCleanup(() => {
     mounted = false;
+    fullLimitQuestion()?.abort.abort();
   });
   const route = new URLSearchParams(location.search);
   const [chosen, setChosen] = createSignal(
@@ -278,7 +279,12 @@ export function createProjectTerminals(
   const [activity, setActivity] = createSignal<
     "creating" | "launching" | "closing" | "changingRole" | "startingRole"
   >("creating");
-  const [awaitingFullLimit, setAwaitingFullLimit] = createSignal(false);
+  const [fullLimitQuestion, setFullLimitQuestion] = createSignal<{
+    abort: AbortController;
+    client: CoreClient;
+    project: string;
+  }>();
+  const awaitingFullLimit = () => Boolean(fullLimitQuestion());
   const [attemptedAgent, setAttemptedAgent] = createSignal<AgentProgram>();
   const [managedLaunch, setManagedLaunch] = createSignal<ManagedLaunch>();
   // ADE-485: the last start or relaunch, which a refusal about its account offers to send again by
@@ -340,6 +346,16 @@ export function createProjectTerminals(
     },
   };
   const client = () => core.terminalClient();
+  createEffect(
+    () => {
+      const question = fullLimitQuestion();
+      return question &&
+        (question.client !== client() || question.project !== projectId())
+        ? question.abort
+        : undefined;
+    },
+    (abort) => abort?.abort(),
+  );
   // Read at once from what the core published: the checkout choice never
   // waits on a request, and the terminal view does not wait on it.
   const worktrees = createMemo(() =>
@@ -408,6 +424,7 @@ export function createProjectTerminals(
     ) {
       return;
     }
+    if (awaitingFullLimit()) return;
     const refusal = managedRefusal();
     if (action.running()) {
       if (launch.op === "agent.start") return { state: "preparing" } as const;
@@ -477,6 +494,7 @@ export function createProjectTerminals(
   ) {
     const connected = client();
     if (!connected) return;
+    const focus = rememberFullLimitOpener();
     action.abandon();
     setManagedLaunch(undefined);
     setAttemptedAgent(undefined);
@@ -495,40 +513,45 @@ export function createProjectTerminals(
         clearRosterAttempt(args.role_id);
     };
     const from = startPlace();
-    void action.run(async (track) => {
-      try {
-        const result = await sendRoleOperation(
-          connected,
-          "agent.relaunch",
-          args,
-          track,
-        );
-        clear();
-        if (result && "terminal" in result) {
-          const { id, generation } = result.terminal;
-          showStarted({ id, generation, from });
-        }
-        setRoleView("terminal");
-      } catch (cause) {
-        if (
-          cause instanceof CoreError &&
-          cause.code === "generation_mismatch"
-        ) {
+    void action
+      .run(async (track) => {
+        try {
+          const result = await sendRoleOperation(
+            connected,
+            "agent.relaunch",
+            args,
+            track,
+            focus.dismiss,
+          );
           clear();
-          return;
+          if (!result) return;
+          if ("terminal" in result) {
+            const { id, generation } = result.terminal;
+            showStarted({ id, generation, from });
+          }
+          setRoleView("terminal");
+        } catch (cause) {
+          if (
+            cause instanceof CoreError &&
+            cause.code === "generation_mismatch"
+          ) {
+            clear();
+            return;
+          }
+          if (roster)
+            setRoleRefused({
+              op: "agent.relaunch",
+              roleId: args.role_id,
+              error: cause,
+            });
+          throw cause;
         }
-        if (roster)
-          setRoleRefused({
-            op: "agent.relaunch",
-            roleId: args.role_id,
-            error: cause,
-          });
-        throw cause;
-      }
-    }, "shown");
+      }, "shown")
+      .then(focus.restore);
   }
 
-  const managedPreparing = () => Boolean(managedLaunch()) && action.running();
+  const managedPreparing = () =>
+    Boolean(managedLaunch()) && action.running() && !awaitingFullLimit();
   /** The same error object: any later operation's end takes its place. */
   const goOnRefusal = (roleId?: string) => {
     const refused = goOnRefused();
@@ -585,6 +608,23 @@ export function createProjectTerminals(
     setActivity(target && !runs(target) ? "startingRole" : "changingRole");
   }
 
+  function rememberFullLimitOpener() {
+    const opener = document.activeElement;
+    let dismissed = false;
+    return {
+      dismiss: () => {
+        dismissed = true;
+      },
+      restore: () => {
+        if (dismissed && opener instanceof HTMLElement)
+          onSettled(() => {
+            if (mounted && opener.isConnected)
+              opener.focus({ preventScroll: true });
+          });
+      },
+    };
+  }
+
   async function sendRoleOperation<
     K extends "agent.start" | "agent.relaunch" | "agent.stop" | "role.remove",
   >(
@@ -592,6 +632,7 @@ export function createProjectTerminals(
     op: K,
     args: Args<K>,
     track: (opId: string) => void,
+    dismissed: () => void,
   ): Promise<Result<K> | undefined> {
     const project = projectId();
     let sent = args;
@@ -626,27 +667,30 @@ export function createProjectTerminals(
           "session" in sent
             ? sent.session === "resume"
             : Boolean(sent.resume_past || sent.resume_from_session);
-        const cost =
-          accountCostHint(account) ??
-          (refusal.mayChargeExtra
-            ? strings.core.launchAccount.overageStart
-            : account
-              ? undefined
-              : strings.core.launchAccount.maybePaidStart);
-        setAwaitingFullLimit(true);
-        const accepted = await askFullLimit({
-          ...refusal,
-          accountName: account?.label,
-          resume,
-          cost,
-        }).finally(() => setAwaitingFullLimit(false));
+        const cost = refusal.mayChargeExtra
+          ? (accountCostHint(account) ??
+            strings.core.launchAccount.overageStart)
+          : undefined;
+        if (!mounted || client() !== connected || projectId() !== project)
+          return undefined;
+        const abort = new AbortController();
+        const question = { abort, client: connected, project };
+        setFullLimitQuestion(question);
+        const accepted = await askFullLimit(
+          { ...refusal, accountName: account?.label, resume, cost },
+          abort.signal,
+        ).finally(() => {
+          if (fullLimitQuestion() === question) setFullLimitQuestion(undefined);
+        });
         if (
           !accepted ||
           !mounted ||
           client() !== connected ||
           projectId() !== project
-        )
+        ) {
+          dismissed();
           return undefined;
+        }
         sent = {
           ...sent,
           expect_account_id: refusal.accountId,
@@ -675,6 +719,7 @@ export function createProjectTerminals(
   ) {
     const connected = client();
     if (!connected || busy()) return;
+    const focus = rememberFullLimitOpener();
     setAttemptedAgent(undefined);
     setManagedLaunch(undefined);
     if (op === "agent.start" && "role" in args)
@@ -717,7 +762,7 @@ export function createProjectTerminals(
       .run(
         async (track) => {
           const result = await startInPlace(connected, track, instead, () =>
-            sendRoleOperation(connected, op, args, track),
+            sendRoleOperation(connected, op, args, track, focus.dismiss),
           ).catch(async (error: unknown) => {
             if (stood && (await ranAlready(connected, stood, error))) return;
             refreshLaunchResolution(error, resolution);
@@ -745,6 +790,7 @@ export function createProjectTerminals(
         onSuccess || replaces ? undefined : "shown",
       )
       .then((ok) => {
+        focus.restore();
         if (!ok) onFailure?.();
       });
   }

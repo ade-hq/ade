@@ -1237,6 +1237,14 @@ impl Manager {
                 (None, None)
             }
         };
+        let gates = if managed_plan.is_some() || unchecked.is_some() {
+            if args.confirm_full_limit.is_some() {
+                return Err(invalid("/args/confirm_full_limit"));
+            }
+            gates.without_full_confirmation()
+        } else {
+            gates
+        };
         if args.by_plan && managed_plan.is_none() && unchecked.is_none() {
             return Err(route::no_plan());
         }
@@ -1361,6 +1369,14 @@ impl Manager {
                 )
             })
             .transpose()?;
+        let gates = if past.as_ref().is_some_and(past::Selection::moving) {
+            if args.confirm_full_limit.is_some() {
+                return Err(invalid("/args/confirm_full_limit"));
+            }
+            gates.without_full_confirmation()
+        } else {
+            gates
+        };
         let scan = args.resume_from_session.as_ref().map(|request| {
             adoption::Scan::read(
                 self,
@@ -2030,6 +2046,11 @@ impl Manager {
             args.account_id.is_some() || args.expect_account_id.is_some() || args.go_on.is_some(),
             args.by_plan || args.handover.is_some() || args.recovery_revision.is_some(),
         )?;
+        let gates = if args.by_plan {
+            gates.without_full_confirmation()
+        } else {
+            gates
+        };
         // recovery.md: an integrated duty's recovery request goes through the
         // recovery admission of the role's open episode, never this relaunch.
         if let Some(revision) = args.recovery_revision {
@@ -2366,6 +2387,13 @@ impl Manager {
                 .check(service, &db, &approval.request, terms)?;
         }
         let relaunch_account = args.account_id.as_ref().or(pristine_account.as_ref());
+        let gates = if route.as_ref().is_some_and(|route| route.open)
+            || (route.is_none() && relaunch_account.is_none() && resume.is_none())
+        {
+            gates.without_full_confirmation()
+        } else {
+            gates
+        };
         let mut mail_prompt = None;
         let mut launch = plan_launch(
             service,
@@ -3118,14 +3146,16 @@ impl Manager {
                 }
                 let at = now();
                 let confirmation = gate::confirmed_full_at(service, &record, at, gates);
-                // The owner can edit the account during planning. A direct press may accept the
-                // charge for this full reading. A move or unattended replacement still cannot.
-                if gated
-                    && (non_metered || paused_since_stop)
-                    && confirmation.is_none()
-                    && let Some(refusal) = crate::accounts::moves::metered_refusal(&record)
+                let metered =
+                    if gated && (non_metered || paused_since_stop) && confirmation.is_none() {
+                        crate::accounts::moves::metered_refusal(&record)
+                    } else {
+                        None
+                    };
+                if !matches!(gates, Gates::PressedAtFull(_))
+                    && let Some(refusal) = metered.as_ref()
                 {
-                    return Err(refusal);
+                    return Err(refusal.clone());
                 }
                 // The gates again right before the spawn: a limit or a reading
                 // can change while a relaunch waits (accounts.md 4.4).
@@ -3146,6 +3176,9 @@ impl Manager {
                         }
                     };
                     if let Some(refusal) = refusal {
+                        return Err(refusal);
+                    }
+                    if let Some(refusal) = metered {
                         return Err(refusal);
                     }
                     plan.generation.vendor_quota_confirmed_at = confirmation;
