@@ -847,6 +847,125 @@ async fn a_silent_antigravity_dispatch_by_the_person_ends_after_ten_checks() {
     antigravity_queued_dispatch(&core, AgyDispatch::SilentPerson).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_dispatch_in_another_project_starts_while_antigravity_is_silent() {
+    use super::{
+        failed_answers::agy,
+        unseen_payer::{has_a_session, the_person_starts},
+    };
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::start(&core).await;
+    let (account, _, agy_launches) = agy(&core, &mut team.owner).await;
+    let first = the_person_starts(
+        &mut team.owner,
+        &team.project,
+        &agy_launches,
+        (&account, false),
+    )
+    .await;
+    has_a_session(&core, &account, &first["terminal"]).await;
+    let mut resume_args = stop(&first);
+    resume_args["session"] = json!("resume");
+    let resumed = team
+        .owner
+        .mutation("agent.relaunch", resume_args, Uuid::now_v7())
+        .await;
+    let idle_agy = ok(&resumed);
+    agy_launches.recv_timeout(BOUND).unwrap();
+    plan(&core, &team.project, &[(&account, None)], &[], false);
+    let first_task = team
+        .assignment(idle_agy, "A task that waits for Antigravity")
+        .await;
+    let (mut lead, _) = core.capability(&team.lead_launch).await;
+
+    // Each fixture project has its own Git common directory.
+    let project = core.project("other-team");
+    let claude = team.claude.clone();
+    let mut owner = core.owner().await;
+    core.launch(&mut owner, &project, &claude, "pm", "pm").await;
+    let (other_lead, lead_launch) = core
+        .launch(&mut owner, &project, &claude, "planner", "lead")
+        .await;
+    let mut other = Team {
+        owner,
+        project,
+        claude,
+        lead: other_lead,
+        lead_launch,
+    };
+    let codex_launches = fake_codex(&core);
+    let (_, worker, _) = other.codex(&core, &codex_launches).await;
+    let (idle_codex, idle_launch) = other.resume(&worker, &codex_launches).await;
+    let second_task = other
+        .assignment(&idle_codex, "A task in the other project")
+        .await;
+    let task = second_task["task_id"].clone();
+
+    let (asked, question) = mpsc::channel();
+    let (release, kept) = mpsc::channel();
+    let kept = Mutex::new(Some(kept));
+    core.machine.register_program(
+        core.root.path().join("bin/agy"),
+        Arc::new(move |ctx: ProcCtx, args| match args.as_slice() {
+            [version] if version == "--version" => ctx.write_out(b"1.5.32\n").unwrap(),
+            [usage, format] if usage == "usage" && format == "--json" => {
+                if let Some(kept) = kept.lock().unwrap().take() {
+                    asked.send(()).unwrap();
+                    let _ = kept.recv_timeout(2 * BOUND);
+                }
+                ctx.exit(1);
+            }
+            _ => panic!("unexpected Antigravity launch: {args:?}"),
+        }),
+    );
+    let first_dispatch = dispatch(&mut lead, first_task).await;
+    assert!(ok(&first_dispatch)["queued_dispatch"].is_object());
+    question
+        .recv_timeout(BOUND)
+        .expect("the first project's queue did not ask Antigravity for usage");
+
+    // The observation window fits inside the vendor timeout while the usage answer is parked.
+    let started = tokio::time::timeout(BOUND, async {
+        let response = dispatch(&mut other.owner, second_task).await;
+        let op = ok(&response)["queued_dispatch"]["op_id"]
+            .as_str()
+            .expect("the other project's dispatch was not queued");
+        loop {
+            let detail = task_detail(&mut other.owner, &task).await;
+            let queue = &detail["queued_dispatches"][0];
+            assert_eq!(queue["op_id"], op);
+            if queue["state"] == "admitted" {
+                if let Ok(launch) = codex_launches.try_recv() {
+                    return (detail, launch);
+                }
+            } else {
+                assert_eq!(queue["state"], "queued", "{detail}");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    release.send(()).unwrap();
+
+    let (detail, launch) = started
+        .expect("the other project's queued task did not start while Antigravity was silent");
+    assert_ne!(launch.pid, idle_launch.pid);
+    assert_eq!(launch.session, idle_launch.session);
+    assert!(launch.args.last().unwrap().contains(BRIEF));
+    let assignments = detail["assignments"].as_array().unwrap();
+    let work: Vec<_> = assignments
+        .iter()
+        .filter(|assignment| assignment["purpose"] == "work")
+        .collect();
+    assert_eq!(work.len(), 1, "{detail}");
+    assert_eq!(
+        work[0]["id"],
+        detail["queued_dispatches"][0]["assignment_id"]
+    );
+    assert!(codex_launches.try_recv().is_err());
+}
+
 async fn antigravity_queued_dispatch(core: &Core, scene: AgyDispatch) {
     use super::{
         failed_answers::{agy, agy_usage},
