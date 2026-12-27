@@ -1802,10 +1802,42 @@ test("@chromium @nightly-webkit ADE-1027 a saved spare keeps its limit when its 
   await expect(
     spare.getByText(/^Доплаты не было 19 дек.*нужно проверить снова\./u),
   ).toContainText(ru.accounts.extraCharges.checkFailed);
+  await expect(spare.getByText(words.spareNote, { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(spare.getByText(words.spareIs(80, "неделя"))).toHaveCount(0);
   const summary = block.locator(".account-choice-few");
   await expect(summary).toContainText(words.recheckCharges(1));
   await expect(summary).not.toContainText(/не проверено/iu);
   await expect(move).toContainText(words.nowhereWithDatedAnswer);
+});
+
+test("@chromium @nightly-webkit ADE-1027 the new-project plan mentions the dated answer by its move switch", async ({
+  page,
+}) => {
+  const dated: Common_Account = {
+    ...home,
+    overage: "unknown",
+    extra_charges: {
+      last_known: {
+        overage: "none",
+        source: "claude_usage",
+        checked_at: new Date(Date.parse(now) - 6 * 60_000).toISOString(),
+        check_failed: false,
+      },
+    },
+  };
+  await prepare(page, {
+    accounts: [work, dated],
+    plan: list([row(work), row(dated)]),
+  });
+  await page.goto("/?section=settings&settings=accounts");
+  const block = page.getByRole("region", { name: words.template });
+  const datedRow = block.locator(`li[data-account="${dated.id}"]`);
+  await expect(datedRow).toContainText(/Доплаты нет. Проверено/u);
+  const move = block.locator(".settings-switch-text");
+  await expect(move).toContainText(words.nowhereWithDatedAnswer);
+  await expect(move).not.toContainText(words.nowhere);
 });
 
 const spareGate = (

@@ -684,10 +684,14 @@ export function AccountPlanEditor(props: {
     if (!choice().autoMove) return words.moveOff;
     if (paused()) return null;
     if (!projectId()) {
-      const open = accountsOf(choice(), accounts()).filter(
+      const listed = accountsOf(choice(), accounts());
+      const open = listed.filter(
         (account) => pickable(account) && !heldUntil(account.id),
       );
-      return open.length > 1 ? words.moveHint : words.nowhere;
+      if (open.length > 1) return words.moveHint;
+      return listed.some(lastNoWithoutCurrentAnswer)
+        ? words.nowhereWithDatedAnswer
+        : words.nowhere;
     }
     const rows = automaticAccounts();
     if (!rows) return null;
