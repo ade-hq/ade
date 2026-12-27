@@ -50,8 +50,10 @@ export function LimitRing(
   const spentNote = () => {
     if (!reached()) return null;
     const status = note();
-    const { reached, quotaReached } = strings.usage.limits;
-    return status === reached || status === quotaReached ? status : null;
+    const words = strings.usage.limits;
+    return status === words.reached || status === words.quotaReached
+      ? status
+      : null;
   };
   const line = createMemo(() => ringLine({ ...props, note: note() }, now()));
   const left = () => {
