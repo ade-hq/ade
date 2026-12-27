@@ -1,0 +1,100 @@
+name: ADE-1071 plan editor regression
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1071-plan-set"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  BASE: f747346c023f06e91b0315a123297a56b37e3a47
+  CASE_FILE: crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
+  CASE_GROUP: ipc::control::tests::account_plan::standing::stopped_work::no_account
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  core:
+    name: Core (${{ matrix.os }}, ${{ matrix.tree }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        tree: [main, proposed]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CASE_TREE: ${{ matrix.tree }}
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Select the case and verify the source
+        run: |
+          if [[ "$CASE_TREE" == main ]]; then
+            git restore --source="$BASE" -- "$CASE_FILE"
+            git diff --exit-code "$BASE" -- crates ui contracts Cargo.toml Cargo.lock
+          else
+            git diff --exit-code "$BASE" -- crates ui contracts Cargo.toml Cargo.lock ":!$CASE_FILE"
+            git diff --stat "$BASE" -- "$CASE_FILE"
+          fi
+          git show -s --format='%H %s' "$BASE"
+          git hash-object "$CASE_FILE"
+          node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - name: Build the web assets embedded by the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+          mkdir -p ade1071-logs
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Clippy
+        run: |
+          cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings 2>&1 | tee ade1071-logs/clippy.log
+      - name: Compile the core library cases
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run \
+            --message-format=json-render-diagnostics > ade1071-logs/compile.jsonl || {
+              cat ade1071-logs/compile.jsonl
+              exit 1
+            }
+          binary=$(node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          const messages = readFileSync('ade1071-logs/compile.jsonl', 'utf8').trim().split('\n').map(line => JSON.parse(line));
+          const targets = messages.filter(message => message.reason === 'compiler-artifact' &&
+            message.target.name === 'ade_core' && message.profile.test && message.executable);
+          if (targets.length !== 1) throw new Error(`Expected one core test executable, got ${targets.length}`);
+          console.log(targets[0].executable);
+          JS
+          )
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            binary=$(cygpath -u "$binary")
+          fi
+          test -x "$binary"
+          printf 'ADE_1071_BINARY=%s\n' "$binary" >> "$GITHUB_ENV"
+      - name: Run the case twenty times and the proposed group once
+        run: bash scripts/ci/probe-ade-1071-plan-set.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: ade1071-${{ matrix.os }}-${{ matrix.tree }}
+          path: ade1071-logs/
