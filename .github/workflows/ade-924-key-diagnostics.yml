@@ -93,7 +93,7 @@ jobs:
         run: |
           cargo test --locked -p ade-core --features test-loopback --lib ipc::control::tests::account_plan::key_without_limit::a_plan_cannot_start_on_an_owned_key_without_a_limit -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
           grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
-      - name: Refuse a agent start on a key without a limit
+      - name: Refuse an agent start on a key without a limit
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
           cargo test --locked -p ade-core --features test-loopback --lib ipc::control::tests::account_plan::key_without_limit::an_agent_cannot_start_on_an_owned_key_without_a_limit -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
@@ -152,7 +152,7 @@ jobs:
           grep -oF "the receipt digest must exclude the submitted key" "$log"
           grep -F "0 passed; 1 failed" "$log"
       - name: Named manual refusal fails without the key guard
-        if: ${ !cancelled() && steps.unfiltered.outcome == 'success' }
+        if: ${{ !cancelled() && steps.unfiltered.outcome == 'success' }}
         run: |
           log="$RUNNER_TEMP/ade-924-manual-unguarded.log"
           if cargo test --locked -p ade-core --features test-loopback --test account_keys a_person_cannot_open_a_terminal_bound_to_a_key_without_a_limit -- --exact > "$log" 2>&1; then
@@ -162,7 +162,7 @@ jobs:
           grep -oF "a manual terminal must refuse an owned key without a limit" "$log"
           grep -F "0 passed; 1 failed" "$log"
       - name: Named plan refusal fails without the key guard
-        if: ${ !cancelled() && steps.unfiltered.outcome == 'success' }
+        if: ${{ !cancelled() && steps.unfiltered.outcome == 'success' }}
         run: |
           log="$RUNNER_TEMP/ade-924-plan-unguarded.log"
           if cargo test --locked -p ade-core --features test-loopback --lib ipc::control::tests::account_plan::key_without_limit::a_plan_cannot_start_on_an_owned_key_without_a_limit -- --exact > "$log" 2>&1; then
@@ -172,7 +172,7 @@ jobs:
           grep -oF "the plan must refuse an owned key without a limit" "$log"
           grep -F "0 passed; 1 failed" "$log"
       - name: Named agent refusal fails without the key guard
-        if: ${ !cancelled() && steps.unfiltered.outcome == 'success' }
+        if: ${{ !cancelled() && steps.unfiltered.outcome == 'success' }}
         run: |
           log="$RUNNER_TEMP/ade-924-agent-unguarded.log"
           if cargo test --locked -p ade-core --features test-loopback --lib ipc::control::tests::account_plan::key_without_limit::an_agent_cannot_start_on_an_owned_key_without_a_limit -- --exact > "$log" 2>&1; then
@@ -182,7 +182,7 @@ jobs:
           grep -oF "an agent must not start on an owned key without a limit" "$log"
           grep -F "0 passed; 1 failed" "$log"
       - name: Named move refusal fails without the key guard
-        if: ${ !cancelled() && steps.unfiltered.outcome == 'success' }
+        if: ${{ !cancelled() && steps.unfiltered.outcome == 'success' }}
         run: |
           log="$RUNNER_TEMP/ade-924-move-unguarded.log"
           if cargo test --locked -p ade-core --features test-loopback --lib ipc::control::tests::account_plan::key_without_limit::a_move_cannot_land_on_an_owned_key_without_a_limit -- --exact > "$log" 2>&1; then
@@ -192,7 +192,7 @@ jobs:
           grep -oF "a move must not land on an owned key without a limit" "$log"
           grep -F "0 passed; 1 failed" "$log"
       - name: Named recovery refusal fails without the key guard
-        if: ${ !cancelled() && steps.unfiltered.outcome == 'success' }
+        if: ${{ !cancelled() && steps.unfiltered.outcome == 'success' }}
         run: |
           log="$RUNNER_TEMP/ade-924-recovery-unguarded.log"
           if cargo test --locked -p ade-core --features test-loopback --lib ipc::control::tests::account_plan::key_without_limit::recovery_cannot_restart_on_an_owned_key_without_a_limit -- --exact > "$log" 2>&1; then
