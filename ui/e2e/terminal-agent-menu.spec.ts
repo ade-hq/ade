@@ -193,10 +193,8 @@ const restarts = async (page: Page) =>
 async function openCodexFromPalette(page: Page) {
   await page.keyboard.press("Control+K");
   const palette = page.getByRole("dialog", { name: "Command palette" });
-  await palette.getByRole("combobox").fill(launchButton("Codex"));
-  await palette
-    .getByRole("option", { name: launchButton("Codex"), exact: true })
-    .click();
+  await palette.getByRole("combobox").fill("Start Codex");
+  await palette.getByRole("option", { name: "Start Codex", exact: true }).click();
 }
 
 async function startAgainFromTab(page: Page) {
