@@ -7960,7 +7960,8 @@ test(
         roles: [role],
         planOf: [usual, google],
         previews: {
-          new: preview(usual, "start"),
+          // A waiting role shows the picker when the plan cannot name an account.
+          new: { ...preview(null, "start"), reason: "no_eligible_option" },
           resume: preview(usual, "resume"),
         },
         resolves: true,
