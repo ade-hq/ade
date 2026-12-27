@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      ADE_PRODUCT_HEAD: 436bcfabc309dd508d55de21190345c8f9bf4ade
+      ADE_PRODUCT_HEAD: 1c7c1e3942073a9fe118df24a6d6def17779497a
       ADE_CONTAINER_ENGINE: docker
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -64,7 +64,7 @@ jobs:
           for view in role-header plan; do
             name="ade-1055-$view-scoped-ru-390.png"
             find artifacts/browser -type f -name "$name" -exec cp '{}' artifacts/ade-1055-review/ \;
-            test -s "artifacts/ade-1055-review/$name"
+            test -s "artifacts/ade-1055-review/$name" || failed=1
           done
           exit "$failed"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

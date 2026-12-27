@@ -8212,7 +8212,7 @@ test.describe("ADE-1055 quota rounding", () => {
       const model = "claude-sonnet-4-6";
       const saved = roles.find((role) => role.id === agent.role_id)!;
       await page.clock.setFixedTime(new Date(readAt));
-      const view = await open(page, "ru", 390, {
+      await open(page, "ru", 390, {
         accounts: [scopedAccount],
         planOf: [scopedAccount],
         roles: [{ ...saved, model }],
@@ -8261,9 +8261,6 @@ test.describe("ADE-1055 quota rounding", () => {
           animations: "disabled",
         });
       }
-      await page
-        .getByRole("button", { name: view.role.details, exact: true })
-        .click();
       await expect(
         page
           .locator(".role-tab-facts")
