@@ -5741,6 +5741,16 @@ export const en = {
     list: (parts: readonly string[]) => parts.join(", "),
     moment: (time: string) => moment(time),
     limits: {
+      accountsTitle: "Accounts",
+      periodSpend: "Spend for the period",
+      liveForecast: "Current limits and forecast",
+      currentWithMonth:
+        "Limits and forecasts are current. The period only changes spend.",
+      countedThroughAde: "Spend counts only work through adehq.",
+      noRecordedSpend: "No spend recorded for this period",
+      spendDetails: "Spend by model, role and task kind",
+      matrixTotalsNote:
+        "The matrix total can also include spend from removed accounts and spend without an account.",
       observations: {
         codexCredits: "Codex credits",
         fullResets: "Full resets",

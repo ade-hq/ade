@@ -1,6 +1,6 @@
 // The rail's «Лимиты» and «Ресурсы»: what the address asks for, and the name
 // and mode of the project it narrows them to.
-import { Show, createMemo, useContext } from "solid-js";
+import { Match, Switch, createMemo, useContext } from "solid-js";
 import {
   ProjectsSourceContext,
   singleAgentMode,
@@ -8,7 +8,7 @@ import {
 import { noValue } from "../overview/parts";
 import { createUsagePlace } from "./address";
 import { LimitsView } from "./LimitsView";
-import { ResourcesView } from "./ResourcesView";
+import { ResourcesView, UsageSpendDetails } from "./ResourcesView";
 
 export function UsagePage(props: {
   section: "limits" | "resources";
@@ -31,19 +31,31 @@ export function UsagePage(props: {
     return current !== null && singleAgentMode(current, Boolean(source.core));
   };
   return (
-    <Show
-      when={props.section === "limits"}
-      fallback={
+    <Switch>
+      <Match when={props.section === "resources"}>
         <ResourcesView
           title={props.title}
+          place={place()}
+          scopeName={name()}
+          onChange={change}
+        />
+      </Match>
+      <Match when={place().by !== null && place().by !== "matrix"}>
+        <UsageSpendDetails
           place={place()}
           scopeName={name()}
           single={single()}
           onChange={change}
         />
-      }
-    >
-      <LimitsView title={props.title} place={place()} scopeName={name()} />
-    </Show>
+      </Match>
+      <Match when={true}>
+        <LimitsView
+          title={props.title}
+          place={place()}
+          scopeName={name()}
+          onChange={change}
+        />
+      </Match>
+    </Switch>
   );
 }

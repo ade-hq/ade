@@ -5789,6 +5789,16 @@ export const ru: typeof en = {
     list: (parts: readonly string[]) => parts.join(", "),
     moment: (time: string) => moment(time),
     limits: {
+      accountsTitle: "Аккаунты",
+      periodSpend: "Расход за период",
+      liveForecast: "Лимиты сейчас и прогноз",
+      currentWithMonth:
+        "Лимиты и прогноз показаны на сейчас, период меняет только расход.",
+      countedThroughAde: "В расходе учитывается только работа через adehq.",
+      noRecordedSpend: "Записей о расходе за этот период нет",
+      spendDetails: "Расход по моделям, ролям и видам задач",
+      matrixTotalsNote:
+        "В итог матрицы также может входить расход удалённых аккаунтов и расход без аккаунта.",
       observations: {
         codexCredits: "Кредиты Codex",
         fullResets: "Полные сбросы",

@@ -693,15 +693,104 @@
 }
 
 .usage-limits-table thead [data-column="account"] {
-  inline-size: 28%;
+  inline-size: 24%;
 }
 
-.usage-limits-table thead [data-column="read"] {
-  inline-size: 12%;
+.usage-limits-table thead [data-column="spend"] {
+  inline-size: 22%;
 }
 
-.usage-limits-table thead [data-column="projects"] {
-  inline-size: 19%;
+.usage-limits-table .usage-line > * {
+  vertical-align: top;
+}
+
+.usage-summary-title {
+  margin-block-start: var(--space-2);
+  font-size: var(--text-base);
+}
+
+.usage-summary-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  font-size: var(--text-xs);
+}
+
+.usage-account-summary {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-2);
+}
+
+.usage-account-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+.usage-account-summary .usage-open {
+  inline-size: auto;
+}
+
+.usage-period-ledger,
+.usage-account-spend,
+.usage-account-limits {
+  display: grid;
+  align-content: start;
+  gap: 0.25rem;
+  min-inline-size: 0;
+}
+
+.usage-account-spend {
+  min-block-size: 2.6em;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-account-limits > .ov-button {
+  justify-self: start;
+}
+
+.usage-summary-windows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+  gap: var(--space-2);
+}
+
+.usage-summary-windows .usage-window-cell {
+  align-content: start;
+  min-inline-size: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--glass-edge);
+  border-radius: 0.5rem;
+}
+
+.usage-account-notes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.usage-account-notes:empty {
+  display: none;
+}
+
+.usage-spend-details {
+  justify-self: start;
+}
+
+@media (max-width: 43.99rem) {
+  .usage-summary-windows {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .usage-summary-read,
+  .usage-forecast[data-summary] .usage-forecast-context {
+    display: none;
+  }
 }
 
 .usage-spend-table thead th:nth-child(1) {
