@@ -1,4 +1,4 @@
-name: ADE-1003 terminal agent follow-up
+name: ADE-1003 launch focus and account copy
 
 on:
   push:
@@ -10,22 +10,36 @@ permissions:
 
 jobs:
   browser:
-    name: Linux ${{ matrix.engine }} terminal agent menu
+    name: Linux ${{ matrix.engine }} terminal menu (${{ matrix.scene }})
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        engine: [chromium, webkit]
+        include:
+          - engine: chromium
+            scene: fixed
+          - engine: webkit
+            scene: fixed
+          - engine: webkit
+            scene: prior-focus
     env:
       PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 3
+      - name: Use the pre-fix dialog for the regression control
+        if: matrix.scene == 'prior-focus'
+        run: |
+          git restore --source=a6d7ed8171c446b709e597e1a3f8260c3f45cd71 --             ui/src/core/PastSessions.tsx             ui/src/core/ProjectTerminals.tsx             ui/src/core/TerminalAgentPrompt.tsx
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.23.0"
@@ -37,49 +51,19 @@ jobs:
           bun install --frozen-lockfile
           bun run build
           bash scripts/browser-e2e.sh --pull-image
-      - name: Exercise the menu and take frames
+      - name: Exercise the complete terminal agent menu file
+        if: matrix.scene == 'fixed'
         run: |
           bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=2 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: ${{ !cancelled() }}
-        with:
-          name: terminal-agent-menu-${{ matrix.engine }}
-          path: |
-            artifacts/browser/**/ade-1003-*.png
-            artifacts/browser/**/error-context.md
-          if-no-files-found: error
-          retention-days: 7
-
-  core:
-    name: Linux Clippy and terminal agent IPC
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    env:
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_TEST_DEBUG: line-tables-only
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Install Bun
-        run: bash scripts/ci/hosted-setup.sh bun
-      - name: Build the embedded web assets
+      - name: Require the prior dialog to fail the Cancel focus assertion
+        if: matrix.scene == 'prior-focus'
         run: |
-          bun install --frozen-lockfile
-          bun run build
-      - name: Clippy on ade-core and its test targets
-        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
-      - name: Run the separate client cases through core IPC
-        shell: bash
-        run: |
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::control::tests::account_plan::terminal_agent:: -- --nocapture | tee "$RUNNER_TEMP/terminal-agent-core.log"
-          grep -F 'a_person_opens_separate_claude_codex_qwen_and_antigravity_tabs ... ok' "$RUNNER_TEMP/terminal-agent-core.log"
-          grep -F 'a_claude_tab_refuses_a_full_account_listed_in_the_project_plan ... ok' "$RUNNER_TEMP/terminal-agent-core.log"
-          grep -F 'without_a_project_plan_a_full_claude_account_starts_a_tab_and_a_role ... ok' "$RUNNER_TEMP/terminal-agent-core.log"
-          grep -F 'a_separate_opencode_tab_requires_its_model_and_reuses_its_account ... ok' "$RUNNER_TEMP/terminal-agent-core.log"
-          grep -F 'opencode_one_on_path_is_unavailable_and_the_vendor_install_takes_precedence ... ok' "$RUNNER_TEMP/terminal-agent-core.log"
+          output="$RUNNER_TEMP/terminal-agent-focus-red.log"
+          if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts             --grep 'Enter cancels a fresh paid key launch and returns focus to the terminal menu trigger' |& tee "$output"; then
+            echo "The previous launch dialog passed the Cancel focus assertion"
+            exit 1
+          fi
+          grep -F 'Running 1 test' "$output"
+          grep -F 'expect(locator).toBeFocused()' "$output"
+          grep -F 'await expect(cancel).toBeFocused()' "$output"
+          grep -F '1 failed' "$output"

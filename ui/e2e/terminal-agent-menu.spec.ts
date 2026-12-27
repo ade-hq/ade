@@ -159,31 +159,39 @@ const creates = async (page: Page) =>
     (request) => request.op === "terminal.create",
   );
 
-test("the terminal menu keeps missing programs and points OpenCode to its account setup", async ({
-  page,
-}) => {
-  const menu = await openMenu(page, {
-    width: 1200,
-    missingAccount: true,
-    missingProgram: true,
+for (const [language, notInstalled, addAccount] of [
+  ["en", /not installed/i, "No account in adehq. Add one"],
+  ["ru", /не установлен/i, "Нет аккаунта в adehq. Добавить"],
+] as const) {
+  test(`the terminal menu keeps missing programs and points OpenCode to its account setup in ${language}`, async ({
+    page,
+  }) => {
+    const menu = await openMenu(page, {
+      width: 1200,
+      language,
+      missingAccount: true,
+      missingProgram: true,
+    });
+    const label = (name: string) =>
+      language === "ru"
+        ? `Запустить ${name} отдельно от агента проекта`
+        : launchButton(name);
+    const qwen = menu.getByRole("button", {
+      name: label("Qwen Code"),
+      exact: true,
+    });
+    await expect(qwen).toBeDisabled();
+    await expect(qwen).toHaveAccessibleDescription(notInstalled);
+    const openCode = menu.getByRole("button", {
+      name: label("OpenCode 2"),
+      exact: true,
+    });
+    await expect(openCode).toHaveAccessibleDescription(addAccount);
+    await openCode.click();
+    await expect(page).toHaveURL(/[?&]settings=accounts/);
+    expect(await creates(page)).toEqual([]);
   });
-  const qwen = menu.getByRole("button", {
-    name: launchButton("Qwen Code"),
-    exact: true,
-  });
-  await expect(qwen).toBeDisabled();
-  await expect(qwen).toHaveAccessibleDescription(/not installed/i);
-  const openCode = menu.getByRole("button", {
-    name: launchButton("OpenCode 2"),
-    exact: true,
-  });
-  await expect(openCode).toHaveAccessibleDescription(
-    "No account in adehq. Add one",
-  );
-  await openCode.click();
-  await expect(page).toHaveURL(/[?&]settings=accounts/);
-  expect(await creates(page)).toEqual([]);
-});
+}
 
 test("a checked key asks again and a possible overage starts the named account", async ({
   page,
@@ -270,6 +278,24 @@ test("the Russian paid launch leaves the money sentence below the account on a p
   expect(await creates(page)).toEqual([]);
 });
 
+test("Enter cancels a fresh paid key launch and returns focus to the terminal menu trigger", async ({
+  page,
+}) => {
+  const menu = await openMenu(page, { language: "ru", key: true });
+  const label = "Запустить Codex отдельно от агента проекта";
+  await menu.getByRole("button", { name: label, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: `${label}?` });
+  const cancel = dialog.getByRole("button", { name: "Отмена", exact: true });
+  await expect(cancel).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Терминал с агентом", exact: true }),
+  ).toBeFocused();
+  expect(await creates(page)).toEqual([]);
+});
+
 test("the OpenCode tab waits for the person's model", async ({ page }) => {
   const menu = await openMenu(page, { width: 1200 });
   await menu
@@ -349,54 +375,4 @@ test("the stopped tab and command palette ask again when its saved account repor
       { args: { terminal_id: stoppedTab.id, expect_generation: 1 } },
     ]);
   await expect(dialog).toBeHidden();
-});
-
-test("capture ADE-1003 Russian menus and paid confirmation", async ({
-  browser,
-  baseURL,
-}, info) => {
-  test.setTimeout(120_000);
-  for (const width of [390, 1200]) {
-    for (const key of [false, true]) {
-      const page = await browser.newPage({ baseURL, colorScheme: "dark" });
-      try {
-        const menu = await openMenu(page, { width, language: "ru", key });
-        for (const { name } of programs) {
-          const row = menu.getByRole("button", {
-            name: `Запустить ${name} отдельно от агента проекта`,
-            exact: true,
-          });
-          await expect(row.getByText(name, { exact: true })).toBeVisible();
-          await expect(
-            row.getByText(new RegExp(`${name} test account`)),
-          ).toBeVisible();
-          await expect(row).toBeInViewport({ ratio: 1 });
-        }
-        await expect(
-          menu.getByRole("button", { name: "Собрать команду", exact: true }),
-        ).toBeInViewport({ ratio: 1 });
-        await page.screenshot({
-          path: info.outputPath(
-            `ade-1003-ru-${width}-${key ? "key" : "five-accounts"}.png`,
-          ),
-        });
-        if (key) {
-          const label = "Запустить Codex отдельно от агента проекта";
-          await menu.getByRole("button", { name: label, exact: true }).click();
-          const dialog = page.getByRole("dialog", { name: `${label}?` });
-          await expect(
-            dialog.getByRole("button", {
-              name: "Запустить Codex",
-              exact: true,
-            }),
-          ).toBeEnabled();
-          await page.screenshot({
-            path: info.outputPath(`ade-1003-ru-${width}-key-confirmation.png`),
-          });
-        }
-      } finally {
-        await page.close();
-      }
-    }
-  }
 });

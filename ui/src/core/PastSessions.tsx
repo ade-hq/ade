@@ -386,6 +386,7 @@ export function TerminalSessionDialog(props: {
     };
     disabled?: boolean;
     launch: () => Promise<boolean> | undefined;
+    restoreFocus: () => void;
   };
   operationError: () => JSX.Element;
   close: () => void;
@@ -462,6 +463,11 @@ export function TerminalSessionDialog(props: {
     onSettled(() => {
       if (dialog?.isConnected && !dialog.open) dialog.showModal();
     });
+  const cancel = () => {
+    const restore = confirmation() && props.fresh?.restoreFocus;
+    props.close();
+    restore?.();
+  };
   const submit = async () => {
     if (blocked()) return;
     const resume = picker.resume();
@@ -501,7 +507,7 @@ export function TerminalSessionDialog(props: {
       class="core-dialog terminal-session-dialog"
       aria-labelledby={heading}
       ref={(el) => (dialog = el)}
-      onCancel={props.close}
+      onCancel={cancel}
     >
       <form
         class="core-form"
@@ -536,7 +542,12 @@ export function TerminalSessionDialog(props: {
               ? text.submit
               : (confirmation()?.label ?? props.freshLabel)}
           </button>
-          <button type="button" class="quiet" onClick={props.close}>
+          <button
+            type="button"
+            class="quiet"
+            autofocus={Boolean(confirmation())}
+            onClick={cancel}
+          >
             {strings.terminal.role.cancel}
           </button>
         </div>
