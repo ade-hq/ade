@@ -1,0 +1,77 @@
+name: ADE-1027 recovery reset neighbors
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1027-reset-neighbors"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  exact:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Clippy on Windows
+        if: runner.os == 'Windows'
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Run every left or spare account-plan case by exact name
+        run: |
+          prefix=ipc::control::tests::account_plan::
+          listed=$(cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$prefix" -- --list)
+          names=$(sed -nE 's/^(ipc::control::tests::account_plan::.*::[^: ]*(left|spare)[^: ]*): test$/\1/p' <<< "$listed" | sort -u)
+          test -n "$names"
+          grep -q '::a_silent_left_account_is_passed_over_and_keeps_its_try$' <<< "$names"
+          grep -q '::a_silent_left_account_with_no_other_to_go_to_is_waited_for$' <<< "$names"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            names=$(sort -u <<< "$names
+          ${prefix}paid_sign_in::unpressed::remembered::a_recovery_on_another_account_goes_by_the_numbers_from_before_the_restart
+          ${prefix}standing::beside::an_unpressed_resume_goes_to_the_spare_after_the_last_payer_read_turns_on
+          ${prefix}standing::limit_move::a_held_message_puts_an_agent_that_a_person_stopped_back_under_the_plan
+          ${prefix}standing::limit_move::the_next_agent_moves_by_the_proof_that_the_first_one_got
+          ${prefix}standing::missing_package::a_recovery_on_another_account_fetches_the_claude_that_is_not_there
+          ${prefix}standing::restart::a_window_used_up_again_is_read_once_after_its_reset_and_the_agent_goes_on
+          ${prefix}standing::resumed::a_turn_that_the_client_begins_leaves_an_agent_where_its_person_stopped_it
+          ${prefix}standing::resumed::the_plan_moves_an_agent_that_a_person_stopped_only_after_their_next_message
+          ${prefix}standing::stopped_work::own_stops::announced_reset::an_askable_spare_does_not_inherit_the_left_accounts_announced_reset")
+          fi
+          status=0
+          while IFS= read -r case_name; do
+            echo "Exact case: $case_name"
+            log=$(mktemp)
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" -- --exact --nocapture | tee "$log" || status=1
+            grep -qE '^running 1 test[[:space:]]*$' "$log" || status=1
+            rm "$log"
+          done <<< "$names"
+          exit "$status"
