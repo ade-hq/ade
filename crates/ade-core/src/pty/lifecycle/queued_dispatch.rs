@@ -129,8 +129,9 @@ impl Manager {
             }
             let entry = shared.lock().expect("store poisoned").queued_dispatch(&id);
             let Ok(Some(entry)) = entry else { continue };
-            // A stop or a removal since the first pass wins over the next one, unless the task waits
-            // for the person's approval.
+            // A stop or a removal since the first pass wins over the next one. Not so while the task
+            // waits for the person's approval, which is the later word, or for this agent's own end,
+            // which the stop brings: such a pass keeps no first reading.
             let first = seen.entry(id.clone()).or_default();
             if let Err(error) = self.resume_dispatch(service, &shared, &entry, first) {
                 if error.code == ErrorCode::ApprovalRequired {
