@@ -156,8 +156,19 @@ async fn a_core_that_stops_within_the_one_look_asks_no_third_time() {
     let (mut team, role, work) = stopped_beside_a_silent_client(false).await;
     client_says(&team.pair.second, "open");
     within_the_hour("the one look", || asked(&team) > 1).await;
-    client_says(&team.pair.second, "claude.ai");
+    // The client leaves once the stopping core can save nothing more. Until then it says nothing, and
+    // a client that stayed would hold the stop until the hour is over.
+    let (trace, home) = (team.core.trace.clone(), team.pair.second.home.clone());
+    let leaves = thread::spawn(move || {
+        let closed = |event: &TraceEvent| event.stage == Stage::Core("store.closed");
+        let until = Instant::now() + BOUND;
+        while !trace.0.lock().unwrap().iter().any(closed) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+        fs::write(home.join("auth-method"), "claude.ai").unwrap();
+    });
     team.restarts().await;
+    leaves.join().unwrap();
     within_the_hour("the end of the wait, or a third question", || {
         traced(&team.core, ASKED_LAST) > 0 || asked(&team) > 2
     })

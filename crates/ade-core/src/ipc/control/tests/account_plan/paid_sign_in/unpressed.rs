@@ -601,7 +601,8 @@ async fn no_session_begins_after_a_stop_where_a_token_pays_by_now() {
 }
 
 /// Event: an agent on Codex comes to the limit of its account. The client of the other one names a key,
-/// or nobody knows of extra charges past its plan. Nobody goes there, and the tab says which it is.
+/// or nobody knows of extra charges past its plan. Nobody goes there. The agent waits for neither, so
+/// its tab has the limit of its own account with the reset, and the plan's list says which it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_agent_that_goes_nowhere_says_whether_a_key_or_extra_charges_are_in_the_way() {
     let mut came = Vec::new();
@@ -610,31 +611,46 @@ async fn a_codex_agent_that_goes_nowhere_says_whether_a_key_or_extra_charges_are
         let role = case.working().await;
         let both = [(&case.own, None), (&case.other, None)];
         plan(&case.core, &case.project, &both, &[], true);
-        trust_hooks(&case.core, &case.other);
         if by_key {
             case.since_the_reading(&case.other, Now::Key);
         } else {
             let row = ("subscription", "unknown", Some("chatgpt"));
             stands(&case.core, &case.other, row);
         }
-        case.own.reading(&case.core, 100, now() + HOUR);
+        let reset = now() + HOUR;
+        case.own.reading(&case.core, 100, reset);
         check_gates(&case.core, &case.project);
-        let skipped = "SELECT skipped FROM account_move_blocks
-                       WHERE terminal_id = ?1 AND cleared_at IS NULL";
-        let skipped: String = wait("the reason why nobody moved", || {
+        wait("the stop at the limit", || {
+            let ended = "SELECT end_reason FROM generations WHERE terminal_id = ?1 AND n = 1";
+            let terminal = [role.terminal()["id"].as_str()];
             (case.core.db())
-                .query_row(skipped, [role.terminal()["id"].as_str()], |row| row.get(0))
-                .ok()
+                .query_row(ended, terminal, |row| row.get::<_, Option<String>>(0))
+                .unwrap()
         })
         .await;
-        println!("a key {by_key}: {skipped}");
+        // Time for the start that would follow the stop.
+        tokio::time::sleep(Duration::from_secs(2)).await;
         case.nobody_launched();
-        let skipped: Vec<Value> = serde_json::from_str(&skipped).unwrap();
+        let project = json!({"project_id": case.project});
+        let tabs = ok(&case.owner.req("terminal.list", project).await)["terminals"].clone();
+        let tabs = tabs.as_array().unwrap();
+        let tab = tabs.iter().find(|tab| tab["id"] == role.terminal()["id"]);
+        let tab = tab.unwrap();
+        let mut picker = directory_test_picker(&case.core).await;
+        let args = json!({"project_id": case.project, "target": "new_agent",
+            "client": case.own.client});
+        let shown = ok(&picker.req("account.plan.preview", args).await).clone();
+        println!("a key {by_key}: {tab}, the plan: {shown}");
+        assert!(tab["account_move_blocked"].is_null(), "{tab}");
+        let stop = &tab["agent"]["gate_stop"];
+        assert_eq!(stop["gate"], "vendor_limit", "{tab}");
+        assert_eq!(stop["resets_at"], timestamp(reset), "{tab}");
         let other = json!(case.other.id);
+        let skipped = shown["skipped"].as_array().unwrap();
         let other = skipped.iter().find(|skip| skip["account_id"] == other);
         came.push(other.unwrap()["reason"].as_str().unwrap().to_owned());
     }
-    assert_eq!(came, ["billing_route_unknown", "metered"]);
+    assert_eq!(came, ["billing_unverified", "metered"]);
 }
 
 /// Event: the same, and the other account is on a plan of an organisation, for which the service gives
@@ -745,19 +761,23 @@ async fn an_agents_start_asks_no_further_account_once_its_time_is_over() {
     assert_eq!(error["details"]["reason"], "sign_in_unanswered", "{answer}");
     assert_eq!(error["retryable"], true, "{answer}");
     assert_no_launch(&core);
+    // The clients leave, or the stop of the core would wait for them.
+    for account in accounts {
+        fs::write(account.home.join("auth-method"), "claude.ai").unwrap();
+    }
 }
 
-/// Event: a person has chosen an account for the agent, and since then its client names a key, or
-/// nobody knows of extra charges past its plan. The form and the refusal of an agent's press say
-/// which of the two it is.
+/// Event: a person has chosen an account for the agent, and adehq knows that its client names a key,
+/// or nobody knows of extra charges past its plan. The person may start there. Another agent's press
+/// starts nobody: the person is asked, with which of the two it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_chosen_account_is_refused_with_the_word_for_a_key_or_for_extra_charges() {
-    for (row, word) in [
+async fn a_press_of_an_agent_on_a_chosen_account_that_costs_money_is_asked_of_the_person() {
+    for (row, reason) in [
+        (("subscription", "none", Some("api_key")), "api_account"),
         (
-            ("subscription", "none", Some("api_key")),
-            "billing_unverified",
+            ("subscription", "unknown", Some("claude.ai")),
+            "overage_account",
         ),
-        (("subscription", "unknown", Some("claude.ai")), "metered"),
     ] {
         let (case, mut lead, role) = Case::with_an_agent(AccountClient::ClaudeCode).await;
         let both = [(&case.own, None), (&case.other, None)];
@@ -765,15 +785,15 @@ async fn a_chosen_account_is_refused_with_the_word_for_a_key_or_for_extra_charge
         super::super::choice::choose(&case.core, &role.started["role"]["id"], &case.other);
         stands(&case.core, &case.other, row);
         let shown = role.preview(&case.core, &case.project, "new").await;
-        println!("{word}: {shown}");
+        println!("{reason}: {shown}");
         let choice = &shown["choice"];
         assert_eq!(choice["account_id"], json!(case.other.id), "{shown}");
-        assert_eq!(choice["reason"], word, "{shown}");
-        let refused = role.relaunch(&mut lead, 1, json!({})).await;
-        println!("{word}: {refused}");
-        let details = &refused["error"]["details"];
-        assert_eq!(details["reason"], word, "{refused}");
+        assert_eq!(choice["applies"], true, "{shown}");
+        let asked = role.relaunch(&mut lead, 1, json!({})).await;
+        println!("{reason}: {asked}");
+        assert_eq!(reasons(&asked), json!([reason]), "{asked}");
         case.nobody_launched();
+        assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
     }
 }
 

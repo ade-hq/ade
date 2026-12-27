@@ -233,8 +233,12 @@ impl Core {
                         return;
                     }
                     if method == "open" {
-                        // The client says nothing and stays until it is ended.
-                        while matches!(ctx.sleep(Duration::from_millis(10)), Ok(None)) {}
+                        // The client says nothing, and stays until the case names another method.
+                        let named = home.as_ref().unwrap().join("auth-method");
+                        while fs::read_to_string(&named).is_ok_and(|named| named == "open")
+                            && matches!(ctx.sleep(Duration::from_millis(10)), Ok(None))
+                        {
+                        }
                         return;
                     }
                     let status = if method == "untold" {
