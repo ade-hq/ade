@@ -1,0 +1,71 @@
+name: ADE-1027 page and frames
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1027-page"]
+
+permissions:
+  contents: read
+
+jobs:
+  page:
+    name: ${{ matrix.scene }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        scene: [page, earlier page, frames]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - name: Restore the page before these changes
+        if: matrix.scene == 'earlier page'
+        run: git restore --source=3e6a1ae690cdee70912bca35e43b9ecad94eb828 -- ui/src
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Check the dated words in both languages
+        if: matrix.scene == 'page'
+        run: bun run test:ui ui/src/accounts/extra-charge-display.test.ts
+      - name: Check the restart menu and the spare account
+        if: matrix.scene == 'page'
+        run: |
+          set -o pipefail
+          log="$(mktemp)"
+          bun run e2e:browser --project=chromium --workers=1 --reporter=list \
+            roster-start.spec.ts account-choice.spec.ts \
+            --grep 'the restart menu (checks old charge evidence|leaves a fresh charge reading)|a spare account keeps its limit beside a dated charge reading' 2>&1 | tee "$log"
+          grep -Eq '^[[:space:]]*3 passed' "$log"
+      - name: Exercise the missing rules in the earlier page
+        if: matrix.scene == 'earlier page'
+        run: |
+          bun run e2e:browser --project=chromium --workers=1 --reporter=list \
+            roster-start.spec.ts account-choice.spec.ts \
+            --grep 'the restart menu checks old charge evidence|a spare account keeps its limit beside a dated charge reading'
+      - name: Capture test scenes in both languages at four widths
+        if: matrix.scene == 'frames'
+        run: |
+          bun run e2e:browser --project=chromium --workers=2 --reporter=list \
+            roster-start.spec.ts account-choice.spec.ts --grep 'ADE-1027 (launch|account) frame'
+          test "$(find artifacts/browser -type f -name '*.png' | wc -l)" -eq 40
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && matrix.scene == 'frames' }}
+        with:
+          name: ade-1027-frames
+          path: artifacts/browser/**/*.png
+          if-no-files-found: error
+          retention-days: 7

@@ -2,6 +2,7 @@
 // which accounts its agents work on. The core is a bridge in the page.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { ru } from "../src/i18n/ru";
+import { en } from "../src/i18n/en";
 import type { Args, ClientFrame, Result } from "../src/ipc/wire";
 import type {
   Common_Account,
@@ -66,6 +67,7 @@ const many = [
 type Read = Result<"account.plan.get">;
 type Saved = Args<"account.plan.set">;
 type Setup = FixtureBuild & {
+  language?: "ru" | "en";
   now: string;
   project: Common_Project;
   accounts: Common_Account[];
@@ -101,7 +103,7 @@ type Setup = FixtureBuild & {
 };
 
 function bridge(setup: Setup) {
-  localStorage.setItem("ade.ui.language.v1", "ru");
+  localStorage.setItem("ade.ui.language.v1", setup.language ?? "ru");
   const epoch = "01a254bc-f780-7008-8006-946000000001";
   const core = {
     build: setup.build,
@@ -482,6 +484,7 @@ const all: Plan = {
 };
 
 interface Scene {
+  language?: "ru" | "en";
   /** Absent: the project has no choice yet. */
   plan?: Plan;
   accounts?: Common_Account[];
@@ -595,6 +598,7 @@ async function prepare(page: Page, scene: Scene) {
     }) as Result<"usage.limits">;
   await page.setViewportSize(scene.size ?? { width: 1200, height: 900 });
   await addCoreBridge<Setup>(page, bridge, {
+    language: scene.language,
     now,
     project: teamProject,
     accounts,
@@ -1583,3 +1587,90 @@ test("@chromium a list that adehq reads again by itself shows no error beside th
     ).toHaveCount(0);
   }
 });
+
+for (const language of ["ru", "en"] as const) {
+  for (const width of [390, 1024, 1200, 1440]) {
+    test(`ADE-1027 account frame ${language} ${width}`, async ({
+      page,
+    }, info) => {
+      const text = language === "ru" ? ru : en;
+      const measured: Common_Account = {
+        ...home,
+        label: language === "ru" ? "Claude резервный" : "Claude spare",
+        overage: "none",
+        extra_charges: {
+          source: "claude_usage",
+          checked_at: now,
+          last_known: {
+            overage: "none",
+            source: "claude_usage",
+            checked_at: now,
+            check_failed: false,
+          },
+        },
+      };
+      const own = text.accounts.choice;
+      await prepare(page, {
+        language,
+        size: { width, height: width === 390 ? 844 : 900 },
+        accounts: [
+          { ...work, label: language === "ru" ? work.label : "Claude work" },
+          {
+            ...studio,
+            label: language === "ru" ? studio.label : "Codex studio",
+          },
+          measured,
+        ],
+        plan: list([row(work), row(studio)], spareOf(80)),
+      });
+      await page.goto(`/?project=${teamProject.id}&tab=settings`);
+      const block = page.locator("#project-account-plan");
+      const spare = block.locator(`li[data-account="${home.id}"]`);
+      const frame = (state: string) =>
+        shot(page, {
+          path: info.outputPath(`account-${language}-${width}-${state}.png`),
+          animations: "disabled",
+        });
+      await expect(
+        spare.getByText(own.spareIs(80, language === "ru" ? "неделя" : "week")),
+      ).toBeVisible();
+      await expect(
+        spare.getByText(
+          language === "ru"
+            ? /^Доплаты нет\. Проверено в /
+            : /^No extra charges\. Checked at /,
+        ),
+      ).toBeVisible();
+      await spare.scrollIntoViewIfNeeded();
+      await frame("free");
+      const charged: Common_Account = {
+        ...measured,
+        overage: "possible",
+        extra_charges: {
+          source: "claude_usage",
+          checked_at: later(-24),
+          last_known: {
+            overage: "possible",
+            source: "claude_usage",
+            checked_at: later(-24),
+            check_failed: true,
+          },
+        },
+      };
+      await page.evaluate((account) => {
+        document.dispatchEvent(
+          new CustomEvent("charge-reading", { detail: account }),
+        );
+      }, charged);
+      await expect(
+        spare.getByText(own.possible, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        spare.getByText(text.accounts.extraCharges.checkFailed, {
+          exact: false,
+        }),
+      ).toBeVisible();
+      await frame("chargeable");
+    });
+  }
+}
