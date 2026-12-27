@@ -1,0 +1,93 @@
+name: ADE-1013 Windows disk reporter proof
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1013-clock-proof]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  windows:
+    name: Windows verdicts, sampler faults and step cutoff
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Match the gate's Windows test volume
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Build the two small Cargo fixture libraries
+        run: |
+          mkdir -p out/clock-fixture/{case,other}/src
+          printf '%s\n' '[workspace]' 'members = ["case", "other"]' 'resolver = "3"' > out/clock-fixture/Cargo.toml
+          printf '%s\n' '[package]' 'name = "ade-core"' 'version = "0.0.0"' 'edition = "2024"' > out/clock-fixture/case/Cargo.toml
+          printf '%s\n' '[package]' 'name = "clock-other"' 'version = "0.0.0"' 'edition = "2024"' > out/clock-fixture/other/Cargo.toml
+          cp scripts/ci/ade-1013-clock-proof.rs out/clock-fixture/case/src/lib.rs
+          printf '%s\n' '#[test]' 'fn another_library_ran() {}' > out/clock-fixture/other/src/lib.rs
+          cargo test --offline --manifest-path out/clock-fixture/Cargo.toml --workspace --lib --no-run
+      - name: Find the Bash executable started by the wrapper
+        run: node scripts/ci/ade-1013-clock-proof.mjs bash-path
+      - name: Test known and new reds, two stop reports, a green part and broken clocks
+        id: scenes
+        run: node scripts/ci/ade-1013-clock-proof.mjs cases
+      - name: List sampler PIDs after the normal step
+        if: always() && steps.scenes.outcome != 'skipped'
+        shell: pwsh
+        run: ./scripts/ci/ade-1013-clock-processes.ps1
+      - name: Cut off a running test with its own step time limit
+        id: cutoff
+        timeout-minutes: 1
+        continue-on-error: true
+        run: node scripts/ci/ade-1013-clock-proof.mjs scene cutoff
+      - name: List the test tree and sampler after the cutoff
+        if: always() && steps.cutoff.outcome != 'skipped'
+        shell: pwsh
+        run: ./scripts/ci/ade-1013-clock-processes.ps1 -Snapshot out/cutoff/processes.json
+      - name: Confirm the cutoff left no saved exit and shows the timeline
+        if: always() && steps.cutoff.outcome != 'skipped'
+        env:
+          CUTOFF_OUTCOME: ${{ steps.cutoff.outcome }}
+        run: |
+          test "$CUTOFF_OUTCOME" = failure || test "$CUTOFF_OUTCOME" = cancelled
+          node scripts/ci/ade-1013-clock-proof.mjs cutoff-report
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install policy dependencies
+        run: bun install --frozen-lockfile
+      - name: The policy rejects replacing the test exit with tee's
+        run: |
+          git fetch --depth=1 origin 9664e97f7149f051227d11a94a33408718ae32a1
+          git show FETCH_HEAD:.github/workflows/quick.yml > .github/workflows/quick.yml
+          mv .github/workflows/ade-1013-clock-proof.yml out/probe.yml
+          trap 'mv out/probe.yml .github/workflows/ade-1013-clock-proof.yml; rm .github/workflows/quick.yml' EXIT
+          node scripts/ci/ade-1013-clock-proof.mjs policy
+      - name: Upload the raw test logs, clock records and process list
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1013-clock-proof
+          path: |
+            out/*/2-rust.log
+            out/*/2-rust.exit
+            out/*/2-rust.disk.jsonl
+            out/cutoff/processes.json
+          retention-days: 3
