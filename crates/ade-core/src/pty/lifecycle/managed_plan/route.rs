@@ -15,6 +15,7 @@ use crate::{
         gate::{self, Gates},
         moves::TargetRequest,
     },
+    pty::standing::by_core,
     store::Change,
     wire::{
         accounts::{AccountBinding, Payer, ResolvedBy, parse_limit_timestamp},
@@ -79,6 +80,8 @@ pub(in crate::pty::lifecycle) struct Route {
     pub pick: Option<Arc<Pick>>,
     /// The person did not choose it, so it must not bring extra charges.
     pub non_metered: bool,
+    /// The plan or a move has asked right now who pays there.
+    pub asked: bool,
     /// Nobody chose it, and the plan does not take it by itself either (`unchecked_account`).
     pub open: bool,
 }
@@ -108,6 +111,8 @@ pub(in crate::pty::lifecycle) struct Press {
     stays: bool,
     /// A person made this press.
     by_person: bool,
+    /// Absent for a preview, which asks nobody.
+    asks: Option<Principal>,
     /// The account on which the role's agent stands at a usage limit whose reset lies ahead.
     full: Option<String>,
     /// Absent for a preview, which writes nothing.
@@ -287,6 +292,107 @@ pub(in crate::pty::lifecycle) fn check_choice(
     })
 }
 
+/// Whether somebody other than the person and adehq itself asked for this start.
+pub(in crate::pty::lifecycle) fn asked_by_an_agent(principal: &Principal) -> bool {
+    !is_person(principal) && !by_core(principal)
+}
+
+/// That who pays was asked before a start (accounts.md 4.4). An approval cannot be made without it, so
+/// no road to a start goes past the question.
+#[derive(Clone, Copy)]
+pub(in crate::pty::lifecycle) struct PayerAsked {
+    /// The client did not say, and the person decides.
+    unanswered: bool,
+}
+
+impl PayerAsked {
+    /// The plan or the move has just asked, the person or adehq itself starts, or the start has no
+    /// account of ours.
+    pub const ELSEWHERE: Self = Self { unanswered: false };
+
+    pub fn unanswered(self) -> bool {
+        self.unanswered
+    }
+}
+
+/// The one question before every start that an agent asks for: who is signed in on its account now. A
+/// key can have been signed in outside adehq since the last answer, and neither the person's choice of
+/// the account nor an agent's word is a consent to pay with it. Called last, before the approval's
+/// terms are read and before a running agent is stopped, with no store lock held.
+///
+/// In a project with a plan a silent client starts nobody. Without one there is no other account to
+/// go to, so after a second question the person is asked.
+pub(in crate::pty::lifecycle) fn ask_payer(
+    service: &Service,
+    db: &SharedStore,
+    asks: &Principal,
+    (project, account): (&str, &str),
+    cwd: &Path,
+) -> Result<PayerAsked> {
+    if !asked_by_an_agent(asks) {
+        return Ok(PayerAsked::ELSEWHERE);
+    }
+    let (row, planned) = {
+        let store = db.lock().expect("store poisoned");
+        let row = store.account(account).map_err(store_failure)?;
+        (row, read(&store, project)?.is_some())
+    };
+    let row = row.ok_or_else(changed)?;
+    let env = moves::billing_environment(service, row.account.client)?;
+    let silent = |told: &Result<()>| told.as_ref().is_err_and(accounts::moves::no_answer);
+    // The second question is held to the time that a start has for the accounts of a plan.
+    let mut walk = Walk::begins(service, true);
+    let questions = if planned { 1 } else { 2 };
+    let mut told = Ok(());
+    for _ in 0..questions {
+        if walk.over() {
+            break;
+        }
+        told = service.ask_agents_payer(&row, cwd, &env);
+        if !silent(&told) {
+            break;
+        }
+    }
+    if !planned && silent(&told) {
+        return Ok(PayerAsked { unanswered: true });
+    }
+    told.map(|()| PayerAsked::ELSEWHERE).map_err(|cause| {
+        let cause = unanswered(cause, account);
+        if cause.code == ErrorCode::NoMoveTarget {
+            // The words of a start on an account in which nobody is signed in.
+            unusable(account, "signed_out")
+        } else {
+            cause
+        }
+    })
+}
+
+/// The words for a client that did not say who is signed in. It can answer the next time.
+pub(in crate::pty::lifecycle) fn unanswered(
+    cause: super::super::Failure,
+    account: &str,
+) -> super::super::Failure {
+    if accounts::moves::no_answer(&cause) {
+        payer_unanswered(account)
+    } else {
+        cause
+    }
+}
+
+/// Why nobody starts on the person's choice.
+fn choice_refusal(
+    cause: super::super::Failure,
+    role: &str,
+    account: &str,
+) -> super::super::Failure {
+    let cause = unanswered(cause, account);
+    if stands_in_the_way(&cause) {
+        refused_choice(cause, role, account)
+    } else {
+        cause
+    }
+}
+
 impl Press {
     /// `None`: the account is the request's own, or the project has no plan, and the launch goes
     /// as it does there. The caller has checked the request's authority.
@@ -322,6 +428,7 @@ impl Press {
         let mut press = Self::of(service, store, role, plan)?;
         press.asked = Some(asked);
         press.by_person = super::is_person(&request.principal);
+        press.asks = Some(request.principal.clone());
         press.gates = gates;
         press.asker = match gates {
             // A press that passes as a move takes no account without a number.
@@ -394,6 +501,7 @@ impl Press {
             managed: false,
             stays: false,
             by_person: false,
+            asks: None,
             asked: None,
             gates: Gates::Pressed,
             asker: Asker::Person,
@@ -446,22 +554,27 @@ impl Press {
                 client: source.client,
                 pick: None,
                 non_metered: !unchecked,
+                asked: false,
                 open: false,
             });
         }
         if let Some(chosen) = self.chosen(service, db, false)?
             && chosen.applies
         {
-            return match chosen.refusal {
-                Some(cause) => Err(refused_choice(cause, &self.role.id, &chosen.account_id)),
-                None => Ok(Route {
-                    account_id: chosen.account_id,
-                    client: chosen.client,
-                    pick: None,
-                    non_metered: false,
-                    open: false,
-                }),
-            };
+            if let Some(cause) = chosen.refusal {
+                return Err(choice_refusal(cause, &self.role.id, &chosen.account_id));
+            }
+            // A session that goes to another account has just been admitted there by the same question.
+            let moves =
+                (self.source.as_ref()).is_some_and(|source| source.account_id != chosen.account_id);
+            return Ok(Route {
+                account_id: chosen.account_id,
+                client: chosen.client,
+                pick: None,
+                non_metered: false,
+                asked: moves,
+                open: false,
+            });
         }
         self.by_plan(service, db, false)
     }
@@ -523,6 +636,7 @@ impl Press {
             billing: None,
             permission: self.role.permission(),
             by_hand: self.by_person && self.choice.as_ref().is_some_and(|(_, id)| id == target),
+            by_agent: self.asks.as_ref().is_some_and(asked_by_an_agent),
         }
     }
 
@@ -565,7 +679,12 @@ impl Press {
             let store = db.lock().expect("store poisoned");
             store.account(id).map_err(store_failure)?
         };
-        if (row.as_ref()).is_some_and(|row| row.account.payer() == Payer::Key) {
+        // An agent's press asks the client again below. Elsewhere what it named last counts.
+        let asks = self.unpressed && !preview;
+        let key = |row: &AccountRecord| {
+            row.account.payer() == Payer::Key || !asks && service.accounts.proofs.names_a_key(row)
+        };
+        if row.as_ref().is_some_and(key) {
             return Err(unusable(id, "billing_unverified"));
         }
         if row
@@ -576,7 +695,7 @@ impl Press {
         }
         self.own_account(service, db, source, preview)?;
         self.own_room(service, db, source, preview)?;
-        if self.unpressed && !preview {
+        if asks {
             // Last, so that nothing waits between the answer and the start.
             self.own_account_pays(service, db, source)?;
         }
@@ -717,9 +836,11 @@ impl Press {
                 client,
                 pick: None,
                 non_metered: false,
+                asked: false,
                 open: self.source.is_none(),
             });
         }
+        let mut walk = Walk::begins(service, self.unpressed && !preview);
         let mut excluded = BTreeSet::new();
         let mut own = None;
         if let Some(source) = &self.source {
@@ -730,6 +851,7 @@ impl Press {
                         client: source.client,
                         pick: None,
                         non_metered: true,
+                        asked: self.unpressed && !preview,
                         open: false,
                     });
                 }
@@ -794,6 +916,9 @@ impl Press {
                 Err(cause) => return Err(forbidden.unwrap_or(cause)),
             };
             let id = pick.selected.account_id.clone();
+            if walk.over() {
+                return Err(forbidden.unwrap_or_else(|| payer_unanswered(&id)));
+            }
             if let Some(source) = &self.source {
                 let admitted = self.carries(service, db, &id)?
                     && (preview
@@ -834,6 +959,7 @@ impl Press {
                 client: pick.selected.tuple.client,
                 pick: Some(Arc::new(pick.only())),
                 non_metered: true,
+                asked: self.unpressed && !preview,
                 open: false,
             });
         }
@@ -1077,13 +1203,19 @@ fn passed_over(cause: &super::super::Failure) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// The reason that stands in the way, for a refusal of the plan the first of its accounts.
+/// The reason that stands in the way, for a refusal of the plan the first of its accounts, always in
+/// the words of the plan.
 pub(super) fn reason_of(cause: &super::super::Failure) -> String {
     let first = weighed(cause).next().map(|(_, reason)| reason);
     first
         .or_else(|| cause.details.get("reason")?.as_str())
         // A refused move target names its reason per account.
         .or_else(|| cause.details.get("skipped")?["reason"].as_str())
+        .map(|reason| match reason {
+            "billing_route_unknown" => "billing_unverified",
+            reason => reason,
+        })
+        .or(accounts::moves::no_plan_pays(cause).then_some("billing_unverified"))
         .or((cause.code == ErrorCode::MeteredTarget).then_some("metered"))
         .unwrap_or("unavailable")
         .to_owned()

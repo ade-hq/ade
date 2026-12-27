@@ -5,6 +5,8 @@ use super::super::super::keep_model::{CLAUDE, OPUS, SOL, policy, window_ends};
 use super::*;
 use crate::{pick::after_choice, pty::tests_hook::Gate};
 
+mod unasked;
+
 /// The fixture's Claude Code. Nobody is signed in on one account, or the client says nothing.
 #[derive(Default)]
 struct Asked {
@@ -32,6 +34,7 @@ impl Asked {
                                             "configDirectory": home});
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
                     }
+                    ["mcp", "serve"] => claude_answers::answer(&ctx),
                     ["--safe-mode", ..] => {
                         double.asked.fetch_add(1, Ordering::AcqRel);
                         while double.silent.load(Ordering::Acquire) {
@@ -130,8 +133,12 @@ async fn rests_at_its_limit(core: &Core, pair: &Pair, role: &mut Role) {
     })
     .await;
     wait("the account's own reading of it", || {
-        let windows = stored(core, &pair.first)["windows"].clone();
-        let mut windows = windows.as_array()?.iter();
+        // The client's own answer can take its place within milliseconds, so the one before counts.
+        let reading = stored(core, &pair.first);
+        let before = reading["history"].as_array().into_iter().flatten();
+        let mut windows = (before.chain([&reading]))
+            .filter_map(|reading| reading["windows"].as_array())
+            .flatten();
         windows
             .any(|window| window["used_percent"].as_f64() >= Some(100.0))
             .then_some(())

@@ -6,12 +6,13 @@ use crate::{
     strictness,
     tasks::vendors::vendor,
     wire::{
-        accounts::ResolveArgs,
+        accounts::{PaidElsewhere, ResolveArgs},
         control::{ControlApprovalReason, ControlSet},
         tasks::TaskRef,
     },
 };
 
+use super::super::managed_plan::route::PayerAsked;
 use super::{
     AccountBinding, AdapterRole, AdapterSession, ErrorCode, Result, Service, State, Store,
     TerminalRecord, error, internal, json, not_found, store_failure,
@@ -94,6 +95,9 @@ pub(in crate::pty::lifecycle) struct LaunchApproval {
     pub op: String,
     pub sandbox_override: Option<crate::wire::agents::SandboxMode>,
     pub selection: Option<ResolveArgs>,
+    /// The session that goes on: Codex keeps the provider that it was begun with.
+    pub session: Option<String>,
+    pub payer: PayerAsked,
     /// Nobody named the account of the selection, and no session goes on there.
     pub unnamed: bool,
     pub new_role: bool,
@@ -206,7 +210,12 @@ impl LaunchApproval {
             // What is stored does not say it yet: the client has named a key, or the settings do.
             if !reasons.contains(&ControlApprovalReason::ApiAccount) {
                 let cwd = row.cwd_canonical.as_path();
-                match super::moves::paid_elsewhere(service, &account, None, cwd) {
+                match super::moves::paid_elsewhere(service, &account, self.session.as_deref(), cwd)
+                {
+                    None if self.payer.unanswered() => {
+                        subject.terms.paid_elsewhere = Some(PaidElsewhere::unnamed());
+                        reasons.push(ControlApprovalReason::PayerUnknown);
+                    }
                     None => {}
                     Some(named) if named.is_key() => {
                         reasons = vec![ControlApprovalReason::ApiAccount];

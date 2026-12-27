@@ -36,6 +36,7 @@ fn with_numbers(age: Option<i64>) -> Option<(Core, Age)> {
                                         "configDirectory": config()});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }
+                ["mcp", "serve"] => claude_answers::answer(&ctx),
                 ["--safe-mode", ..] => {
                     let Some(age) = *age_ms.lock().unwrap() else {
                         claude_answers::without_numbers(&ctx);

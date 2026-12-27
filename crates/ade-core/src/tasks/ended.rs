@@ -849,10 +849,11 @@ pub(crate) fn no_account(
             )
         };
         match &assignment.worker_ended {
-            // Only the end of the questions to a silent client is told once more.
+            // Only the end of the questions to a silent client is told once more, also where it has
+            // named a key at last.
             Some(previous)
                 if previous.reason == TaskWorkerEndedReason::NoAccount
-                    && !(stop.unanswered.is_some()
+                    && !((stop.unanswered.is_some() || previous.unanswered.is_some())
                         && !stop.goes_on
                         && previous.wait != stop.wait) =>
             {

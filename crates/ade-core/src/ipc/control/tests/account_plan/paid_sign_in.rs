@@ -103,6 +103,8 @@ struct Case {
     other: Account,
     answer: Answer,
     codex: mpsc::Receiver<Launch>,
+    /// The process of the agent that asks (`lead`).
+    seat: Option<Launch>,
 }
 
 impl Case {
@@ -149,6 +151,7 @@ impl Case {
             other,
             answer,
             codex,
+            seat: None,
         }
     }
 
@@ -243,7 +246,9 @@ impl Case {
         let (_, process) = (self.core)
             .launch(&mut self.owner, &self.project, &seat.id, "pm", "pm")
             .await;
-        self.core.capability(&process).await.0
+        let lead = self.core.capability(&process).await.0;
+        self.seat = Some(process);
+        lead
     }
 
     /// A new agent on the account that the press names.
@@ -295,6 +300,12 @@ const GAVE_AN_ORGANISATION: &str = "claude-named-an-organisation";
 /// The client has no new numbers, only those of two hours ago, and does not say who is signed in.
 const OLD_NUMBERS: &str = "old numbers";
 
+/// The client does not say who is signed in until the case has another answer.
+const HELD: &str = "held";
+
+/// In the account's folder: one byte for each time its client was asked who is signed in.
+const ASKED_WHO: &str = "asked-who";
+
 /// In the account's folder: how this one is signed in, whatever the others answer.
 const CLAUDE_SIGNED_IN_WITH: &str = "claude-signed-in-with";
 
@@ -318,6 +329,19 @@ fn fake_claude(core: &mut Core, answer: Answer) {
             match words.as_slice() {
                 ["--version"] => ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap(),
                 ["auth", "status"] => {
+                    let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                    if let Some(home) = home {
+                        let asked = Path::new(home).join(ASKED_WHO);
+                        let mut all = fs::read(&asked).unwrap_or_default();
+                        all.push(b'.');
+                        fs::write(asked, all).unwrap();
+                    }
+                    let says = || *answer.lock().unwrap();
+                    while says() == Some(HELD)
+                        && matches!(ctx.sleep(Duration::from_millis(10)), Ok(None))
+                    {
+                    }
+                    let told = if told == Some(HELD) { says() } else { told };
                     let Some(method) =
                         told.filter(|method| !["silent", OLD_NUMBERS].contains(method))
                     else {
@@ -329,10 +353,16 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                         fs::read_to_string(Path::new(home).join(CLAUDE_SIGNED_IN_WITH)).ok()
                     });
                     let method = of_this.as_deref().unwrap_or(method);
+                    let method = if method == ORGANISATION {
+                        "claude.ai"
+                    } else {
+                        method
+                    };
                     let status = json!({"authMethod": method,
                                         "configDirectory": home.map(PathBuf::from)});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }
+                ["mcp", "serve"] => claude_answers::answer(&ctx),
                 _ if claude_answers::asked(&args) => match told {
                     Some(ORGANISATION) => {
                         if let Some(request) = claude_answers::request(&ctx) {
@@ -385,6 +415,14 @@ fn fake_claude(core: &mut Core, answer: Answer) {
 /// either.
 fn codex_that_says(core: &Core, answer: Answer) -> mpsc::Receiver<Launch> {
     fake_codex_with_requests(core, move |ctx, method| {
+        if method == "account/read"
+            && let Some(home) = ctx.environment().get(OsStr::new("CODEX_HOME"))
+        {
+            let asked = Path::new(home).join(ASKED_WHO);
+            let mut all = fs::read(&asked).unwrap_or_default();
+            all.push(b'.');
+            fs::write(asked, all).unwrap();
+        }
         let asked = matches!(method, "account/read" | "account/rateLimits/read");
         if asked && answer.lock().unwrap().is_none() {
             ctx.exit(1);

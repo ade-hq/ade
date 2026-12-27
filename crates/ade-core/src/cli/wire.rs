@@ -21,6 +21,14 @@ const CONNECT_BOUND: Duration = Duration::from_secs(2);
 const HELLO_BOUND: Duration = Duration::from_secs(5);
 const ANSWER_BOUND: Duration = Duration::from_secs(30);
 const RETRY_BOUND: Duration = Duration::from_secs(30);
+/// How long a start waits for its answer before that: the core may be asking the client of the
+/// account who pays (accounts.md 4.4). Both together end before an agent's own command is usually
+/// cut, after two minutes.
+pub(super) const LAUNCH_BOUND: Duration = Duration::from_secs(85);
+/// When a start without an answer says that it goes on.
+const SAYS_AFTER: Duration = Duration::from_secs(10);
+const GOES_ON: &str = "ade: still starting. adehq may be asking the client who pays for the \
+    account; this can take up to two minutes. Do not run the command again.";
 const RETRY_PAUSE: Duration = Duration::from_millis(250);
 
 pub(super) struct Client<'a> {
@@ -33,6 +41,8 @@ pub(super) struct Client<'a> {
     pub command: Option<String>,
     ahead: Option<Ahead>,
     id: u32,
+    /// The command has said that its start goes on (`GOES_ON`).
+    said: bool,
 }
 
 /// The write that a command is still reading for.
@@ -130,6 +140,7 @@ impl<'a> Client<'a> {
             command: None,
             ahead: None,
             id: 0,
+            said: false,
         })
     }
 
@@ -186,6 +197,7 @@ impl<'a> Client<'a> {
         };
         connected.approval_timeout = self.approval_timeout;
         connected.ahead = self.ahead;
+        connected.said = self.said;
         connected.command.clone_from(&self.command);
         *self = connected;
         Ok(true)
@@ -239,9 +251,17 @@ impl<'a> Client<'a> {
                 "role.keep" | "role.reap" | "role.set_sandbox" | "control.session.open"
             );
         let ahead = if write { self.ahead.take() } else { self.ahead };
-        let first = self
-            .exchange(&frame, request.id, Instant::now() + answer_bound, write)
-            .await;
+        let starts = matches!(op, "agent.start" | "agent.relaunch");
+        let mut said = self.said;
+        let answer = self.exchange(&frame, request.id, Instant::now() + answer_bound, write);
+        let first = saying_after(answer, || {
+            if starts && !said {
+                eprintln!("{GOES_ON}");
+                said = true;
+            }
+        })
+        .await;
+        self.said = said;
         if op_id.is_none() && (write || ahead.is_none()) {
             return first.unwrap_or_else(|| Err(Failure::unknown(None)));
         }
@@ -314,6 +334,16 @@ impl<'a> Client<'a> {
         .ok()
         .flatten()
     }
+}
+
+/// The end of `work`. `say` is called once where that takes long.
+async fn saying_after<T>(work: impl Future<Output = T>, say: impl FnOnce()) -> T {
+    let mut work = std::pin::pin!(work);
+    if let Ok(done) = timeout_at(Instant::now() + SAYS_AFTER, work.as_mut()).await {
+        return done;
+    }
+    say();
+    work.await
 }
 
 /// The core answered a hello, but its store is not open yet or is closing.
@@ -834,6 +864,17 @@ mod tests {
         words: &[&str],
         ready: impl Fn(&Value) -> Option<(u64, Value)> + Send + Sync + 'static,
     ) -> (Result<(), Failure>, Duration, Vec<Value>) {
+        let (ended, waited, asked, _) = outside_held(words, false, ready).await;
+        (ended, waited, asked)
+    }
+
+    /// The same, and whether the command said that a start goes on. With `held` a request waits in
+    /// the core for its second instead of a refusal.
+    async fn outside_held(
+        words: &[&str],
+        held: bool,
+        ready: impl Fn(&Value) -> Option<(u64, Value)> + Send + Sync + 'static,
+    ) -> (Result<(), Failure>, Duration, Vec<Value>, bool) {
         let root = tempfile::tempdir().unwrap();
         let (platform, mut listener, _guard) = endpoint_gone_for(root.path(), 0..0);
         let auth = Auth {
@@ -866,6 +907,11 @@ mod tests {
                         return;
                     }
                     while let Some(request) = receive(&mut wire, HELLO_BYTES).await {
+                        requests.lock().unwrap().push(request.clone());
+                        let from = ready(&request).filter(|_| held).map(|(from, _)| from);
+                        if let Some(from) = from {
+                            sleep_until(started + Duration::from_secs(from)).await;
+                        }
                         let mut reply = json!({"t":"res","id":request["id"],"ev":0});
                         match ready(&request) {
                             Some((from, result)) if started.elapsed().as_secs() >= from => {
@@ -881,7 +927,6 @@ mod tests {
                                 });
                             }
                         }
-                        requests.lock().unwrap().push(request);
                         if wire.send(&reply.to_string()).await.is_err() {
                             return;
                         }
@@ -899,7 +944,7 @@ mod tests {
         let waited = started.elapsed();
         server.abort();
         let asked = asked.lock().unwrap().clone();
-        (ended.map(|_| ()), waited, asked)
+        (ended.map(|_| ()), waited, asked, client.said)
     }
 
     /// The operations in the order of their first request.
@@ -1012,6 +1057,73 @@ mod tests {
             reap.unwrap()["args"]["role_ids"],
             json!(["live", "history"])
         );
+    }
+
+    /// Event: the client of the account does not say for long who pays, so the core answers a start
+    /// late, or not in time at all. An agent's own command is usually cut after two minutes. A quick
+    /// answer comes without a word on the wait.
+    #[tokio::test(start_paused = true)]
+    async fn a_start_waits_for_a_late_answer_and_ends_before_an_agents_command_is_cut() {
+        let brief = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(brief.path(), "Go on.").unwrap();
+        let brief = brief.path().to_str().unwrap();
+        let start = [
+            "role",
+            "start",
+            "dev",
+            "--project",
+            "alpha",
+            "--main",
+            "--client",
+            "claude_code",
+            "--brief",
+            brief,
+        ];
+        let relaunch = ["role", "relaunch", "dev", "--project", "alpha", "--resume"];
+        let short_wait = [&relaunch[..], &["--wait-rest", "1"]].concat();
+        for (words, op) in [
+            (&start[..], "agent.start"),
+            (&relaunch[..], "agent.relaunch"),
+            (&short_wait[..], "agent.relaunch"),
+        ] {
+            for (late, tries) in [(5, 1), (100, 2), (1_000, 2)] {
+                let (ended, waited, asked, said) = outside_held(words, true, move |request| {
+                    match request["op"].as_str()? {
+                        "project.list" => {
+                            Some((0, json!({"projects":[{"id":"project","key":"alpha"}]})))
+                        }
+                        "role.list" => Some((
+                            0,
+                            json!({"roles":[{"id":"role","key":"dev","terminal_id":"tab"}]}),
+                        )),
+                        "terminal.list" => {
+                            Some((0, json!({"terminals":[{"id":"tab","generation":1}]})))
+                        }
+                        named if named == op => Some((
+                            late,
+                            json!({"role":{"key":"dev","control":{"launch":{"state":"brief_running"}}},
+                                "terminal":{"id":"tab","generation":2,"agent":{}}}),
+                        )),
+                        _ => None,
+                    }
+                })
+                .await;
+                let sent: Vec<_> = asked.iter().filter(|ask| ask["op"] == op).collect();
+                println!("{words:?}, {late}: {waited:?}, {}, said {said}", sent.len());
+                assert_eq!(sent.len(), tries, "{words:?}, {late}");
+                assert_eq!(said, late > 10, "{words:?}, {late}");
+                let id = &sent[0]["op_id"];
+                assert!(sent.iter().all(|ask| ask["op_id"] == *id), "{words:?}");
+                assert_eq!(waited.as_secs(), late.min(115), "{words:?}, {late}");
+                match ended {
+                    Ok(()) => assert!(late < 115, "{words:?}, {late}"),
+                    Err(failure) => {
+                        assert_eq!((failure.exit, late), (5, 1_000), "{words:?}");
+                        assert_eq!(failure.error.details["op_id"], *id, "{words:?}");
+                    }
+                }
+            }
+        }
     }
 
     const THIRTY_SECONDS: Range<Duration> = Duration::from_secs(30)..Duration::from_millis(30_100);

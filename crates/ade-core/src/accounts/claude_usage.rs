@@ -25,8 +25,8 @@ use crate::{
     supervisor::{now, timestamp},
     wire::{
         accounts::{
-            AccountClient, AccountKind, AccountLimitWindow, HomeState, LimitSource, SignInState,
-            parse_limit_timestamp,
+            AccountClient, AccountKind, AccountLimitWindow, ClientVersion, HomeState, LimitSource,
+            SignInState, parse_limit_timestamp,
         },
         usage::UsageNoneWhy,
     },
@@ -187,9 +187,9 @@ pub(super) fn told_since_refused(row: &AccountRecord) -> bool {
     }
 }
 
-/// Whether a start that nobody pressed asks the client nothing here, and goes by the stored sign-in
-/// and the settings (accounts.md 4.4).
-pub(crate) fn goes_by_stored(row: &AccountRecord) -> bool {
+/// Whether nobody can ask the client for new numbers (accounts.md 4.4). It is only asked who is
+/// signed in, and a reading there grows old.
+pub(crate) fn gets_no_numbers(row: &AccountRecord) -> bool {
     row.account.client == AccountClient::ClaudeCode
         && (version_refused(row) || unaskable(row).is_some() && !told_since_refused(row))
 }
@@ -215,6 +215,43 @@ pub(super) fn version_refused(row: &AccountRecord) -> bool {
     row.limit_failure.is_some_and(|(why, _)| why == refused)
 }
 
+/// Whether nothing but the installed version of Claude Code keeps it from telling the limits.
+pub(crate) fn refused_version(row: &AccountRecord) -> Option<ClientVersion> {
+    if row.account.client != AccountClient::ClaudeCode || unaskable(row).is_some() {
+        return None;
+    }
+    match row.limit_failure?.0 {
+        UsageNoneWhy::ClaudeVersionUnsupported => Some(ClientVersion::TooOld),
+        UsageNoneWhy::ClaudeModelCall
+        | UsageNoneWhy::ClaudeCaptureIncomplete
+        | UsageNoneWhy::ProbeBlocked => Some(ClientVersion::Blocked),
+        _ => None,
+    }
+}
+
+/// The file of the installed Claude Code. Another version is another file.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ProgramFile {
+    path: PathBuf,
+    bytes: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl ProgramFile {
+    /// Looks at the file and starts nothing.
+    pub(crate) fn installed(platform: &Platform) -> Option<Self> {
+        let env = platform.shells.base_environment(false).ok()?.env;
+        let program = detection::program(platform, AccountClient::ClaudeCode, &env)?;
+        let path = platform.paths.canonicalize(&program).ok()?;
+        let file = std::fs::metadata(path.as_path()).ok()?;
+        Some(Self {
+            path: path.as_path().to_owned(),
+            bytes: file.len(),
+            modified: file.modified().ok(),
+        })
+    }
+}
+
 /// Why the account gets no reading while no session runs on it.
 pub(super) fn unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     unaskable(row).or_else(|| {
@@ -222,6 +259,22 @@ pub(super) fn unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
         (sign_in.state != SignInState::SignedIn || sign_in.method.as_deref() != Some("claude.ai"))
             .then_some(UsageNoneWhy::ProbeNotEligible)
     })
+}
+
+/// Nothing of its own beside what it was asked.
+///
+/// Not CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: with it the client never asks the service for the
+/// limits, and gives the copy it has kept as if it were new.
+pub(super) fn quiet(env: &mut Environment) {
+    for switch in [
+        "DISABLE_AUTOUPDATER",
+        "DISABLE_TELEMETRY",
+        "DISABLE_ERROR_REPORTING",
+    ] {
+        env.set(switch, "1");
+    }
+    env.set("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1");
+    env.set("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
 }
 
 pub(super) struct Question {
@@ -253,17 +306,7 @@ pub(super) fn prepare(
     env.set("HOME", platform.paths.home().as_os_str());
     env.set("LANG", "C.UTF-8");
     env.set("CI", "1");
-    // Not CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: with it the client never asks the service for
-    // the limits, and gives the copy it has kept as if it were new.
-    for switch in [
-        "DISABLE_AUTOUPDATER",
-        "DISABLE_TELEMETRY",
-        "DISABLE_ERROR_REPORTING",
-    ] {
-        env.set(switch, "1");
-    }
-    env.set("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1");
-    env.set("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+    quiet(&mut env);
     apply_environment(&mut env, row);
 
     let cwd = platform.paths.empty_dir().map_err(|_| unavailable)?;

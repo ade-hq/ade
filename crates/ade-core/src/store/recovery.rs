@@ -544,6 +544,22 @@ impl Store {
         Ok(waited.is_some())
     }
 
+    /// The accounts that the history of this episode names, each with its reason.
+    pub(crate) fn told_in_episode(
+        &self,
+        episode: &Episode,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        let mut rows = self.connection.prepare(
+            "SELECT DISTINCT account_id, reason FROM recovery_history
+             WHERE role_id = ?1 AND episode_id = ?2 AND kind = 'waiting'
+               AND account_id IS NOT NULL AND reason IS NOT NULL",
+        )?;
+        let rows = rows.query_map(params![episode.role_id, episode.id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// When the core last restarted this role because it stood after a limit reset. A line in a
     /// dialogue starts no generation.
     fn last_restart(&self, role: &str) -> Result<Option<Millis>, StoreError> {

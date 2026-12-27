@@ -25,7 +25,9 @@ use super::{
     args::Options,
     commands::{closed_tab_scope, find, is_uuid, match_role, role, role_not_found, role_terminal},
     output::{field, items},
-    tasks, worktrees,
+    tasks,
+    wire::LAUNCH_BOUND,
+    worktrees,
 };
 
 const BRIEF_LIMIT: u64 = 64 * 1024;
@@ -459,15 +461,18 @@ pub(super) async fn execute(
             let session = if *resume { "resume" } else { "new" };
             let mut input =
                 json!({"role_id":target["id"],"expect_generation":generation,"session":session});
-            let bound = (*wait_ms > 0).then(|| {
+            let bound = if *wait_ms > 0 {
                 input["wait_ms"] = json!(wait_ms);
-                Duration::from_millis(u64::from(*wait_ms)) + Duration::from_secs(30)
-            });
+                let rest = Duration::from_millis(u64::from(*wait_ms));
+                (rest + Duration::from_secs(30)).max(LAUNCH_BOUND)
+            } else {
+                LAUNCH_BOUND
+            };
             launch
                 .apply(client, &scope, &target["client"], &mut input)
                 .await?;
             let result = client
-                .write("agent.relaunch", input, args.op_id, bound)
+                .write("agent.relaunch", input, args.op_id, Some(bound))
                 .await?;
             return launch_result(client, args, result, launch.brief.is_some(), false).await;
         }
@@ -648,7 +653,7 @@ pub(super) async fn start_with_title_fallback(
     // An earlier running core rejects the missing field during decoding, before admission.
     let op_id = Some(client.write_id(op_id));
     let result = client
-        .write("agent.start", input.clone(), op_id, None)
+        .write("agent.start", input.clone(), op_id, Some(LAUNCH_BOUND))
         .await;
     if input["role"].get("title").is_none()
         && result.as_ref().is_err_and(|failure| {
@@ -659,7 +664,9 @@ pub(super) async fn start_with_title_fallback(
         })
     {
         input["role"]["title"] = json!(key);
-        return client.write("agent.start", input, op_id, None).await;
+        return client
+            .write("agent.start", input, op_id, Some(LAUNCH_BOUND))
+            .await;
     }
     result
 }

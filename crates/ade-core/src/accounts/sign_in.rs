@@ -22,8 +22,8 @@ use crate::{
     wire::{
         accounts::{
             Account, AccountClient, AccountKind, AccountLimitWindow, AccountOverage, AccountResult,
-            AccountSignIn, LimitSource, ProbeHomeArgs, ProbeHomeResult, SignInSource, SignInState,
-            parse_limit_timestamp,
+            AccountSignIn, CheckSignInResult, LimitSource, ProbeHomeArgs, ProbeHomeResult,
+            SignInSource, SignInState, parse_limit_timestamp,
         },
         common::{ErrorCode, Principal},
         usage::UsageNoneWhy,
@@ -209,7 +209,7 @@ impl Service {
         &self,
         id: &str,
         principal: Option<&Principal>,
-    ) -> Result<AccountResult> {
+    ) -> Result<CheckSignInResult> {
         let store = self.store_handle().ok_or_else(internal)?;
         let row = get(&store.lock().expect("store poisoned"), id)?;
         if !checks_sign_in(row.account.client) {
@@ -220,7 +220,10 @@ impl Service {
                 serde_json::json!({"what": "account.check_sign_in"}),
             ));
         }
-        self.probe_sign_in(row, principal, After::Request)
+        let AccountResult { account } =
+            self.probe_sign_in(row.clone(), principal, After::Request)?;
+        let settings = self.settings_in_the_way(&row, &account.sign_in);
+        Ok(CheckSignInResult { account, settings })
     }
 
     /// Take the folder now at the account's path as the account's own. The client's ordinary check
@@ -479,7 +482,14 @@ impl Service {
                 });
             }
             AccountClient::Codex => {
-                codex::sign_in(&self.platform, row, self.accounts.vendor_timeout, at)
+                let told = codex::sign_in(&self.platform, row, self.accounts.vendor_timeout, at);
+                if let Some(live) = told
+                    .as_ref()
+                    .filter(|live| live.state != SignInState::Unknown)
+                {
+                    self.client_told(row, live);
+                }
+                told
             }
             AccountClient::QwenCode => Some(qwen_presence(row, at, after_tab)),
             AccountClient::Antigravity => agy_probe(self, row, at).0,
@@ -567,21 +577,34 @@ impl Service {
             .map(|(program, _)| program)
     }
 
-    /// The sign-in that `claude auth status` reports for the home of `row`, in `cwd` or in the
-    /// home itself. Nothing is stored. The client is never cut off, since it can be renewing the
-    /// sign-in: `None` when it goes on after the time a check may take.
-    pub(super) fn claude_status(
+    /// The answer of `claude auth status` in `cwd` or in the home of `row`, asked at once: beside an
+    /// introduced client, and where the client has just proved the sign-in, lost it or made it.
+    /// Everybody else goes by `claude_status`. Nothing is stored. The client is never cut off, since
+    /// it can be renewing the sign-in: `None` when it goes on after the time a check may take, and
+    /// when the client that it ran beside has left before the answer.
+    pub(super) fn claude_status_now(
         &self,
         row: &AccountRecord,
         show_who: bool,
         cwd: Option<&Path>,
         turn: Turn,
     ) -> Option<AccountSignIn> {
+        let until = Instant::now() + self.accounts.vendor_timeout;
+        self.claude_status_until(row, show_who, cwd, turn, until)
+    }
+
+    pub(super) fn claude_status_until(
+        &self,
+        row: &AccountRecord,
+        show_who: bool,
+        cwd: Option<&Path>,
+        turn: Turn,
+        until: Instant,
+    ) -> Option<AccountSignIn> {
         let at = now();
         let output = match self.claude_status_command(row, cwd) {
             None => None,
             Some(spec) => {
-                let until = Instant::now() + self.accounts.vendor_timeout;
                 let run = whole_run::run(
                     &self.platform,
                     &spec,
@@ -592,16 +615,33 @@ impl Service {
                     |_| {},
                 );
                 match run {
-                    Run::Ended(output, _, _) => output,
+                    Run::Ended(output, _, turn) if turn.kept() => output,
+                    Run::Ended(..) => return None,
                     Run::Held(..) | Run::GoesOn => return None,
                 }
             }
         };
         let told = output.and_then(|output| self.told_by_status(row, at, show_who, &output));
         if let Some(live) = &told {
-            self.accounts.proofs.told(row, live);
+            self.client_told(row, live);
         }
         Some(told.unwrap_or_else(|| unknown(at)))
+    }
+
+    /// Remembers the answer. The windows get the account where it shows another payer now.
+    pub(super) fn client_told(&self, row: &AccountRecord, live: &AccountSignIn) {
+        if !self.accounts.proofs.told(row, live) {
+            return;
+        }
+        let Some(store) = self.store_handle() else {
+            return;
+        };
+        let store = store.lock().expect("store poisoned");
+        if let Ok(current) = super::get(&store, &row.account.id)
+            && current.file_id == row.file_id
+        {
+            self.publish_account(current, false);
+        }
     }
 
     /// Whether the program that answers `claude auth status` is not there at all. With no

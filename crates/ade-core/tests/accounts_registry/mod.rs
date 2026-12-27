@@ -29,6 +29,7 @@ use uuid::Uuid;
 use super::service_helpers::{Core, hello};
 
 mod catalogue_sources;
+mod claude_introduction;
 mod claude_models;
 mod claude_question;
 mod failed_answers;
@@ -2260,6 +2261,8 @@ fn idle_claude_limits_read_uses_the_account_home_and_caches_the_capture() {
                 .unwrap();
             } else if args == ["--version"] {
                 ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+            } else if args == ["mcp", "serve"] {
+                crate::claude_answers::answer(&ctx);
             } else {
                 assert_eq!(
                     args,

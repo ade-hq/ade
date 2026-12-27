@@ -78,6 +78,13 @@ impl WayOn {
             first_end(block, MoveSkipReason::ReadingUnknown, true),
         ]);
         let next = first([overload.clone(), kept.clone()]);
+        // The core tries again when another version of the client is installed, whenever that is.
+        let another_version = block.is_some_and(|block| {
+            block
+                .skipped
+                .iter()
+                .any(|skip| skip.client_version.is_some())
+        });
         let (until, goes_on) = if recovers {
             let wait = open
                 .filter(|_| ended.is_some())
@@ -96,6 +103,8 @@ impl WayOn {
             )
         } else if next.is_some() && tries {
             (next, true)
+        } else if tries && another_version {
+            (None, true)
         } else {
             (held, false)
         };
