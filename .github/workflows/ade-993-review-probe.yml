@@ -1,0 +1,83 @@
+name: ADE-993 Overview review
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-993-r1
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: Linux review control and geometry in both engines
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_FIXED_HEAD: 7c786e4b416e1aaef18667ae74c4ed3c86051071
+      ADE_PREVIOUS_HEAD: 4e3ec15d6c11b96092804995d445392901c9fea0
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux packages and Bun
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - name: Build product with demo fixture
+        id: build
+        run: |
+          git merge-base --is-ancestor "$ADE_FIXED_HEAD" HEAD
+          git diff --exit-code "$ADE_FIXED_HEAD" HEAD -- ui/src/overview ui/e2e/usage.spec.ts
+          git log -1 --format='%H %s' "$ADE_FIXED_HEAD"
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+          mkdir -p ade-993-evidence/frames
+      - name: Hidden Expense, default card boxes and opened Worktree
+        shell: bash
+        run: |
+          status=0
+          for engine in chromium webkit; do
+            bun run e2e:browser --project="$engine" --workers=2 --retries=0 --reporter=list \
+              --grep='ADE-993 r1' ui/e2e/usage.spec.ts ui/e2e/ade-993-review-probe.spec.ts \
+              2>&1 | tee "ade-993-evidence/$engine.log" || status=1
+            find artifacts/browser -name "r1-$engine-*.png" -exec cp {} ade-993-evidence/frames/ \;
+          done
+          exit "$status"
+      - name: Control on the previous product selector
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          git restore --source "$ADE_PREVIOUS_HEAD" -- ui/src/overview/overview.css
+          bun run build
+          status=0
+          for engine in chromium webkit; do
+            log="ade-993-evidence/control-$engine.log"
+            set +e
+            bun run e2e:browser --project="$engine" --retries=0 --reporter=list \
+              --grep='ADE-993 r1 hidden Expense leaves the narrow folded strip empty' \
+              ui/e2e/usage.spec.ts 2>&1 | tee "$log"
+            control=${PIPESTATUS[0]}
+            set -e
+            if [[ "$control" != 1 ]] \
+              || ! grep -Eq '^  1 failed[[:space:]]*$' "$log" \
+              || ! grep -Fq 'Error: Worktree and Load keep their content height when Expense is hidden' "$log"; then
+              status=1
+            fi
+          done
+          exit "$status"
+      - name: Save measurements and any changed frames
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-993-review-evidence
+          path: ade-993-evidence/
+          if-no-files-found: error
+          retention-days: 7

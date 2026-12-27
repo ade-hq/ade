@@ -60,7 +60,12 @@ export function createDemoOverviewSource(): OverviewSource {
       byProject ??= demoOverviews();
       const overview = byProject.get(projectId);
       return overview
-        ? Promise.resolve(overview)
+        ? Promise.resolve(
+            projectId === "demo-lotos" &&
+              new URLSearchParams(location.search).has("ade993_installed")
+              ? { ...overview, deploy: null }
+              : overview,
+          )
         : Promise.reject(new Error(`Unknown project ${projectId}`));
     },
   };
