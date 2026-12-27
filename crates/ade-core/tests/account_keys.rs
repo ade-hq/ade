@@ -5,18 +5,20 @@
 mod service_helpers;
 
 use std::{
+    ffi::OsStr,
+    fs,
     io::{BufRead, BufReader, Write},
     net::TcpListener,
-    path::Path,
-    sync::{Arc, Mutex},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use ade_core::supervisor::run_with_account_key_vendor;
 use ade_platform::{
-    Interaction, IpcStream, Platform, PlatformError, SecretKey, SecretList, SecretStore,
-    SecretStoreState, SecretValue,
+    BaseEnvironment, Environment, Interaction, IpcStream, Platform, PlatformError, SecretKey,
+    SecretList, SecretStore, SecretStoreState, SecretValue, ShellInfo, Shells,
     fake::{FakeConfig, FakeHandle, platform},
 };
 use serde_json::{Value, json};
@@ -99,7 +101,7 @@ impl Vendor {
                 let (result, body) = match (status, openai) {
                     (200, true) => (
                         "200 OK",
-                        r#"{"object":"list","data":[{"object":"model","id":"test-model"}]}"#,
+                        r#"{"object":"list","data":[{"object":"model","id":"test-model"},{"object":"model","id":"vendor-only"}]}"#,
                     ),
                     (200, false) => (
                         "200 OK",
@@ -188,6 +190,7 @@ fn synthetic_key() -> String {
 struct HoldDeletion {
     store: Arc<dyn SecretStore>,
     held: Mutex<Option<SecretKey>>,
+    wait: Option<(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>)>,
 }
 
 impl SecretStore for HoldDeletion {
@@ -215,6 +218,10 @@ impl SecretStore for HoldDeletion {
 
     fn delete(&self, key: &SecretKey, interaction: Interaction) -> Result<bool, PlatformError> {
         if self.held.lock().unwrap().as_ref() == Some(key) {
+            if let Some((entered, release)) = &self.wait {
+                entered.send(()).unwrap();
+                let _ = release.lock().unwrap().recv_timeout(Duration::from_secs(4));
+            }
             return Err(PlatformError::SecretStore {
                 state: SecretStoreState::Locked,
             });
@@ -237,6 +244,7 @@ fn replacement_does_not_succeed_until_the_previous_entry_is_deleted() {
     let store = Arc::new(HoldDeletion {
         store: platform.secrets.clone(),
         held: Mutex::new(None),
+        wait: None,
     });
     platform.secrets = store.clone();
     let (mut core, _, mut stream) = serve(platform, machine, &vendor);
@@ -300,6 +308,52 @@ fn replacement_does_not_succeed_until_the_previous_entry_is_deleted() {
 }
 
 #[test]
+fn a_waiting_key_store_leaves_the_project_list_available() {
+    let root = tempfile::tempdir().unwrap();
+    let stand_in = synthetic_key();
+    let vendor = Vendor::start(vec![(&stand_in, 200)]);
+    let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+    let (entered, waiting) = mpsc::channel();
+    let (resume, release) = mpsc::channel();
+    let store = Arc::new(HoldDeletion {
+        store: platform.secrets.clone(),
+        held: Mutex::new(None),
+        wait: Some((entered, Mutex::new(release))),
+    });
+    platform.secrets = store.clone();
+    let (mut core, _, mut removing) = serve(platform, machine, &vendor);
+    let (op, id) = add(&core, &mut *removing, &stand_in);
+    *store.held.lock().unwrap() = Some(SecretKey {
+        account: format!("account-key:{}:{op}", id.as_str().unwrap()),
+    });
+    let mut reading = core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["projects"]);
+    core.write(&mut *reading, &greeting);
+    assert_eq!(core.read(&mut *reading)["t"], "welcome");
+
+    core.write(
+        &mut *removing,
+        &json!({"t": "req", "id": 2, "op": "account.key_remove",
+            "op_id": Uuid::now_v7(), "args": {"account_id": id}}),
+    );
+    waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+    let started = Instant::now();
+    let listed = core.request(&mut *reading, 3, "project.list", json!({}));
+    let elapsed = started.elapsed();
+    resume.send(()).unwrap();
+    let removed = core.read(&mut *removing);
+    core.stop(&mut *removing);
+    vendor.finish();
+    assert_eq!(listed["ok"], true);
+    assert_eq!(removed["error"]["details"]["reason"], "store_locked");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "project.list waited for the system key store"
+    );
+}
+
+#[test]
 fn removing_an_account_deletes_its_selected_and_staged_entries() {
     let root = tempfile::tempdir().unwrap();
     let key = synthetic_key();
@@ -335,11 +389,9 @@ fn removing_an_account_deletes_its_selected_and_staged_entries() {
     vendor.finish();
 }
 
-#[test]
-fn migration_43_allows_key_add_after_a_version_42_store() {
-    let root = tempfile::tempdir().unwrap();
+fn version_42_database(root: &Path) -> PathBuf {
     let empty_vendor = Vendor::start(Vec::new());
-    let (mut original, _, mut stream) = start(root.path(), &empty_vendor);
+    let (mut original, _, mut stream) = start(root, &empty_vendor);
     let database = original.client.paths.dirs().state.join("ade.sqlite3");
     original.stop(&mut *stream);
     drop(original);
@@ -353,6 +405,13 @@ fn migration_43_allows_key_add_after_a_version_42_store() {
             )
             .unwrap();
     }
+    database
+}
+
+#[test]
+fn migration_43_allows_key_add_after_a_version_42_store() {
+    let root = tempfile::tempdir().unwrap();
+    let database = version_42_database(root.path());
 
     let key = synthetic_key();
     let vendor = Vendor::start(vec![(&key, 200)]);
@@ -374,6 +433,76 @@ fn migration_43_allows_key_add_after_a_version_42_store() {
         )
         .unwrap();
     assert_eq!(bindings, 1);
+}
+
+#[test]
+fn a_migrated_store_and_its_backups_and_wal_hold_only_the_key_reference() {
+    let root = tempfile::tempdir().unwrap();
+    let database = version_42_database(root.path());
+    let state = database.parent().unwrap();
+
+    let stand_in = synthetic_key();
+    let vendor = Vendor::start(vec![(&stand_in, 200)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let reader = rusqlite::Connection::open(&database).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM accounts;")
+        .unwrap();
+    let (op, id) = add(&core, &mut *stream, &stand_in);
+    let slot = SecretKey {
+        account: format!("account-key:{}:{op}", id.as_str().unwrap()),
+    };
+    assert!(
+        machine
+            .another_instance()
+            .secrets
+            .get(&slot, Interaction::NotAllowed)
+            .unwrap()
+            .is_some(),
+        "the selected entry must exist in the key store"
+    );
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    let binding: String = connection
+        .query_row(
+            "SELECT key_binding FROM accounts WHERE id = ?1",
+            [id.as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&binding).unwrap()["slot"],
+        json!(op)
+    );
+
+    let backups: Vec<_> = fs::read_dir(state.join("backups"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert!(
+        backups.iter().any(|path| path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("ade-v42-"))),
+        "the upgrade must create a backup of version 42"
+    );
+    let wal = state.join("ade.sqlite3-wal");
+    assert!(
+        fs::metadata(&wal).unwrap().len() > 32,
+        "the WAL must have frames"
+    );
+    for path in [&database, &wal].into_iter().chain(backups.iter()) {
+        let bytes = fs::read(path).unwrap();
+        assert!(
+            !bytes
+                .windows(stand_in.len())
+                .any(|part| part == stand_in.as_bytes()),
+            "stand-in key found in {}",
+            path.display()
+        );
+    }
+    drop(connection);
+    drop(reader);
+    core.stop(&mut *stream);
+    vendor.finish();
 }
 
 #[test]
@@ -447,6 +576,85 @@ fn an_openai_key_shows_its_organization_and_cannot_start_without_a_limit() {
     );
     assert_eq!(refused["error"]["code"], "account_unusable");
     assert_eq!(refused["error"]["details"]["reason"], "key_spending_off");
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+struct CodexOnPath {
+    delegate: Arc<dyn Shells>,
+    codex: PathBuf,
+}
+
+impl Shells for CodexOnPath {
+    fn default_shell(&self) -> Result<ShellInfo, PlatformError> {
+        self.delegate.default_shell()
+    }
+
+    fn available(&self) -> Result<Vec<ShellInfo>, PlatformError> {
+        self.delegate.available()
+    }
+
+    fn base_environment(&self, refresh: bool) -> Result<BaseEnvironment, PlatformError> {
+        self.delegate.base_environment(refresh)
+    }
+
+    fn resolve_program(&self, name: &OsStr, env: &Environment) -> Result<PathBuf, PlatformError> {
+        if name == "codex" {
+            return Ok(self.codex.clone());
+        }
+        self.delegate.resolve_program(name, env)
+    }
+}
+
+#[test]
+fn codex_key_models_are_in_both_the_vendor_and_installed_catalogues() {
+    let root = tempfile::tempdir().unwrap();
+    let stand_in = synthetic_key();
+    let vendor = Vendor::openai(vec![(&stand_in, 200)]);
+    let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+    fs::create_dir_all(platform.paths.home()).unwrap();
+    let program = root
+        .path()
+        .join(if cfg!(windows) { "codex.exe" } else { "codex" });
+    fs::write(&program, "fixture executable").unwrap();
+    platform.shells = Arc::new(CodexOnPath {
+        delegate: platform.shells.clone(),
+        codex: program.clone(),
+    });
+    machine.register_program(
+        &program,
+        Arc::new(|ctx, args| {
+            if args == ["debug", "models", "--bundled"] {
+                ctx.write_out(
+                    br#"{"models":[
+                        {"slug":"test-model","visibility":"list","supported_in_api":true,"display_name":"Codex model"},
+                        {"slug":"client-only","visibility":"list","supported_in_api":true}
+                    ]}"#,
+                )
+                .unwrap();
+                ctx.exit(0);
+            } else {
+                ctx.exit(1);
+            }
+        }),
+    );
+    let (mut core, _, mut stream) = serve(platform, machine, &vendor);
+    let added = write(
+        &core,
+        &mut *stream,
+        "account.key_add",
+        Uuid::now_v7(),
+        json!({"client": "codex", "key": stand_in}),
+    );
+    assert_eq!(added["ok"], true);
+    let models = added["result"]["models"].as_array().unwrap();
+    assert_eq!(
+        models.len(),
+        1,
+        "only the intersection belongs in the picker"
+    );
+    assert_eq!(models[0]["id"], "test-model");
+    assert_eq!(models[0]["display_name"], "Codex model");
     core.stop(&mut *stream);
     vendor.finish();
 }

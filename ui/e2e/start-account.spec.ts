@@ -7659,3 +7659,194 @@ test(
     expect(args).not.toHaveProperty("expect_account_id");
   },
 );
+
+test.describe("ADE-1019 account quota", () => {
+  test.use({ timezoneId: "UTC" });
+
+  const readAt = "2026-12-27T14:07:00.000Z";
+  const yesterday = "2026-12-26T14:07:00.000Z";
+  const labels = [
+    "Cedar",
+    "Juniper",
+    "Willow",
+    "Aspen subscription for documentation and integration reviews",
+  ];
+  const options = [own, planned, chosen, codex("Aspen", 4)].map(
+    (entry, index): Common_Account => {
+      const used = [10, 99, 100][index];
+      return {
+        ...entry,
+        kind: "subscription",
+        label: labels[index]!,
+        limits:
+          used === undefined
+            ? null
+            : {
+                source: "codex_app_server",
+                read_at: index === 1 ? yesterday : readAt,
+                verdict: used === 100 ? "full" : "room",
+                windows: [
+                  {
+                    name: "seven_day",
+                    used_percent: used,
+                    resets_at: used === 100 ? "2026-12-31T08:00:00.000Z" : null,
+                    reached: used === 100,
+                    window_minutes: 10_080,
+                  },
+                ],
+              },
+      };
+    },
+  );
+  const scene = {
+    accounts: options,
+    previews: {
+      new: preview(options[0]!, "start"),
+      resume: preview(options[0]!, "resume"),
+    },
+  };
+  const sentToAccounts = (page: Page) =>
+    page.evaluate(() =>
+      (
+        window as unknown as { ADE_LATE_ANSWERS: { sent: string[] } }
+      ).ADE_LATE_ANSWERS.sent.filter((op) => /^(account|agent)\./.test(op)),
+    );
+
+  const languages = process.env.ADE_1019_FRAMES
+    ? (["ru", "en"] as const)
+    : (["en"] as const);
+  for (const language of languages)
+    test(
+      `Opening the account list reads stored quota without a request, ${language} @webkit`,
+      {
+        annotation: {
+          type: "why-languages",
+          description:
+            "The requested frames show the longer Russian hint and its reset time as well as English.",
+        },
+      },
+      async ({ page }, info) => {
+        await page.clock.setFixedTime(new Date(readAt));
+        await addLateAnswers(page);
+        const view = await open(page, language, 390, scene, "agents");
+        const words = catalogs[language];
+        await page
+          .getByRole("button", { name: words.team.roster.add, exact: true })
+          .click();
+        const form = page.getByRole("form", {
+          name: words.team.roleForm.title,
+        });
+        await form
+          .getByRole("radio", {
+            name: words.team.roleForm.areas.design,
+            exact: true,
+          })
+          .check();
+        const field = form.getByRole("combobox", {
+          name: words.terminal.single.account,
+          exact: true,
+        });
+        await expect(field).toHaveText(view.words.byPlan("Cedar"));
+        const before = await sentToAccounts(page);
+        await field.click();
+        const list = page.getByRole("listbox", {
+          name: words.terminal.single.account,
+        });
+        const quota =
+          language === "ru"
+            ? [
+                "Осталось: неделя 90 %",
+                "Осталось: неделя 1 % · на 26 дек., 14:07",
+                "Лимит исчерпан, сброс 31 дек. в 08:00",
+                "Лимит неизвестен",
+              ]
+            : [
+                "Left: week 90%",
+                "Left: week 1% · as of Dec 26, 14:07",
+                "Limit reached, resets Dec 31 at 08:00",
+                "Limit unknown",
+              ];
+        const first = list.getByRole("option").first();
+        await expect(first).toHaveAccessibleDescription(
+          language === "ru"
+            ? "Сейчас: Cedar, осталось 90 % недели"
+            : "Now: Cedar, 90% of the week left",
+        );
+        for (const [index, expected] of quota.entries()) {
+          const option = list.getByRole("option", {
+            name: options[index]!.label,
+            exact: true,
+          });
+          await expect(option).toHaveAccessibleDescription(expected);
+          await expect(option.locator(".dropdown-option-hint")).toHaveText(
+            expected,
+          );
+        }
+        expect(
+          await list
+            .locator(".dropdown-option-hint")
+            .evaluateAll((hints) =>
+              hints.every((hint) => hint.scrollWidth <= hint.clientWidth),
+            ),
+        ).toBe(true);
+        expect(await sentToAccounts(page)).toEqual(before);
+
+        for (const width of process.env.ADE_1019_FRAMES
+          ? [390, 800, 1024, 1200, 1440]
+          : [390]) {
+          if (width !== 390) await page.setViewportSize({ width, height: 960 });
+          await expect(list).toBeVisible();
+          await shot(page, {
+            path: info.outputPath(`ade-1019-open-${language}-${width}.png`),
+          });
+        }
+
+        await list.getByRole("option", { name: "Willow", exact: true }).click();
+        await expect(field).toHaveText("Willow");
+        await expect(field).toHaveAttribute("title", quota[2]!);
+        await expect(field).toHaveAccessibleDescription(quota[2]!);
+        await expect(
+          form.locator(".dropdown-selected-description"),
+        ).toBeVisible();
+        await shot(page, {
+          path: info.outputPath(`ade-1019-chosen-${language}.png`),
+        });
+
+        await field.click();
+        const unknown = list.getByRole("option", {
+          name: labels[3],
+          exact: true,
+        });
+        await expect(unknown).toHaveAccessibleDescription(quota[3]!);
+        await unknown.click();
+        await expect(field).toHaveText(labels[3]!);
+        expect(
+          await field.getAttribute("title"),
+          "An unknown quota must not set the combobox title",
+        ).toBeNull();
+        await expect(field).toHaveAccessibleDescription("");
+        await expect(form.locator(".dropdown-selected-description")).toHaveText(
+          quota[3]!,
+        );
+      },
+    );
+
+  test("The replacement account list describes quota left @webkit", async ({
+    page,
+  }, info) => {
+    await page.clock.setFixedTime(new Date(readAt));
+    const view = await open(page, "en", 800, scene, "terminals", false);
+    await view.openMenu();
+    await view.menu
+      .getByRole("button", { name: view.handover.menu, exact: true })
+      .click();
+    const field = page
+      .locator(".handover-panel")
+      .getByRole("combobox", { name: view.handover.account, exact: true });
+    await field.click();
+    await expect(
+      page.getByRole("option", { name: "Juniper", exact: true }),
+    ).toHaveAccessibleDescription("Left: week 1% · as of Dec 26, 14:07");
+    await shot(page, { path: info.outputPath("ade-1019-handover-en-800.png") });
+  });
+});

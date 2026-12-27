@@ -14,7 +14,7 @@ use std::{
 };
 
 use ade_platform::{
-    Environment, FileId, Paths, has_single_file_link, is_link, open_regular_canonical,
+    Environment, FileId, LaunchSpec, Paths, has_single_file_link, is_link, open_regular_canonical,
     same_file_revision, system_config_paths,
 };
 use chrono::{DateTime, Datelike, Utc};
@@ -25,7 +25,7 @@ use super::{
     CatalogueFiles, HomeLocation, LaunchDirectory, ResolveArgs, Result, Service, SignInState,
     Snapshot, Source, Why, label, model, model_id, now, parse_rows, watch_absence, watch_file,
 };
-use crate::accounts::{billing_route, detection, models::valid_effort, versions};
+use crate::accounts::{billing_route, detection, models::valid_effort, vendor_output, versions};
 
 const CLIENT: AccountClient = AccountClient::Codex;
 const CACHE_FILE: &str = "models_cache.json";
@@ -405,24 +405,48 @@ struct Binary {
 impl Binary {
     fn resolve(service: &Service, env: &Environment) -> Local<Self> {
         let path = detection::program(&service.platform, CLIENT, env).ok_or(Why::Unsupported)?;
+        let paths = &service.platform.paths;
+        let file = paths.file_id(&path).map_err(|_| Why::Unsupported)?;
         if service
             .preferred_codex_launcher()
-            .is_some_and(|preferred| preferred != path)
+            .is_some_and(|preferred| paths.file_id(&preferred).ok().as_ref() != Some(&file))
         {
             return Err(Why::Unsupported);
         }
         let meta = fs::metadata(&path).map_err(|_| Why::Unsupported)?;
         Ok(Self {
-            file: service
-                .platform
-                .paths
-                .file_id(&path)
-                .map_err(|_| Why::Unsupported)?,
+            file,
             path,
             len: meta.len(),
             modified: meta.modified().ok(),
         })
     }
+}
+
+/// Obtain the installed client's bundled catalogue without asking it to sign in or refresh.
+pub(super) fn bundled_key_models(service: &Service) -> Local<Vec<super::AccountModelOption>> {
+    let mut env = crate::pty::terminal_environment(service).map_err(|_| Why::Unsupported)?;
+    let binary = Binary::resolve(service, &env)?;
+    billing_route::subscription_environment(CLIENT, &mut env);
+    let (code, bytes) = vendor_output(
+        &service.platform,
+        &LaunchSpec {
+            program: binary.path.clone(),
+            args: ["debug", "models", "--bundled"].map(Into::into).into(),
+            cwd: service.platform.paths.home().to_owned(),
+            env: env.clone(),
+            tag: format!("account.codex_models:{}", uuid::Uuid::now_v7()),
+            sandbox: None,
+        },
+        CODEX_VERSION_BUDGET,
+        MAX_BYTES,
+    )
+    .ok_or(Why::SourceFailed)?;
+    if code != 0 || Binary::resolve(service, &env)? != binary {
+        return Err(Why::Unsupported);
+    }
+    let catalogue = serde_json::from_slice(&bytes).map_err(|_| Why::InvalidCatalog)?;
+    codex_rows(&catalogue, AccountKind::ApiKey)
 }
 
 /// Read the selected local source, then check the account and launch scope again

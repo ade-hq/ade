@@ -17,7 +17,8 @@ impl From<PlatformError> for KeyStoreError {
             PlatformError::SecretStore {
                 state: SecretStoreState::Locked,
             }
-            | PlatformError::UserDenied { .. } => Self::Locked,
+            | PlatformError::UserDenied { .. }
+            | PlatformError::Timeout { .. } => Self::Locked,
             _ => Self::Unavailable,
         }
     }

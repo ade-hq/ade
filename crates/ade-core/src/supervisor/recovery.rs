@@ -80,16 +80,20 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
     // The Git step of a creation is settled (its trees were read above), then the creation.
     crate::projects::create::settle_at_startup(service, store);
 
-    let mut store = store.lock().expect("store poisoned");
     service.trace("operations.settle");
-    for operation in store.operations_for_recovery()? {
+    let operations = store
+        .lock()
+        .expect("store poisoned")
+        .operations_for_recovery()?;
+    for operation in operations {
         if operation.finished.is_none() {
-            if service.recover_key_retirement(&mut store, &operation) {
+            if service.recover_key_retirement(store, &operation) {
                 continue;
             }
-            if !service.recover_pending_key(&store, &operation)? {
+            if !service.recover_pending_key(store, &operation)? {
                 continue;
             }
+            let mut store = store.lock().expect("store poisoned");
             let id = operation.request.op_id;
             if operation.request.op == "pick.policy.replace" {
                 crate::ipc::recover_policy(service, &mut store, operation)?;
@@ -107,7 +111,11 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
             }
         }
     }
-    service.clean_account_key_entries(&store)?;
+    service.clean_account_key_entries(store)?;
+    let accounts = store.lock().expect("store poisoned").accounts()?;
+    for row in accounts.into_iter().filter(|row| row.account.key.is_some()) {
+        service.refresh_account_key(store, &row.account.id)?;
+    }
     Ok(())
 }
 

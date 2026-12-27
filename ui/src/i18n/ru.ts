@@ -112,6 +112,9 @@ const tokenCount = (count: number) =>
 
 /** «в 14:00» today, «12 дек., 14:00» on another day. */
 const at = (iso: string) => (isToday(iso) ? `в ${moment(iso)}` : moment(iso));
+const weeklyQuotaLeft = (week: number) =>
+  `осталось ${percentOf(Math.max(0, 100 - week))} недели`;
+
 /** The same of a `moment` that is ready. */
 const atReady = (time: string) =>
   /^\d{2}:\d{2}$/.test(time) ? `в ${time}` : time;
@@ -1087,6 +1090,7 @@ export const ru: typeof en = {
       key_missing: "На этом устройстве нет ключа.",
       key_locked:
         "Чтобы использовать ключ, разблокируйте системное хранилище паролей.",
+      key_removing: "Дождитесь удаления ключа.",
       key_rejected: "Поставщик отклонил этот ключ.",
       key_spending_off: "Задайте предел расходов перед запуском на этом ключе.",
       // ADE-183: a start the ceiling or the project's share holds (accounts.md 4.4).
@@ -1106,8 +1110,33 @@ export const ru: typeof en = {
       vendor_limit_unknown: "Текущий лимит подписки неизвестен.",
       account_held: "Аккаунт на паузе",
     } as Partial<Record<string, string>>,
+    limitLeft: {
+      week: "неделя",
+      fiveHours: "5 часов",
+      day: "день",
+      month: "месяц",
+      left: (windows: string) => `Осталось: ${windows}`,
+      lessThanOne: `меньше ${percentOf(1)}`,
+      reached: "Лимит исчерпан",
+      reachedWindow: (window: string) => `Лимит исчерпан (${window})`,
+      reset: (iso: string, now: number) => {
+        const time = moment(iso, new Date(now)).replace(
+          /,? (\d{2}:\d{2})$/,
+          " в $1",
+        );
+        return `сброс ${atReady(time).replace(/в (?=\d{2}:\d{2}$)/, "в\u00a0")}`;
+      },
+      unknown: "Лимит неизвестен",
+      awaitingReading: "Лимит сбросился, ждём новых данных",
+      asOf: (line: string, iso: string, now: number) =>
+        `${line} · на ${moment(iso, new Date(now))}`,
+      apiKey: "Оплата по ключу",
+      now: (account: string, line: string) => `Сейчас: ${account}, ${line}`,
+      weekLeft: weeklyQuotaLeft,
+    },
     /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
     launchAccount: {
+      checkingCharges: "Проверяем доплату…",
       byPlan: (account: string) => `По плану проекта: «${account}»`,
       byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
       byPlanNoneUntil: (until: string) =>
@@ -1453,7 +1482,6 @@ export const ru: typeof en = {
     pickAccount: "Выберите аккаунт",
     defaultAccount: (label: string | null) =>
       label ? `По умолчанию · ${label}` : "По умолчанию",
-    limitLine: (value: string) => `Лимит: ${value}`,
     context: "Контекст",
     resume: "Продолжить эту сессию",
     fresh: "Новая сессия с передачей контекста",
@@ -4352,8 +4380,7 @@ export const ru: typeof en = {
         "Занятость как в «Лимитах», вместе с ролями, уже выбранными для нового проекта.",
       usage: (fiveHour: number, week: number) =>
         `5 ч: ${percentOf(fiveHour)} · неделя: ${percentOf(week)}`,
-      left: (week: number) =>
-        `осталось ${percentOf(Math.max(0, 100 - week))} недели`,
+      left: weeklyQuotaLeft,
       spent: (reset: string | null) =>
         reset ? `лимит исчерпан, сброс ${atReady(reset)}` : "лимит исчерпан",
       noAccounts: (program: string) =>
@@ -6394,7 +6421,6 @@ export const ru: typeof en = {
   accounts: {
     keys: {
       add: "Добавить ключ API",
-      replace: "Заменить ключ",
       stepOne: "Шаг 1 из 3",
       stepTwo: "Шаг 2 из 3",
       key: "Ключ",
@@ -6405,7 +6431,30 @@ export const ru: typeof en = {
         "adehq хранит ключ в хранилище паролей этой системы. В журналах и копиях данных adehq его нет.",
       check: "Проверить",
       checkAgain: "Проверить ещё раз",
+      checkStatus: "Проверить состояние",
+      pendingAdd: "Ключ ещё сохраняется.",
+      pendingReplacement: "Прежний ключ ещё удаляется.",
+      saved: "Ключ сохранён",
+      chip: {
+        stored: "Ключ проверен",
+        missing: "Нет ключа",
+        locked: "Хранилище закрыто",
+        rejected: "Ключ отклонён",
+      },
+      state: {
+        stored: "Ключ проверен",
+        missing: "Здесь нет ключа. Вставьте его снова.",
+        locked: "Системное хранилище паролей заблокировано.",
+        rejected: "Поставщик отклонил ключ.",
+      },
+      pasteAgain: "Вставить ключ снова",
+      replace: "Заменить ключ",
+      remove: "Удалить ключ",
+      removing: "Удаляем ключ…",
+      removeNote: (vendor: string) =>
+        `Это удалит ключ из adehq. Ключ будет работать, пока вы не удалите его в консоли ${vendor}.`,
       checking: "Проверяем ключ…",
+      unlockPrompt: "Разблокируйте хранилище ключей в окне системы.",
       readOnlyCheck:
         "Проверка только читает список моделей и не запускает агента.",
       cancel: "Отмена",
@@ -6437,14 +6486,13 @@ export const ru: typeof en = {
       },
       spendingOff:
         "Чтобы запускать агентов с этим ключом, задайте денежный предел.",
-      unlock: "Открыть и сохранить",
+      retry: "Повторить",
       rejected: (vendor) =>
         `${vendor} не принял этот ключ. Проверьте, что он скопирован целиком и не удалён в консоли.`,
       noPermission: "У ключа нет права читать список моделей.",
       silent: (vendor) =>
         `${vendor} не ответил за 10 секунд. Ключ не сохранён, он остался в поле.`,
-      locked:
-        "Ключ верный, но хранилище паролей закрыто. Откройте его в окне системы, и adehq сохранит ключ.",
+      locked: "Ключ не прочитан: хранилище ключей закрыто.",
       unavailable:
         "Системное хранилище паролей недоступно. Включите его и повторите.",
       insecure:
@@ -6454,6 +6502,20 @@ export const ru: typeof en = {
     },
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
+      checked: (iso: string) => `Доплаты нет. Проверено ${at(iso)}.`,
+      checkedEnabled: (iso: string) =>
+        `Доплата включена. Проверено ${at(iso)}.`,
+      creditsMayBeSpent: (iso: string) =>
+        `На балансе есть кредиты, работа может их тратить. Проверено ${at(iso)}.`,
+      byYourAnswer: "Доплаты нет, по вашему ответу.",
+      checkFailed: "Сейчас проверить не удалось.",
+      checkAgain: "Проверить ещё раз",
+      enabled: "Доплата включена: после лимита тратятся деньги",
+      credits: (balance: string) => `Кредитов на балансе: ${balance}`,
+      automaticTopUp: (name: string) =>
+        `Включено ли автопополнение у «${name}»? Кредитов сейчас ноль, но с автопополнением OpenAI может купить их сам.`,
+      topUpWhere: "Settings, Usage",
+      topUp: { off: "Выключено", on: "Включено", dont_know: "Не знаю" },
       /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */
       leftToPerson,
       /** The same two of accounts that are signed in with a token. */

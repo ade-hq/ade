@@ -133,6 +133,24 @@ jobs:
           cargo test --locked -p ade-core --features test-loopback --lib ipc::control::tests::account_plan::key_without_limit::recovery_cannot_restart_on_an_owned_key_without_a_limit -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
           grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
           grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
+      - name: Read projects while the key store waits
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: |
+          cargo test --locked -p ade-core --features test-loopback --test account_keys a_waiting_key_store_leaves_the_project_list_available -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
+          grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
+      - name: Scan the migrated database, WAL, and backup bytes
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: |
+          cargo test --locked -p ade-core --features test-loopback --test account_keys a_migrated_store_and_its_backups_and_wal_hold_only_the_key_reference -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
+          grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
+      - name: Intersect OpenAI models with the installed Codex catalogue
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: |
+          cargo test --locked -p ade-core --features test-loopback --test account_keys codex_key_models_are_in_both_the_vendor_and_installed_catalogues -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
+          grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+          grep -F "test result: ok. 1 passed; 0 failed" "$RUNNER_TEMP/ade-924-case.log"
       - name: Check the core and key cases with Clippy
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: cargo clippy --locked -p ade-core --features test-loopback --lib --test account_key_diagnostics --test account_keys -- -D warnings
@@ -157,9 +175,34 @@ jobs:
 
           path = Path("crates/ade-core/src/accounts/keys.rs")
           source = path.read_text()
-          start = source.index("                let known = store.operation_row(slot)?")
-          end = source.index("                let selected = store.account(id)?", start)
-          path.write_text(source[:start] + source[end:])
+          start = source.index("                    let known = store.operation_row(slot)?")
+          end = source.index("                    known && ", start)
+          source = source[:start] + source[end:].replace("known && ", "", 1)
+          marker = "        let deleted = self.delete_owned_key_entries(&row);"
+          assert source.count(marker) == 1
+          source = source.replace(marker, "        let blocked_store = handle.lock().expect(\"store poisoned\");\n"
+                                  + marker + "\n        drop(blocked_store);")
+          path.write_text(source)
+
+          path = Path("crates/ade-core/src/accounts/model_catalog.rs")
+          source = path.read_text()
+          marker = ".filter(|model| vendor_ids.contains(model.id.as_str()))"
+          assert source.count(marker) == 1
+          path.write_text(source.replace(marker, ""))
+
+          path = Path("crates/ade-core/tests/account_keys.rs")
+          source = path.read_text()
+          start = source.index("fn a_migrated_store_and_its_backups_and_wal_hold_only_the_key_reference()")
+          at = source.index("    let backups: Vec<_> =", start)
+          source = source[:at] + """
+              connection
+                  .execute(
+                      "UPDATE accounts SET key_binding = json_set(key_binding, '$.test_leak', ?1) WHERE id = ?2",
+                      [stand_in.as_str(), id.as_str().unwrap()],
+                  )
+                  .unwrap();
+          """ + source[at:]
+          path.write_text(source)
 
           path = Path("crates/ade-core/src/accounts/model_catalog/openai.rs")
           source = path.read_text()
@@ -256,4 +299,34 @@ jobs:
           fi
           grep -Fx "running 1 test" "$log"
           grep -oF "OpenAI's payer suffix must come from its organization header" "$log"
+          grep -F "0 passed; 1 failed" "$log"
+      - name: Negative control for read projects while the key store waits
+        if: ${{ !cancelled() && steps.unfiltered.outcome == 'success' }}
+        run: |
+          log="$RUNNER_TEMP/ade-924-unfiltered.log"
+          if cargo test --locked -p ade-core --features test-loopback --test account_keys a_waiting_key_store_leaves_the_project_list_available -- --exact > "$log" 2>&1; then
+            exit 1
+          fi
+          grep -Fx "running 1 test" "$log"
+          grep -oF "project.list waited for the system key store" "$log"
+          grep -F "0 passed; 1 failed" "$log"
+      - name: Negative control for scan the migrated database, wal, and backup bytes
+        if: ${{ !cancelled() && steps.unfiltered.outcome == 'success' }}
+        run: |
+          log="$RUNNER_TEMP/ade-924-unfiltered.log"
+          if cargo test --locked -p ade-core --features test-loopback --test account_keys a_migrated_store_and_its_backups_and_wal_hold_only_the_key_reference -- --exact > "$log" 2>&1; then
+            exit 1
+          fi
+          grep -Fx "running 1 test" "$log"
+          grep -oE "stand-in key found in .*ade[.]sqlite3-wal" "$log"
+          grep -F "0 passed; 1 failed" "$log"
+      - name: Negative control for intersect openai models with the installed codex catalogue
+        if: ${{ !cancelled() && steps.unfiltered.outcome == 'success' }}
+        run: |
+          log="$RUNNER_TEMP/ade-924-unfiltered.log"
+          if cargo test --locked -p ade-core --features test-loopback --test account_keys codex_key_models_are_in_both_the_vendor_and_installed_catalogues -- --exact > "$log" 2>&1; then
+            exit 1
+          fi
+          grep -Fx "running 1 test" "$log"
+          grep -oF "only the intersection belongs in the picker" "$log"
           grep -F "0 passed; 1 failed" "$log"

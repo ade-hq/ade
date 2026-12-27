@@ -142,6 +142,7 @@ export function usePlanPreview(input: {
   actions: () => AccountActions | null;
   projectId: () => string | undefined;
   roleId: () => string | undefined;
+  automaticAccounts?: boolean;
   plan?: () => Plan | undefined;
   version: () => readonly unknown[];
 }) {
@@ -184,15 +185,17 @@ export function usePlanPreview(input: {
     const asked = untrack(inputs);
     const [about] = asked;
     const [actions, project_id, role_id, plan] = about;
-    if (!actions || !project_id || !role_id) return;
+    if (!actions || !project_id || (!role_id && !input.automaticAccounts))
+      return;
     const stillWanted = () => active && untrack(subject) === about;
     setLoading(true);
     try {
-      const reply = await actions.previewPlan({
-        project_id,
-        role_id,
-        ...(plan ? { plan } : {}),
-      });
+      const draft = plan ? { plan } : {};
+      const reply = await actions.previewPlan(
+        role_id
+          ? { project_id, role_id, ...draft }
+          : { project_id, target: "automatic_accounts", ...draft },
+      );
       const latest = untrack(inputs);
       if (!stillWanted()) return;
       // A single change can wait for its own reply. During a stream of changes,
@@ -228,7 +231,9 @@ export function usePlanPreview(input: {
       retry = undefined;
     }
     if (retry === undefined) {
-      setLoading(!!actions && !!project && !!role);
+      setLoading(
+        !!actions && !!project && (!!role || !!input.automaticAccounts),
+      );
       pacer.poke();
     }
   });

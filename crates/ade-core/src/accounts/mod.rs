@@ -9,6 +9,7 @@ pub(crate) mod claude_usage;
 pub mod codex;
 pub(crate) mod departure;
 mod detection;
+pub(crate) mod extra_usage;
 pub(crate) mod gate;
 mod generator;
 mod generator_choices;
@@ -105,6 +106,7 @@ pub(crate) struct Registry {
     versions: versions::Cache,
     pub(crate) model_catalogs: model_catalog::Catalogs,
     key_mutation: Mutex<()>,
+    key_access: Mutex<keys::KeyAccess>,
     pub(crate) projections: projection::Projections,
 }
 
@@ -160,6 +162,7 @@ impl Default for Registry {
             versions: versions::Cache::default(),
             model_catalogs: model_catalog::Catalogs::default(),
             key_mutation: Mutex::default(),
+            key_access: Mutex::default(),
             projections: projection::Projections::default(),
         }
     }
@@ -425,9 +428,13 @@ impl Service {
     ) -> Result<ResolveResult> {
         require_launch_available(args.client, "account.resolve")?;
         let store = self.store_handle().ok_or_else(internal)?;
+        let (id, resolved_by) = {
+            let store = store.lock().expect("store poisoned");
+            select(&store, args)?
+        };
+        self.refresh_account_key(&store, &id).map_err(store_error)?;
         let account = {
             let store = store.lock().expect("store poisoned");
-            let (id, resolved_by) = select(&store, args)?;
             let row = get(&store, &id)?;
             if row.account.client != args.client {
                 return Err(invalid("/args/account_id", "client_mismatch"));
@@ -569,7 +576,7 @@ impl Service {
         row.account.projection = projection;
         row.sole_writer_confirmed_at =
             (origin == HomeOrigin::Adopted && projection == Projection::Ade).then_some(at);
-        row.account.overage = args.overage.unwrap_or(AccountOverage::Unknown);
+        row.set_person_overage(args.overage.unwrap_or(AccountOverage::Unknown));
         let registered = store.registered_accounts().map_err(store_error)?;
         row.account.is_default = !registered
             .iter()
@@ -641,7 +648,7 @@ impl Service {
         row.account.id = id;
         row.account.home.origin = HomeOrigin::Created;
         row.account.projection = Projection::Ade;
-        row.account.overage = args.overage.unwrap_or(AccountOverage::Unknown);
+        row.set_person_overage(args.overage.unwrap_or(AccountOverage::Unknown));
         row.account.is_default = !live.iter().any(|row| row.account.client == args.client)
             || args.make_default == Some(true);
         let previous = clear_previous(&live, &row, at);
@@ -771,6 +778,7 @@ impl Service {
             };
         }
         let original = row.account.clone();
+        let original_charges = row.charges.clone();
         if let Some(label) = &args.label {
             row.account.label.clone_from(label);
         }
@@ -801,18 +809,29 @@ impl Service {
             row.account.limit_ceiling_percent = None;
         }
         if let Some(overage) = args.overage {
-            row.account.overage = overage;
+            row.set_person_overage(overage);
+        }
+        if let Some(answer) = args.codex_top_up {
+            if row.account.client != AccountClient::Codex
+                || row.account.kind != crate::wire::accounts::AccountKind::Subscription
+            {
+                return Err(invalid("/args/codex_top_up", "not_a_codex_subscription"));
+            }
+            row.charges.codex_top_up = Some(answer);
         }
         // The owner's `none` does not outlast the setting that spends credits (1.4); with the
         // setting off the owner's word stands.
         if row.account.overage == AccountOverage::None && agy_usage::credits_on(&row) {
-            row.account.overage = AccountOverage::Possible;
+            row.set_person_overage(AccountOverage::Possible);
         }
+        row.charges
+            .reconcile(&mut row.account, at, self.accounts.limits.fresh_ms);
         if let Some(projection) = args.projection {
             row.account.projection = projection;
         }
         // A second handover of the same folder changes nothing in the row itself.
         if row.account != original
+            || row.charges != original_charges
             || row.sole_writer_confirmed_at != confirmation
             || adoption.is_some()
         {
@@ -895,26 +914,25 @@ impl Service {
             .key_mutation
             .lock()
             .expect("key mutation lock");
-        let store = self.store_handle().ok_or_else(internal)?;
-        let mut store = store.lock().expect("store poisoned");
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let mut store = handle.lock().expect("store poisoned");
         if let Some(result) = receipt.check(&*store)? {
             return Ok(result);
         }
         let mut row = get(&store, id)?;
-        let terminals = store.account_live_terminals(id).map_err(store_error)?;
-        if !terminals.is_empty() {
-            return Err(error(
-                ErrorCode::Conflict,
-                "A terminal still uses this account",
-                false,
-                json!({"state": "in_use", "terminal_ids": terminals}),
-            ));
-        }
-        let projects = store.account_affected_projects(id).map_err(store_error)?;
-        let at = now();
-        row.account.is_default = false;
-        row.removed_at = Some(at);
-        row.touch(at);
+        let require_idle = |store: &Store| -> Result<()> {
+            let terminals = store.account_live_terminals(id).map_err(store_error)?;
+            if !terminals.is_empty() {
+                return Err(error(
+                    ErrorCode::Conflict,
+                    "A terminal still uses this account",
+                    false,
+                    json!({"state": "in_use", "terminal_ids": terminals}),
+                ));
+            }
+            Ok(())
+        };
+        require_idle(&store)?;
         let progress = progress();
         let mut receipt = Receipt {
             request: receipt.request.clone(),
@@ -926,9 +944,36 @@ impl Service {
         if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
             return Ok(result);
         }
-        if let Err(failure) = self.delete_owned_key(&mut row) {
-            return Err(self.fail_account_write(&mut store, &receipt, &progress, failure));
+        let removal = row.account.key.as_ref().map(|_| self.block_key_starts(id));
+        if removal.is_some() {
+            drop(store);
+            let deleted = self.delete_owned_key_entries(&row);
+            store = handle.lock().expect("store poisoned");
+            row = match deleted.and_then(|()| {
+                require_idle(&store)?;
+                get(&store, id)
+            }) {
+                Ok(row) => row,
+                Err(failure) => {
+                    return Err(self.fail_account_write(&mut store, &receipt, &progress, failure));
+                }
+            };
+            if let Some(key) = &mut row.account.key {
+                key.slot = None;
+                key.state = crate::wire::account_keys::AccountKeyState::Missing;
+                row.account.payer_ref = None;
+            }
         }
+        let projects = match store.account_affected_projects(id).map_err(store_error) {
+            Ok(projects) => projects,
+            Err(failure) => {
+                return Err(self.fail_account_write(&mut store, &receipt, &progress, failure));
+            }
+        };
+        let at = now();
+        row.account.is_default = false;
+        row.removed_at = Some(at);
+        row.touch(at);
         let result = object(RemoveResult {
             account_id: id.into(),
         });
@@ -942,6 +987,7 @@ impl Service {
                 Change::ClearAccountPreferences(id),
             ],
         )?;
+        self.forget_key_access(id);
         self.accounts.model_catalogs.remove(id);
         let paths = self.platform.paths.as_ref();
         self.accounts.model_catalogs.lists.remove(paths, id);
@@ -1087,6 +1133,13 @@ impl Service {
         );
         self.show_home(&mut account, &row.canonical, binding);
         self.publish_account_snapshot(account, added)
+    }
+
+    fn notify_extra_charges(&self, previous: AccountOverage, account: &Account) {
+        if previous != AccountOverage::Possible && account.overage == AccountOverage::Possible {
+            self.notifications
+                .extra_usage_enabled(self, &account.id, &account.label);
+        }
     }
 
     fn show_home(
@@ -1276,6 +1329,7 @@ fn new_account(
             payer_ref: None,
             limit_ceiling_percent: None,
             overage: AccountOverage::Unknown,
+            extra_charges: None,
             home: AccountHome {
                 path: home.path,
                 canonical_path: Some(home.canonical.as_str().into()),
@@ -1294,6 +1348,7 @@ fn new_account(
             created_at: timestamp(at),
             updated_at: timestamp(at),
         },
+        charges: Default::default(),
         limit_failure: None,
         canonical: home.canonical,
         file_id: home.file_id,

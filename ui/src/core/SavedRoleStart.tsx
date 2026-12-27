@@ -53,6 +53,12 @@ import {
   watchPanel,
   type WaitingLaunch,
 } from "./waiting-launch";
+import {
+  createChargeProgress,
+  createEarlyChargeCheck,
+  pressChargeAccount,
+  previewChargeAccounts,
+} from "./launch-charge-check";
 
 /** The role already exists. Ask for an account on its saved client before its first start. */
 export function SavedRoleStart(props: {
@@ -80,6 +86,23 @@ export function SavedRoleStart(props: {
   const [checking, setChecking] = createSignal(false);
   const [defaultOffer, setDefaultOffer] = createSignal(false);
   const [accountChoice, chooseAccount] = createSignal("");
+  const chargeProgress = createChargeProgress(controls.busy);
+  createEarlyChargeCheck(controls.accounts, () => {
+    if (!props.open || props.role.local) return;
+    const picked = accountChoice();
+    if (picked) return [picked];
+    const preview = launch.preview();
+    return preview ? previewChargeAccounts(preview) : [];
+  });
+  const checksCharges = () =>
+    !accountChoice() &&
+    Boolean(
+      pressChargeAccount(
+        launch.preview(),
+        controls.accounts()?.list(),
+        props.role.client,
+      ),
+    );
   let button: HTMLButtonElement | undefined;
   let pendingRetryButton: HTMLButtonElement | undefined;
   let checkButton: HTMLButtonElement | undefined;
@@ -659,6 +682,8 @@ export function SavedRoleStart(props: {
                   .join(" ") || undefined
               }
               onClick={() => {
+                if (controls.busy()) return;
+                chargeProgress.begin(checksCharges());
                 launch.start(
                   accountChoice(),
                   needsModel() ? model().trim() : undefined,
@@ -666,7 +691,9 @@ export function SavedRoleStart(props: {
                 );
               }}
             >
-              {strings.team.roster.live.startShort}
+              {chargeProgress.active()
+                ? strings.core.launchAccount.checkingCharges
+                : strings.team.roster.live.startShort}
             </button>
             <Show when={empty()}>
               <p id={whyId} class="muted">

@@ -7,6 +7,7 @@ import {
   type Args,
   type ClientFrame,
   type DataFrame,
+  type KeySubmission,
   type Mutation,
   type Operation,
   type RequestOperation,
@@ -397,7 +398,7 @@ export class CoreClient {
   }
 
   /** Submit a key without keeping a serialized copy for automatic replay. */
-  submitAccountKey<K extends "account.key_add" | "account.key_replace">(
+  submitAccountKey<K extends KeySubmission>(
     op: K,
     args: Args<K>,
     opId: string,

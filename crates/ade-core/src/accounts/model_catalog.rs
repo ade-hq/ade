@@ -523,7 +523,20 @@ impl Service {
             AccountClient::ClaudeCode => {
                 anthropic::check(self, self.key_endpoint(anthropic::ENDPOINT)?, key)
             }
-            AccountClient::Codex => openai::check(self, self.key_endpoint(openai::ENDPOINT)?, key),
+            AccountClient::Codex => {
+                let checked = openai::check(self, self.key_endpoint(openai::ENDPOINT)?, key)?;
+                let vendor_ids: HashSet<_> = checked
+                    .models
+                    .iter()
+                    .map(|model| model.id.as_str())
+                    .collect();
+                let eligible = codex::bundled_key_models(self)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|model| vendor_ids.contains(model.id.as_str()))
+                    .collect();
+                CheckedModels::from_response(checked.payer_ref, eligible, key)
+            }
             _ => Err(Why::Unsupported),
         }
     }
@@ -802,8 +815,9 @@ impl Service {
         &self,
         args: &ResolveArgs,
         cwd: &Path,
+        probe: bool,
     ) -> Result<ModelOptionsResult> {
-        self.read_model_catalog_inner(args, true, Some(cwd))
+        self.read_model_catalog_inner(args, probe, Some(cwd))
     }
 
     pub(crate) fn managed_catalogue_directory(

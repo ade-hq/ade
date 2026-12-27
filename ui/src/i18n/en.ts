@@ -104,6 +104,9 @@ const {
 
 /** "at 14:00" today, "Dec 12, 14:00" on another day. */
 const at = (iso: string) => (isToday(iso) ? `at ${moment(iso)}` : moment(iso));
+const weeklyQuotaLeft = (week: number, period = "weekly quota") =>
+  `${percentOf(Math.max(0, 100 - week))} of ${period} left`;
+
 /** The same of a `moment` that is ready. */
 const atReady = (time: string) =>
   /^\d{2}:\d{2}$/.test(time) ? `at ${time}` : time;
@@ -1086,6 +1089,7 @@ export const en = {
       expired: "The account's sign-in has expired",
       key_missing: "The key is missing on this device.",
       key_locked: "Unlock the system password store to use this key.",
+      key_removing: "Wait for key removal to finish.",
       key_rejected: "The vendor rejected this key.",
       key_spending_off: "Set a spending limit before starting on this key.",
       // ADE-183: a start the ceiling or the project's share holds (accounts.md 4.4).
@@ -1104,8 +1108,33 @@ export const en = {
       vendor_limit_unknown: "The account's current vendor limit is unknown.",
       account_held: "The account is on hold",
     } as Partial<Record<string, string>>,
+    limitLeft: {
+      week: "week",
+      fiveHours: "5 hours",
+      day: "day",
+      month: "month",
+      left: (windows: string) => `Left: ${windows}`,
+      lessThanOne: `less than ${percentOf(1)}`,
+      reached: "Limit reached",
+      reachedWindow: (window: string) => `Limit reached (${window})`,
+      reset: (iso: string, now: number) => {
+        const time = moment(iso, new Date(now)).replace(
+          /,? (\d{2}:\d{2})$/,
+          " at $1",
+        );
+        return `resets ${atReady(time).replace(/at (?=\d{2}:\d{2}$)/, "at\u00a0")}`;
+      },
+      unknown: "Limit unknown",
+      awaitingReading: "The limit has reset, waiting for new numbers",
+      asOf: (line: string, iso: string, now: number) =>
+        `${line} · as of ${moment(iso, new Date(now))}`,
+      apiKey: "Paid by API key",
+      now: (account: string, line: string) => `Now: ${account}, ${line}`,
+      weekLeft: (used: number) => weeklyQuotaLeft(used, "the week"),
+    },
     /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
     launchAccount: {
+      checkingCharges: "Checking extra charges…",
       byPlan: (account: string) => `By the project plan: “${account}”`,
       byPlanNone: "By the project plan: no account has room now",
       byPlanNoneUntil: (until: string) =>
@@ -1453,7 +1482,6 @@ export const en = {
     pickAccount: "Choose an account",
     defaultAccount: (label: string | null) =>
       label ? `Default · ${label}` : "Default",
-    limitLine: (value: string) => `Limit: ${value}`,
     context: "Context",
     resume: "Continue this session",
     fresh: "New session with the context handed over",
@@ -4320,8 +4348,7 @@ export const en = {
         "Usage matches Limits and includes the roles already planned for this project.",
       usage: (fiveHour: number, week: number) =>
         `5h: ${percentOf(fiveHour)} · week: ${percentOf(week)}`,
-      left: (week: number) =>
-        `${percentOf(Math.max(0, 100 - week))} of weekly quota left`,
+      left: weeklyQuotaLeft,
       spent: (reset: string | null) =>
         reset ? `limit reached, resets ${atReady(reset)}` : "limit reached",
       noAccounts: (program: string) =>
@@ -6344,7 +6371,6 @@ export const en = {
   accounts: {
     keys: {
       add: "Add API key",
-      replace: "Replace key",
       stepOne: "Step 1 of 3",
       stepTwo: "Step 2 of 3",
       key: "Key",
@@ -6356,7 +6382,30 @@ export const en = {
         "adehq keeps the key in this system’s password store. It is never in adehq’s logs or backups.",
       check: "Check",
       checkAgain: "Check again",
+      checkStatus: "Check status",
+      pendingAdd: "The key is still being saved.",
+      pendingReplacement: "The previous key is still being removed.",
+      saved: "Key saved",
+      chip: {
+        stored: "Key checked",
+        missing: "Key missing",
+        locked: "Store locked",
+        rejected: "Key rejected",
+      },
+      state: {
+        stored: "Key checked",
+        missing: "No key here. Paste it again.",
+        locked: "The system password store is locked.",
+        rejected: "The vendor rejected the key.",
+      },
+      pasteAgain: "Paste the key again",
+      replace: "Replace key",
+      remove: "Delete key",
+      removing: "Deleting the key…",
+      removeNote: (vendor: string) =>
+        `This deletes the key from adehq. The key still works until you delete it in the ${vendor} console.`,
       checking: "Checking the key…",
+      unlockPrompt: "Unlock the key store in the system window.",
       readOnlyCheck:
         "The check only reads the list of models and starts no agent.",
       cancel: "Cancel",
@@ -6378,14 +6427,13 @@ export const en = {
       listedModels: (count: number, vendor: string) =>
         `${count} ${count === 1 ? "model" : "models"}, listed by ${vendor}`,
       spendingOff: "Agent starts on this key require a spending limit.",
-      unlock: "Unlock and save",
+      retry: "Retry",
       rejected: (vendor: string) =>
         `${vendor} did not accept this key. Check that you copied all of it and that it was not deleted in the console.`,
       noPermission: "This key does not have permission to list models.",
       silent: (vendor: string) =>
         `${vendor} did not answer within 10 seconds. The key is not saved and is still in the field.`,
-      locked:
-        "The key is right, but the password store is locked. Unlock it in the system window and adehq will save the key.",
+      locked: "The key could not be read because the key store is locked.",
       unavailable:
         "The system password store is unavailable. Enable it and try again.",
       insecure:
@@ -6395,6 +6443,20 @@ export const en = {
     },
     /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
     extraCharges: {
+      checked: (iso: string) => `No extra charges. Checked ${at(iso)}.`,
+      checkedEnabled: (iso: string) =>
+        `Extra charges are on. Checked ${at(iso)}.`,
+      creditsMayBeSpent: (iso: string) =>
+        `There are credits on the balance, and work may spend them. Checked ${at(iso)}.`,
+      byYourAnswer: "No extra charges, by your answer.",
+      checkFailed: "It could not be checked just now.",
+      checkAgain: "Check again",
+      enabled: "Extra charges are on: usage after the limit costs money",
+      credits: (balance: string) => `Credit balance: ${balance}`,
+      automaticTopUp: (name: string) =>
+        `Is automatic top-up on for “${name}”? It has no credits now, but with top-up on OpenAI can buy them by itself.`,
+      topUpWhere: "Settings, Usage",
+      topUp: { off: "Off", on: "On", dont_know: "I don't know" },
       /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */
       leftToPerson,
       /** The same two of accounts that are signed in with a token. */

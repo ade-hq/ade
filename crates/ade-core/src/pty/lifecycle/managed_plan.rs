@@ -1,8 +1,12 @@
 //! Prepare the native picker's inputs for an account-plan launch.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    time::{Duration, Instant},
+};
 
-use crate::accounts::moves::BillingCheck;
+use crate::accounts::{billing_route::CodexBilling, moves::BillingCheck};
 use crate::{
     accounts::{claude_usage, gate},
     pick::{
@@ -17,10 +21,11 @@ use crate::{
     wire::{
         accounts::{
             AccountBinding, AccountClient, AccountKind, AccountLimitReading, AccountMoveBlocked,
-            AccountMoveEvidence, AccountMoveSkip, AccountPlanGate, LimitVerdict, MoveSignal,
-            MoveSkipReason, Payer, ResolveArgs, SignInState, parse_limit_timestamp,
+            AccountMoveEvidence, AccountMoveSkip, AccountOverage, AccountPlanGate, ExtraChargeSource,
+            LimitVerdict, MoveSignal, MoveSkipReason, Payer, ResolveArgs, SignInState,
+            parse_limit_timestamp,
         },
-        agents::AdapterRole,
+        agents::{AdapterRole, AdapterSession},
         common::{Principal, PrincipalKind},
         control::ControlSet,
         terminals::Cwd,
@@ -29,7 +34,7 @@ use crate::{
 
 use super::{
     ErrorCode, Result, Service, SharedStore, Store, error, json,
-    moves::{billing_environment, pin_billing_route, pin_own_billing_route},
+    moves::{billing_environment, pin_plan_billing_route},
     now, store_failure,
 };
 
@@ -206,6 +211,118 @@ pub(super) fn unchecked_account(
         .position(|(client, _)| Some(*client) == usual)
         .or_else(|| open.iter().position(|(client, _)| does(*client)));
     Ok(at.map(|at| open.swap_remove(at)))
+}
+
+const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
+
+/// The one charge-check budget for a person's start, including any fallback after a refusal.
+#[derive(Default)]
+pub(super) struct PressedCharges {
+    until: Option<Instant>,
+    seen: BTreeSet<String>,
+}
+
+impl PressedCharges {
+    fn may_ask(&self, account: &str) -> bool {
+        !self.seen.contains(account) && self.until.is_none_or(|until| Instant::now() < until)
+    }
+
+    pub(super) fn ask(
+        &mut self,
+        service: &Service,
+        mut row: AccountRecord,
+        cwd: &Path,
+    ) -> Result<()> {
+        let id = row.account.id.clone();
+        self.seen.insert(id.clone());
+        // A metered row could also name another payer in its settings. Check the payer as if
+        // the answer were no, solely to avoid asking a folder this plan could never take.
+        let client = row.account.client;
+        row.account.overage = AccountOverage::None;
+        let env = billing_environment(service, client)?;
+        let billing = BillingCheck {
+            env: &env,
+            codex_openai_thread: client == AccountClient::Codex,
+        };
+        if service.move_billing_verified(&row, cwd, billing) {
+            let until = *self
+                .until
+                .get_or_insert_with(|| Instant::now() + PRESSED_CHARGE_WAIT);
+            service.wait_for_pressed_charge_reading(id, until);
+        }
+        Ok(())
+    }
+
+    /// The all-accounts fallback already picked its account. Do not try the others in parallel.
+    pub(super) fn unchecked_target(
+        &self,
+        service: &Service,
+        store: &Store,
+        project: &str,
+        target: Option<&(AccountClient, String)>,
+    ) -> Result<Option<AccountRecord>> {
+        let Some((_, id)) = target.filter(|(_, id)| self.may_ask(id)) else {
+            return Ok(None);
+        };
+        let Some(row) = store.account(id).map_err(store_failure)? else {
+            return Ok(None);
+        };
+        let at = now();
+        let checks = gate::checks(
+            store,
+            &row,
+            Some(project),
+            at,
+            service.accounts.limits.fresh_ms,
+        )
+        .map_err(store_failure)?;
+        Ok((stale_for_press(service, &row)
+            && gate::refuse_held(store, id).is_ok()
+            && checks.iter().all(|check| {
+                check
+                    .reason()
+                    .is_none_or(|reason| reason == gate::VENDOR_UNKNOWN)
+            }))
+        .then_some(row))
+    }
+}
+
+/// A read can fill in missing or expired evidence. A yes given by the person still decides, and
+/// an old program yes stays in force until the program gives a new answer.
+fn stale_for_press(service: &Service, row: &AccountRecord) -> bool {
+    let account = &row.account;
+    if account.kind != AccountKind::Subscription
+        || account.sign_in.state != SignInState::SignedIn
+        || account.payer() != Payer::Plan
+        || account
+            .client
+            .definition()
+            .capabilities
+            .limit_probe
+            .is_none()
+        || service.accounts.proofs.names_a_key(row)
+    {
+        return false;
+    }
+    let charges_due = service.extra_charges_need_reading(row);
+    if account.overage == AccountOverage::Possible {
+        return charges_due
+            && account.extra_charges.as_ref().is_some_and(|answer| {
+                answer
+                    .source
+                    .is_some_and(|source| source != ExtraChargeSource::Person)
+                    && answer.last_known.is_some()
+            });
+    }
+    let limits_due = account
+        .limits
+        .as_ref()
+        .and_then(|one| one.age_ms(now()))
+        .is_none_or(|age| age > service.accounts.limits.fresh_ms);
+    limits_due
+        || charges_due
+            && (account.overage == AccountOverage::Unknown
+                || row.charges.last_known_extra_charges().is_some())
 }
 
 pub(super) fn kind(role: &AdapterRole) -> Kind {
@@ -762,18 +879,9 @@ impl Pick {
         account: &AccountRecord,
         launch: &mut crate::claude::LaunchPlan,
     ) -> Result<()> {
-        let uses_openai = account.account.client == AccountClient::Codex
-            && launch.generation.previous.as_ref().is_none_or(|binding| {
-                binding.id.as_deref().is_some_and(|id| {
-                    crate::accounts::billing_route::codex_saved_openai(service, id)
-                })
-            });
-        let pin = if self.on_own_token() {
-            pin_own_billing_route
-        } else {
-            pin_billing_route
-        };
-        if pin(service, account, launch, uses_openai) {
+        let previous = launch.generation.previous.clone();
+        let codex = self.codex_billing(service, account, previous.as_ref())?;
+        if pin_plan_billing_route(service, account, launch, codex, self.on_own_token()) {
             Ok(())
         } else {
             Err(billing_unverified(&self.selected.account_id))
@@ -785,22 +893,43 @@ impl Pick {
         service: &Service,
         row: &AccountRecord,
         spec: &ade_platform::LaunchSpec,
+        previous: Option<&AdapterSession>,
     ) -> Result<()> {
-        let billing = BillingCheck {
-            env: &spec.env,
-            // The launch pins OpenAI and checks the saved provider for a resume.
-            codex_openai_thread: row.account.client == AccountClient::Codex,
-        };
-        let verified = if self.on_own_token() {
-            service.own_billing_verified(row, &spec.cwd, billing)
-        } else {
-            service.move_billing_verified(row, &spec.cwd, billing)
-        };
+        let codex = self.codex_billing(service, row, previous)?;
+        let verified = service.prepare_plan_billing(
+            row,
+            &spec.cwd,
+            &mut spec.env.clone(),
+            codex,
+            self.on_own_token(),
+        );
         if verified {
             Ok(())
         } else {
             Err(billing_unverified(&self.selected.account_id))
         }
+    }
+
+    fn codex_billing<'a>(
+        &self,
+        service: &Service,
+        account: &AccountRecord,
+        previous: Option<&'a AdapterSession>,
+    ) -> Result<CodexBilling<'a>> {
+        let Some(previous) = previous.filter(|_| account.account.client == AccountClient::Codex)
+        else {
+            return Ok(CodexBilling::New);
+        };
+        let id = previous
+            .id
+            .as_deref()
+            .ok_or_else(|| billing_unverified(&account.account.id))?;
+        if self.selected.session == pick::SessionUse::Move {
+            return Ok(CodexBilling::Move {
+                openai: crate::accounts::billing_route::codex_saved_openai(service, id),
+            });
+        }
+        service.codex_resume_billing(account, id, false)
     }
 }
 
@@ -1253,6 +1382,7 @@ pub(super) fn wait_for_account(
         &role.id,
         (&row.id, generation),
         Some(&block),
+        false,
         at,
     )?;
     service.hub.publish(
@@ -1550,18 +1680,27 @@ pub(super) fn choose_asked(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (asker, excluded, asked): (Asker, BTreeSet<String>, Asked),
+    (asker, excluded, asked, pressed): (Asker, BTreeSet<String>, Asked, &mut PressedCharges),
 ) -> Result<Pick> {
     let scan = Scan {
         excluded,
         refresh: true,
+        passive_catalogue: false,
         own: None,
         proven: None,
         asker,
         new_agent: true,
         new_project: false,
     };
-    choose_with(service, db, plan, request, review, cwd, (scan, Some(asked)))
+    choose_with(
+        service,
+        db,
+        plan,
+        request,
+        review,
+        cwd,
+        (scan, Some(asked), Some(pressed)),
+    )
 }
 
 /// The same, where `proven` is an account whose reset is proven by time: it is judged as it stands
@@ -1578,13 +1717,14 @@ pub(super) fn choose_after_reset(
     let scan = Scan {
         excluded,
         refresh: true,
+        passive_catalogue: false,
         own: None,
         proven: proven.map(str::to_owned),
         asker: Asker::Core,
         new_agent: false,
         new_project: false,
     };
-    choose_with(service, db, plan, request, review, cwd, (scan, asked))
+    choose_with(service, db, plan, request, review, cwd, (scan, asked, None))
 }
 
 fn choose_with(
@@ -1594,22 +1734,40 @@ fn choose_with(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (mut scan, asked): (Scan, Option<Asked>),
+    (mut scan, asked, mut pressed): (Scan, Option<Asked>, Option<&mut PressedCharges>),
 ) -> Result<Pick> {
     let own = scan.own.take();
     let proven = scan.proven.take();
     let asker = scan.asker.clone();
-    let (policy, mut criteria) = prepare(service, db, plan, request, review, cwd, scan)?;
-    let mut store = db.lock().expect("store poisoned");
-    if let Some(account) = proven {
-        criteria.proven = Proven::of(service, &store, account)?;
-    }
-    if read(&store, &criteria.request.project_id)?.as_ref() != Some(&criteria.plan) {
-        return Err(changed());
-    }
-    let inputs = criteria.inputs_now(&store)?;
-    (criteria.inputs.capacity_blocks).clone_from(&inputs.capacity_blocks);
-    let mut decision = criteria.evaluate(&store, &policy, inputs.clone(), None, None)?;
+    let (mut store, policy, mut criteria, inputs, mut decision) = loop {
+        let (policy, mut criteria) = prepare(
+            service,
+            db,
+            plan.clone(),
+            request.clone(),
+            review.clone(),
+            cwd,
+            scan.clone(),
+        )?;
+        let store = db.lock().expect("store poisoned");
+        if let Some(account) = &proven {
+            criteria.proven = Proven::of(service, &store, account.clone())?;
+        }
+        if read(&store, &criteria.request.project_id)?.as_ref() != Some(&criteria.plan) {
+            return Err(changed());
+        }
+        let inputs = criteria.inputs_now(&store)?;
+        (criteria.inputs.capacity_blocks).clone_from(&inputs.capacity_blocks);
+        let decision = criteria.evaluate(&store, &policy, inputs.clone(), None, None)?;
+        let Some(pressed) = pressed.as_deref_mut().filter(|_| asker == Asker::Person) else {
+            break (store, policy, criteria, inputs, decision);
+        };
+        let Some(account) = pressed_target(service, &store, &decision, pressed)? else {
+            break (store, policy, criteria, inputs, decision);
+        };
+        drop(store);
+        pressed.ask(service, account, cwd)?;
+    };
     if asker != Asker::Core && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
         let evaluate =
             |criteria: &Criteria| criteria.evaluate(&store, &policy, inputs.clone(), None, None);
@@ -1651,6 +1809,43 @@ fn choose_with(
             Err(failure)
         }
     }
+}
+
+/// The ranking is the real picker's order. Only removable reading blockers may be ignored
+/// here, and only to choose which account to ask. The result never admits a launch.
+fn pressed_target(
+    service: &Service,
+    store: &Store,
+    decision: &Decision,
+    pressed: &PressedCharges,
+) -> Result<Option<AccountRecord>> {
+    if matches!(decision.outcome, pick::Outcome::Selected(_)) {
+        return Ok(None);
+    }
+    for candidate in &decision.candidates {
+        let Some(id) = candidate
+            .account_id
+            .as_deref()
+            .filter(|id| pressed.may_ask(id))
+        else {
+            continue;
+        };
+        if !candidate.blockers.iter().all(|blocker| {
+            matches!(
+                blocker.reason,
+                "metered" | "limits_unknown" | "vendor_limit_unknown"
+            )
+        }) {
+            continue;
+        }
+        let Some(row) = store.account(id).map_err(store_failure)? else {
+            continue;
+        };
+        if stale_for_press(service, &row) {
+            return Ok(Some(row));
+        }
+    }
+    Ok(None)
 }
 
 /// Who asks for a start that names no account. What adehq starts by itself takes only an account
@@ -1703,9 +1898,12 @@ fn own_account(store: &Store, principal: &Principal) -> Result<Option<String>> {
     Ok(account.map(|account| account.account_id))
 }
 
+#[derive(Clone)]
 struct Scan {
     excluded: BTreeSet<String>,
     refresh: bool,
+    /// Use local catalogue evidence without starting a client version query.
+    passive_catalogue: bool,
     own: Option<OwnAccount>,
     proven: Option<String>,
     /// Whether it may fall back to an account that nobody can ask, or that has said nothing yet.
@@ -1751,6 +1949,7 @@ fn model_support(
     args: &ResolveArgs,
     row: &crate::store::AccountRecord,
     cwd: &Path,
+    probe: bool,
 ) -> Result<(Vec<ModelSupport>, Option<&'static str>)> {
     if let Some(reason) = service.plan_home_blocker(row) {
         return Ok((Vec::new(), Some(reason)));
@@ -1767,7 +1966,7 @@ fn model_support(
             .collect();
         return Ok((models, None));
     }
-    let catalogue = service.read_model_catalog_at_cwd(args, cwd)?;
+    let catalogue = service.read_model_catalog_at_cwd(args, cwd, probe)?;
     let unread = (args.client == AccountClient::Codex
         && row.account.sign_in.state == crate::wire::accounts::SignInState::Unknown
         && catalogue.catalog.as_ref().and_then(|status| status.error)
@@ -1858,13 +2057,29 @@ fn prepare(
     let mut profiles = Vec::<Profile>::new();
     let mut models = Vec::new();
     let mut billing_verified = BTreeSet::new();
-    let works_on = match scan.asker {
-        Asker::Agent(own) if scan.new_agent && plan.plan.accounts.is_some() => own,
+    let works_on = match &scan.asker {
+        Asker::Agent(own) if scan.new_agent && plan.plan.accounts.is_some() => own.as_ref(),
         _ => None,
     };
     let mut own_token = None;
-    let refresh_until = std::time::Instant::now() + service.accounts.vendor_timeout;
-    for row in accounts {
+    let refresh_until = Instant::now() + service.accounts.vendor_timeout;
+    let refresh_limits = scan.refresh && scan.asker != Asker::Person;
+    for mut row in accounts {
+        let renewed_charges = refresh_limits
+            && service.extra_charges_need_reading(&row)
+            && Instant::now() < refresh_until;
+        if renewed_charges {
+            let _ = service.read_limits_for_start(&row.account.id);
+            let Some(refreshed) = db
+                .lock()
+                .expect("store poisoned")
+                .account(&row.account.id)
+                .map_err(store_failure)?
+            else {
+                continue;
+            };
+            row = refreshed;
+        }
         let client = row.account.client;
         let args = ResolveArgs {
             client,
@@ -1872,7 +2087,9 @@ fn prepare(
             role_id: None,
             project_id: (!scan.new_project).then(|| request.project_id.clone()),
         };
-        let Ok((mut account_models, unread)) = model_support(service, &args, &row, cwd) else {
+        let Ok((mut account_models, unread)) =
+            model_support(service, &args, &row, cwd, !scan.passive_catalogue)
+        else {
             continue;
         };
         keep_own_models(&request, client, &mut account_models);
@@ -1917,22 +2134,38 @@ fn prepare(
             let verified = if !scan.refresh && service.accounts.proofs.names_a_key(&row) {
                 // A list goes by what the client has named since. A start asks it again.
                 false
+            } else if request.purpose == pick::Purpose::Start
+                || (client == AccountClient::Codex
+                    && matches!(&request.intent, pick::Intent::Successor(_)))
+            {
+                if scan.refresh && client == AccountClient::Codex {
+                    service.new_plan_route(&row, cwd, &env).is_ok()
+                } else {
+                    service.prepare_plan_billing(
+                        &row,
+                        cwd,
+                        &mut env.clone(),
+                        CodexBilling::New,
+                        false,
+                    )
+                }
             } else if scan.refresh && client == AccountClient::Codex {
                 service.recovery_route(&row, cwd, billing).is_ok()
             } else {
                 service.move_billing_verified(&row, cwd, billing)
             };
-            let token = works_on.as_ref() == Some(&row.account.id)
-                && service.pays_by_token(&row, cwd, billing);
+            let token =
+                works_on == Some(&row.account.id) && service.pays_by_token(&row, cwd, billing);
             if token {
                 own_token = Some(row.account.id.clone());
             } else if verified {
                 billing_verified.insert(row.account.id.clone());
             }
             if (token || verified)
-                && scan.refresh
+                && refresh_limits
+                && !renewed_charges
                 && client.definition().capabilities.limit_probe.is_some()
-                && std::time::Instant::now() < refresh_until
+                && Instant::now() < refresh_until
                 && (match request.purpose {
                     pick::Purpose::Start => service.start_verdict(&row),
                     pick::Purpose::Move => service.recovery_verdict(&row),
@@ -2094,7 +2327,7 @@ pub(super) fn is_payer_unanswered(cause: &super::Failure) -> bool {
         && (cause.details.get("reason")).is_some_and(|reason| reason == "sign_in_unanswered")
 }
 
-fn billing_unverified(account: &str) -> super::Failure {
+pub(super) fn billing_unverified(account: &str) -> super::Failure {
     error(
         ErrorCode::AccountUnusable,
         "The selected account's subscription route could not be verified",
@@ -2154,7 +2387,7 @@ pub(super) fn check_pause(
 const PAUSED_WORDS: &str = "The project is paused. The pause can be lifted on the owner's \
      computer: Settings → Model selection.";
 
-fn changed() -> super::Failure {
+pub(super) fn changed() -> super::Failure {
     error(
         ErrorCode::Conflict,
         "The account pick changed before launch",
@@ -2369,6 +2602,7 @@ pub(crate) fn first_account(
     let scan = Scan {
         excluded: BTreeSet::new(),
         refresh: false,
+        passive_catalogue: false,
         own: None,
         proven: None,
         asker: Asker::Person,
@@ -2438,6 +2672,7 @@ pub(crate) fn preview(
         accounts::AccountPlanPreviewArgs, agents::AdapterVerification, terminals::State,
     };
 
+    let automatic = matches!(args, AccountPlanPreviewArgs::AutomaticAccounts { .. });
     let (project_id, role_id, draft, chosen) = match args {
         AccountPlanPreviewArgs::Launch(args) => return route::preview_launch(service, db, args),
         AccountPlanPreviewArgs::Role {
@@ -2448,6 +2683,9 @@ pub(crate) fn preview(
         AccountPlanPreviewArgs::Start {
             project_id, client, ..
         } => (project_id, None, None, *client),
+        AccountPlanPreviewArgs::AutomaticAccounts {
+            project_id, plan, ..
+        } => (project_id, None, plan.as_ref(), None),
     };
 
     let (role, plan, active, chosen_by, came_from, outcome, cwd) = {
@@ -2539,7 +2777,7 @@ pub(crate) fn preview(
         };
         (request, review)
     } else {
-        {
+        if !automatic {
             let store = db.lock().expect("store poisoned");
             let plan = (project_id.as_str(), &plan.plan);
             let kind = Kind::Implementation;
@@ -2560,6 +2798,7 @@ pub(crate) fn preview(
     let scan = Scan {
         excluded: active_id.into_iter().map(str::to_owned).collect(),
         refresh: false,
+        passive_catalogue: automatic,
         own: None,
         proven: None,
         asker: Asker::Core,
@@ -2582,9 +2821,12 @@ pub(crate) fn preview(
     let inputs = criteria.inputs_now(&store)?;
     let drafted = |criteria: &Criteria| criteria.drafted(&store, &policy, inputs.clone());
     let mut decision = drafted(&criteria)?;
+    let automatic_accounts = automatic
+        .then(|| automatic_rows(&store, &criteria.plan.plan, &decision))
+        .transpose()?;
     // What the next press would take. A running agent's next account is a move, which looks
     // strictly.
-    if active.is_none() && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
+    if !automatic && active.is_none() && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
         let refused = (decision, inputs.at);
         decision = criteria.or_unasked(service, &store, &Asker::Person, refused, drafted)?;
     }
@@ -2662,8 +2904,58 @@ pub(crate) fn preview(
         "next": next, "reason": reason, "retry_at": retry_at, "limits": limits,
         "auto_move": criteria.plan.plan.auto_move, "skipped": skipped
     }));
+    if let Some(rows) = automatic_accounts {
+        answer.insert("automatic_accounts".into(), json!(rows));
+    }
     answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));
     Ok(answer)
+}
+
+fn automatic_rows(
+    store: &Store,
+    plan: &crate::store::account_plan::AccountPlan,
+    decision: &Decision,
+) -> Result<Vec<serde_json::Value>> {
+    let mut rows = Vec::new();
+    for (id, _) in gate::managed::entries(plan) {
+        let Some(row) = store.account(id).map_err(store_failure)? else {
+            continue;
+        };
+        let account = &row.account;
+        if account.has_no_plan() {
+            continue;
+        }
+        let candidates = decision
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.account_id.as_deref() == Some(id));
+        let (reason, charge_note) = if candidates.clone().any(pick::Candidate::eligible) {
+            (None, None)
+        } else {
+            let mut blockers = candidates.flat_map(|candidate| &candidate.blockers);
+            let reason = blockers
+                .clone()
+                .find(|blocker| matches!(blocker.reason, "metered" | "billing_unverified"))
+                .or_else(|| blockers.next())
+                .map_or("no_eligible_option", |blocker| blocker.reason);
+            let note = match reason {
+                "metered" if account.overage == AccountOverage::Possible => Some("possible"),
+                "metered" | "billing_unverified" if account.payer() == Payer::Token => {
+                    Some("token")
+                }
+                "metered" | "billing_unverified"
+                    if !account.client.definition().capabilities.payer_shown =>
+                {
+                    Some("payer_unseen")
+                }
+                "metered" if account.overage == AccountOverage::Unknown => Some("unchecked"),
+                _ => None,
+            };
+            (Some(reason), note)
+        };
+        rows.push(json!({"account_id": id, "reason": reason, "charge_note": charge_note}));
+    }
+    Ok(rows)
 }
 
 fn stored_role_terminal(
@@ -2890,6 +3182,7 @@ pub(super) fn start_hint(
         Scan {
             excluded: BTreeSet::new(),
             refresh: false,
+            passive_catalogue: false,
             own: None,
             proven: None,
             asker: Asker::Person,

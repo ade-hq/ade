@@ -1,5 +1,7 @@
 //! Lifecycle of an API key supplied in the Accounts window.
 
+use std::{collections::HashMap, sync::Mutex};
+
 use ade_platform::{Interaction, SecretValue};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -38,6 +40,21 @@ struct KeyReplacement {
     result: JsonObject,
 }
 
+#[derive(Default)]
+pub(super) struct KeyAccess {
+    seen: HashMap<String, (Uuid, AccountKeyState)>,
+    // All owner key mutations are serialized by key_mutation.
+    removing: Option<String>,
+}
+
+pub(super) struct KeyRemoval<'a>(&'a Mutex<KeyAccess>);
+
+impl Drop for KeyRemoval<'_> {
+    fn drop(&mut self) {
+        self.0.lock().expect("key access poisoned").removing = None;
+    }
+}
+
 impl Service {
     /// A start on an account of 1.9 needs a limit in force, even after a backup is restored.
     pub(crate) fn require_start_key(&self, row: &AccountRecord) -> Result<()> {
@@ -49,28 +66,114 @@ impl Service {
 
     pub(crate) fn key_start_issue(&self, row: &AccountRecord) -> Option<&'static str> {
         row.account.key.as_ref()?;
+        if self.key_is_being_removed(&row.account.id) {
+            return Some("key_removing");
+        }
         let mut observed = row.clone();
         self.observe_owned_key(&mut observed);
         super::unusable_reason(&observed.account)
+    }
+
+    fn key_is_being_removed(&self, id: &str) -> bool {
+        self.accounts
+            .key_access
+            .lock()
+            .expect("key access poisoned")
+            .removing
+            .as_deref()
+            == Some(id)
     }
 
     pub(super) fn observe_owned_key(&self, row: &mut AccountRecord) {
         let Some(key) = row.account.key.as_mut() else {
             return;
         };
-        key.state = if key.state == AccountKeyState::Missing {
-            key.state
-        } else {
-            match self.read_owned_key(&row.account.id, key.slot, Interaction::NotAllowed) {
-                Ok(Some(_)) => key.state,
-                Ok(None) => AccountKeyState::Missing,
-                Err(KeyStoreError::Rejected) => AccountKeyState::Rejected,
-                Err(KeyStoreError::Locked | KeyStoreError::Unavailable) => AccountKeyState::Locked,
-            }
-        };
+        if key.state != AccountKeyState::Missing
+            && let Some((slot, state)) = self
+                .accounts
+                .key_access
+                .lock()
+                .expect("key access poisoned")
+                .seen
+                .get(&row.account.id)
+            && key.slot == Some(*slot)
+        {
+            key.state = *state;
+        }
         if key.state != AccountKeyState::Stored {
             row.account.payer_ref = None;
         }
+    }
+
+    pub(super) fn block_key_starts(&self, id: &str) -> KeyRemoval<'_> {
+        self.accounts
+            .key_access
+            .lock()
+            .expect("key access poisoned")
+            .removing = Some(id.into());
+        KeyRemoval(&self.accounts.key_access)
+    }
+
+    fn remember_key_access(&self, id: &str, slot: Uuid, state: AccountKeyState) {
+        self.accounts
+            .key_access
+            .lock()
+            .expect("key access poisoned")
+            .seen
+            .insert(id.into(), (slot, state));
+    }
+
+    pub(super) fn forget_key_access(&self, id: &str) {
+        self.accounts
+            .key_access
+            .lock()
+            .expect("key access poisoned")
+            .seen
+            .remove(id);
+    }
+
+    pub(crate) fn refresh_account_key(
+        &self,
+        store: &Mutex<Store>,
+        id: &str,
+    ) -> std::result::Result<(), StoreError> {
+        let row = store.lock().expect("store poisoned").account(id)?;
+        let Some(key) = row.and_then(|row| row.account.key) else {
+            return Ok(());
+        };
+        let Some(slot) = key.slot else { return Ok(()) };
+        if key.state == AccountKeyState::Missing {
+            return Ok(());
+        }
+        let prior = {
+            let access = self
+                .accounts
+                .key_access
+                .lock()
+                .expect("key access poisoned");
+            if access.removing.as_deref() == Some(id) {
+                return Ok(());
+            }
+            access.seen.get(id).copied()
+        };
+        let state = match self.read_owned_key(id, Some(slot), Interaction::NotAllowed) {
+            Ok(Some(_)) => key.state,
+            Ok(None) => AccountKeyState::Missing,
+            Err(KeyStoreError::Rejected) => AccountKeyState::Rejected,
+            Err(KeyStoreError::Locked | KeyStoreError::Unavailable) => AccountKeyState::Locked,
+        };
+        let store = store.lock().expect("store poisoned");
+        if store.account(id)?.and_then(|row| row.account.key).as_ref() == Some(&key) {
+            let mut access = self
+                .accounts
+                .key_access
+                .lock()
+                .expect("key access poisoned");
+            if access.removing.as_deref() != Some(id) && access.seen.get(id).copied() == prior {
+                access.seen.insert(id.into(), (slot, state));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn key_for_launch(&self, row: &AccountRecord) -> Result<SecretValue> {
@@ -81,8 +184,8 @@ impl Service {
             .ok_or_else(|| unusable(&row.account.id, "key_missing"))
     }
 
-    pub(super) fn delete_owned_key(&self, row: &mut AccountRecord) -> Result<()> {
-        if let Some(key) = &mut row.account.key {
+    pub(super) fn delete_owned_key_entries(&self, row: &AccountRecord) -> Result<()> {
+        if let Some(key) = &row.account.key {
             let secrets = self.platform.secrets.as_ref();
             let entries = secrets
                 .list(Interaction::Allowed)
@@ -105,10 +208,8 @@ impl Service {
                 self.account_key_slot(&row.account.id, slot)
                     .delete(Interaction::Allowed)
                     .map_err(store_failure)?;
-                key.slot = None;
+                self.remember_key_access(&row.account.id, slot, AccountKeyState::Missing);
             }
-            key.state = AccountKeyState::Missing;
-            row.account.payer_ref = None;
         }
         Ok(())
     }
@@ -222,6 +323,7 @@ impl Service {
                 return Err(removed.map_or_else(store_failure, |()| failure));
             }
         };
+        self.remember_key_access(&row.account.id, slot_id, AccountKeyState::Stored);
         self.remember_key_models(&row, models);
         self.added(&row, None);
         Ok(result)
@@ -260,7 +362,7 @@ impl Service {
         };
 
         let mut store = handle.lock().expect("store poisoned");
-        let _pass = self
+        let pass = self
             .lan
             .fence
             .pass(principal)
@@ -279,26 +381,30 @@ impl Service {
         store
             .change_accounts(&[Change::PutAccount(&row)])
             .map_err(store_error)?;
-        // Checking may have unlocked the collection since a retirement was deferred.
-        if let Ok(pending) = store.operations_for_recovery() {
-            for operation in pending {
-                if is_key_retirement(&operation)
-                    && operation
-                        .request
-                        .target
-                        .as_ref()
-                        .is_some_and(|target| target.id == id)
-                {
-                    let _ = self.finish_key_retirement(&mut store, &operation);
-                }
-            }
+        if let Some(slot) = key.slot {
+            self.remember_key_access(id, slot, state);
         }
+        // Checking may have unlocked the collection since a retirement was deferred.
+        let pending = store.operations_for_recovery().unwrap_or_default();
         if let Ok(checked) = &checked {
             self.remember_key_models(&row, checked.models.clone());
         } else {
             self.forget_key_models(id);
         }
         self.publish_account(row, false);
+        drop(store);
+        drop(pass);
+        for operation in pending {
+            if is_key_retirement(&operation)
+                && operation
+                    .request
+                    .target
+                    .as_ref()
+                    .is_some_and(|target| target.id == id)
+            {
+                let _ = self.finish_key_retirement(&handle, &operation);
+            }
+        }
         checked.map(|checked| KeyChecked {
             payer: Payer::Key,
             models: checked.models,
@@ -322,7 +428,7 @@ impl Service {
         let id = &args.account_id;
         let receipt = scoped(receipt, id);
         let row = {
-            let mut store = handle.lock().expect("store poisoned");
+            let store = handle.lock().expect("store poisoned");
             match receipt.check(&*store) {
                 Ok(Some(replayed)) => return Ok(replayed),
                 Ok(None) => {}
@@ -331,7 +437,8 @@ impl Service {
                         .operation_row(receipt.request.op_id)
                         .map_err(store_error)?;
                     if let Some(pending) = pending.filter(is_key_retirement) {
-                        return self.finish_key_retirement(&mut store, &pending);
+                        drop(store);
+                        return self.finish_key_retirement(&handle, &pending);
                     }
                     return Err(failure);
                 }
@@ -392,21 +499,21 @@ impl Service {
             at,
             &[Change::PutAccount(&row)],
         ) {
+            let failure =
+                self.fail_account_write(&mut store, &receipt, &progress, store_error(cause));
+            drop(store);
             let _ = slot.delete(Interaction::NotAllowed);
-            return Err(self.fail_account_write(
-                &mut store,
-                &receipt,
-                &progress,
-                store_error(cause),
-            ));
+            return Err(failure);
         }
+        self.remember_key_access(id, slot_id, AccountKeyState::Stored);
         self.remember_key_models(&row, models);
         self.publish_account(row, false);
         let pending = store
             .operation_row(receipt.request.op_id)
             .map_err(store_error)?
             .ok_or_else(internal)?;
-        let result = self.finish_key_retirement(&mut store, &pending);
+        drop(store);
+        let result = self.finish_key_retirement(&handle, &pending);
         if result.is_err() {
             self.retry_key_retirement(receipt.request.op_id);
         }
@@ -427,7 +534,17 @@ impl Service {
         let handle = self.store_handle().ok_or_else(internal)?;
         let receipt = scoped(receipt, id);
         let progress = progress();
-        {
+        let require_idle = |store: &Store| -> Result<()> {
+            if !store
+                .account_live_terminals(id)
+                .map_err(store_error)?
+                .is_empty()
+            {
+                return Err(unusable(id, "key_in_use"));
+            }
+            Ok(())
+        };
+        let (row, _removal) = {
             let mut store = handle.lock().expect("store poisoned");
             let _pass = self
                 .lan
@@ -437,27 +554,29 @@ impl Service {
             if let Some(replayed) = receipt.check(&*store)? {
                 return Ok(replayed);
             }
-            get_key_account(&store, id)?;
-            if !store
-                .account_live_terminals(id)
-                .map_err(store_error)?
-                .is_empty()
-            {
-                return Err(unusable(id, "key_in_use"));
-            }
+            let row = get_key_account(&store, id)?;
+            require_idle(&store)?;
             if let Some(replayed) = receipt.admit(&mut store, &progress, &[])? {
                 return Ok(replayed);
             }
-        }
+            (row, self.block_key_starts(id))
+        };
+        let deleted = self.delete_owned_key_entries(&row);
         let mut store = handle.lock().expect("store poisoned");
-        let mut row = get_key_account(&store, id)?;
-        if let Err(failure) = self.delete_owned_key(&mut row) {
-            return Err(self.fail_account_write(&mut store, &receipt, &progress, failure));
-        }
+        let mut row = match deleted.and_then(|()| {
+            require_idle(&store)?;
+            get_key_account(&store, id)
+        }) {
+            Ok(row) => row,
+            Err(failure) => {
+                return Err(self.fail_account_write(&mut store, &receipt, &progress, failure));
+            }
+        };
         let at = now();
         let mut key = key_metadata(&row)?.clone();
         key.checked_at = timestamp(at);
         key.state = AccountKeyState::Missing;
+        key.slot = None;
         row.account.key = Some(key);
         row.account.payer_ref = None;
         row.touch(at);
@@ -471,6 +590,7 @@ impl Service {
             &result,
             &[Change::PutAccount(&row)],
         )?;
+        self.forget_key_access(id);
         self.forget_key_models(id);
         self.publish_account(row, false);
         Ok(result)
@@ -508,7 +628,7 @@ impl Service {
 
     fn finish_key_retirement(
         &self,
-        store: &mut Store,
+        store: &Mutex<Store>,
         operation: &OperationRecord,
     ) -> Result<JsonObject> {
         let target = operation.request.target.as_ref().ok_or_else(internal)?;
@@ -528,6 +648,13 @@ impl Service {
         let receipt = Receipt {
             request: operation.request.clone(),
         };
+        let mut store = store.lock().expect("store poisoned");
+        let pending = store
+            .operation_row(receipt.request.op_id)
+            .map_err(store_error)?;
+        if !pending.as_ref().is_some_and(is_key_retirement) {
+            return receipt.check(&*store)?.ok_or_else(internal);
+        }
         let completion = Completion::Succeeded(replacement.result.clone());
         store
             .update_operation(
@@ -538,7 +665,7 @@ impl Service {
                 &[],
             )
             .map_err(|_| key_retirement_pending())?;
-        self.publish_account_receipt(store, &receipt);
+        self.publish_account_receipt(&store, &receipt);
         Ok(replacement.result)
     }
 
@@ -562,10 +689,10 @@ impl Service {
                     let Some(store) = service.store_handle() else {
                         return;
                     };
-                    let mut store = store.lock().expect("store poisoned");
-                    match store.operation_row(id) {
+                    let pending = store.lock().expect("store poisoned").operation_row(id);
+                    match pending {
                         Ok(Some(row)) if is_key_retirement(&row) => {
-                            if service.finish_key_retirement(&mut store, &row).is_ok() {
+                            if service.finish_key_retirement(&store, &row).is_ok() {
                                 return;
                             }
                         }
@@ -578,7 +705,7 @@ impl Service {
 
     pub(crate) fn recover_key_retirement(
         &self,
-        store: &mut Store,
+        store: &Mutex<Store>,
         operation: &OperationRecord,
     ) -> bool {
         if !is_key_retirement(operation) {
@@ -592,7 +719,7 @@ impl Service {
 
     pub(crate) fn recover_pending_key(
         &self,
-        store: &Store,
+        store: &Mutex<Store>,
         operation: &OperationRecord,
     ) -> std::result::Result<bool, StoreError> {
         let adding = operation.request.op == ADD;
@@ -606,6 +733,8 @@ impl Service {
             return Ok(true);
         }
         let selected = store
+            .lock()
+            .expect("store poisoned")
             .account(&target.id)?
             .and_then(|row| row.account.key?.slot);
         let slot = operation.request.op_id;
@@ -634,7 +763,7 @@ impl Service {
     /// share account IDs with a newer database that has since rotated its key.
     pub(crate) fn clean_account_key_entries(
         &self,
-        store: &Store,
+        store: &Mutex<Store>,
     ) -> std::result::Result<(), StoreError> {
         let secrets = self.platform.secrets.as_ref();
         if let Ok(list) = secrets.list(Interaction::NotAllowed) {
@@ -649,20 +778,18 @@ impl Service {
                 let Ok(slot) = Uuid::parse_str(slot) else {
                     continue;
                 };
-                let known = store.operation_row(slot)?.is_some_and(|operation| {
-                    matches!(operation.request.op.as_str(), ADD | REPLACE)
-                        && operation
-                            .request
-                            .target
-                            .is_some_and(|target| target.kind == "account" && target.id == id)
-                });
-                if !known {
-                    continue;
-                }
-                let selected = store.account(id)?.and_then(|row| row.account.key?.slot);
-                if selected != Some(slot)
-                    && secrets.delete(&entry, Interaction::NotAllowed).is_err()
-                {
+                let stale = {
+                    let store = store.lock().expect("store poisoned");
+                    let known = store.operation_row(slot)?.is_some_and(|operation| {
+                        matches!(operation.request.op.as_str(), ADD | REPLACE)
+                            && operation
+                                .request
+                                .target
+                                .is_some_and(|target| target.kind == "account" && target.id == id)
+                    });
+                    known && store.account(id)?.and_then(|row| row.account.key?.slot) != Some(slot)
+                };
+                if stale && secrets.delete(&entry, Interaction::NotAllowed).is_err() {
                     self.trace("account.key_cleanup_pending");
                 }
             }

@@ -13,7 +13,7 @@ import type { Result } from "../ipc/wire";
 import { strings } from "../strings";
 
 const text = strings.accounts.keys;
-const vendorInfo = {
+export const keyVendorInfo = {
   claude_code: {
     name: "Anthropic",
     keys: "https://platform.claude.com/settings/keys",
@@ -27,20 +27,77 @@ const vendorInfo = {
   },
 };
 
+export type KeyClient = keyof typeof keyVendorInfo;
+type KeyModel = Result<"account.key_add">["models"][number];
 type Answer = Result<"account.key_add">;
+
+export function KeyFacts(props: {
+  client: KeyClient;
+  payerRef?: string;
+  models?: readonly KeyModel[];
+}) {
+  const vendor = keyVendorInfo[props.client];
+  return (
+    <dl class="account-facts">
+      <div>
+        <dt>{text.payer}</dt>
+        <dd>
+          <Show when={props.payerRef} fallback={text.apiPayer(vendor.name)}>
+            {(ref) => text.namedPayer(vendor.name, ref())}
+          </Show>
+        </dd>
+      </div>
+      <div>
+        <dt>{text.subscription}</dt>
+        <dd>{text.unused}</dd>
+      </div>
+      <div>
+        <dt>{text.balance}</dt>
+        <dd>
+          <span>{text.balanceUnavailable(vendor.name)}</span>
+          <a href={vendor.balance} target="_blank" rel="noreferrer">
+            {text.seeBalance}
+          </a>
+        </dd>
+      </div>
+      <Show when={props.models}>
+        {(models) => (
+          <div>
+            <dt>{text.models}</dt>
+            <dd>
+              <span>{text.listedModels(models().length, vendor.name)}</span>
+              <Show when={models().length > 0}>
+                <details>
+                  <summary>{text.showModels}</summary>
+                  <ul>
+                    <For each={models()}>
+                      {(model) => <li>{model.display_name ?? model.id}</li>}
+                    </For>
+                  </ul>
+                </details>
+              </Show>
+            </dd>
+          </div>
+        )}
+      </Show>
+    </dl>
+  );
+}
 
 export function AddKey(props: {
   core: CoreActions;
-  client: keyof typeof vendorInfo;
+  client: KeyClient;
   accountId?: string;
   onChanged: () => void;
   onClose: () => void;
 }) {
-  const vendor = vendorInfo[props.client];
+  const vendor = keyVendorInfo[props.client];
   const [ready, setReady] = createSignal(false);
   const [checking, setChecking] = createSignal(false);
   const [failure, setFailure] = createSignal<string>();
   const [answer, setAnswer] = createSignal<Answer>();
+  const [pending, setPending] = createSignal(false);
+  const [settled, setSettled] = createSignal(false);
   let input: HTMLInputElement | undefined;
   let opId: string | undefined;
   let closed = false;
@@ -89,15 +146,45 @@ export function AddKey(props: {
       props.onChanged();
     } catch (cause) {
       if (closed) return;
-      if (cause instanceof CoreError && cause.code !== "op_in_progress") {
+      if (cause instanceof CoreError && cause.code === "op_in_progress") {
+        if (input) input.value = "";
+        setReady(false);
+        setPending(true);
+      } else if (cause instanceof CoreError) {
         opId = undefined;
         const reason = cause.payload.details.reason;
         setFailure(typeof reason === "string" ? reason : "interrupted");
       } else {
-        if (!(cause instanceof RequestLost || cause instanceof CoreError))
-          opId = undefined;
+        if (!(cause instanceof RequestLost)) opId = undefined;
         setFailure("interrupted");
       }
+    } finally {
+      if (!closed) setChecking(false);
+    }
+  }
+
+  async function checkReceipt() {
+    const connected = props.core.terminalClient();
+    if (!connected || !opId || checking()) return;
+    setChecking(true);
+    setFailure(undefined);
+    try {
+      const { operation } = await connected.request("operation.get", {
+        op_id: opId,
+      });
+      if (closed) return;
+      if (operation.state === "succeeded") {
+        setPending(false);
+        setSettled(true);
+        props.onChanged();
+      } else if (operation.state === "failed") {
+        const reason = operation.error?.details.reason;
+        opId = undefined;
+        setPending(false);
+        setFailure(typeof reason === "string" ? reason : "interrupted");
+      }
+    } catch {
+      if (!closed) setFailure("interrupted");
     } finally {
       if (!closed) setChecking(false);
     }
@@ -139,50 +226,11 @@ export function AddKey(props: {
               <p class="muted">{text.stepTwo}</p>
             </Show>
             <h4 role="status">{text.working}</h4>
-            <dl class="account-facts">
-              <div>
-                <dt>{text.payer}</dt>
-                <dd>
-                  <Show
-                    when={result().account.payer_ref}
-                    fallback={text.apiPayer(vendor.name)}
-                  >
-                    {(ref) => text.namedPayer(vendor.name, ref())}
-                  </Show>
-                </dd>
-              </div>
-              <div>
-                <dt>{text.subscription}</dt>
-                <dd>{text.unused}</dd>
-              </div>
-              <div>
-                <dt>{text.balance}</dt>
-                <dd>
-                  <span>{text.balanceUnavailable(vendor.name)}</span>
-                  <a href={vendor.balance} target="_blank" rel="noreferrer">
-                    {text.seeBalance}
-                  </a>
-                </dd>
-              </div>
-              <div>
-                <dt>{text.models}</dt>
-                <dd>
-                  <span>
-                    {text.listedModels(result().models.length, vendor.name)}
-                  </span>
-                  <Show when={result().models.length > 0}>
-                    <details>
-                      <summary>{text.showModels}</summary>
-                      <ul>
-                        <For each={result().models}>
-                          {(model) => <li>{model.display_name ?? model.id}</li>}
-                        </For>
-                      </ul>
-                    </details>
-                  </Show>
-                </dd>
-              </div>
-            </dl>
+            <KeyFacts
+              client={props.client}
+              payerRef={result().account.payer_ref}
+              models={result().models}
+            />
             <p class="muted">{text.spendingOff}</p>
             <div class="core-form-actions">
               <button class="primary" type="button" onClick={props.onClose}>
@@ -191,6 +239,34 @@ export function AddKey(props: {
             </div>
           </section>
         )}
+      </Match>
+      <Match when={pending() || settled()}>
+        <div class="accounts-note">
+          <p role="status">
+            {settled()
+              ? text.saved
+              : props.accountId
+                ? text.pendingReplacement
+                : text.pendingAdd}
+          </p>
+          <Show when={failure()}>
+            <p role="alert">{failureText()}</p>
+          </Show>
+          <div class="core-form-actions">
+            <Show when={pending()}>
+              <button
+                type="button"
+                disabled={checking() || !props.core.terminalClient()}
+                onClick={() => void checkReceipt()}
+              >
+                {text.checkStatus}
+              </button>
+            </Show>
+            <button type="button" onClick={props.onClose}>
+              {settled() ? text.closed : text.cancel}
+            </button>
+          </div>
+        </div>
       </Match>
       <Match when={true}>
         <form
@@ -225,6 +301,7 @@ export function AddKey(props: {
           <Show when={checking()}>
             <p role="status">{text.checking}</p>
             <p class="muted">{text.readOnlyCheck}</p>
+            <p>{text.unlockPrompt}</p>
           </Show>
           <Show when={failure()}>
             <p role="alert">{failureText()}</p>
@@ -246,7 +323,7 @@ export function AddKey(props: {
               disabled={!ready() || checking()}
             >
               {failure() === "store_locked"
-                ? text.unlock
+                ? text.retry
                 : failure()
                   ? text.checkAgain
                   : text.check}

@@ -405,17 +405,23 @@ export function AccountForm(props: {
         {form.labelHint}
       </p>
 
-      <Choice
-        legend={form.kind}
-        value={kind()}
-        options={kinds}
-        label={(option) => text.kind[option]}
-        disabled={action.running()}
-        onChange={setKind}
-      />
+      <Show when={!existing?.key}>
+        <Choice
+          legend={form.kind}
+          value={kind()}
+          options={kinds}
+          label={(option) => text.kind[option]}
+          disabled={action.running()}
+          onChange={setKind}
+        />
+      </Show>
       <Show
         when={kind() === "subscription"}
-        fallback={<p class="muted">{keyNoteFor(props.client, mode)}</p>}
+        fallback={
+          <Show when={!existing?.key}>
+            <p class="muted">{keyNoteFor(props.client, mode)}</p>
+          </Show>
+        }
       >
         <Choice
           legend={form.overage}

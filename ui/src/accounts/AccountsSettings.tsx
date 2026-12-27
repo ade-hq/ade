@@ -39,12 +39,18 @@ import { accountSettingsId } from "./AccountPlanStatus";
 import { createRemovalImpact } from "./removal-impact";
 import { AccountImport } from "./AccountImport";
 import { canPickFolder } from "./folderPicker";
-import { askedAccounts } from "./extra-charges";
+import {
+  askedAccounts,
+  creditBalance,
+  programChargeLine,
+  programChecksCharges,
+} from "./extra-charges";
 import { ExtraChargesDialog } from "./ExtraCharges";
 import { GeneratorChoices } from "./GeneratorChoices";
 import { HandoverState } from "./HandoverState";
 import { handoverTrouble } from "./handover-state";
 import { createInstallClient } from "./InstallClient";
+import { KeyControls } from "./KeyControls";
 import { OwnSkills } from "./OwnSkills";
 import {
   accountClients,
@@ -500,6 +506,7 @@ function InstalledVersion(props: { version: string | null }) {
 function chipText(account: Common_Account): string {
   const refused = refusedHome(account);
   if (refused) return text.homeChip[refused];
+  if (account.key) return text.keys.chip[account.key.state];
   if (account.client === "open_code2" && account.sign_in.state === "configured")
     return text.signIn.signed_in;
   return text.signIn[account.sign_in.state];
@@ -533,6 +540,10 @@ function AccountItem(props: {
   onChanged: () => void;
 }) {
   const account = props.account;
+  const keyClient = () => {
+    const { client, key } = account();
+    if (key && (client === "claude_code" || client === "codex")) return client;
+  };
   const action = createAction(props.core);
   // When the client gives no answer, the core keeps the stored sign-in time.
   const [unanswered, setUnanswered] = createSignal<{
@@ -720,8 +731,11 @@ function AccountItem(props: {
   );
   // ADE-946: asked once the account is connected. Any other press here passes it by.
   const [checkingCharges, setCheckingCharges] = createSignal(false);
+  const canCheckCharges = () => askedAccounts([account()]).length > 0;
   const chargesUnknown = () =>
-    account().overage === "unknown" && askedAccounts([account()]).length > 0;
+    account().overage === "unknown" &&
+    account().extra_charges?.codex_top_up !== "dont_know" &&
+    canCheckCharges();
   // Its only way on is the person's word about the folder (accounts.md 1.3).
   const replaced = () => refused() === "changed";
   // Another person than the account's own is signed in there, both by name.
@@ -734,6 +748,7 @@ function AccountItem(props: {
   // sign-in tab: the owner signs in with the vendor's own `agy` (1.8).
   const canCheckSignIn = () =>
     !replaced() &&
+    !account().key &&
     (account().client === "claude_code" ||
       account().client === "codex" ||
       account().client === "antigravity");
@@ -1031,7 +1046,9 @@ function AccountItem(props: {
         </Show>
         <span
           class="account-chip"
-          data-state={refused() ?? account().sign_in.state}
+          data-state={
+            refused() ?? account().key?.state ?? account().sign_in.state
+          }
           title={signInText(account())}
           aria-live="polite"
         >
@@ -1131,6 +1148,7 @@ function AccountItem(props: {
       <Show when={checkingCharges()}>
         <ExtraChargesDialog
           actions={props.actions}
+          accountId={account().id}
           onClose={() => {
             setCheckingCharges(false);
             accountRow?.focus({ preventScroll: true });
@@ -1262,10 +1280,12 @@ function AccountItem(props: {
               </dd>
             </div>
           </Show>
-          <div>
-            <dt>{text.facts.billing}</dt>
-            <dd>{billingText(account())}</dd>
-          </div>
+          <Show when={!keyClient()}>
+            <div>
+              <dt>{text.facts.billing}</dt>
+              <dd>{billingText(account())}</dd>
+            </div>
+          </Show>
           <Show when={quota()}>
             {(reading) => (
               <div>
@@ -1295,6 +1315,35 @@ function AccountItem(props: {
             <dd>{text.projection[account().projection]}</dd>
           </div>
         </dl>
+        <Show
+          when={
+            canCheckCharges() && programChecksCharges(account()) && !refused()
+          }
+        >
+          <div class="accounts-note">
+            <Show
+              when={
+                programChargeLine(account()) ??
+                (chargesUnknown() ? text.extraCharges.unchecked : null)
+              }
+            >
+              {(line) => <p aria-live="polite">{line()}</p>}
+            </Show>
+            <Show when={creditBalance(account())}>
+              {(balance) => <p>{balance()}</p>}
+            </Show>
+            <button
+              type="button"
+              class="ov-button"
+              aria-haspopup="dialog"
+              onClick={() => setCheckingCharges(true)}
+            >
+              {account().extra_charges?.last_known
+                ? text.extraCharges.checkAgain
+                : text.extraCharges.check}
+            </button>
+          </div>
+        </Show>
         <Show when={generatorShown()}>
           <GeneratorChoices
             core={props.core}
@@ -1309,11 +1358,27 @@ function AccountItem(props: {
             }}
           />
         </Show>
-        <AccountSteps
-          account={account()}
-          remote={remote()}
-          signInAvailable={canSignIn()}
-        />
+        <Show
+          when={keyClient()}
+          fallback={
+            <AccountSteps
+              account={account()}
+              remote={remote()}
+              signInAvailable={canSignIn()}
+            />
+          }
+        >
+          {(client) => (
+            <Show when={details()}>
+              <KeyControls
+                core={props.core}
+                client={client()}
+                account={account()}
+                onChanged={props.onChanged}
+              />
+            </Show>
+          )}
+        </Show>
         <Show when={showInlineSignIn()}>
           <button
             type="button"

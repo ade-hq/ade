@@ -1,0 +1,35 @@
+use super::*;
+use crate::wire::accounts::{AccountClient, AccountOverage, CodexTopUp};
+
+#[test]
+fn upgrading_schema_41_keeps_a_codex_subscription_with_a_saved_no_in_its_plan() {
+    let root = tempfile::tempdir().unwrap();
+    let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
+    let paths = platform.paths.as_ref();
+    let db = populated_profile_store(paths, 41);
+    db.execute(
+        "UPDATE accounts SET overage = 'none', adapter_version = ?1 WHERE id = 'original'",
+        [AccountClient::Codex.definition().adapter.version()],
+    )
+    .unwrap();
+    let before = table_rows(&db);
+    drop(db);
+
+    let guard = platform.lifetime.acquire_instance().unwrap();
+    let store = Store::open(paths, &guard).unwrap();
+    assert_table_rows(&store.connection, 42, &before);
+    let account = store.account("original").unwrap().unwrap();
+    assert_eq!(account.account.overage, AccountOverage::None);
+    assert_eq!(account.charges.codex_top_up, Some(CodexTopUp::Off));
+    assert_eq!(
+        store.connection.query_row(
+            "SELECT position FROM project_accounts
+             WHERE project_id = 'p' AND account_id = 'original'",
+            [],
+            |row| row.get::<_, i64>(0),
+        ).unwrap(),
+        0
+    );
+    let backups = assert_migration_backups(&store, &[(41, 42)]);
+    assert_stored_rows(&backups[0], 41, &before);
+}

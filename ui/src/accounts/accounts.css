@@ -277,7 +277,11 @@
   white-space: nowrap;
 }
 
-.account-chip:is([data-state="signed_in"], [data-state="configured"]),
+.account-chip:is(
+  [data-state="signed_in"],
+  [data-state="configured"],
+  [data-state="stored"]
+),
 .candidate-who:not([data-state]) {
   --chip: var(--ok);
 }
@@ -285,6 +289,8 @@
 .account-chip:is(
   [data-state="signed_out"],
   [data-state="expired"],
+  [data-state="locked"],
+  [data-state="rejected"],
   [data-state="missing"],
   [data-state="not_a_directory"],
   [data-state="changed"]

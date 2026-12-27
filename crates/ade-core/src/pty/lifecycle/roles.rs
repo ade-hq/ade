@@ -1164,8 +1164,10 @@ impl Manager {
         let gates = Gates::of(&receipt.request.principal);
         let mut held_client = None;
         let mut unchecked = None;
+        let mut pressed_charges = super::managed_plan::PressedCharges::default();
         let (managed_plan, chosen) = {
-            let store = store.lock().expect("store poisoned");
+            let shared = store;
+            let store = shared.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
@@ -1212,15 +1214,49 @@ impl Manager {
                 if let Some(all) = plan.as_ref().filter(|plan| plan.plan.accounts.is_some()) {
                     let kind = start_kind(&store, caller, args, &receipt.request.principal, had)?;
                     let asker = super::managed_plan::Asker::of(&store, &receipt.request.principal)?;
-                    unchecked = super::managed_plan::unchecked_account(
-                        service,
-                        &store,
-                        (&project.id, &all.plan),
-                        kind,
-                        (bound, args.client.or(usual)),
-                        None,
-                        &asker,
-                    )?;
+                    let unchecked_account = |db: &Store| {
+                        super::managed_plan::unchecked_account(
+                            service,
+                            db,
+                            (&project.id, &all.plan),
+                            kind,
+                            (bound, args.client.or(usual)),
+                            None,
+                            &asker,
+                        )
+                    };
+                    let mut store = store;
+                    loop {
+                        unchecked = unchecked_account(&store)?;
+                        if asker != super::managed_plan::Asker::Person {
+                            break;
+                        }
+                        let Some(target) = pressed_charges.unchecked_target(
+                            service,
+                            &store,
+                            &project.id,
+                            unchecked.as_ref(),
+                        )?
+                        else {
+                            break;
+                        };
+                        let cwd = match &args.cwd {
+                            Some(AdapterCwd::Worktree { worktree_id }) => Cwd::Worktree {
+                                worktree_id: worktree_id.clone(),
+                            },
+                            _ => project_cwd(&project.id),
+                        };
+                        let location = role_location(service, &store, &project.id, &cwd)?;
+                        drop(store);
+                        pressed_charges.ask(service, target, location.cwd.as_path())?;
+                        store = shared.lock().expect("store poisoned");
+                        if let Some(result) = receipt.check(&*store)? {
+                            return Ok(result);
+                        }
+                        if super::managed_plan::read(&store, &project.id)?.as_ref() != Some(all) {
+                            return Err(super::managed_plan::changed());
+                        }
+                    }
                     if unchecked.is_some() {
                         plan = None;
                     }
@@ -1710,7 +1746,12 @@ impl Manager {
             let by_person = super::managed_plan::is_person(&receipt.request.principal);
             let mut walk = super::managed_plan::Walk::begins(service, !by_person);
             let pick = loop {
-                let choice = (asker.clone(), excluded.clone(), asked.clone());
+                let choice = (
+                    asker.clone(),
+                    excluded.clone(),
+                    asked.clone(),
+                    &mut pressed_charges,
+                );
                 let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
                 let pick = match super::managed_plan::choose_asked(
                     service, store, plan, request, offered, cwd, choice,
@@ -2413,6 +2454,36 @@ impl Manager {
             let account = pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
             pick.pin(service, &account, &mut launch.plan)?;
             launch.account_pick = Some(pick);
+        } else if launch.non_metered
+            && !moved
+            && route.as_ref().is_some_and(|route| route.asked)
+            && let Some(binding) = launch
+                .account
+                .as_ref()
+                .filter(|binding| binding.client == AccountClient::Codex)
+            && let Some(resume) = &resume
+        {
+            let account_id = &binding.account_id;
+            let id = resume
+                .id
+                .as_deref()
+                .ok_or_else(|| managed_plan::billing_unverified(account_id))?;
+            let account = store
+                .lock()
+                .expect("store poisoned")
+                .account(account_id)
+                .map_err(store_failure)?;
+            let account = account.ok_or_else(|| not_found("account", account_id))?;
+            let codex = service.codex_resume_billing(&account, id, true)?;
+            if !super::moves::pin_plan_billing_route(
+                service,
+                &account,
+                &mut launch.plan,
+                codex,
+                true,
+            ) {
+                return Err(managed_plan::billing_unverified(account_id));
+            }
         }
         launch.save_profile = args.profile;
         launch.sandbox_override = args.sandbox;
@@ -3071,6 +3142,11 @@ impl Manager {
         let unless_banned;
         // A relaunch, a move and a handover have kept their choice where they were admitted.
         let admits = !admitted && handover.is_none();
+        if let Some(account) = &account {
+            service
+                .refresh_account_key(store, &account.account_id)
+                .map_err(store_failure)?;
+        }
         {
             let mut store = store.lock().expect("store poisoned");
             if service.window_close_pending() {
@@ -4226,7 +4302,11 @@ fn plan_launch(
             prompt,
         )?;
     }
-    if role.client == AccountClient::ClaudeCode && account.kind == AccountKind::ApiKey {
+    if matches!(
+        role.client,
+        AccountClient::ClaudeCode | AccountClient::Codex
+    ) && account.kind == AccountKind::ApiKey
+    {
         let store = service.store_handle().ok_or_else(internal)?;
         let store = store.lock().expect("store poisoned");
         let record = store
@@ -4234,8 +4314,12 @@ fn plan_launch(
             .map_err(store_failure)?
             .ok_or_else(|| not_found("account", &account.account_id))?;
         if record.account.key.is_some() {
-            plan.install_account_key_helper(&forwarder)
-                .map_err(|cause| not_launched(role.client, &cause))?;
+            if role.client == AccountClient::ClaudeCode {
+                plan.install_account_key_helper(&forwarder)
+            } else {
+                plan.install_codex_account_key_helper(&forwarder)
+            }
+            .map_err(|cause| not_launched(role.client, &cause))?;
         }
     }
     if let Some(data) = codex_hook_data {
