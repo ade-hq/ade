@@ -320,7 +320,7 @@ impl Manager {
             billing_shown: false,
             codex_rights: CodexRights::default(),
         }
-        .drive_with_hold(hold);
+        .drive_on_request(hold);
         receipt
             .check(&*store.lock().expect("store poisoned"))?
             .ok_or_else(internal)

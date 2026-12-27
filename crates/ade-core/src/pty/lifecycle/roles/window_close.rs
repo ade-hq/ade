@@ -474,6 +474,7 @@ impl Manager {
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
+                asked_account: None,
                 gates: Gates::Strict,
                 codex_rights: None,
             },

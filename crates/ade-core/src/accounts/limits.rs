@@ -50,7 +50,7 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             room_percent: Room::default(),
-            fresh_ms: 300_000,
+            fresh_ms: super::extra_usage::DEFAULT_FRESH_MS,
             min_interval_ms: 60_000,
             probes: Mutex::default(),
             beside: Mutex::default(),
@@ -381,21 +381,33 @@ impl Service {
         // A reading taken across a sign-in change belongs to neither sign-in.
         let same_home = current.file_id == row.file_id
             && current.canonical == row.canonical
-            && current.account.sign_in.state == row.account.sign_in.state
-            && current.account.sign_in.identity == row.account.sign_in.identity;
+            && current.account.kind == row.account.kind
+            && current.account.sign_in == row.account.sign_in;
         if same_home {
             let complete = windows.is_some();
             let mut reading =
                 self.accounts
                     .limits
                     .reading(source, windows.unwrap_or_default(), complete, at);
+            let evidence = credits
+                .as_ref()
+                .filter(|_| complete)
+                .and_then(|credits| super::extra_usage::Observation::codex(credits, asked_at));
             reading.codex_credits = credits;
             reading.codex_reset_grants = reset_grants;
+            let previous = current.account.overage;
             if store
-                .save_limit_answer(&mut current, reading, None, asked_at, at)
+                .save_limit_answer_and_charges(
+                    &mut current,
+                    reading,
+                    None,
+                    (asked_at, at),
+                    evidence,
+                )
                 .map_err(store_error)?
             {
-                self.publish_account(current.clone(), false);
+                self.notify_extra_charges(previous, &current.account);
+                self.publish_account_after_limit_answer(&store, current.clone());
             }
         }
         Ok(self.limit_result(id, current.account.limits, at))
@@ -583,10 +595,9 @@ impl Service {
         if row.account.client != AccountClient::QwenCode || self.check_account_home(&row).is_err() {
             return Ok(());
         }
-        let limit_terms = crate::tasks::ended::limit_account_terms(&row);
         let changed = apply_qwen_effect(&self.accounts.limits, store, &mut row, effect, at)?;
         if changed {
-            self.publish_account_with_limit_answer(store, row, limit_terms);
+            self.publish_account_after_limit_answer(store, row);
         }
         Ok(())
     }
@@ -766,6 +777,7 @@ mod qwen_tests {
                 kind: AccountKind::Subscription,
                 limit_ceiling_percent: None,
                 overage: AccountOverage::Unknown,
+                extra_charges: None,
                 home: AccountHome {
                     path: home.to_str().unwrap().into(),
                     canonical_path: Some(canonical.as_str().into()),
@@ -785,6 +797,7 @@ mod qwen_tests {
                 updated_at: timestamp(AT),
             },
             limit_failure: None,
+            charges: Default::default(),
             file_id: platform.paths.file_id(&home).unwrap(),
             canonical,
             sole_writer_confirmed_at: None,

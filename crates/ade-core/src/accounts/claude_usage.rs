@@ -81,6 +81,7 @@ pub(super) enum Said {
 
 pub(super) struct Answer {
     pub(super) outcome: Outcome,
+    pub(super) extra_usage: Option<bool>,
     /// When the service gave the numbers of `outcome`.
     pub(super) read_at: Option<i64>,
     pub(super) asked_at: Option<i64>,
@@ -96,6 +97,7 @@ impl Answer {
     pub(super) fn none(why: UsageNoneWhy) -> Self {
         Self {
             outcome: Outcome::Unavailable(why),
+            extra_usage: None,
             read_at: None,
             asked_at: None,
             said: None,
@@ -196,7 +198,7 @@ pub(crate) fn gets_no_numbers(row: &AccountRecord) -> bool {
 
 /// Whether Claude Code is not asked about the account, whatever its folder holds: on Windows, for a
 /// plan of an organisation, or with a version that is refused or blocked.
-pub(super) fn not_asked(row: &AccountRecord) -> bool {
+pub(crate) fn not_asked(row: &AccountRecord) -> bool {
     unaskable(row).is_some()
         || row.limit_failure.is_some_and(|(why, _)| {
             matches!(
@@ -421,10 +423,21 @@ fn judged(
     let Some(report) = report else {
         return answer;
     };
+    let extra_usage = report
+        .rate_limits
+        .as_ref()
+        .and_then(|limits| limits.extra_usage.as_ref())
+        .and_then(|extra| extra.get("is_enabled"))
+        .and_then(Value::as_bool);
     let nothing = |why, said| Answer {
         said: Some(said),
         ..Answer::none(why)
     };
+    // A well-formed positive answer is a refusal even when its plan cannot prove room.
+    if extra_usage == Some(true) && report.subscription_type.is_some() {
+        answer.extra_usage = extra_usage;
+        answer.asked_at = Some(asked);
+    }
     match report.subscription_type.as_deref() {
         // Only a client with a saved sign-in asks the service at all.
         None if report.rate_limits_available => {
@@ -432,7 +445,11 @@ fn judged(
         }
         None => return nothing(UsageNoneWhy::ClaudeAuthUnverified, Said::Nobody),
         Some(plan) if !personal_plan(plan) => {
-            return nothing(UsageNoneWhy::ClaudePlanUnsupported, Said::Organisation);
+            return Answer {
+                extra_usage: answer.extra_usage,
+                asked_at: answer.asked_at,
+                ..nothing(UsageNoneWhy::ClaudePlanUnsupported, Said::Organisation)
+            };
         }
         // The service gave none, or the client did not wait for them.
         Some(_) if report.rate_limits.is_none() => {
@@ -441,6 +458,7 @@ fn judged(
         Some(_) => answer.said = Some(Said::Named),
     }
     if let Outcome::Reading(_, windows) = &answer.outcome {
+        answer.extra_usage = extra_usage;
         answer.read_at = given(windows).filter(|given| *given <= now());
         answer.asked_at = Some(asked);
         match answer.read_at {
@@ -614,6 +632,7 @@ struct ControlSession {
 
 #[derive(Deserialize)]
 struct ControlLimits {
+    extra_usage: Option<Value>,
     five_hour: Option<ControlWindow>,
     seven_day: Option<ControlWindow>,
     seven_day_oauth_apps: Option<ControlWindow>,

@@ -6,6 +6,8 @@ mod choice;
 mod client_prompts;
 mod codex_rights;
 mod dispatch_wake;
+mod extra_usage;
+mod failback_reset;
 mod failed_answers;
 mod forbidden;
 mod history;
@@ -14,6 +16,7 @@ mod introduction;
 mod keep_model;
 mod kept_client;
 mod kept_reserve;
+mod late_or_never;
 mod mail_wake;
 mod model_rows;
 mod named_model;
@@ -234,10 +237,15 @@ fn assert_model(launch: &Launch, model: &str) {
     );
 }
 
+/// A start that does not come within the bound fails the case. What the core decided is printed
+/// then, and whether the start came late or never.
 fn last_launch(core: &Core) -> Launch {
-    core.launches
-        .recv_timeout(BOUND)
-        .expect("the selected Claude generation started")
+    let began = now();
+    let launch = core.launches.recv_timeout(BOUND);
+    if launch.is_err() {
+        late_or_never::print(core, began);
+    }
+    launch.expect("the selected Claude generation started")
 }
 
 fn assert_no_launch(core: &Core) {
@@ -322,6 +330,15 @@ fn fake_codex_with(
     on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
     on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
 ) -> mpsc::Receiver<Launch> {
+    fake_codex_at_version(core, "0.177.0", on_request, on_launch)
+}
+
+fn fake_codex_at_version(
+    core: &Core,
+    version: &'static str,
+    on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
+    on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
     let program = core.root.path().join("bin/codex");
     // The fake process table runs this program. Give the launcher a native shape
     // so the test can supply its observation of the spawned Codex process.
@@ -329,7 +346,7 @@ fn fake_codex_with(
     let (send, receive) = mpsc::channel();
     core.machine.register_program(program, Arc::new(move |ctx: ProcCtx, args| {
         if args == ["--version"] {
-            ctx.write_out(b"codex-cli 0.177.0\n").unwrap();
+            ctx.write_out(format!("codex-cli {version}\n").as_bytes()).unwrap();
         } else if args.last().is_some_and(|last| last == "app-server") {
             let mut buffer = Vec::new();
             while let Some(request) = protocol_line(&ctx, &mut buffer) {

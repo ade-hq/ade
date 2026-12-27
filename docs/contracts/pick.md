@@ -227,7 +227,7 @@ For 1 and 2 the primary pool is exhausted when none of its accounts can take tha
 account with the agent's model therefore goes before a primary account with another model.
 
 An account that can charge past its plan counts in none of the three, in neither pool: an API
-account, and a subscription whose owner has not said that it has no overage. ADE takes work there
+account, and a subscription without an effective answer of `overage: none` (accounts.md 1.4). ADE takes work there
 only when the person names that account.
 
 Only an account that passes the checks of a move now counts. One that will have room soon does not,
@@ -242,7 +242,7 @@ own model back when the account it left resets.
 | --- | --- |
 | the owner's effort ceilings, general, per client and for Fable | The agent keeps the model and runs at the ceiling, or at the next level below it that the model has. Its own effort returns with the next move after the ceiling is raised. A model id that carries an effort above the ceiling is skipped. |
 | a model pause, `allow_fable: false` | Both keep new sessions out. A verified session that the other account can take over goes on with the agent's model. Where the move would need a new session, the pair is skipped. |
-| billing | The target is a subscription that its owner marked as having no overage ([Accounts](accounts.md), 5.3, check 4), and the launch checks it again. |
+| billing | The target is a subscription with effective `overage: none` ([Accounts](accounts.md), 5.3, check 4), and the launch checks it again. |
 | the plan, holds, sign-in, room by the move bound, shares and ceilings, the high-risk margin, review exclusions | As for every candidate. |
 | the table's own filters: an option's `risk` list, `high` as the least effort of high-risk work | Not applied, since this work already runs on the pair. |
 | the list of models | Codex and Qwen Code list models per account, and the target has to offer this one. Claude Code has no such list. ADE's own list of Claude models limits the table and not a model that the session has already run on. |
@@ -250,6 +250,13 @@ own model back when the account it left resets.
 **Failback.** It takes the agent back to the account it left, with its own pair and never with a
 third one. It comes after that account's reset, or before it on the proof of an early one
 ([accounts.md 5.3](accounts.md), check 2).
+
+At a Claude limit prompt the nearest five-hour or weekly window within less than a minute
+identifies the stop's window. The stop keeps the reset time the prompt gave. At or after the
+announced reset, a fresh reading must have been taken after that reset and show room in the
+same window. The window must have a known length. Its end can be absent, as in an idle Claude
+account, or more than a minute after the old reset and at most a minute beyond the reading
+time plus the window's length. The same proof applies to Codex.
 
 - While the agent runs on its own model, the account it left has to come first in the plan among the
   accounts that can take this pair.
@@ -274,6 +281,11 @@ third one. It comes after that account's reset, or before it on the proof of an 
 - While a command of the agent's own runs (control.md 7.1), the return waits, at most 60 minutes for each
   command, and keeps its one chance. The agent's next turn is then on the account it runs on now, so this holds
   only where that one is non-metered (accounts.md 1.4).
+
+Once the original reset is 30 minutes past, the agent's tab shows the reason its latest return
+check left it on the spare account. A reset or hold time appears while that time is still ahead.
+The tab mentions another check only when a retry is due. A consumed return without a known reason
+leaves no line. The line clears when the agent returns and sends no notification.
 
 **In the history.** A decision that gives the agent another pair than its own has `own`: that pair as
 `{client, model, effort}`. The accounts weighed for it are the first rows of `considered`, each with

@@ -191,7 +191,7 @@ impl Store {
         let mut consents = read_many(
             &self.connection,
             "SELECT c.account_id, c.overage, c.consented_at,
-                    (a.kind = ?2 AND a.overage = c.overage AND a.removed_at IS NULL) AS in_force
+                    (a.kind = ?2 AND a.removed_at IS NULL) AS in_force
              FROM control_overage c JOIN accounts a ON a.id = c.account_id
              WHERE c.project_id = ?1 ORDER BY c.account_id",
             params![project, enum_text(AccountKind::Subscription)?],
@@ -206,8 +206,10 @@ impl Store {
         )?;
         // The overage of a plan says nothing of an account that its client pays for by a key.
         for consent in consents.iter_mut().filter(|consent| consent.in_force) {
-            consent.in_force = (self.account(&consent.account_id)?)
-                .is_some_and(|row| row.account.payer() != Payer::Key);
+            consent.in_force = (self.account(&consent.account_id)?).is_some_and(|row| {
+                row.account.payer() != Payer::Key
+                    && ControlOverage::try_from(row.account.overage).ok() == Some(consent.overage)
+            });
         }
         Ok(consents)
     }

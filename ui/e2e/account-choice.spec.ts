@@ -99,7 +99,7 @@ type Setup = FixtureBuild & {
   /** Reading the choice is refused with this code, or gets no answer at all. */
   unread: { code: string; retryable: boolean } | "silent" | null;
   features: string[];
-  automaticRefusals?: Record<string, string>;
+  automaticRefusals?: Record<string, string | null>;
   cataloguePending?: string;
 };
 
@@ -163,7 +163,7 @@ function bridge(setup: Setup) {
   });
   document.addEventListener("automatic-refusals", (event) => {
     setup.automaticRefusals = (
-      event as CustomEvent<Record<string, string>>
+      event as CustomEvent<Record<string, string | null>>
     ).detail;
     tell("account.updated", { account: accounts[0] });
   });
@@ -172,6 +172,13 @@ function bridge(setup: Setup) {
       at === 0 ? { ...account, label: `${account.label}.` } : account,
     );
     tell("account.updated", { account: accounts[0] });
+  });
+  document.addEventListener("charge-reading", (event) => {
+    const account = (event as CustomEvent<Common_Account>).detail;
+    accounts = accounts.map((current) =>
+      current.id === account.id ? account : current,
+    );
+    tell("account.updated", { account });
   });
   document.addEventListener("connects", () => {
     accounts = [...accounts, setup.later!.account];
@@ -352,13 +359,15 @@ function bridge(setup: Setup) {
                       : account.overage === "unknown"
                         ? "unchecked"
                         : null;
+              const override = setup.automaticRefusals?.[account.id];
               const reason =
-                setup.automaticRefusals?.[account.id] ??
-                (charge_note === "payer_unseen" || charge_note === "token"
-                  ? "billing_unverified"
-                  : charge_note
-                    ? "metered"
-                    : null);
+                override !== undefined
+                  ? override
+                  : charge_note === "payer_unseen" || charge_note === "token"
+                    ? "billing_unverified"
+                    : charge_note
+                      ? "metered"
+                      : null;
               if (account.id === cataloguePending)
                 return [
                   {
@@ -368,7 +377,13 @@ function bridge(setup: Setup) {
                     catalogue_pending: true,
                   },
                 ];
-              return [{ account_id: account.id, reason, charge_note }];
+              return [
+                {
+                  account_id: account.id,
+                  reason,
+                  charge_note: reason === null ? null : charge_note,
+                },
+              ];
             },
           );
           return result({
@@ -1684,6 +1699,147 @@ const spareOf = (percent: number): Partial<Plan> => ({
     },
   ],
 });
+test("@chromium @nightly-webkit a spare account keeps its limit beside a dated charge reading until charges exclude it", async ({
+  page,
+}) => {
+  const observed = (overage: "none" | "possible"): Common_Account => ({
+    ...home,
+    overage,
+    extra_charges: {
+      source: "claude_usage",
+      checked_at: now,
+      last_known: {
+        overage,
+        source: "claude_usage",
+        checked_at: now,
+        check_failed: false,
+      },
+    },
+  });
+  const block = await open(page, {
+    accounts: [work, studio, observed("none")],
+    plan: list([row(work), row(studio)], spareOf(80)),
+  });
+  const spare = block.locator(`li[data-account="${home.id}"]`);
+  const datedNo = spare.getByText(
+    /^Доплаты нет\. Проверено в\u00a0\d{1,2}:\d{2}\.$/,
+  );
+  const datedYes = spare.getByText(
+    /^Доплата включена\. Проверено в\u00a0\d{1,2}:\d{2}\.$/,
+  );
+  const limit = spare.getByText(words.spareIs(80, "неделя"));
+  await expect(datedNo).toBeVisible();
+  await expect(limit).toBeVisible();
+  await expect(spare.getByText(words.possible, { exact: true })).toHaveCount(0);
+
+  await page.evaluate((account) => {
+    document.dispatchEvent(
+      new CustomEvent("charge-reading", { detail: account }),
+    );
+  }, observed("possible"));
+  await expect(datedYes).toBeVisible();
+  await expect(spare.getByText(words.possible, { exact: true })).toBeVisible();
+  await expect(limit).toHaveCount(0);
+});
+
+test("@chromium @nightly-webkit ADE-1027 a saved spare keeps its limit when its last confirmed answer is no extra charges", async ({
+  page,
+}) => {
+  const lastKnown = {
+    overage: "none",
+    source: "claude_usage",
+    checked_at: new Date(Date.parse(now) - 6 * 60_000).toISOString(),
+    check_failed: false,
+  } as const;
+  const spareAccount: Common_Account = {
+    ...home,
+    overage: "unknown",
+    extra_charges: { last_known: lastKnown },
+  };
+  const block = await open(page, {
+    accounts: [work, spareAccount],
+    plan: list([row(work)], spareOf(80)),
+    automaticRefusals: { [spareAccount.id]: null },
+  });
+  const spare = block.locator(`li[data-account="${home.id}"]`);
+  await expect(
+    spare.getByText(
+      /^Доплаты не было в\u00a0\d{1,2}:\d{2}, перед запуском adehq проверит снова\.$/u,
+    ),
+  ).toBeVisible();
+  await expect(spare.getByText(words.unchecked, { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(spare.getByText(words.spareIs(80, "неделя"))).toBeVisible();
+  await expect(block.locator(".account-choice-few")).toHaveCount(0);
+  const move = block.locator(".settings-switch-text");
+  await expect(move).toContainText(words.moveHint);
+
+  await page.evaluate(
+    (account) => {
+      document.dispatchEvent(
+        new CustomEvent("automatic-refusals", {
+          detail: { [account.id]: "metered" },
+        }),
+      );
+      document.dispatchEvent(
+        new CustomEvent("charge-reading", { detail: account }),
+      );
+    },
+    {
+      ...spareAccount,
+      extra_charges: {
+        last_known: {
+          ...lastKnown,
+          checked_at: new Date(
+            Date.parse(now) - 24 * 60 * 60_000,
+          ).toISOString(),
+          check_failed: true,
+        },
+      },
+    },
+  );
+  await expect(
+    spare.getByText(/^Доплаты не было 19 дек.*нужно проверить снова\./u),
+  ).toContainText(ru.accounts.extraCharges.checkFailed);
+  await expect(spare.getByText(words.spareNote, { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(spare.getByText(words.spareIs(80, "неделя"))).toHaveCount(0);
+  const summary = block.locator(".account-choice-few");
+  await expect(summary).toContainText(words.recheckCharges(1));
+  await expect(summary).not.toContainText(/не проверено/iu);
+  await expect(move).toContainText(words.nowhereWithDatedAnswer);
+});
+
+test("@chromium @nightly-webkit ADE-1027 the new-project plan mentions the dated answer by its move switch", async ({
+  page,
+}) => {
+  const dated: Common_Account = {
+    ...home,
+    overage: "unknown",
+    extra_charges: {
+      last_known: {
+        overage: "none",
+        source: "claude_usage",
+        checked_at: new Date(Date.parse(now) - 6 * 60_000).toISOString(),
+        check_failed: false,
+      },
+    },
+  };
+  await prepare(page, {
+    accounts: [work, dated],
+    plan: list([row(work), row(dated)]),
+  });
+  await page.goto("/?section=settings&settings=accounts");
+  const block = page.getByRole("region", { name: words.template });
+  const datedRow = block.locator(`li[data-account="${dated.id}"]`);
+  await expect(datedRow).toContainText(/Доплаты нет. Проверено/u);
+  const move = block.locator(".settings-switch-text");
+  await expect(move).toContainText(words.nowhereWithDatedAnswer);
+  await expect(move).not.toContainText(words.nowhere);
+});
+
 const spareGate = (
   limit: number,
   state: "at" | "under",

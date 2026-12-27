@@ -1,0 +1,56 @@
+name: ADE-1030 group 87 join
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1030-group87"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  join:
+    name: TypeScript, Clippy and four stop letters
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install locked dependencies and build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: TypeScript
+        run: bun run types
+      - name: Clippy
+        run: |
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Four stop letters on the joined tree
+        run: |
+          module=ipc::control::tests::account_plan::standing::stopped_work::refusal_letters
+          cases=(
+            a_mixed_plan_stop_letter_names_the_claude_key_at_turn_end
+            a_mixed_plan_stop_letter_names_the_claude_key_at_the_prompt
+            a_mixed_plan_stop_letter_has_no_spare_when_only_codex_is_left
+            a_mixed_legacy_list_stop_letter_names_the_claude_key
+          )
+          for name in "${cases[@]}"; do
+            output="$RUNNER_TEMP/$name.log"
+            cargo test --locked -p ade-core --features sandbox --lib "$module::$name" -- --exact --nocapture 2>&1 | tee "$output"
+            grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$output"
+          done

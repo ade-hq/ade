@@ -7,7 +7,7 @@ use crate::{
         billing_route::CodexBilling,
         claude_usage::PROOF_MS,
         gate,
-        moves::{BillingCheck, RouteFailure},
+        moves::{BillingCheck, OwnRecoveryRoute, RouteFailure},
     },
     agents::continuation::{self, Choice},
     claude::{Confirmation, StartSource},
@@ -235,7 +235,7 @@ pub(in crate::pty::lifecycle) struct Admission {
     /// The account that was left gave no answer who is signed in: this launch is not one that began
     /// after its reset was proven, so it does not use up that account's own try.
     left_silent: bool,
-    /// When Claude Code said who is signed in, for a start by an announced time.
+    /// When Claude Code said who is signed in, for a start that needs a live answer.
     asked: Option<i64>,
 }
 
@@ -381,8 +381,7 @@ struct RouteQuestion {
     cwd: PathBuf,
     env: Environment,
     session: Option<String>,
-    /// The start rests on an announced time alone.
-    on_time: bool,
+    check: OwnRecoveryRoute,
 }
 
 fn continuation_billing<'a>(
@@ -399,7 +398,7 @@ fn continuation_billing<'a>(
 
 struct RouteAnswer {
     route: String,
-    on_time: bool,
+    check: OwnRecoveryRoute,
     at: i64,
     told: std::result::Result<(), RouteFailure>,
 }
@@ -444,12 +443,12 @@ impl Heard {
                             cwd,
                             &question.env,
                             codex,
-                            question.on_time,
+                            question.check,
                         )
                     });
                 self.route = Some(RouteAnswer {
                     route: route_key(&question.account),
-                    on_time: question.on_time,
+                    check: question.check,
                     at: now(),
                     told,
                 });
@@ -458,10 +457,14 @@ impl Heard {
     }
 
     /// What the client said of this very account, for as long as an answer proves a sign-in.
-    fn told(&self, route: &str, on_time: bool) -> Option<std::result::Result<(), RouteFailure>> {
+    fn told(
+        &self,
+        route: &str,
+        check: OwnRecoveryRoute,
+    ) -> Option<std::result::Result<(), RouteFailure>> {
         let answer = self.route.as_ref()?;
         let counts = answer.route == route
-            && answer.on_time >= on_time
+            && answer.check == check
             && (0..=PROOF_MS).contains(&(now() - answer.at));
         counts.then(|| answer.told.clone())
     }
@@ -851,7 +854,13 @@ impl Manager {
                     ..
                 } = &attempt
                     && self
-                        .recovery_waits_for_hold(service, store, episode, Vec::new())
+                        .recovery_waits_for_hold(
+                            service,
+                            store,
+                            episode,
+                            Vec::new(),
+                            &Default::default(),
+                        )
                         .is_err()
                 {
                     service.trace("recovery.hold_wait_failed");
@@ -912,6 +921,7 @@ impl Manager {
         store: &SharedStore,
         episode: &Episode,
         others: Vec<crate::wire::accounts::AccountMoveSkip>,
+        billing: &super::super::managed_plan::MoveBilling,
     ) -> Result<()> {
         use super::super::managed_plan::{Looked, held_skip, wait_for_account};
         let mut store = store.lock().expect("store poisoned");
@@ -933,7 +943,7 @@ impl Manager {
             episode.current_generation,
             &account.account_id,
             Looked::InRecovery,
-            skipped,
+            (skipped, billing),
         )
     }
 
@@ -1171,6 +1181,21 @@ impl Manager {
         if !exact.resume_supported {
             return replace(Attempt::GiveUp(RecoveryEndReason::NotResumable));
         }
+        if !heard.limits
+            && matches!(
+                exact.refusal.as_ref(),
+                None | Some(RecoveryEndReason::Metered)
+            )
+        {
+            let db = store.lock().expect("store poisoned");
+            if let Some(account) = db.account(source).map_err(store_failure)?
+                && service.extra_charges_need_reading(&account)
+                && managed_plan::charge_read_gates(service, &db, &account, &project.id)?.is_some()
+            {
+                heard.open = Some(Question::Limits(source.clone()));
+                return Ok(Attempt::busy(source));
+            }
+        }
         let Some(account) = exact.account.clone() else {
             return replace(if exact.sign_in_waits {
                 wait("sign_in", None, false)
@@ -1307,19 +1332,23 @@ impl Manager {
         {
             return replace(wait(SIGN_IN_CHECK, None, false));
         }
-        // The try that was kept for an account that was left goes here only because the announced
-        // time of that account has passed: it rests on the time too. Nor does the stored sign-in of
-        // an account that nobody can ask say who pays for a try: a key can have been signed in since.
-        let on_time = by_time
-            || left_silent
-            || duty::cannot_be_asked(&account)
+        // A reset proves only the account whose window reset. Where nobody can ask for usage,
+        // still ask who pays: a key can have been signed in since.
+        let check = if by_time || duty::cannot_be_asked(&account) {
+            OwnRecoveryRoute::ByTime
+        } else if left_silent
             || spare.is_some() && {
                 let db = store.lock().expect("store poisoned");
                 duty::left_proven_by_time(service, &db, episode)
                     .map_err(store_failure)?
                     .is_some()
-            };
-        let told = match heard.told(&route, on_time) {
+            }
+        {
+            OwnRecoveryRoute::AfterOtherReset
+        } else {
+            OwnRecoveryRoute::Again
+        };
+        let told = match heard.told(&route, check) {
             // The person can have changed the settings since the question.
             Some(told) => {
                 told.and_then(|()| service.recovery_route_stands(&account, cwd, &env, codex))
@@ -1330,7 +1359,7 @@ impl Manager {
                     env: env.clone(),
                     session: binding.id.clone(),
                     account,
-                    on_time,
+                    check,
                 })));
                 return Ok(Attempt::busy(source));
             }
@@ -1388,6 +1417,7 @@ impl Manager {
                 // look here could ask the client under the project's lock.
                 gated: false,
                 gates_judged: false,
+                asked_account: None,
                 gates: Gates::Strict,
                 codex_rights: None,
             },
@@ -1440,7 +1470,7 @@ impl Manager {
             asked: heard
                 .route
                 .as_ref()
-                .filter(|_| on_time)
+                .filter(|_| check != OwnRecoveryRoute::Again)
                 .map(|answer| answer.at),
         });
         let receipt = duty.map(|(_, receipt)| {
@@ -1557,6 +1587,7 @@ impl Manager {
         let mut unanswered = None;
         let mut fetch = managed_package::Fetch::default();
         loop {
+            let mut billing = managed_plan::MoveBilling::new();
             let pick = match managed_plan::choose_after_reset(
                 service,
                 store,
@@ -1564,7 +1595,12 @@ impl Manager {
                 request.clone(),
                 review.clone(),
                 exact.location.cwd.as_path(),
-                (excluded.clone(), Some(asked.clone()), by_time.as_deref()),
+                (
+                    excluded.clone(),
+                    Some(asked.clone()),
+                    by_time.as_deref(),
+                    &mut billing,
+                ),
             ) {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
@@ -1582,7 +1618,7 @@ impl Manager {
                         &excluded,
                         skipped.clone(),
                     )?;
-                    self.recovery_waits_for_hold(service, store, episode, skipped)?;
+                    self.recovery_waits_for_hold(service, store, episode, skipped, &billing)?;
                     if let Some(reason) = unanswered {
                         return Ok(Some(Attempt::Wait {
                             reason,
@@ -1630,8 +1666,7 @@ impl Manager {
             let proven = by_time.as_deref() == Some(account.account.id.as_str());
             // Asked under no lock, right before the start. The choice itself has just asked Codex.
             // A reading that shows room says nothing of who pays by now.
-            let on_time =
-                proven || spare.is_some() && by_time.is_some() || duty::cannot_be_asked(&account);
+            let on_time = proven || duty::cannot_be_asked(&account);
             let mut asked_at = None;
             if client == AccountClient::ClaudeCode {
                 let key = (route_key(&account), on_time);
@@ -1910,6 +1945,7 @@ impl Manager {
                 resume: Some(&exact.binding),
                 gated: true,
                 gates_judged: admission.by_time,
+                asked_account: None,
                 gates: Gates::Strict,
                 codex_rights: None,
             },
@@ -2164,12 +2200,6 @@ impl Manager {
         } else {
             match &account {
                 None => Some(RecoveryEndReason::AccountRemoved),
-                Some(account) if account.account.has_no_plan() => {
-                    Some(RecoveryEndReason::BillingRoute)
-                }
-                Some(account) if crate::accounts::moves::metered_refusal(account).is_some() => {
-                    Some(RecoveryEndReason::Metered)
-                }
                 Some(account)
                     if matches!(
                         account.account.sign_in.state,
@@ -2177,6 +2207,12 @@ impl Manager {
                     ) =>
                 {
                     Some(RecoveryEndReason::SignIn)
+                }
+                Some(account) if account.account.has_no_plan() => {
+                    Some(RecoveryEndReason::BillingRoute)
+                }
+                Some(account) if crate::accounts::moves::metered_refusal(account).is_some() => {
+                    Some(RecoveryEndReason::Metered)
                 }
                 Some(_) => None,
             }
@@ -2189,11 +2225,13 @@ impl Manager {
                 .try_failed(&episode.role_id, episode.current_generation)
                 .map_err(store_failure)?
                 .is_some();
+        // Let the charge read run before a stored metered refusal ends this try.
         if !sign_in_waits
             && !plan.as_ref().is_some_and(|plan| plan.plan.auto_move)
-            && let Some(reason) = refusal
+            && let Some(reason) = refusal.as_ref()
+            && !matches!(reason, RecoveryEndReason::Metered)
         {
-            return give_up(reason);
+            return give_up(reason.clone());
         }
         let Ok(location) = role_location(service, store, &project.id, &role_cwd(&row)) else {
             return give_up(RecoveryEndReason::Checkout);

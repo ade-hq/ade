@@ -32,7 +32,7 @@ import {
   signedIn,
 } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
-import { accountName, isSlowed } from "./launch-account";
+import { accountName, chargeCheckHint, isSlowed } from "./launch-account";
 import {
   describeResolution,
   hasBinding,
@@ -53,6 +53,12 @@ import {
   watchPanel,
   type WaitingLaunch,
 } from "./waiting-launch";
+import {
+  createChargeProgress,
+  createEarlyChargeCheck,
+  pressChargeAccount,
+  previewChargeAccounts,
+} from "./launch-charge-check";
 
 /** The role already exists. Ask for an account on its saved client before its first start. */
 export function SavedRoleStart(props: {
@@ -80,6 +86,26 @@ export function SavedRoleStart(props: {
   const [checking, setChecking] = createSignal(false);
   const [defaultOffer, setDefaultOffer] = createSignal(false);
   const [accountChoice, chooseAccount] = createSignal("");
+  const chargeProgress = createChargeProgress(
+    controls.busy,
+    controls.trackChargeCheck,
+  );
+  createEarlyChargeCheck(controls.accounts, () => {
+    if (!props.open || props.role.local) return;
+    const picked = accountChoice();
+    if (picked) return [picked];
+    const preview = launch.preview();
+    return preview ? previewChargeAccounts(preview) : [];
+  });
+  const checksCharges = () =>
+    !accountChoice() &&
+    Boolean(
+      pressChargeAccount(
+        launch.preview(),
+        controls.accounts()?.list(),
+        props.role.client,
+      ),
+    );
   let button: HTMLButtonElement | undefined;
   let pendingRetryButton: HTMLButtonElement | undefined;
   let checkButton: HTMLButtonElement | undefined;
@@ -328,7 +354,10 @@ export function SavedRoleStart(props: {
   });
   askAtReset(launch, () => (props.open ? full()?.until : undefined));
   /** Accounts that adehq leaves to the person. */
+  const chargeHint = () =>
+    accountChoice() ? undefined : chargeCheckHint(launch.preview());
   const charged = props.hold(() => {
+    if (chargeHint()) return;
     const preview = launch.refusal();
     const left = leftToPerson(
       preview?.skipped ?? [],
@@ -450,7 +479,7 @@ export function SavedRoleStart(props: {
           label={strings.wizard.core.pickAccount}
           value={accountChoice()}
           options={[
-            charged() || plansNobody(launch.preview())
+            charged() || (plansNobody(launch.preview()) && !chargeHint())
               ? {
                   value: "",
                   label: strings.wizard.core.pickAccount,
@@ -603,7 +632,7 @@ export function SavedRoleStart(props: {
             </>
           )}
         </Match>
-        <Match when={ready()}>
+        <Match when={ready() || chargeHint()}>
           <>
             <Show
               when={legacy()}
@@ -653,12 +682,17 @@ export function SavedRoleStart(props: {
               aria-describedby={
                 [
                   legacyWords() ? accountHintId : undefined,
+                  chargeHint() && !chargeProgress.active()
+                    ? accountHintId
+                    : undefined,
                   empty() ? whyId : undefined,
                 ]
                   .filter(Boolean)
                   .join(" ") || undefined
               }
               onClick={() => {
+                if (controls.busy()) return;
+                chargeProgress.begin(checksCharges());
                 launch.start(
                   accountChoice(),
                   needsModel() ? model().trim() : undefined,
@@ -666,8 +700,15 @@ export function SavedRoleStart(props: {
                 );
               }}
             >
-              {strings.team.roster.live.startShort}
+              {chargeProgress.active()
+                ? strings.core.launchAccount.checkingCharges
+                : strings.team.roster.live.startShort}
             </button>
+            <Show when={!chargeProgress.active() && chargeHint()}>
+              <p id={accountHintId} class="muted">
+                {chargeHint()}
+              </p>
+            </Show>
             <Show when={empty()}>
               <p id={whyId} class="muted">
                 {strings.core.pickPolicy.chooseModel}

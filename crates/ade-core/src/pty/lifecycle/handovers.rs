@@ -659,7 +659,15 @@ impl Manager {
             return Ok(());
         }
         let judged = by_time(args.recovery.as_ref());
-        let mut launch = plan_successor(service, role, terminal, location, &record, &row, judged)?;
+        let mut launch = plan_successor(
+            service,
+            role,
+            terminal,
+            location,
+            &record,
+            &row,
+            (judged, None),
+        )?;
         pick.pin(service, &account()?, &mut launch.plan)
     }
 
@@ -837,7 +845,13 @@ impl Manager {
                 location,
                 &project_record,
                 &row,
-                false,
+                (
+                    false,
+                    route
+                        .as_ref()
+                        .filter(|route| route.charge_read)
+                        .map(|route| route.account_id.as_str()),
+                ),
             )?;
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             phase(
@@ -1537,7 +1551,13 @@ impl Flow<'_> {
             location,
             &project_record,
             &self.row,
-            by_time(self.recovery.as_ref()),
+            (
+                by_time(self.recovery.as_ref()),
+                self.pick
+                    .as_ref()
+                    .filter(|pick| pick.charge_read)
+                    .map(|pick| pick.selected.account_id.as_str()),
+            ),
         );
         if let Ok(launch) = &planned {
             let db = self.store.lock().expect("store poisoned");
@@ -1665,7 +1685,7 @@ fn plan_successor(
     location: Location,
     project: &ProjectRecord,
     row: &HandoverRecord,
-    gates_judged: bool,
+    (gates_judged, asked_account): (bool, Option<&str>),
 ) -> Result<RoleLaunch> {
     let request = &row.request;
     let to = &request.to;
@@ -1704,6 +1724,7 @@ fn plan_successor(
             resume: None,
             gated: true,
             gates_judged,
+            asked_account,
             gates: if asked { Gates::Pressed } else { Gates::Strict },
             codex_rights: None,
         },

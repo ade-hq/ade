@@ -8,6 +8,8 @@ use crate::ipc::control::tests::account_plan::choice::nearly_used;
 
 mod asked_once;
 mod by_name;
+mod one_time;
+mod under_way;
 
 const ASKED_LAST: &str = "notifications.sign_in_unanswered";
 /// A try of the core that found no account.

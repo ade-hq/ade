@@ -30,6 +30,7 @@ mod operations;
 pub(crate) mod owner_pages;
 mod pick;
 mod project_run;
+mod reader;
 mod recovery;
 mod restoration;
 pub(crate) mod search;
@@ -40,7 +41,7 @@ pub mod tasks;
 mod usage;
 pub(crate) mod window_close;
 
-pub use accounts::AccountRecord;
+pub use accounts::{AccountRecord, Answers};
 pub use arguments::hash_arguments;
 pub(crate) use claude::{PreparedLaunch, saved_session};
 pub(crate) use cleanup::{CloseRecord, FolderTasks};
@@ -48,6 +49,7 @@ pub use creations::{CreationRecord, Journal, Substep};
 pub(crate) use handovers::HandoverAccount;
 pub use handovers::{DEFAULT_NOTE_TIMEOUT_MS, HandoverRecord, HandoverRequestRecord, HandoverSide};
 pub use moves::{CarriedFile, Departure, MoveRecord};
+pub(crate) use moves::{MoveBilling, MoveCoverage, MoveLetter, MoveSkipBilling};
 pub(crate) use operations::{DAY, TERMINAL_LIFETIME, USAGE_LIFETIME};
 pub(crate) use pick::AccountStay;
 pub(crate) use recovery::{
@@ -608,6 +610,7 @@ pub struct Store {
     profile_paths: Option<Arc<dyn ade_platform::Paths>>,
     /// Hears of each commit of usage buckets (usage.md 5.6).
     usage_sink: Option<UsageSink>,
+    pub(crate) account_reading_fresh_ms: i64,
     /// Fields drop in order: the instance lock goes only after `connection` has closed.
     _instance: Option<Arc<InstanceGuard>>,
 }

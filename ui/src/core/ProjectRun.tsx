@@ -5,6 +5,7 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  onCleanup,
   onSettled,
 } from "solid-js";
 import { arrivalTicket } from "../actions/arrival";
@@ -57,12 +58,15 @@ export function createProjectRun(
       setBindFeedback(undefined);
     },
   );
-  let refresh: (() => Promise<void>) | undefined;
+  let runReads: ReturnType<typeof createReadPacer> | undefined;
   let receivedSnapshot = false;
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   function dismissResult() {
     clearTimeout(noticeTimer);
     setNoticeRunId(undefined);
+  }
+  function refresh() {
+    return runReads?.press();
   }
 
   // Project updates can reevaluate active() without changing the connection.
@@ -75,12 +79,7 @@ export function createProjectRun(
       return;
     }
     setConnection(client);
-    const visit = new AbortController();
-    let backgroundRead: AbortController | undefined;
-    const reads = createReadPacer(0, async (background) => {
-      const request = background ? new AbortController() : visit;
-      if (background) backgroundRead = request;
-      const { signal } = request;
+    const reads = createReadPacer(0, async (background, signal) => {
       try {
         const result = await client.request(
           "project.run.show",
@@ -110,15 +109,9 @@ export function createProjectRun(
         setFresh(true);
       } catch {
         // Keep the last view for a transient reconnect.
-      } finally {
-        if (background) backgroundRead = undefined;
       }
     });
-    refresh = () => {
-      // An event read can be waiting for the places reserved for this press.
-      backgroundRead?.abort();
-      return reads.poke(false);
-    };
+    runReads = reads;
     const cancel = client.onEvent((event) => {
       if (!("ev" in event)) return;
       switch (event.name) {
@@ -139,10 +132,8 @@ export function createProjectRun(
     void reads.poke(false);
     return () => {
       cancel();
-      refresh = undefined;
+      runReads = undefined;
       reads.stop();
-      visit.abort();
-      backgroundRead?.abort();
       receivedSnapshot = false;
       setFresh(false);
       dismissResult();
@@ -242,7 +233,7 @@ export function createProjectRun(
           }
           throw cause;
         } finally {
-          await refresh?.();
+          await refresh();
         }
       }, "shown");
     },
@@ -257,7 +248,7 @@ export function createProjectRun(
         track(operation.opId);
         await operation.attempt(client);
       }, "shown");
-      await refresh?.();
+      await refresh();
     },
     async save(label: string, command: string, worktree: string) {
       const client = connection();
@@ -274,7 +265,7 @@ export function createProjectRun(
         track(operation.opId);
         await operation.attempt(client);
       }, "shown");
-      await refresh?.();
+      await refresh();
     },
     async clear() {
       const client = connection();
@@ -286,7 +277,7 @@ export function createProjectRun(
         track(operation.opId);
         await operation.attempt(client);
       }, "shown");
-      await refresh?.();
+      await refresh();
     },
   };
 }
@@ -457,6 +448,7 @@ export function ProjectRunButton(props: {
   const resultNotice = () => {
     const run = last();
     return props.showResultNotice &&
+      !late() &&
       run &&
       run.state !== "active" &&
       run.id === props.run.noticeRunId()
@@ -478,10 +470,33 @@ export function ProjectRunButton(props: {
       ? live() && last()?.id === intent.runId
       : !live() &&
         (intent.revision === null || intent.revision === binding()?.revision);
+  // An object, so the same sentence twice in a row is read out each time.
+  const [late, setLate] = createSignal<{ text: string }>();
+  let lateTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(lateTimer));
+  /** Says why a palette row that was read earlier does nothing now (ADE-1024). */
+  function sayLate(intent?: RunIntent) {
+    clearTimeout(lateTimer);
+    if (!intent) {
+      setLate(undefined);
+      return;
+    }
+    const words = text.late;
+    const stops = intent.kind === "stop";
+    const now = live()
+      ? stops
+        ? words.another
+        : words.running
+      : stops
+        ? words.ended
+        : words.changed;
+    setLate({ text: now });
+    lateTimer = setTimeout(() => setLate(undefined), resultNoticeDuration);
+  }
   /**
    * The button's press, the palette's too (ADE-281). From the palette it
    * does what the row offered or, when the button offers something else
-   * now, only takes the focus; the hint of an unbound button opens with
+   * now, takes the focus and says so; the hint of an unbound button opens with
    * the focus on the button. True when the focus goes into what the press
    * opens.
    */
@@ -489,9 +504,11 @@ export function ProjectRunButton(props: {
     setEscaped(false);
     if (props.run.action.running()) return false;
     if (intent && !offers(intent)) {
+      sayLate(intent);
       runButton?.focus();
       return true;
     }
+    sayLate();
     const run = last();
     if (run?.state === "active") {
       void props.run.stop(run);
@@ -576,6 +593,9 @@ export function ProjectRunButton(props: {
         </Show>
       </div>
       <div class="notice-region run-notice" aria-live="polite">
+        <Show when={late()} keyed>
+          {(line) => <p class="notice">{line.text}</p>}
+        </Show>
         <Show when={resultNotice()}>
           {(run) => (
             <div class="notice run-summary">

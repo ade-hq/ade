@@ -67,6 +67,10 @@ import {
   type LaunchPreview,
 } from "./launch-account";
 import {
+  createEarlyChargeCheck,
+  previewChargeAccounts,
+} from "./launch-charge-check";
+import {
   createLegacyResolution,
   describeResolution,
   type ShownResolution,
@@ -907,6 +911,14 @@ export function HandoverPanel(props: {
           : undefined,
     });
   };
+
+  createEarlyChargeCheck(props.controls.accounts, () => {
+    if (local() || props.sandbox) return;
+    const id = picked() || (!planned() && account());
+    if (id) return [id];
+    const preview = launch.preview();
+    return preview ? previewChargeAccounts(preview) : [];
+  });
 
   // The estimate's own text, read only when the owner opens it.
   const [pack, setPack] = createSignal<{
