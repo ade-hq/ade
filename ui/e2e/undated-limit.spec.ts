@@ -130,7 +130,13 @@ for (const width of [390, 1200] as const) {
       const group = rows.filter({ hasText: words.two });
       await expect(group.getByText(words.two, { exact: true })).toBeVisible();
       await expect(group.getByText(words.list, { exact: true })).toBeVisible();
-      await expect(rows.filter({ hasText: "Reviewer" })).toHaveCount(1);
+      await expect(rows.getByText("Reviewer", { exact: true })).toBeVisible();
+      if (width === 390) {
+        const text = await group.locator(".ov-row-main").boundingBox();
+        const open = await group.locator(".ov-row-meta").boundingBox();
+        expect(open!.y).toBeGreaterThanOrEqual(text!.y + text!.height);
+        expect(open!.x).toBeCloseTo(text!.x, 0);
+      }
 
       if (language === "ru" && width === 390)
         await shot(page, {

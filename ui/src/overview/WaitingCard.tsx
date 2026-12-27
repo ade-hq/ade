@@ -181,8 +181,6 @@ export function WaitingCard(props: {
     );
   const questions = () => props.session?.team.questions ?? [];
   const waiting = useWaiting();
-  const projectName = () =>
-    waiting?.projectName(props.projectId) || strings.control.waiting.noProject;
   // With those that left the list with a draft, newest first as the others.
   const questionRows = createMemo(() => {
     const rows = [...questions()];
@@ -320,6 +318,11 @@ export function WaitingCard(props: {
                         <button
                           type="button"
                           class="ov-row ov-waiting-row ov-agent-wait"
+                          data-undated-limit={
+                            row().undatedLimitCount === undefined
+                              ? undefined
+                              : ""
+                          }
                           onClick={() => props.onTerminal?.(row().id)}
                         >
                           <QuestionIcon />
@@ -337,7 +340,7 @@ export function WaitingCard(props: {
                                       ? strings.waiting.undatedLimit.many(
                                           count(),
                                         )
-                                      : `${row().title}, ${projectName()}`}
+                                      : row().title}
                                   </strong>
                                   <br />
                                   <span>
