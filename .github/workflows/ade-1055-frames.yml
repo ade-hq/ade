@@ -1,4 +1,4 @@
-name: ADE-1055 Compact phone Limits spacing
+name: ADE-1055 Visible quota fill at one percent
 
 on:
   push:
@@ -8,58 +8,26 @@ permissions:
   contents: read
 
 env:
-  ADE_PRODUCT_HEAD: da27106948a4e858d7d5af84b13b194209dff90d
+  ADE_PRODUCT_HEAD: 7035af46c33f19d7beb60771e7529248df6f0528
   ADE_CONTAINER_ENGINE: docker
   ADE_PLAYWRIGHT_CONTAINER: "1"
-
-  ADE_LIMITS_GEOMETRY: |
-    test("ADE-1055 measure phone Limits geometry", async ({ page }) => {
-      await page.setViewportSize({ width: 390, height: 844 });
-      await openPhoneLimitsWithWindows(page, 3);
-      const rows = page.locator(".usage-account-summary");
-      await expect(rows).toHaveCount(5);
-      await expectLimitsCoreReady(page);
-      await page.evaluate(() => document.fonts.ready);
-      const measures = await rows.evaluateAll((all) => {
-        const measure = (node: Element) => {
-          const style = getComputedStyle(node);
-          const rect = node.getBoundingClientRect();
-          return { top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height,
-            display: style.display, fontSize: style.fontSize, lineHeight: style.lineHeight,
-            paddingBlockStart: style.paddingBlockStart, rowGap: style.rowGap,
-            gridColumns: style.gridTemplateColumns };
-        };
-        return all.slice(0, 3).map((row) => ({
-          row: measure(row),
-          containers: [...row.querySelectorAll(".usage-summary-windows")].map((node) => ({
-            ...measure(node),
-            containerName: getComputedStyle(node).containerName,
-            threshold18em: 18 * parseFloat(getComputedStyle(node).fontSize),
-          })),
-          windows: [...row.querySelectorAll(".usage-window-cell")].map((cell) => ({
-            ...measure(cell),
-            name: cell.getAttribute("data-window"),
-            children: [...cell.querySelectorAll(".usage-window, .usage-window-name, .usage-percent, .usage-window-text, .usage-forecast")].map((element) => ({
-              className: element.className, ...measure(element),
-            })),
-          })),
-        }));
-      });
-      console.log("ADE_LIMITS_GEOMETRY " + JSON.stringify(measures));
-    });
 
 jobs:
   browser:
     if: github.repository == 'ade-hq/ade'
-    name: Limits and quota cases (${{ matrix.engine }})
+    name: One percent quota fill (${{ matrix.label }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 18
     strategy:
       fail-fast: false
       matrix:
-        engine: [chromium, webkit]
+        include:
+          - { engine: chromium, label: chromium, negative: "no" }
+          - { engine: webkit, label: webkit, negative: "no" }
+          - { engine: webkit, label: webkit-previous-bar, negative: "yes" }
     env:
       ENGINE: ${{ matrix.engine }}
+      NEGATIVE: ${{ matrix.negative }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -76,149 +44,35 @@ jobs:
           git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . ':!.github/workflows/quick.yml' ':!.github/workflows/ade-1055-frames.yml'
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
+      - name: Restore the previous shared bar for the negative case
+        if: matrix.negative == 'yes'
+        run: git restore --source=HEAD^1 -- ui/src/overview/parts.tsx
       - run: bun run build
-      - id: image
-        run: bash scripts/browser-e2e.sh --pull-image
-      - name: Run the full usage file and the quota scenes
-        run: |
-          mkdir -p artifacts/ade-1055-compact
-          report=artifacts/ade-1055-compact/usage.json
-          usage=0
-          pages=0
-          bash scripts/browser-e2e.sh --project="$ENGINE" --workers=2 --retries=0 \
-            --reporter=json ui/e2e/usage.spec.ts > "$report" || usage=$?
-          bash scripts/browser-e2e.sh --project="$ENGINE" --workers=2 --retries=0 \
-            --reporter=json --grep 'ADE-1055 quota rounding' \
-            ui/e2e/start-account.spec.ts > artifacts/ade-1055-compact/quotas.json || pages=$?
-          for result in "$report" artifacts/ade-1055-compact/quotas.json; do
-            jq '.stats' "$result"
-            jq -r '.. | objects | .message? // empty' "$result" | tail -n 25
-            jq -e '.stats | .expected > 0 and .unexpected == 0 and .flaky == 0' "$result"
-          done
-          test "$usage" -eq 0
-          test "$pages" -eq 0
-          if [[ "$ENGINE" == webkit ]]; then
-            jq -e '[.. | objects | select(.title? | strings | contains("shows two accounts and the next account")) | .tests[] | select(.status == "expected")] | length == 1' "$report"
-          fi
-      - name: Capture the ADE-947 phone scene and check 200 percent text
-        if: ${{ !cancelled() && steps.image.outcome == 'success' && matrix.engine == 'webkit' }}
-        run: |
-          mkdir -p artifacts/ade-1055-compact
-          cat >> ui/e2e/usage.spec.ts <<'TS'
-
-          test("ADE-1055 compact Limits frame and enlarged text", async ({ page }) => {
-            await page.setViewportSize({ width: 390, height: 844 });
-            await openPhoneLimitsWithWindows(page, 3);
-            const rows = page.locator(".usage-account-summary");
-            await expect(rows).toHaveCount(5);
-            await expect(rows.first().locator(".usage-window-cell")).toHaveCount(3);
-            await expectLimitsCoreReady(page);
-            await page.screenshot({
-              path: "artifacts/ade-1055-compact/ade-1055-compact-limits-ru-390.png",
-              animations: "disabled",
-            });
-
-            const firstWindow = rows.first().locator(".usage-window").first();
-            await expect(firstWindow).toHaveCSS("display", "contents");
-
-            // Exercise larger text separately from the unchanged viewport capture.
-            await page.evaluate(() => {
-              document.documentElement.style.fontSize = "200%";
-            });
-            await expect(firstWindow).toHaveCSS("display", "grid");
-            const firstWindows = rows.first().locator(".usage-window-cell");
-            const text = firstWindows.locator(
-              ".usage-window-name, .usage-percent, .usage-window-text, .usage-forecast",
-            );
-            const clipped = await text.evaluateAll((elements) =>
-              elements
-                .filter((element) => {
-                  const bounds = element.getBoundingClientRect();
-                  return (
-                    element.scrollWidth > element.clientWidth + 1 ||
-                    bounds.right > document.documentElement.clientWidth + 1
-                  );
-                })
-                .map((element) => element.textContent),
-            );
-            expect(clipped).toEqual([]);
-            const captions = await firstWindows.locator(".usage-percent").evaluateAll(
-              (elements) => elements.map((element) => {
-                const range = document.createRange();
-                range.selectNodeContents(element);
-                return range.getClientRects().length;
-              }),
-            );
-            expect(captions.length).toBeGreaterThan(0);
-            expect(captions).toEqual(captions.map(() => 1));
-          });
-          TS
-          printf '%s\n' "$ADE_LIMITS_GEOMETRY" >> ui/e2e/usage.spec.ts
-          report=artifacts/ade-1055-compact/frame.json
-          status=0
-          bash scripts/browser-e2e.sh --project=webkit --workers=1 --retries=0 \
-            --grep 'ADE-1055 (compact Limits frame and enlarged text|measure phone Limits geometry)' \
-            --reporter=json ui/e2e/usage.spec.ts > "$report" || status=$?
-          jq -r '.. | objects | .message? // empty' "$report" | tail -n 30
-          jq -e '.stats | .expected == 2 and .unexpected == 0' "$report"
-          test "$status" -eq 0
-          test -s artifacts/ade-1055-compact/ade-1055-compact-limits-ru-390.png
-          jq -e '[.. | objects | .stdout[]?.text | strings | select(startswith("ADE_LIMITS_GEOMETRY "))
-            | sub("^ADE_LIMITS_GEOMETRY "; "") | fromjson] | if length == 1 then .[0] else error("Expected geometry") end
-            ' "$report" > artifacts/ade-1055-compact/geometry.json
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: ${{ !cancelled() }}
-        with:
-          name: ade-1055-compact-${{ matrix.engine }}
-          path: artifacts/ade-1055-compact/
-          if-no-files-found: error
-          retention-days: 7
-
-  baseline:
-    if: github.repository == 'ade-hq/ade'
-    name: WebKit geometry on main and the prior fix
-    runs-on: ubuntu-24.04
-    timeout-minutes: 22
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - name: Check public content
-        run: node scripts/check-public.mjs
-      - run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
       - run: bash scripts/browser-e2e.sh --pull-image
-      - name: Measure both baselines at 390px
+      - name: Check the fill and its colour
         run: |
-          main=b940b8120e67ba497728bfdbc05dcadea9e14695
-          previous=70e81d05840164b897dfbd63b7b8d49bc0c963b7
-          git fetch --no-tags --depth=1 origin "$main" "$previous"
-          mkdir -p artifacts/ade-1055-baseline
-          for variant in main previous; do
-            git switch --detach "${!variant}"
-            bun run build
-            spec=ui/e2e/usage.spec.ts
-            printf '\n%s\n' "$ADE_LIMITS_GEOMETRY" >> "$spec"
-            report="artifacts/ade-1055-baseline/$variant.json"
-            status=0
-            bash scripts/browser-e2e.sh --project=webkit --workers=1 --retries=0 \
-              --grep 'ADE-1055 measure phone Limits geometry' --reporter=json "$spec" > "$report" || status=$?
-            git restore -- "$spec"
-            jq -r '.. | objects | .message? // empty' "$report" | tail -n 20
+          mkdir -p artifacts/ade-1055-minimum
+          report=artifacts/ade-1055-minimum/results.json
+          test_file=ui/e2e/start-account.spec.ts
+          status=0
+          bash scripts/browser-e2e.sh --project="$ENGINE" --workers=1 --retries=0 \
+            --grep 'ADE-1055 Limits shows a visible danger bar at one percent left' \
+            --reporter=json "$test_file" > "$report" || status=$?
+          jq -r '.. | objects | .message? // empty' "$report" | tail -n 25
+          if [[ "$NEGATIVE" == yes ]]; then
+            test "$status" -eq 1
+            jq -e '
+              (.stats | .unexpected == 1 and .expected == 0 and .skipped == 0) and
+              ([.. | objects | .errors[]? | select(.message | contains("the 1% fill is at least 4px wide") and contains("toBeGreaterThanOrEqual"))] | length == 1)
+            ' "$report"
+          else
             test "$status" -eq 0
-            jq -e '[.. | objects | .stdout[]?.text | strings | select(startswith("ADE_LIMITS_GEOMETRY "))
-              | sub("^ADE_LIMITS_GEOMETRY "; "") | fromjson] | if length == 1 then .[0] else error("Expected geometry") end
-              ' "$report" > "artifacts/ade-1055-baseline/$variant-geometry.json"
-          done
+            jq -e '.stats | .expected == 1 and .unexpected == 0 and .flaky == 0 and .skipped == 0' "$report"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() }}
         with:
-          name: ade-1055-compact-baselines
-          path: artifacts/ade-1055-baseline/
+          name: ade-1055-minimum-${{ matrix.label }}
+          path: artifacts/ade-1055-minimum/
           if-no-files-found: error
           retention-days: 7

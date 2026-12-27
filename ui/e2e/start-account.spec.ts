@@ -8317,6 +8317,61 @@ test.describe("ADE-1055 quota rounding", () => {
     await expect(target).toHaveCSS(property, color);
   }
 
+  test(
+    "ADE-1055 Limits shows a visible danger bar at one percent left",
+    {
+      annotation: {
+        type: "why-engines",
+        description:
+          "Both engines must render the minimum visible fill on a phone.",
+      },
+    },
+    async ({ page }) => {
+      const low: Common_Account = {
+        ...measured,
+        limits: {
+          source: "codex_app_server",
+          verdict: "room",
+          read_at: readAt,
+          windows: [{ ...week, used_percent: 99 }],
+        },
+      };
+      const accounts = [low, spent];
+      await page.clock.setFixedTime(new Date(readAt));
+      await open(
+        page,
+        "ru",
+        390,
+        {
+          ...scene,
+          accounts,
+          planOf: accounts,
+          usageLimits: usageFor(accounts),
+        },
+        "agents",
+      );
+      await page.goto("/?section=limits");
+      const row = (id: string) =>
+        page.locator(`.usage-account-summary[data-account="${id}"]`);
+      const remaining = row(low.id);
+      await expect(remaining.locator(".usage-percent")).toHaveText(
+        "осталось 1 %",
+      );
+      const fill = remaining.locator(".ov-bar-fill");
+      await expectTone(fill, "background-color", "var(--danger)");
+      const width = await fill.evaluate(
+        (element) => element.getBoundingClientRect().width,
+      );
+      expect(width, "the 1% fill is at least 4px wide").toBeGreaterThanOrEqual(
+        4,
+      );
+      await expect(row(spent.id).locator(".ov-bar-fill")).toHaveCSS(
+        "width",
+        "0px",
+      );
+    },
+  );
+
   test("ADE-1055 Limits has an empty danger bar and consistent warning colours @webkit", async ({
     page,
   }, info) => {
