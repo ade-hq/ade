@@ -3781,7 +3781,7 @@ export const ru: typeof en = {
           few: "сообщения",
           many: "сообщений",
           other: "сообщения",
-        })} · последнее от ${from}`,
+        })} · последнее: ${from}`,
       answer: {
         label: (asker: string) => `Ваш ответ роли «${asker}»`,
         send: "Ответить",
