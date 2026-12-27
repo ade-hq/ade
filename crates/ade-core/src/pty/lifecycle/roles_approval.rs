@@ -94,8 +94,8 @@ pub(in crate::pty::lifecycle) struct LaunchApproval {
     pub op: String,
     pub sandbox_override: Option<crate::wire::agents::SandboxMode>,
     pub selection: Option<ResolveArgs>,
-    /// Nobody named the account of the selection (`unchecked_account`).
-    pub open: bool,
+    /// Nobody named the account of the selection, and no session goes on there.
+    pub unnamed: bool,
     pub new_role: bool,
     pub managed: bool,
     pub prompt: Option<String>,
@@ -188,6 +188,12 @@ impl LaunchApproval {
         }
         if let Some(selection) = &self.selection {
             let (id, _) = crate::accounts::select(store, selection)?;
+            // The person's choice for this very role names it, also where no plan reads it.
+            let unnamed = self.unnamed
+                && store
+                    .role_choice(&role.id)
+                    .map_err(store_failure)?
+                    .is_none_or(|(client, chosen)| client != role.client || chosen != id);
             let account = store
                 .account(&id)
                 .map_err(store_failure)?
@@ -215,7 +221,7 @@ impl LaunchApproval {
             // subscription pays, so the person is asked at each such start (accounts.md 3.4). The
             // reason stands beside `overage_account` too: a consent that comes while the request
             // waits takes that one away, and this one is not new then (control.md 5.2).
-            if self.open
+            if unnamed
                 && !role.client.definition().capabilities.payer_shown
                 && !reasons.iter().any(|reason| {
                     matches!(

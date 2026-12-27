@@ -5,6 +5,7 @@ use super::{
     failed_answers::agy,
     *,
 };
+use crate::store::account_plan::AccountPlanMode;
 
 async fn says(owner: &mut Client, account: &Account, overage: &str) {
     let answer = json!({"account_id":account.id, "overage":overage});
@@ -121,12 +122,25 @@ async fn beside_a_pm(
     core: &Core,
     owner: &mut Client,
 ) -> (String, Account, mpsc::Receiver<u32>, Client) {
+    a_team(core, owner, "unknown", true).await
+}
+
+/// The same with this answer on extra charges, in a project on all accounts or in one that never
+/// chose its accounts.
+async fn a_team(
+    core: &Core,
+    owner: &mut Client,
+    overage: &str,
+    on_all: bool,
+) -> (String, Account, mpsc::Receiver<u32>, Client) {
     let project = core.project("team");
     let (only, _, launches) = agy(core, owner).await;
-    says(owner, &only, "unknown").await;
+    says(owner, &only, overage).await;
     let seat = unchecked(core, owner, "seat").await;
     can_charge(owner, &seat).await;
-    works_on_all(core, &project);
+    if on_all {
+        works_on_all(core, &project);
+    }
     let (_, process) = core.launch(owner, &project, &seat.id, "pm", "pm").await;
     let (pm, _) = core.capability(&process).await;
     (project, only, launches, pm)
@@ -331,4 +345,212 @@ async fn a_plan_that_has_no_room_brings_nobody_to_antigravity() {
     let taken = owner.mutation("agent.start", args, Uuid::now_v7()).await;
     assert_account(ok(&taken), &checked);
     assert_home(&last_launch(&core), &checked);
+}
+
+/// A PM starts a worker there without naming an account: the person is asked who pays, nothing
+/// starts before the answer, and the yes starts it.
+async fn asks_who_pays(
+    core: &Core,
+    owner: &mut Client,
+    (project, only): (&str, &Account),
+    (launches, pm): (&mpsc::Receiver<u32>, &mut Client),
+) {
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    let saved = store.lock().unwrap().project_account_plan(project).unwrap();
+    assert_ne!(
+        saved.mode,
+        AccountPlanMode::Managed,
+        "it chose its accounts"
+    );
+    let args = unnamed(project, "worker", "antigravity");
+    let asked = pm
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    println!("no chosen accounts, an agent: {asked}");
+    let error = &asked["error"];
+    let came = (
+        error["code"].clone(),
+        error["details"]["reasons"].clone(),
+        launches.try_recv().is_ok(),
+    );
+    let question = (json!("approval_required"), json!(["payer_unknown"]), false);
+    assert_eq!(came, question, "the code, why, whether it started");
+    let started = after_a_yes(owner, pm, (&asked, &args)).await;
+    assert_account(ok(&started), only);
+    launches.recv_timeout(BOUND).unwrap();
+}
+
+/// Event: a project from before the choice of accounts, or one where the person never made it. They
+/// allowed it paid work after the limit on Antigravity, and at night a PM starts a worker there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_consent_ends_no_question_in_a_project_that_never_chose_its_accounts() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (project, only, launches, mut pm) = a_team(&core, &mut owner, "unknown", false).await;
+    consents(&mut owner, &project, &only).await;
+    let there = (&*project, &only);
+    asks_who_pays(&core, &mut owner, there, (&launches, &mut pm)).await;
+}
+
+/// Event: the same project, whose person said that nothing extra can be charged on Antigravity.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_extra_charges_end_no_question_in_a_project_that_never_chose_its_accounts() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (project, only, launches, mut pm) = a_team(&core, &mut owner, "none", false).await;
+    let there = (&*project, &only);
+    asks_who_pays(&core, &mut owner, there, (&launches, &mut pm)).await;
+}
+
+/// The person starts a worker on Antigravity, by the account's name or without it, and is not asked.
+async fn the_person_starts(
+    owner: &mut Client,
+    project: &str,
+    launches: &mpsc::Receiver<u32>,
+    (only, named): (&Account, bool),
+) -> Value {
+    let mut args = unnamed(project, "worker", "antigravity");
+    if named {
+        args["account_id"] = json!(only.id);
+    }
+    let started = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    println!("the person, by name {named}: {started}");
+    assert_account(ok(&started), only);
+    launches.recv_timeout(BOUND).unwrap();
+    ok(&started).clone()
+}
+
+async fn restarts(agent: &mut Client, started: &Value, generation: u64, session: &str) -> Value {
+    let args = json!({"role_id":started["role"]["id"], "expect_generation":generation,
+        "session":session, "grace_ms":0});
+    let answer = agent.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    println!("generation {generation}, {session}: {answer}");
+    answer
+}
+
+/// The agent's session is proven and has its record, so it can go on.
+async fn has_a_session(core: &Core, account: &Account, terminal: &Value) -> String {
+    let session = Uuid::now_v7().to_string();
+    let logs = (account.home.join("brain").join(&session)).join(".system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(logs.join("transcript.jsonl"), "").unwrap();
+    let payload = json!({"conversationId":session, "rootConversationId":session});
+    let report = serde_json::from_value(json!({
+        "terminal_id":terminal["id"], "generation":terminal["generation"],
+        "source":"antigravity_hook", "event":"SessionStart",
+        "payload_bytes":payload.to_string().len(), "payload":payload, "truncated":false
+    }))
+    .unwrap();
+    let service = core.service();
+    let outcome = service.pty.adapter_report(&service, &report, None);
+    assert!(matches!(outcome, crate::agents::ReportOutcome::Accepted));
+    wait("a session that can go on", || {
+        (adapter(core, terminal)?["binding"]["session"]["resumable"] == true).then_some(())
+    })
+    .await;
+    session
+}
+
+async fn assert_nobody_is_asked(owner: &mut Client, project: &str) {
+    let args = json!({"project_id":project});
+    let asked = owner.req("control.approval.list", args).await;
+    assert_eq!(ok(&asked)["approvals"], json!([]), "{asked}");
+}
+
+/// How the generation began, and with which session.
+fn began(core: &Core, started: &Value, generation: u64) -> (Value, Value) {
+    let terminal = json!({"id":started["terminal"]["id"], "generation":generation});
+    let binding = adapter(core, &terminal).unwrap()["binding"].clone();
+    let id = binding["session"]["id"].clone();
+    (binding["session_mode"].clone(), id)
+}
+
+/// Event: a person chose Antigravity for this very role, and later the PM starts it afresh. The
+/// choice names the account, in a project that never chose its accounts as in any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_the_person_chose_for_the_role_is_not_asked_about() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (project, only, launches, mut pm) = a_team(&core, &mut owner, "none", false).await;
+    let started = the_person_starts(&mut owner, &project, &launches, (&only, true)).await;
+    let afresh = restarts(&mut pm, &started, 1, "new").await;
+    assert_eq!(afresh["ok"], true, "the person's choice was asked about");
+    assert_account(ok(&afresh), &only);
+    launches.recv_timeout(BOUND).unwrap();
+    assert_nobody_is_asked(&mut owner, &project).await;
+}
+
+/// Event: a person starts a worker and leaves the account to adehq, and the PM restarts it twice.
+/// With its session the agent goes on where it already works. A new session is a new start, and
+/// nobody has named an account for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_goes_on_with_a_session_unasked_and_asks_for_a_new_one() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (project, only, launches, mut pm) = a_team(&core, &mut owner, "none", false).await;
+    let started = the_person_starts(&mut owner, &project, &launches, (&only, false)).await;
+    let session = has_a_session(&core, &only, &started["terminal"]).await;
+
+    let resumed = restarts(&mut pm, &started, 1, "resume").await;
+    assert_eq!(
+        resumed["ok"], true,
+        "a session that goes on was asked about"
+    );
+    assert_account(ok(&resumed), &only);
+    launches.recv_timeout(BOUND).unwrap();
+    let same = (json!("resume"), json!(session));
+    assert_eq!(began(&core, &started, 2), same);
+    assert_nobody_is_asked(&mut owner, &project).await;
+
+    let asked = restarts(&mut pm, &started, 2, "new").await;
+    let error = &asked["error"];
+    assert_eq!(error["code"], "approval_required", "{asked}");
+    assert_eq!(error["details"]["reasons"], json!(["payer_unknown"]));
+    assert!(launches.try_recv().is_err(), "it started unasked");
+}
+
+/// Event: the person closes adehq with a stop of all agents and opens it again, as after an update.
+/// The worker had said nothing yet, so there is no session to go on with, and adehq itself opens a
+/// new one on the same account. No agent asked for that start: it asks nobody and leaves nobody out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_session_that_adehq_opens_after_a_restart_asks_nobody() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (project, only, launches, _pm) = a_team(&core, &mut owner, "none", false).await;
+    let started = the_person_starts(&mut owner, &project, &launches, (&only, false)).await;
+    let closed = owner
+        .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
+        .await;
+    assert_eq!(ok(&closed)["failures"], json!([]), "{closed}");
+    core.restart();
+    let mut owner = core.owner().await;
+    launches
+        .recv_timeout(BOUND)
+        .expect("the worker is left lying");
+    assert_eq!(began(&core, &started, 2).0, "new");
+    assert_nobody_is_asked(&mut owner, &project).await;
+}
+
+/// Event: the computer restarts while a worker works on Antigravity and is to come back by itself.
+/// A recovery takes no account there, whatever was said of it, so it ends with that reason: it asks
+/// nobody and starts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_on_antigravity_asks_nobody() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let (project, only, launches, _pm) = a_team(&core, &mut owner, "none", false).await;
+    let started = the_person_starts(&mut owner, &project, &launches, (&only, false)).await;
+    has_a_session(&core, &only, &started["terminal"]).await;
+    reboot_policy(&mut owner, &started).await;
+    core.restart();
+    let mut owner = core.owner().await;
+    let last = wait_recovery(&mut owner, &project, &started, "failed").await;
+    assert_eq!(last["reason"], "billing_route", "{last}");
+    assert_nobody_is_asked(&mut owner, &project).await;
+    assert!(launches.try_recv().is_err());
 }
