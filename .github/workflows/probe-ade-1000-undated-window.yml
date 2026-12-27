@@ -23,12 +23,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ env.DELIVERY }}
+          fetch-depth: 2
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - run: |
+      - name: Prepare the exact delivery source
+        id: setup
+        run: |
+          test "$(git rev-parse HEAD)" = "$DELIVERY"
           bun install --frozen-lockfile
           bun run build
       - name: Red without retention of undated full windows
@@ -51,9 +56,8 @@ jobs:
           grep -F "test $WINDOW ... FAILED" red.log
           grep -F "an unproven lower line must keep a full window with no reset time" red.log
       - name: Undated window and accounts registry on the exact product
-        if: '!cancelled()'
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
-          test "$(git rev-parse HEAD^)" = "$DELIVERY"
           git diff --exit-code
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$WINDOW" -- --exact --nocapture | tee window.log
           grep -F "test $WINDOW ... ok" window.log
@@ -67,6 +71,9 @@ jobs:
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -84,13 +91,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ env.DELIVERY }}
+          fetch-depth: 2
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: bash scripts/ci/hosted-setup.sh bun
-      - run: |
-          test "$(git rev-parse HEAD^)" = "$DELIVERY"
+      - name: Prepare the exact delivery source
+        id: setup
+        run: |
+          test "$(git rev-parse HEAD)" = "$DELIVERY"
           bun install --frozen-lockfile
           bash scripts/browser-e2e.sh --pull-image
       - name: Red when consent follows the fallback terminal
@@ -107,7 +118,7 @@ jobs:
           grep -F '1 failed' consent-red.log
           grep -F 'Error: the full-limit question survives an unrelated terminal update' consent-red.log
       - name: Consent survives roster changes and ends on an explicit tab switch
-        if: '!cancelled()'
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           git diff --exit-code
           bun run build
@@ -120,7 +131,7 @@ jobs:
           bun run e2e:browser --project="$ENGINE" ui/e2e/full-limit.spec.ts --grep "$OTHER_AGENTS|$TAB_SWITCH" | tee consent-green.log
           grep -F '2 passed' consent-green.log
       - name: Red when an explicit tab switch leaves consent open
-        if: '!cancelled()'
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           source=ui/src/core/ProjectTerminals.tsx
           spec=ui/e2e/full-limit.spec.ts
@@ -138,7 +149,7 @@ jobs:
           grep -F '1 failed' tab-red.log
           grep -F 'toHaveCount(0)' tab-red.log
       - name: Paid actions only send on a new Enter
-        if: '!cancelled()'
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           bun run build
           bun run e2e:browser --project="$ENGINE" --reporter=line --retries=0 \
@@ -146,11 +157,46 @@ jobs:
             --grep 'ADE-1010 (?!a (paid|stop-only) interruption)' | tee launch-green.log
           grep -F '9 passed' launch-green.log
       - name: Red when a held Enter sends each previously uncovered action
-        if: '!cancelled()'
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           files=(ui/src/core/{PastSessions,ProjectTerminals,RoleTabHeader}.tsx ui/src/dialogue/ManagedApproval.tsx)
           trap 'git restore -- "${files[@]}"' EXIT
-          git diff 47a4135f5^ 47a4135f5 -- "${files[@]}" | git apply -R
+          git apply --unidiff-zero -R <<'GUARDS'
+          diff --git a/ui/src/core/PastSessions.tsx b/ui/src/core/PastSessions.tsx
+          index ef6988adb..b53710a20 100644
+          --- a/ui/src/core/PastSessions.tsx
+          +++ b/ui/src/core/PastSessions.tsx
+          @@ -18 +18 @@ import type {
+          -import { createPress, type Hold } from "../shell/press";
+          +import { createPress, requireFreshEnter, type Hold } from "../shell/press";
+          @@ -488,0 +489 @@ export function TerminalSessionDialog(props: {
+          +        ref={requireFreshEnter}
+          diff --git a/ui/src/core/ProjectTerminals.tsx b/ui/src/core/ProjectTerminals.tsx
+          index 2ae5853cb..5e6c1ceaf 100644
+          --- a/ui/src/core/ProjectTerminals.tsx
+          +++ b/ui/src/core/ProjectTerminals.tsx
+          @@ -1780,0 +1781 @@ export function ProjectTerminals(props: {
+          +                ref={requireFreshEnter}
+          @@ -2046,0 +2048 @@ export function ProjectTerminals(props: {
+          +                        ref={requireFreshEnter}
+          diff --git a/ui/src/core/RoleTabHeader.tsx b/ui/src/core/RoleTabHeader.tsx
+          index e2d8c121e..a328ed8e2 100644
+          --- a/ui/src/core/RoleTabHeader.tsx
+          +++ b/ui/src/core/RoleTabHeader.tsx
+          @@ -332 +332 @@ export function ManagedLaunchNotice(props: {
+          -                <div class="managed-notice-actions">
+          +                <div class="managed-notice-actions" ref={requireFreshEnter}>
+          @@ -2886,0 +2887 @@ export function RoleTabHeader(props: {
+          +                  freshEnter
+          diff --git a/ui/src/dialogue/ManagedApproval.tsx b/ui/src/dialogue/ManagedApproval.tsx
+          index e3f61fed4..ae46ad8fd 100644
+          --- a/ui/src/dialogue/ManagedApproval.tsx
+          +++ b/ui/src/dialogue/ManagedApproval.tsx
+          @@ -17,0 +18 @@ import type { Common_Terminal } from "../ipc/wire.generated";
+          +import { requireFreshEnter } from "../shell/press";
+          @@ -389,0 +391 @@ function RequestCard(props: ApprovalProps & { requestId: string }) {
+          +            ref={requireFreshEnter}
+          GUARDS
           bun run build
           result=0
           bun run e2e:browser --project="$ENGINE" --reporter=line --retries=0 \
@@ -165,7 +211,7 @@ jobs:
           test "$(grep -Fc 'Error: a repeated Enter retried the launch' launch-red.log)" -eq 2
           test "$(grep -Fc 'Error: a repeated Enter sent a terminal launch' launch-red.log)" -eq 2
       - name: A held Enter still repeats in textarea and editable fields
-        if: matrix.engine == 'chromium' && !cancelled()
+        if: ${{ matrix.engine == 'chromium' && !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           bun run test:ui press.test.ts
           source=ui/src/shell/press.ts
