@@ -30,7 +30,10 @@
    (layout.ts). */
 @container (min-width: 44rem) {
   .ov-grid {
-    grid-template-rows: var(--ov-spend-rows, var(--ov-rows));
+    grid-template-rows: var(
+      --ov-spend-rows,
+      var(--ov-limit-rows, var(--ov-rows))
+    );
     grid-template-columns: repeat(12, minmax(0, 1fr));
   }
 
@@ -52,6 +55,32 @@
   .ov-grid:has(> .ov-cell[data-block="limits"] > [data-short-preview])
     > .ov-cell[data-fill-track] {
     align-self: stretch;
+  }
+
+  /* Share a folded working preview's strip only when the inventory has no
+     room for Expense, even if the Expense card is hidden or moved elsewhere. */
+  .ov-grid[data-limit-strip-tracks]:has(
+      > .ov-cell[data-block="limits"]
+        > [data-folded-working-preview]:not([data-spend-room="wide"])
+    ) {
+    --ov-limit-rows: var(--ov-shared-limit-rows);
+    --ov-share-align: stretch;
+    --ov-share-content: center;
+  }
+
+  .ov-grid[data-limit-strip-tracks]
+    > .ov-cell:is([data-block="worktree"], [data-block="load"]) {
+    align-self: var(--ov-share-align, start);
+  }
+
+  .ov-grid[data-limit-strip-tracks]
+    > .ov-cell:is(
+      [data-block="ci"],
+      [data-block="worktree"],
+      [data-block="load"]
+    )
+    > .ov-card:not([data-expanded]) {
+    justify-content: var(--ov-share-content, normal);
   }
 
   .ov-grid[data-pack-spend]:has(
@@ -89,6 +118,14 @@
 /* At the narrower desktop sizes the two quota resets sit under the rings,
    making room for Expense in a working preview with three quota rows. */
 @container (44rem <= width < 53rem) {
+  .ov-grid[data-limit-strip-tracks]:has(
+      > .ov-cell[data-block="limits"] > [data-spend-room="narrow"]
+    ) {
+    --ov-limit-rows: initial;
+    --ov-share-align: initial;
+    --ov-share-content: initial;
+  }
+
   .ov-grid[data-pack-spend]:has(
       > .ov-cell[data-block="limits"] > [data-spend-room="narrow"]
     ) {
@@ -103,6 +140,14 @@
 /* The default five-column limits track still stacks its resets just above
    56rem of pane. Keep the previous cutoff for saved column splits. */
 @container (53rem <= width < 56.125rem) {
+  .ov-grid[data-limit-strip-tracks][data-spend-default-split]:has(
+      > .ov-cell[data-block="limits"] > [data-spend-room="narrow"]
+    ) {
+    --ov-limit-rows: initial;
+    --ov-share-align: initial;
+    --ov-share-content: initial;
+  }
+
   .ov-grid[data-pack-spend][data-spend-default-split]:has(
       > .ov-cell[data-block="limits"] > [data-spend-room="narrow"]
     ) {

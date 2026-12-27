@@ -221,7 +221,12 @@ const rowsBesideLimits = 3;
 export function besideLimits(
   placed: { blocks: PlacedBlock[]; rows: string[] },
   models: ModelsPlacement,
-): { blocks: PlacedBlock[]; rows: string[]; spendColumn?: SpendColumn } {
+): {
+  blocks: PlacedBlock[];
+  rows: string[];
+  spendColumn?: SpendColumn;
+  sharedLimitRows?: string[];
+} {
   const ci = placed.blocks.find((block) => block.id === "ci");
   const limits = placed.blocks.find((block) => block.id === "limits");
   if (
@@ -271,6 +276,8 @@ export function besideLimits(
     spend?.row === finalRow + 1 &&
     spend.columns === gridColumns &&
     spend.rows === 1;
+  const shareStrip =
+    last === "models" && under[0]?.id === "worktree" && under[1]?.id === "load";
   const tracks = (flexibleRow: number) =>
     placed.rows.map((track, index) =>
       index === flexibleRow ? "minmax(max-content, 1fr)" : track,
@@ -289,6 +296,17 @@ export function besideLimits(
           : block,
     ),
     rows: tracks(finalRow),
+    ...(shareStrip && {
+      // The three intrinsic tracks above Models share the spare height.
+      // Models has an intrinsic minimum and does not share their growth.
+      sharedLimitRows: placed.rows.map((track, index) =>
+        index === finalRow
+          ? "minmax(max-content, 0px)"
+          : index >= limits.row && index < finalRow
+            ? "max-content"
+            : track,
+      ),
+    }),
     ...(packSpend && {
       spendColumn: {
         rows: tracks(finalRow + 1),

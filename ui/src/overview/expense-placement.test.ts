@@ -110,3 +110,49 @@ test("opening the limits list never reduces the room for Expense", () => {
     expect(opened, JSON.stringify(inventory)).toBeGreaterThanOrEqual(folded);
   }
 });
+
+test("opening two working rows makes room for Models and Expense from the held answer", () => {
+  let models: ModelsPlacement = "below";
+  const opening = {};
+  const nextOpening = {};
+  const { dispose, setPreview, setExpanded, inventory } = createRoot(
+    (dispose) => {
+      const [preview, setPreview] =
+        createSignal<ModelsPreview<LimitsInventory>>();
+      const [expanded, setExpanded] = createSignal(false);
+      const inventory = watchModelsPlacement(
+        () => "project",
+        preview,
+        (_, place) => {
+          models = place;
+        },
+        expanded,
+      );
+      return { dispose, setPreview, setExpanded, inventory };
+    },
+  );
+  const two = { count: 2, active: 2, windows: [2, 2, 2, 1, 2, 1, 0, 0] };
+  const answer = { count: 2, fitsModels: false, inventory: two, opening };
+  try {
+    setPreview(answer);
+    flush();
+    expect(models).toBe("below");
+
+    setPreview({ ...answer, cached: true, opening: nextOpening });
+    setExpanded(true);
+    flush();
+    expect(models).toBe("beside");
+    const kept = inventory();
+    expect(kept && previewSpendRoom(kept, true)).toBe("wide");
+
+    setPreview({ ...answer, opening: nextOpening });
+    flush();
+    expect(models).toBe("beside");
+
+    setExpanded(false);
+    flush();
+    expect(models).toBe("below");
+  } finally {
+    dispose();
+  }
+});

@@ -4272,6 +4272,52 @@ test.describe("ADE-938 limits card", () => {
         expect(Math.abs(after.height - after.natural)).toBeLessThanOrEqual(1);
       },
     );
+    test(
+      "ADE-993 three working quota rows share the folded strip above Models",
+      layoutTags,
+      async ({ page }) => {
+        await openCard(page, (fixture) => {
+          quotaRows(fixture);
+          fixture.limits.accounts = fixture.limits.accounts.slice(0, 3);
+          for (const row of fixture.limits.accounts) {
+            row.place = "bound";
+            row.projects = [
+              {
+                project_id: projectId,
+                name: fixture.project.name,
+                relations: ["bound"],
+              },
+            ];
+          }
+        });
+        await expect(rows(page).locator(".ov-limit-windows")).toHaveCount(3);
+        const models = await modelsSize(page);
+        const { added, bottom } = await section(page).evaluate((card) => {
+          const grid = card.closest(".ov-grid")!;
+          const heights = () =>
+            ["ci", "worktree", "load"].map(
+              (block) =>
+                grid
+                  .querySelector(`[data-block="${block}"] > .ov-card`)!
+                  .getBoundingClientRect().height,
+            );
+          const shared = heights();
+          const tracks = "data-limit-strip-tracks";
+          const previous = grid.getAttribute(tracks);
+          grid.removeAttribute(tracks);
+          const natural = heights();
+          if (previous !== null) grid.setAttribute(tracks, previous);
+          return {
+            added: shared.map((height, index) => height - natural[index]!),
+            bottom: card.getBoundingClientRect().bottom,
+          };
+        });
+        expect(Math.min(...added)).toBeGreaterThan(1);
+        expect(Math.max(...added) - Math.min(...added)).toBeLessThanOrEqual(1);
+        expect(Math.abs(models.height - models.natural)).toBeLessThanOrEqual(1);
+        expect(Math.abs(models.bottom - bottom)).toBeLessThanOrEqual(1);
+      },
+    );
   });
 });
 

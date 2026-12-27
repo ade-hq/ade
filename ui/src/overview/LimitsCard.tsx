@@ -332,6 +332,7 @@ export function LimitsCard(props: {
     | {
         projectId: string;
         short: boolean;
+        allWorking: boolean;
       }
     | undefined
   >((previous) => {
@@ -352,6 +353,7 @@ export function LimitsCard(props: {
     const twoWorking = active === 2 && total > count;
     return {
       projectId,
+      allWorking: count > 0 && count === active,
       short:
         (count < idlePreview && !(twoWorking && hasWindows())) ||
         (count === idlePreview && !hasWindows()),
@@ -381,6 +383,7 @@ export function LimitsCard(props: {
           };
         },
         (projectId, place) => props.onModelsPlacement?.(projectId, place),
+        expanded,
       )
     : undefined;
   const spendRoom = () => {
@@ -408,6 +411,9 @@ export function LimitsCard(props: {
       area="limits"
       title={props.title ?? text.title}
       shortPreview={!expanded() && previewLayout()?.short}
+      foldedWorkingPreview={
+        !expanded() && !previewLayout()?.short && previewLayout()?.allWorking
+      }
       spendRoom={spendRoom()}
       head={
         <a
