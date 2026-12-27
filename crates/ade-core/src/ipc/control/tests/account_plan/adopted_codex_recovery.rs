@@ -91,6 +91,11 @@ async fn a_failed_adopted_handover_leaves_no_taken_account_or_unexplained_wait()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_adopted_handover_is_not_retried_on_later_recovery_passes() {
+    reboot_with_passes(Rollout::BrokenHandover, 4).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_adopted_successor_without_the_shared_store_starts_one_fresh_session() {
     reboot(Rollout::TargetHome).await;
 }
@@ -160,11 +165,15 @@ async fn report_original(
 }
 
 async fn reboot(rollout: Rollout) {
+    reboot_with_passes(rollout, 0).await;
+}
+
+async fn reboot_with_passes(rollout: Rollout, passes: usize) {
     let mut core = Core::start_with_config(
         FakeContainment::Cgroup,
         if matches!(rollout, Rollout::FailedSpawn) {
             "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 600000\n"
-        } else if matches!(rollout, Rollout::TwoAgents) {
+        } else if matches!(rollout, Rollout::TwoAgents) || passes > 0 {
             "recovery_tick_ms = 600000\nrecovery_confirm_ms = 5000\nrecovery_watch_ms = 200\n"
         } else {
             "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n"
@@ -554,6 +563,15 @@ async fn reboot(rollout: Rollout) {
             rollout,
             Rollout::MeteredSuccessor { .. } | Rollout::BrokenHandover
         ) {
+            let service = core.service();
+            for _ in 0..passes {
+                wait("a completed recovery pass", || {
+                    let before = service.recovery.passes_begun();
+                    crate::supervisor::duty::tick(&service);
+                    (service.recovery.passes_begun() > before).then_some(())
+                })
+                .await;
+            }
             let last = wait_recovery(&mut owner, &project, started, "failed").await;
             let expected = if matches!(rollout, Rollout::MeteredSuccessor { .. }) {
                 "successor_charges"
@@ -561,7 +579,6 @@ async fn reboot(rollout: Rollout) {
                 "billing_route"
             };
             assert_eq!(last["reason"], expected);
-            let service = core.service();
             let episode = service
                 .store_handle()
                 .unwrap()
