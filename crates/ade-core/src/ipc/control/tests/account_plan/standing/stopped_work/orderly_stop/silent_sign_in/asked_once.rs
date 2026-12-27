@@ -194,7 +194,7 @@ fn last_read(team: &Team, age: i64) {
 }
 
 /// Whether the end of the agent stands in the file.
-fn end_is_stored(saved: &Path, role: &Role) -> bool {
+fn end_is_stored(saved: &str, role: &Role) -> bool {
     let ended = "SELECT ended_at IS NOT NULL FROM generations WHERE terminal_id = ?1";
     let file = Connection::open(saved).unwrap();
     file.query_row(ended, [role.terminal["id"].as_str()], |row| row.get(0))
@@ -256,12 +256,14 @@ async fn a_close_beside_a_silent_client_with_nothing_to_renew_names_nobody() {
     last_read(&team, 0);
     let before = asked(&team);
     client_says(&team.pair.second, "open");
-    within_the_hour("the next look", || asked(&team) > before).await;
     // It holds the instance's record, so what the window was told can be read after the core's end.
     let service = team.core.service();
-    let saved = team.core.db().path().unwrap().to_owned();
     let folders = service.accounts.folders.clone();
-    assert!(folders.still_running().is_some(), "the client is silent");
+    within_the_hour("the next look, at a client that stays silent", || {
+        asked(&team) > before && folders.still_running().is_some()
+    })
+    .await;
+    let saved = team.core.db().path().unwrap().to_owned();
     let asked_to_stop = team.core.lifetime.stop_in_order(Duration::ZERO);
     assert!(asked_to_stop.is_err(), "the core has just been asked");
     let told = wait("the word that the store is closed", || {
