@@ -119,6 +119,7 @@ impl Proof {
 
 /// One run of `agy usage --json` gives the sign-in and the reading together (accounts.md 1.5).
 /// A missing or old client, a failed run or an incomplete report gives no answer.
+/// The version also says whether a successful report can support a credits-off observation.
 /// The command runs from an empty directory, in the base environment minus the variables
 /// that send the CLI to a key or to Cloud credentials (accounts.md 1.7): it is the Google
 /// sign-in that is being asked.
@@ -127,7 +128,7 @@ pub(super) fn read_for_check(
     row: &AccountRecord,
     timeout: Duration,
     keep: Option<&mut Option<Proof>>,
-) -> Option<Answer> {
+) -> Option<(Answer, bool)> {
     let (env, program) = command_environment(platform, row)?;
     let until = Instant::now() + timeout;
     let pin = keep.and_then(|keep| {
@@ -140,6 +141,7 @@ pub(super) fn read_for_check(
     if !version_at_least(version.trim_start_matches('v'), MIN_VERSION) {
         return None;
     }
+    let supports_subscription = antigravity::supported(Some(version.trim_start_matches('v')));
     let answer = read_usage(platform, env, program, until)?;
     if let (Some((keep, program, program_file, revision, env)), Answer::Windows(windows)) =
         (pin, &answer)
@@ -156,7 +158,7 @@ pub(super) fn read_for_check(
             windows: windows.clone(),
         });
     }
-    Some(answer)
+    Some((answer, supports_subscription))
 }
 
 pub(super) fn command_environment(

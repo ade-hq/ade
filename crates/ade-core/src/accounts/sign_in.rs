@@ -448,9 +448,14 @@ impl Service {
         self.require_account_home(&row)?;
         if client == AccountClient::Antigravity {
             // A complete report replaces the windows. Authentication required clears them.
-            if let Some(windows) = windows {
-                let observation = agy_usage::credits_at(row.canonical.as_path())
-                    .ok()
+            let credits = agy_usage::credits_at(row.canonical.as_path()).ok();
+            if let Some(AgyWindows {
+                windows,
+                supports_subscription,
+            }) = windows
+            {
+                let observation = credits
+                    .filter(|enabled| *enabled || supports_subscription)
                     .map(|enabled| super::extra_usage::Observation::antigravity(enabled, started));
                 let reading =
                     self.accounts
@@ -466,7 +471,9 @@ impl Service {
                     )
                     .map_err(store_error)?;
             } else {
-                row.charges.evidence.program = None;
+                row.charges.evidence.program = (credits == Some(true))
+                    .then(|| super::extra_usage::Observation::antigravity(true, started));
+                row.charges.contradicted |= credits == Some(true);
                 store
                     .save_account_limits(&mut row, None, at)
                     .map_err(store_error)?;
@@ -811,6 +818,11 @@ fn reads_sign_in(client: AccountClient) -> bool {
     checks_sign_in(client) || client == AccountClient::QwenCode
 }
 
+struct AgyWindows {
+    windows: Vec<AccountLimitWindow>,
+    supports_subscription: bool,
+}
+
 /// Antigravity's sign-in and reading from one run of `agy usage --json` (accounts.md 1.5, 4.1):
 /// a complete report is `signed_in` with its windows. The explicit authentication error gives
 /// `unknown` with no windows. A failed check supplies neither. The report names no account.
@@ -819,23 +831,26 @@ fn agy_probe(
     row: &AccountRecord,
     at: i64,
     keep: Option<&mut Option<agy_usage::Proof>>,
-) -> (Option<AccountSignIn>, Option<Vec<AccountLimitWindow>>) {
+) -> (Option<AccountSignIn>, Option<AgyWindows>) {
     match agy_usage::read_for_check(
         &service.platform,
         row,
         service.accounts.vendor_timeout,
         keep,
     ) {
-        Some(agy_usage::Answer::Windows(windows)) => (
+        Some((agy_usage::Answer::Windows(windows), supports_subscription)) => (
             Some(AccountSignIn {
                 state: SignInState::SignedIn,
                 source: SignInSource::VendorStatus,
                 checked_at: Some(timestamp(at)),
                 ..AccountSignIn::default()
             }),
-            Some(windows),
+            Some(AgyWindows {
+                windows,
+                supports_subscription,
+            }),
         ),
-        Some(agy_usage::Answer::AuthenticationRequired) => (Some(unknown(at)), None),
+        Some((agy_usage::Answer::AuthenticationRequired, _)) => (Some(unknown(at)), None),
         None => (None, None),
     }
 }

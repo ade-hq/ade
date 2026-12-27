@@ -820,24 +820,31 @@ impl Service {
         if row.account.client == AccountClient::Antigravity
             && row.account.kind == AccountKind::Subscription
         {
-            // Reading a command's settings is evidence from the program, not a person's answer.
             let credits = agy_usage::credits_at(row.canonical.as_path()).ok();
-            let observed = row.account.sign_in.state == SignInState::SignedIn
-                && row.account.limits.as_ref().is_some_and(|reading| {
-                    reading
-                        .age_ms(at)
-                        .is_some_and(|age| age <= self.accounts.limits.fresh_ms)
-                });
-            if let Some(enabled) = credits.filter(|enabled| *enabled || observed) {
+            let new_answer = args.overage.is_some();
+            if credits == Some(true) {
                 row.charges.evidence.program =
-                    Some(extra_usage::Observation::antigravity(enabled, at));
-                row.charges.contradicted |= enabled;
+                    Some(extra_usage::Observation::antigravity(true, at));
+                row.charges.contradicted = true;
             } else {
+                // Only a new quota check on a supported version can confirm credits are off.
+                // An earlier credits-on reading cannot contradict a new answer on its own.
+                if new_answer {
+                    row.charges.contradicted = false;
+                }
                 row.charges.evidence.program = row
                     .charges
                     .evidence
                     .program
-                    .map(extra_usage::Observation::without_confirmation);
+                    .filter(|one| !new_answer || one.answer != extra_usage::ProgramAnswer::Possible)
+                    .map(|one| {
+                        if credits == Some(false) && one.answer == extra_usage::ProgramAnswer::None
+                        {
+                            one
+                        } else {
+                            one.without_confirmation()
+                        }
+                    });
             }
         }
         row.charges
