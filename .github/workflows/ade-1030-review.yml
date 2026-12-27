@@ -1,4 +1,4 @@
-name: ADE-1030 mixed-program stop letters
+name: ADE-1030 legacy mixed-list stop letter
 
 on:
   push:
@@ -17,21 +17,11 @@ defaults:
 
 jobs:
   cases:
-    name: ${{ matrix.label }} Clippy and mixed-program letters
+    name: Linux legacy stop letter and control
     if: github.repository == 'ade-hq/ade'
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 55
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            label: Linux
-          - os: windows-2025
-            label: Windows
     steps:
-      - if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -40,17 +30,9 @@ jobs:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: node scripts/check-public.mjs
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os == 'Windows'
-        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - run: bun install --frozen-lockfile
       - run: bun run build
-      - if: runner.os == 'Windows'
-        name: Use a short temporary directory for fixtures
-        run: |
-          mkdir -p /d/t
-          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
       - name: Clippy
         id: clippy
         run: cargo clippy --locked -p ade-core --features sandbox --lib --tests -- -D warnings

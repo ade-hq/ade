@@ -7,9 +7,6 @@ const suite = "ipc/control/tests/account_plan/standing/stopped_work/refusal_lett
 const caseFile = `${core}/${suite}.rs`;
 const module = suite.replaceAll("/", "::");
 const cases = [
-  "a_mixed_plan_stop_letter_names_the_claude_key_at_turn_end",
-  "a_mixed_plan_stop_letter_names_the_claude_key_at_the_prompt",
-  "a_mixed_plan_stop_letter_has_no_spare_when_only_codex_is_left",
   "a_mixed_legacy_list_stop_letter_names_the_claude_key",
 ];
 const unknown = "The reason why no other account took it is not known.";

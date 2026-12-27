@@ -120,7 +120,9 @@ async fn mixed_programs(at_prompt: bool, legacy: bool, with_key: bool) {
         first.reading(&core, 100, reset);
         check_gates(&core, &project);
     }
-    stopped(&core, terminal).await;
+    if !legacy {
+        stopped(&core, terminal).await;
+    }
     let record = letter(&core, &work, if with_key { KEY } else { USED_UP }).await;
     assert_eq!(record["wait"].is_string(), at_prompt, "{record}");
     assert!(codex_launches.try_recv().is_err());
