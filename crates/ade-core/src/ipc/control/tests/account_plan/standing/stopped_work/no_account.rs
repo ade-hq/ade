@@ -410,7 +410,13 @@ async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
     let free = now() + 2 * HOUR;
     nearly_used(&core, &pair.second, 94, free);
     pair.first.reading(&core, 100, now() + 3 * HOUR);
-    check_gates(&core, &pair.project);
+    // The account clock can stop the agent first. Join this project check so it
+    // cannot pick up the later plan change alongside the check for that change.
+    let service = core.service();
+    let scope = GateScope::Project(pair.project.clone());
+    tokio::task::spawn_blocking(move || service.pty.test_enforce_gate_scope(&service, scope))
+        .await
+        .unwrap();
     says(&core, &worker.work, "at the stop", Some(free), true).await;
 
     // A successor that waits for a client version is known, but has no retry date.
