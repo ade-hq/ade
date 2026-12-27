@@ -29,6 +29,15 @@ struct ChatGpt {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum Status {
+    ChatGpt(ChatGpt),
+    Key,
+    SignedOut,
+    OtherProvider,
+    Silent,
+}
+
+#[derive(Clone, Copy, Debug)]
 enum Road {
     Move,
     Payer,
@@ -36,33 +45,52 @@ enum Road {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_move_retires_no_extra_charges_for_another_chatgpt_account() {
-    changed_sign_in(Road::Move, FIRST, Some(SECOND)).await;
+    changed_sign_in(Road::Move, FIRST, Status::ChatGpt(SECOND)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_payer_retires_no_extra_charges_for_another_chatgpt_account() {
-    changed_sign_in(Road::Payer, FIRST, Some(SECOND)).await;
+    changed_sign_in(Road::Payer, FIRST, Status::ChatGpt(SECOND)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_retires_the_answer_when_the_identity_appears_or_disappears() {
     for road in [Road::Move, Road::Payer] {
-        changed_sign_in(road, FIRST, Some(UNNAMED)).await;
-        changed_sign_in(road, UNNAMED, Some(FIRST)).await;
+        changed_sign_in(road, FIRST, Status::ChatGpt(UNNAMED)).await;
+        changed_sign_in(road, UNNAMED, Status::ChatGpt(FIRST)).await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_retires_the_answer_when_the_plan_kind_changes() {
     for road in [Road::Move, Road::Payer] {
-        changed_sign_in(road, UNNAMED, Some(PRO)).await;
+        changed_sign_in(road, UNNAMED, Status::ChatGpt(PRO)).await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_retires_the_answer_after_a_live_sign_out() {
     for road in [Road::Move, Road::Payer] {
-        changed_sign_in(road, FIRST, None).await;
+        changed_sign_in(road, FIRST, Status::SignedOut).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_retires_the_answer_when_another_provider_pays() {
+    for road in [Road::Move, Road::Payer] {
+        changed_sign_in(road, FIRST, Status::OtherProvider).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_move_asks_who_is_signed_in_before_an_unknown_charge_answer() {
+    changed_sign_in(Road::Move, UNNAMED, Status::Key).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_silence_keeps_the_charge_answer() {
+    for road in [Road::Move, Road::Payer] {
+        changed_sign_in(road, UNNAMED, Status::Silent).await;
     }
 }
 
@@ -102,12 +130,7 @@ async fn an_unnamed_codex_starts_after_one_top_up_answer() {
     check(&core, Road::Payer, &project, &account, &account)
         .await
         .expect("the payer check keeps the answer to the one question");
-    let start = json!({
-        "project_id":project, "role":{"key":"worker","title":"worker"},
-        "client":"codex", "model":"gpt-6.2-sol", "effort":"high",
-        "cwd":{"kind":"project"}, "control":{"set":"worker"}
-    });
-    let started = owner.mutation("agent.start", start, Uuid::now_v7()).await;
+    let started = start_codex(&mut owner, &project).await;
     assert_account(ok(&started), &account);
     let home = vendor
         .launches
@@ -124,7 +147,21 @@ async fn an_unnamed_codex_starts_after_one_top_up_answer() {
     assert!(after["extra_charges"]["ask_codex_top_up"].is_null());
 }
 
-async fn changed_sign_in(road: Road, previous: ChatGpt, live: Option<ChatGpt>) {
+async fn start_codex(owner: &mut Client, project: &str) -> Value {
+    owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":project, "role":{"key":"worker","title":"worker"},
+                "client":"codex", "model":"gpt-6.2-sol", "effort":"high",
+                "cwd":{"kind":"project"}, "control":{"set":"worker"}
+            }),
+            Uuid::now_v7(),
+        )
+        .await
+}
+
+async fn changed_sign_in(road: Road, previous: ChatGpt, live: Status) {
     let core = core();
     let vendor = fake_vendor(&core, previous);
     let mut owner = core.owner().await;
@@ -146,6 +183,16 @@ async fn changed_sign_in(road: Road, previous: ChatGpt, live: Option<ChatGpt>) {
         .await);
     read(&mut owner, &target).await;
     let before = listed(&mut owner, &target).await;
+    let saved_sign_in = || {
+        store(&core)
+            .lock()
+            .unwrap()
+            .account(id)
+            .unwrap()
+            .unwrap()
+            .account
+            .sign_in
+    };
     assert_eq!(before["sign_in"]["identity"], json!(previous.email));
     assert_eq!(before["overage"], "none");
     assert_eq!(before["extra_charges"]["codex_top_up"], "off");
@@ -156,11 +203,26 @@ async fn changed_sign_in(road: Road, previous: ChatGpt, live: Option<ChatGpt>) {
     assert!(same.is_ok(), "{road:?}: {same:?}");
     assert_eq!(listed(&mut owner, &target).await["overage"], "none");
 
+    let signed_in_before = saved_sign_in();
     *vendor.status.lock().unwrap() = live;
     let reads_before = vendor.sign_in_reads.load(Ordering::SeqCst);
     let changed = check(&core, road, &project, &source, &target).await;
     assert!(vendor.sign_in_reads.load(Ordering::SeqCst) > reads_before);
     let after = listed(&mut owner, &target).await;
+    if matches!(live, Status::Silent) {
+        assert!(changed.is_err());
+        assert_eq!(
+            after["overage"], "none",
+            "silence must keep the charge answer"
+        );
+        assert_eq!(after["extra_charges"]["codex_top_up"], "off");
+        assert_eq!(saved_sign_in(), signed_in_before);
+        *vendor.status.lock().unwrap() = Status::ChatGpt(previous);
+        check(&core, road, &project, &source, &target)
+            .await
+            .expect("the same ChatGPT sign-in keeps the answer after silence");
+        return;
+    }
     assert_eq!(
         after["overage"], "unknown",
         "a live Codex identity change must retire the previous no-charge answer"
@@ -169,7 +231,7 @@ async fn changed_sign_in(road: Road, previous: ChatGpt, live: Option<ChatGpt>) {
     assert!(after["extra_charges"]["codex_top_up"].is_null());
 
     let refusal = changed.unwrap_err();
-    if let Some(live) = live {
+    if let Status::ChatGpt(live) = live {
         assert_eq!(after["sign_in"]["identity"], json!(live.email));
         assert_eq!(after["sign_in"]["plan"], live.plan);
         match road {
@@ -177,17 +239,61 @@ async fn changed_sign_in(road: Road, previous: ChatGpt, live: Option<ChatGpt>) {
             Road::Move => assert_eq!(refusal.code, ErrorCode::MeteredTarget),
         }
     } else {
-        assert_eq!(after["sign_in"]["state"], "signed_out");
-        assert_eq!(refusal.details["skipped"]["reason"], "signed_out");
-        *vendor.status.lock().unwrap() = Some(previous);
-        ok(&owner
-            .req("account.check_sign_in", json!({"account_id":id}))
-            .await);
+        assert_eq!(saved_sign_in(), signed_in_before);
+        if matches!(live, Status::SignedOut) {
+            assert_eq!(refusal.details["skipped"]["reason"], "signed_out");
+        }
+        if matches!(live, Status::Key) {
+            assert_eq!(refusal.code, ErrorCode::MeteredTarget);
+            *vendor.status.lock().unwrap() = Status::SignedOut;
+            let signed_out = check(&core, road, &project, &source, &target)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                signed_out.details["skipped"]["reason"], "signed_out",
+                "a key followed by signed-out must report sign-in before asking about charges"
+            );
+            assert_eq!(saved_sign_in(), signed_in_before);
+        }
+        *vendor.status.lock().unwrap() = Status::ChatGpt(previous);
+        if matches!(live, Status::Key) {
+            let reads_before = vendor.sign_in_reads.load(Ordering::SeqCst);
+            let refused = check(&core, road, &project, &source, &target)
+                .await
+                .unwrap_err();
+            assert_eq!(refused.code, ErrorCode::MeteredTarget);
+            assert!(vendor.sign_in_reads.load(Ordering::SeqCst) > reads_before);
+        }
+        if matches!(live, Status::SignedOut) {
+            plan(&core, &project, &[(&target, None)], &[], true);
+            let reads_before = vendor.limit_reads.load(Ordering::SeqCst);
+            let refused = start_codex(&mut owner, &project).await;
+            assert_eq!(refused["ok"], false, "{refused}");
+            assert!(vendor.launches.try_recv().is_err());
+            assert!(vendor.limit_reads.load(Ordering::SeqCst) > reads_before);
+            let checked = listed(&mut owner, &target).await;
+            assert_eq!(checked["extra_charges"]["ask_codex_top_up"], true);
+        }
     }
     read(&mut owner, &target).await;
     let checked = listed(&mut owner, &target).await;
     assert_eq!(checked["overage"], "unknown");
     assert_eq!(checked["extra_charges"]["ask_codex_top_up"], true);
+    if matches!(live, Status::Key) {
+        ok(&owner
+            .req(
+                "account.update",
+                json!({"account_id":id,"overage":"possible"}),
+            )
+            .await);
+        *vendor.status.lock().unwrap() = Status::SignedOut;
+        let reads_before = vendor.sign_in_reads.load(Ordering::SeqCst);
+        let known_charge = check(&core, road, &project, &source, &target)
+            .await
+            .unwrap_err();
+        assert_eq!(known_charge.code, ErrorCode::MeteredTarget);
+        assert_eq!(vendor.sign_in_reads.load(Ordering::SeqCst), reads_before);
+    }
 }
 
 async fn check(
@@ -236,19 +342,22 @@ async fn check(
 }
 
 struct Vendor {
-    status: Arc<Mutex<Option<ChatGpt>>>,
+    status: Arc<Mutex<Status>>,
     sign_in_reads: Arc<AtomicUsize>,
+    limit_reads: Arc<AtomicUsize>,
     launches: mpsc::Receiver<PathBuf>,
 }
 
 fn fake_vendor(core: &Core, initial: ChatGpt) -> Vendor {
     let program = core.root.path().canonicalize().unwrap().join("bin/codex");
     fs::write(&program, "fixture Codex executable").unwrap();
-    let status = Arc::new(Mutex::new(Some(initial)));
+    let status = Arc::new(Mutex::new(Status::ChatGpt(initial)));
     let sign_in_reads = Arc::new(AtomicUsize::new(0));
+    let limit_reads = Arc::new(AtomicUsize::new(0));
     let (send, launches) = mpsc::channel();
     let live = status.clone();
     let count = sign_in_reads.clone();
+    let count_limits = limit_reads.clone();
     core.machine.register_program(
         program,
         Arc::new(move |ctx: ProcCtx, args| {
@@ -270,13 +379,20 @@ fn fake_vendor(core: &Core, initial: ChatGpt) -> Vendor {
                     "initialize" => json!({"userAgent":"fixture"}),
                     "account/read" => {
                         count.fetch_add(1, Ordering::SeqCst);
-                        let account = live.lock().unwrap().map_or(Value::Null, |status| {
-                            json!({"type":"chatgpt","planType":status.plan,"email":status.email})
-                        });
-                        json!({"account":account,"requiresOpenaiAuth":true})
+                        match *live.lock().unwrap() {
+                            Status::ChatGpt(status) => json!({
+                                "account":{"type":"chatgpt","planType":status.plan,"email":status.email},
+                                "requiresOpenaiAuth":true
+                            }),
+                            Status::Key => json!({"account":{"type":"apiKey"},"requiresOpenaiAuth":true}),
+                            Status::SignedOut => json!({"account":null,"requiresOpenaiAuth":true}),
+                            Status::OtherProvider => json!({"account":null,"requiresOpenaiAuth":false}),
+                            Status::Silent => return,
+                        }
                     }
                     "config/read" => codex_settings(&ctx).unwrap(),
                     "account/rateLimits/read" => {
+                        count_limits.fetch_add(1, Ordering::SeqCst);
                         let mut reading: Value = serde_json::from_str(CODEX_LIMITS).unwrap();
                         reading["rateLimits"]["credits"] =
                             json!({"hasCredits":false,"balance":"0","unlimited":false});
@@ -299,6 +415,7 @@ fn fake_vendor(core: &Core, initial: ChatGpt) -> Vendor {
     Vendor {
         status,
         sign_in_reads,
+        limit_reads,
         launches,
     }
 }

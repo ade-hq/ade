@@ -530,6 +530,48 @@ impl Store {
         Ok(true)
     }
 
+    pub(crate) fn retire_codex_charge_scope(
+        &self,
+        row: &mut AccountRecord,
+        at: Millis,
+    ) -> Result<bool, StoreError> {
+        let mut charges = row.charges.clone();
+        // A live route without ChatGPT breaks the charge scope without replacing the saved sign-in.
+        charges.observe_sign_in(
+            &row.account,
+            &AccountSignIn {
+                state: crate::wire::accounts::SignInState::SignedOut,
+                ..AccountSignIn::default()
+            },
+            false,
+            false,
+        );
+        if charges == row.charges
+            || row.profile_retired
+            || !self.account_can_observe(&row.account.id)?
+        {
+            return Ok(false);
+        }
+        self.connection.execute(
+            "UPDATE accounts SET updated_at = MAX(updated_at, ?2), overage = ?3,
+                codex_top_up = ?4, extra_charge_contradicted = ?5, extra_charge_evidence = ?6
+             WHERE id = ?1",
+            params![
+                row.account.id,
+                at,
+                enum_text(charges.person(&row.account))?,
+                charges.codex_top_up.map(enum_text).transpose()?,
+                charges.contradicted,
+                to_json(&charges.evidence)?,
+            ],
+        )?;
+        row.charges = charges;
+        row.touch(at);
+        row.charges
+            .reconcile(&mut row.account, at, self.account_reading_fresh_ms);
+        Ok(true)
+    }
+
     fn account_can_observe(&self, id: &str) -> Result<bool, StoreError> {
         Ok(self.connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ?1 AND removed_at IS NULL AND profile_retired = 0)",

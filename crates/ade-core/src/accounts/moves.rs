@@ -253,6 +253,10 @@ fn same_sign_in_fields(previous: &AccountSignIn, live: &AccountSignIn) -> bool {
         && previous.plan == live.plan
 }
 
+fn chatgpt_sign_in(sign_in: &AccountSignIn) -> bool {
+    sign_in.state == SignInState::SignedIn && sign_in.method.as_deref() == Some("chatgpt")
+}
+
 /// The owner's word on the account, and the client's: ADE does not know the cost of one that the
 /// plan may not choose by itself or what is left, whatever kind the account was stored with.
 fn non_metered(row: &AccountRecord) -> bool {
@@ -586,7 +590,15 @@ impl Service {
             }
             _ => {}
         }
-        if asks != Asks::Nothing
+        // When the stored plan has an unknown charge answer, a live Codex reply can
+        // establish that the sign-in is the first thing the person needs to fix.
+        let codex_sign_in_first = asks != Asks::Nothing
+            && request.client == AccountClient::Codex
+            && row.account.sign_in.state == SignInState::SignedIn
+            && !row.account.has_no_plan()
+            && row.account.overage == AccountOverage::Unknown;
+        if !codex_sign_in_first
+            && asks != Asks::Nothing
             && !request.by_hand
             && (request.client != AccountClient::ClaudeCode || !non_metered(&row))
             && self.extra_charges_need_reading(&row)
@@ -595,11 +607,21 @@ impl Service {
             row = get(&handle.lock().expect("store poisoned"), id)?;
         }
         // 4. The target has a subscription with no extra charges and a plan sign-in now.
-        if !non_metered(&row) {
+        if !non_metered(&row) && !codex_sign_in_first {
             return Err(metered(&row, request.confirm_spend));
         }
         if let Some(billing) = request.billing
-            && !self.move_billing_verified(&row, request.cwd, billing)
+            && self
+                .route_shown(
+                    &row,
+                    request.cwd,
+                    &mut billing.env.clone(),
+                    CodexBilling::Move {
+                        openai: billing.codex_openai_thread,
+                    },
+                    Whose::Any,
+                )
+                .is_err()
         {
             return Err(skipped(id, MoveSkipReason::BillingRouteUnknown));
         }
@@ -679,6 +701,7 @@ impl Service {
         }
         // 3. A reading taken now, fresh for a move (accounts.md 4.2, 4.3).
         if asks == Asks::All
+            || codex_sign_in_first && self.extra_charges_need_reading(&row)
             || asks == Asks::SignIn && self.target_verdict(&row) == LimitVerdict::Unknown
         {
             let _ = self.read_account_limits(id);
@@ -1048,8 +1071,10 @@ impl Service {
             Err(cause) => return Err(left_out(row, cause)),
         };
         match live.state {
-            SignInState::SignedIn if row.account.client == AccountClient::Codex => {
-                self.store_live_sign_in(row, live)
+            SignInState::SignedIn
+                if row.account.client == AccountClient::Codex && chatgpt_sign_in(&live) =>
+            {
+                self.store_live_codex_sign_in(row, live)
             }
             SignInState::SignedIn => Ok(()),
             SignInState::Unknown => Err(left_out(row, RouteFailure::Wait("sign_in_check"))),
@@ -1062,7 +1087,7 @@ impl Service {
 
     /// Only over the sign-in that the client was asked about. The launch of Codex stores its answer too,
     /// and would ask once more without the time of this one.
-    fn store_live_sign_in(&self, row: &AccountRecord, live: AccountSignIn) -> Result<()> {
+    fn store_live_codex_sign_in(&self, row: &AccountRecord, live: AccountSignIn) -> Result<()> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let mut store = handle.lock().expect("store poisoned");
         let mut current = get(&store, &row.account.id)?;
@@ -1082,10 +1107,13 @@ impl Service {
             };
         }
         let limit_terms = crate::tasks::ended::limit_account_terms(&current);
-        if store
-            .save_account_sign_in(&mut current, live, now())
-            .map_err(super::store_error)?
-        {
+        let at = now();
+        let saved = if chatgpt_sign_in(&live) {
+            store.save_account_sign_in(&mut current, live, at)
+        } else {
+            store.retire_codex_charge_scope(&mut current, at)
+        };
+        if saved.map_err(super::store_error)? {
             self.publish_account_with_limit_answer(&store, current, limit_terms);
         }
         Ok(())
@@ -1112,17 +1140,15 @@ impl Service {
         (refusal, !full)
     }
 
-    /// Store changes in the ChatGPT sign-in before the caller judges its charge answer.
+    /// Leave the stored sign-in available for a later live check when this reply has no ChatGPT
+    /// account. Retire the charge answer before the caller can use it.
     fn live_codex_sign_in(&self, row: &AccountRecord, cwd: &Path) -> Result<Option<AccountSignIn>> {
         let timeout = self.accounts.vendor_timeout;
         let Some(live) = super::codex::sign_in_at(&self.platform, row, cwd, timeout, now()) else {
             return Ok(None);
         };
-        if (live.state == SignInState::SignedOut
-            || live.state == SignInState::SignedIn && live.method.as_deref() == Some("chatgpt"))
-            && !same_sign_in_fields(&row.account.sign_in, &live)
-        {
-            self.store_live_sign_in(row, live.clone())?;
+        if !chatgpt_sign_in(&live) || !same_sign_in_fields(&row.account.sign_in, &live) {
+            self.store_live_codex_sign_in(row, live.clone())?;
         }
         if live.state != SignInState::Unknown {
             self.client_told(row, &live, None);
