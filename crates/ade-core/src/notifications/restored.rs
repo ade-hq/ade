@@ -14,7 +14,7 @@ impl Notifications {
     pub(crate) fn window_restored(&self, service: &Arc<Service>, entries: &[RestoreEntry]) {
         let language = Language::chosen(service);
         let mut first_link = None;
-        let mut counts = [0; 5];
+        let mut counts = [0; 7];
         let text = entries
             .iter()
             .map(|entry| {
@@ -96,16 +96,16 @@ fn state(entry: &RestoreEntry, language: Language) -> (usize, String) {
             "не удалось восстановить сессию".into(),
         ),
         RestoreOutcome::CheckingPayer => (
-            4,
-            "checking who pays".into(),
-            "проверяем, кто платит".into(),
+            5,
+            "checking who pays: the plan or a key".into(),
+            "проверяем, кто платит: подписка или ключ".into(),
         ),
         RestoreOutcome::PayerSilent => {
             let client = client_name(entry.client);
             (
-                4,
-                format!("{client} did not say who pays"),
-                format!("{client} не ответил, кто платит"),
+                6,
+                format!("not started: {client} did not say who pays"),
+                format!("не запущен: {client} не ответил, кто платит"),
             )
         }
     };
@@ -117,9 +117,20 @@ fn state(entry: &RestoreEntry, language: Language) -> (usize, String) {
 }
 
 /// The window's own summary (`summaryCount` in ui/src/i18n).
-fn summary(counts: [usize; 5], language: Language) -> String {
-    let [resumed, interrupted, waiting, anew, skipped] = counts;
+fn summary(counts: [usize; 7], language: Language) -> String {
+    let [
+        resumed,
+        interrupted,
+        waiting,
+        anew,
+        skipped,
+        checking,
+        silent,
+    ] = counts;
     let restored = resumed + interrupted + waiting + anew;
+    if restored == 0 && checking + silent > 0 {
+        return nobody_is_back([checking, silent, skipped], language);
+    }
     let (total, parts) = match language {
         Language::English => (
             format!(
@@ -132,6 +143,8 @@ fn summary(counts: [usize; 5], language: Language) -> String {
                 format!("{waiting} waiting for a limit reset"),
                 format!("{anew} started anew"),
                 format!("{skipped} skipped"),
+                format!("{checking} being checked"),
+                format!("{silent} not started"),
             ],
         ),
         Language::Russian => {
@@ -149,6 +162,8 @@ fn summary(counts: [usize; 5], language: Language) -> String {
                     verb(waiting, "ждёт сброса лимита", "ждут сброса лимита"),
                     verb(anew, "начал заново", "начали заново"),
                     format!("пропущено {skipped}"),
+                    verb(checking, "проверяется", "проверяются"),
+                    verb(silent, "не запущен", "не запущены"),
                 ],
             )
         }
@@ -164,6 +179,50 @@ fn summary(counts: [usize; 5], language: Language) -> String {
     } else {
         format!("{total}: {}", parts.join(", "))
     }
+}
+
+/// The summary while no agent is back and some of them still wait for who pays: it begins with that.
+fn nobody_is_back([checking, silent, skipped]: [usize; 3], language: Language) -> String {
+    let agents = |count: usize| match language {
+        Language::English if count == 1 => "agent",
+        Language::English => "agents",
+        Language::Russian => russian(count, ["агент", "агента", "агентов"]),
+    };
+    let one = |count, one, many| russian(count, [one, many, many]);
+    let mut parts = Vec::new();
+    match (language, checking) {
+        (Language::English, 0) => {
+            parts.push(format!("Not started: {silent} {}", agents(silent)));
+        }
+        (Language::Russian, 0) => parts.push(format!(
+            "{}: {silent} {}",
+            one(silent, "Не запущен", "Не запущены"),
+            agents(silent)
+        )),
+        (Language::English, _) => {
+            parts.push(format!("Checking {checking} {}", agents(checking)));
+            if silent > 0 {
+                parts.push(format!("{silent} not started"));
+            }
+        }
+        (Language::Russian, _) => {
+            let whom = one(checking, "агента", "агентов");
+            parts.push(format!("Проверяем {checking} {whom}"));
+            if silent > 0 {
+                parts.push(format!(
+                    "{silent} {}",
+                    one(silent, "не запущен", "не запущены")
+                ));
+            }
+        }
+    }
+    if skipped > 0 {
+        parts.push(match language {
+            Language::English => format!("{skipped} skipped"),
+            Language::Russian => format!("пропущено {skipped}"),
+        });
+    }
+    parts.join(", ")
 }
 
 /// The form that a Russian word takes after `count`: 1 агент, 2 агента, 5 агентов.

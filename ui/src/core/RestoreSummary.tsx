@@ -10,8 +10,10 @@ export type RestoreCounts = Record<
   "continued" | "interrupted" | "waiting_limit" | "started_new" | "skipped",
   number
 > & {
-  /** Its client has not said yet who pays. */
+  /** Their client is asked who pays. */
   checking?: number;
+  /** Their client did not say who pays, so they stand. */
+  silent?: number;
 };
 
 export function countRestores(
@@ -24,10 +26,12 @@ export function countRestores(
     started_new: 0,
     skipped: 0,
     checking: 0,
+    silent: 0,
   };
   for (const { state } of entries) {
-    if (state === "checking_payer" || state === "payer_silent")
+    if (state === "checking_payer")
       counts.checking = (counts.checking ?? 0) + 1;
+    else if (state === "payer_silent") counts.silent = (counts.silent ?? 0) + 1;
     else
       counts[
         state === "removed" || state === "unavailable" ? "skipped" : state

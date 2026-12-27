@@ -473,6 +473,78 @@ fn restored_agents_are_counted_in_the_forms_of_each_language() {
     }
 }
 
+/// The same lines as in the window (ui/src/core/restore-summary.test.ts).
+#[test]
+fn the_restored_summary_says_who_is_checked_and_who_stands() {
+    use RestoreOutcome::{CheckingPayer, Continued, PayerSilent, Removed};
+    let core = Core::start(|_| {});
+    // Resumed, checked, silent and skipped agents.
+    for (counts, english, russian) in [
+        ([0, 1, 0, 0], "Checking 1 agent", "Проверяем 1 агента"),
+        ([0, 2, 0, 0], "Checking 2 agents", "Проверяем 2 агентов"),
+        ([0, 5, 0, 0], "Checking 5 agents", "Проверяем 5 агентов"),
+        ([0, 0, 1, 0], "Not started: 1 agent", "Не запущен: 1 агент"),
+        (
+            [0, 0, 2, 0],
+            "Not started: 2 agents",
+            "Не запущены: 2 агента",
+        ),
+        (
+            [0, 0, 5, 0],
+            "Not started: 5 agents",
+            "Не запущены: 5 агентов",
+        ),
+        (
+            [0, 1, 1, 0],
+            "Checking 1 agent, 1 not started",
+            "Проверяем 1 агента, 1 не запущен",
+        ),
+        (
+            [0, 2, 5, 1],
+            "Checking 2 agents, 5 not started, 1 skipped",
+            "Проверяем 2 агентов, 5 не запущены, пропущено 1",
+        ),
+        (
+            [0, 0, 2, 1],
+            "Not started: 2 agents, 1 skipped",
+            "Не запущены: 2 агента, пропущено 1",
+        ),
+        (
+            [3, 2, 1, 0],
+            "Restored 3 agents: 3 resumed, 2 being checked, 1 not started",
+            "Восстановлено 3 агента: 3 продолжают, 2 проверяются, 1 не запущен",
+        ),
+    ] {
+        let outcomes = [Continued, CheckingPayer, PayerSilent, Removed];
+        let entries: Vec<_> = (outcomes.iter().zip(counts))
+            .flat_map(|(outcome, count)| (0..count).map(|_| back("Role", None, outcome.clone())))
+            .collect();
+        for (language, title) in [("en", english), ("ru", russian)] {
+            save(&core.service, language);
+            core.service
+                .notifications
+                .window_restored(&core.service, &entries);
+            let shown = core.shown();
+            assert_eq!(shown.len(), 1);
+            assert_eq!(shown[0].0, title);
+        }
+    }
+    save(&core.service, "en");
+    let entries = [
+        back("One", None, CheckingPayer),
+        back("Two", None, PayerSilent),
+    ];
+    core.service
+        .notifications
+        .window_restored(&core.service, &entries);
+    let text = core.shown().remove(0).1;
+    assert_eq!(
+        text,
+        "One: checking who pays: the plan or a key\n\
+         Two: not started: Codex did not say who pays"
+    );
+}
+
 #[test]
 fn each_restored_agent_has_a_line_with_what_became_of_it() {
     let core = Core::start(|_| {});

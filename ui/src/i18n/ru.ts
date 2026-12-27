@@ -302,12 +302,34 @@ export const ru: typeof en = {
       waiting_limit,
       started_new,
       skipped,
-      checking,
+      checking = 0,
+      silent = 0,
     }: RestoreCounts) => {
       const total = continued + interrupted + waiting_limit + started_new;
       const form = plural.select(total);
-      const noun =
-        form === "one" ? "агент" : form === "few" ? "агента" : "агентов";
+      const agents = (count: number) =>
+        ({ one: "агент", few: "агента" })[plural.select(count) as string] ??
+        "агентов";
+      const lost = skipped && `пропущено ${numbers.format(skipped)}`;
+      const standing =
+        silent &&
+        `${numbers.format(silent)} ${plural.select(silent) === "one" ? "не запущен" : "не запущены"}`;
+      // Nobody is back yet, so the line begins with what is so.
+      if (!total && checking)
+        return [
+          `Проверяем ${numbers.format(checking)} ${plural.select(checking) === "one" ? "агента" : "агентов"}`,
+          standing,
+          lost,
+        ]
+          .filter(Boolean)
+          .join(", ");
+      if (!total && silent)
+        return [
+          `${plural.select(silent) === "one" ? "Не запущен" : "Не запущены"}: ${numbers.format(silent)} ${agents(silent)}`,
+          lost,
+        ]
+          .filter(Boolean)
+          .join(", ");
       const parts = [
         continued &&
           `${numbers.format(continued)} ${plural.select(continued) === "one" ? "продолжает" : "продолжают"}`,
@@ -317,11 +339,12 @@ export const ru: typeof en = {
           `${numbers.format(waiting_limit)} ${plural.select(waiting_limit) === "one" ? "ждёт" : "ждут"} сброса лимита`,
         started_new &&
           `${numbers.format(started_new)} ${plural.select(started_new) === "one" ? "начал" : "начали"} заново`,
-        skipped && `пропущено ${numbers.format(skipped)}`,
+        lost,
         checking &&
           `${numbers.format(checking)} ${plural.select(checking) === "one" ? "проверяется" : "проверяются"}`,
+        standing,
       ].filter(Boolean);
-      return `${form === "one" ? "Восстановлен" : "Восстановлено"} ${numbers.format(total)} ${noun}${parts.length ? `: ${parts.join(", ")}` : ""}`;
+      return `${form === "one" ? "Восстановлен" : "Восстановлено"} ${numbers.format(total)} ${agents(total)}${parts.length ? `: ${parts.join(", ")}` : ""}`;
     },
     continued: "Сессия продолжена",
     interrupted: "Был остановлен посреди работы. Продолжите, когда нужно.",
@@ -334,8 +357,9 @@ export const ru: typeof en = {
       `Начата новая сессия: ${appName} не поддерживает возобновление с этой версией ${client}`,
     removed: "Роль или проект удалены",
     unavailable: "Не удалось восстановить сессию",
-    checkingPayer: "Проверяем, кто платит",
-    payerSilent: (client: string) => `${client} не ответил, кто платит`,
+    checkingPayer: "Проверяем, кто платит: подписка или ключ",
+    payerSilent: (client: string) =>
+      `Не запущен: ${client} не ответил, кто платит`,
     dismissSummary: "Скрыть сводку",
     dismissDialog: "Закрыть",
     closeAnyway: "Закрыть всё равно",
