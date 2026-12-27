@@ -675,6 +675,16 @@ async fn npm_registry(
     bundle: Vec<u8>,
     digest_matches: bool,
 ) -> (url::Url, JoinHandle<()>) {
+    npm_registry_after(pin, bundle, digest_matches, std::future::ready(true)).await
+}
+
+/// It answers once `opens` says so, and goes away at `false`.
+async fn npm_registry_after(
+    pin: &NpmPackage<'_>,
+    bundle: Vec<u8>,
+    digest_matches: bool,
+    opens: impl Future<Output = bool> + Send + 'static,
+) -> (url::Url, JoinHandle<()>) {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use serde_json::json;
     use sha2::Sha512;
@@ -707,6 +717,9 @@ async fn npm_registry(
         (format!("/{tarball_path}"), bundle),
     ];
     let task = tokio::spawn(async move {
+        if !opens.await {
+            return;
+        }
         tokio::time::timeout(WAIT, async {
             for (path, bytes) in replies {
                 let (socket, _) = server.accept().await.unwrap();
@@ -746,6 +759,16 @@ async fn npm_registry(
 pub(crate) async fn serve_npm_fixture(pin: &NpmPackage<'_>) -> url::Url {
     let bundle = bundle_for(pin.executable, pin.version);
     npm_registry(pin, bundle, true).await.0
+}
+
+/// The same, once the case sends. It goes away if the case drops the sender.
+pub(crate) async fn serve_npm_fixture_after(
+    pin: &NpmPackage<'_>,
+    opens: tokio::sync::oneshot::Receiver<()>,
+) -> url::Url {
+    let bundle = bundle_for(pin.executable, pin.version);
+    let opens = async move { opens.await.is_ok() };
+    npm_registry_after(pin, bundle, true, opens).await.0
 }
 
 pub(crate) async fn install_npm_fixture(platform: &Platform, pin: &NpmPackage<'_>) -> PathBuf {

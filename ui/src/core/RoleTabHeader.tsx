@@ -314,16 +314,31 @@ export function ManagedLaunchNotice(props: {
           const current = launch();
           return current.state === "preparing" ? undefined : current;
         };
+        const instead = () => {
+          const current = launch();
+          return current.state === "preparing" ? current.instead : undefined;
+        };
         return (
           <Show
             when={refusal()}
             fallback={
-              <p class="core-progress" role="status">
-                {composer.preparing}
-                <Show when={props.controls.startLate()}>
-                  {(late) => <span class="core-progress-late">{late()}</span>}
+              <>
+                <p class="core-progress" role="status">
+                  {instead() ? composer.downloading : composer.preparing}
+                  <Show when={!instead() && props.controls.startLate()}>
+                    {(late) => <span class="core-progress-late">{late()}</span>}
+                  </Show>
+                </p>
+                <Show when={instead()}>
+                  {(start) => (
+                    <div class="managed-notice-actions">
+                      <button type="button" onClick={() => start()()}>
+                        {composer.runInTerminal}
+                      </button>
+                    </div>
+                  )}
                 </Show>
-              </p>
+              </>
             }
           >
             {(failure) => (

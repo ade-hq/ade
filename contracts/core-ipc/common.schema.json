@@ -2183,6 +2183,10 @@
         "position": { "type": "integer", "minimum": 0 },
         "created_at": { "$ref": "#/$defs/Timestamp" },
         "return_stop_pending": { "type": "boolean" },
+        "dialogue_downloading": {
+          "description": "true while a restart of the tab's agent downloads the Claude Code of the dialogue (adapters.md 13.6). Omitted otherwise and from a core older than the field.",
+          "type": "boolean"
+        },
         "unsent_line": {
           "description": "true while an unsent line may stand in the input of a running Claude Code generation (control.md 7.1). Omitted otherwise and from a core older than the field. The core does not see text deleted by hand.",
           "type": "boolean"

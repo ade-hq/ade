@@ -2200,11 +2200,13 @@ impl Manager {
                 )?;
                 let row = role_terminal(&store, &role)?;
                 expect_generation(row.generation, Some(args.expect_generation))?;
+                (role.project_id, role.key, Some(row))
+            } else {
+                (role.project_id, role.key, None)
             }
-            (role.project_id, role.key, prepare)
         };
-        if prepare {
-            managed_package::prepare(service)?;
+        if let Some(row) = &prepare {
+            super::super::managed::prepare_restart(service, store, row)?;
         }
         if let Some(request) = &args.handover {
             return self.relaunch_handover(service, store, receipt, args, request);
@@ -2410,7 +2412,7 @@ impl Manager {
                 mode = None;
             }
             if role.client == AccountClient::ClaudeCode
-                && !prepare
+                && prepare.is_none()
                 && mode != Some(false)
                 && (mode == Some(true)
                     || inherited_managed(&store.lock().expect("store poisoned"), &role)?)

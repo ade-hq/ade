@@ -4,6 +4,7 @@
 use super::{all_accounts::works_on_all, failed_answers::agy, *};
 
 mod by_task;
+mod downloads;
 mod one_after_another;
 mod remembered;
 mod unasked;

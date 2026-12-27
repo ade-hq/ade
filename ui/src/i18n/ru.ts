@@ -2400,6 +2400,8 @@ export const ru: typeof en = {
         versionMismatch:
           "Эта версия Claude Code ещё не проверена для диалога. Пока пишите агенту в терминале.",
         preparing: "Готовим Claude Code для диалога…",
+        downloading:
+          "Скачиваем Claude Code для диалога. Можно не ждать и запустить в терминале.",
         fetchFailed:
           "adehq не удалось загрузить или проверить свою копию Claude Code.",
         runInTerminal: "Запустить в терминале",

@@ -2,7 +2,7 @@
 
 use std::{
     path::Path,
-    sync::{Mutex, atomic::Ordering},
+    sync::{Arc, Mutex, atomic::Ordering},
 };
 
 use ade_platform::Paths;
@@ -75,6 +75,55 @@ pub(super) fn prepare_inherited(
         crate::claude::managed_package::prepare(service)?;
     }
     Ok(())
+}
+
+/// The tab says that a restart downloads the dialogue's Claude Code. It ends with this value,
+/// however the download ends.
+struct Downloading<'a> {
+    service: &'a Service,
+    store: &'a Mutex<Store>,
+    session: Arc<Session>,
+}
+
+impl<'a> Downloading<'a> {
+    fn begin(service: &'a Service, store: &'a Mutex<Store>, row: &TerminalRecord) -> Result<Self> {
+        let session = service.pty.session(row)?;
+        session.downloads.fetch_add(1, Ordering::AcqRel);
+        let shown = Self {
+            service,
+            store,
+            session,
+        };
+        shown.publish();
+        Ok(shown)
+    }
+
+    fn publish(&self) {
+        if let Ok(store) = self.store.lock()
+            && let Ok(Some(row)) = store.terminal(&self.session.id)
+        {
+            let _ = self.service.pty.publish_updated(self.service, &store, row);
+        }
+    }
+}
+
+impl Drop for Downloading<'_> {
+    fn drop(&mut self) {
+        self.session.downloads.fetch_sub(1, Ordering::AcqRel);
+        self.publish();
+    }
+}
+
+/// `prepare` for the restart of this tab, called before its locks.
+pub(super) fn prepare_restart(
+    service: &Service,
+    store: &Mutex<Store>,
+    row: &TerminalRecord,
+) -> Result<()> {
+    let _shown = managed_package::needs_download(service)
+        .then(|| Downloading::begin(service, store, row))
+        .transpose()?;
+    managed_package::prepare(service)
 }
 
 /// What an attempt finds of the package that the agent needs on an account.
