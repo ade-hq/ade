@@ -83,7 +83,7 @@ type Setup = FixtureBuild & {
   oldMoves: boolean;
   /** The check of a draft is answered on the event «preview-answers», with the limits it brings. */
   holdPreviews: boolean;
-  /** Who chose an agent's account is answered on the event «question-answers». */
+  /** Who chose an agent's account is answered on the event «question-answer», for one agent each. */
   holdQuestions: boolean;
   /** The save is done and told of, and its own answer is an error on the event «save-fails». */
   saveFails: boolean;
@@ -145,9 +145,7 @@ function bridge(setup: Setup) {
   document.addEventListener("preview-answers", (event) =>
     previews.shift()?.((event as CustomEvent<Read["limits"]>).detail),
   );
-  document.addEventListener("question-answers", () => {
-    for (const reply of questions.splice(0)) reply();
-  });
+  document.addEventListener("question-answer", () => questions.shift()?.());
   document.addEventListener("save-fails", () => failSave());
   const tell = (name: string, data: object) =>
     send({ t: "evt", sub: 1, ev: ++ev, name, data });
@@ -1063,11 +1061,18 @@ test("@chromium who leaves is not said in part while the core is asked", async (
   await expect(
     block.getByText(ru.accounts.plan.checking, { exact: true }),
   ).toBeVisible();
-  await expect(block.locator(".account-choice-warning")).toHaveCount(0);
-  await event(page, "question-answers");
-  await expect(block.locator(".account-choice-warning")).toContainText(
-    words.movesAll(["Разработка", "ПМ"]),
-  );
+  const warning = block.locator(".account-choice-warning");
+  await expect(warning).toHaveCount(0);
+  await event(page, "question-answer");
+  // The core speaks in order: once the page shows this change, it has the answer before it too.
+  await event(page, "account-changes");
+  await expect(block).toContainText(`${work.label}.`);
+  await expect(warning).toHaveCount(0);
+  await expect(
+    block.getByText(ru.accounts.plan.checking, { exact: true }),
+  ).toBeVisible();
+  await event(page, "question-answer");
+  await expect(warning).toContainText(words.movesAll(["Разработка", "ПМ"]));
 });
 
 test("@chromium all subscriptions stand in the order in which adehq takes them", async ({
