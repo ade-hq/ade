@@ -145,8 +145,15 @@ export function approvalWhat(
 }
 
 export function approvalWhy(approval: Common_ControlApproval): string {
-  return text.why(
-    approval.reasons.map((reason) =>
+  // What hides the payer is a sentence of its own, with the file or variable.
+  const named =
+    approval.reasons.includes("payer_unknown") &&
+    approval.subject.terms.paid_elsewhere;
+  const others = approval.reasons.filter(
+    (reason) => !(named && reason === "payer_unknown"),
+  );
+  const why = text.why(
+    others.map((reason) =>
       reason === "strictness" && approval.subject.same_maker
         ? text.sameMaker.why
         : reason === "standing_role" && standingRolePromotion(approval)
@@ -154,6 +161,9 @@ export function approvalWhy(approval: Common_ControlApproval): string {
           : text.reasons[reason],
     ),
   );
+  if (!named) return why;
+  const sentence = strings.waiting.payer.unknown(named);
+  return why ? `${why}. ${sentence}` : sentence;
 }
 
 /** What is said when the branch's step changed while its proposal waited (strictness.md 4). */

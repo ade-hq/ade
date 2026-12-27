@@ -75,6 +75,16 @@ impl Drop for InstalledHook {
     }
 }
 
+/// The id and the reason of a wait, and why the agent did not go on.
+type Shown = (
+    String,
+    WaitReason,
+    (
+        Option<RestartObstacle>,
+        Option<crate::wire::accounts::PaidElsewhere>,
+    ),
+);
+
 struct Activity {
     episode: Episode,
     head: u64,
@@ -88,7 +98,7 @@ struct Activity {
     /// The waits already told: one can go and come back, as a limit does while its tab is read.
     told: BTreeSet<String>,
     /// The wait the tab was last published with.
-    shown: Option<(String, WaitReason, Option<RestartObstacle>)>,
+    shown: Option<Shown>,
     next_look: Instant,
     /// OpenCode sends no reports: its last turn's start and end, as the state shows them.
     seen_turn: (Option<i64>, Option<i64>),
@@ -234,6 +244,7 @@ impl Agent {
             reason: asked.reason(),
             since: timestamp(at),
             obstacle: None,
+            paid_elsewhere: None,
         };
         self.tell(service, &wait);
     }
@@ -297,8 +308,12 @@ impl Agent {
             let (shown, silent) = if let Some(reading) = &reading
                 && reading.wait.reason == WaitReason::Unread
             {
-                if let Ok(recipient) = mail::unread_recipient(&store, &adapter, &reading.queued, at)
-                {
+                // Only a person ends it where the payer keeps the letters from the agent.
+                let recipient = match &reading.wait.paid_elsewhere {
+                    Some(_) => Ok(UnreadRecipient::Owner),
+                    None => mail::unread_recipient(&store, &adapter, &reading.queued, at),
+                };
+                if let Ok(recipient) = recipient {
                     let shown = matches!(recipient, UnreadRecipient::Owner);
                     // Its notice has a time of its own.
                     let tells = service.pty.tells_unread(
@@ -325,10 +340,10 @@ impl Agent {
             )
         };
         let changed = {
-            let id = wait
-                .as_ref()
-                .filter(|_| shown)
-                .map(|wait| (wait.id.clone(), wait.reason, wait.obstacle));
+            let id = wait.as_ref().filter(|_| shown).map(|wait| {
+                let why = (wait.obstacle, wait.paid_elsewhere.clone());
+                (wait.id.clone(), wait.reason, why)
+            });
             let mut activity = self.activity.lock().expect("agent activity poisoned");
             activity.shown != id && {
                 activity.shown = id;

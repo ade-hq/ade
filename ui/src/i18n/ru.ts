@@ -41,6 +41,7 @@ import type {
   Common_UsageLimitsAccount,
   Common_UsageNoneWhy,
   Common_ControlApprovalReason,
+  Common_PaidElsewhere,
   Common_ControlSet,
   Common_StrictnessStep,
   Common_OwnSkillsVersion,
@@ -203,6 +204,19 @@ const paidWork = {
 /** «А», «Б» и «В» */
 const quoted = (names: readonly string[]): string =>
   new Intl.ListFormat("ru").format(names.map((name) => `«${name}»`));
+
+/** The first half of the sentence, up to who pays. */
+function payerUnknown({ kind, path, variable }: Common_PaidElsewhere): string {
+  const so = "adehq не знает, кто оплачивает работу";
+  const place = path
+    ? `В файле настроек ${path}`
+    : variable && `В окружении компьютера (${variable})`;
+  if (!place) return so;
+  if (kind === "unreadable")
+    return `Файл настроек ${path} не читается, поэтому ${so}`;
+  const other = kind === "address" ? "адрес сервиса" : "способ оплаты";
+  return `${place} указан другой ${other}, поэтому ${so}`;
+}
 
 export const ru: typeof en = {
   desktopPickers: {
@@ -2770,6 +2784,18 @@ export const ru: typeof en = {
       `${role}: попытка не удалась, запустите агента`,
     idleUnread: (role: string, count: number) =>
       `${role}: не прочитано писем: ${numbers.format(count)}. Напишите агенту, чтобы он продолжил`,
+    /**
+     * What the settings or the environment name in place of the plan. It
+     * names the file or the variable, never a value from there.
+     */
+    payer: {
+      unknown: (named: Common_PaidElsewhere) => `${payerUnknown(named)}.`,
+      notStarted: (named: Common_PaidElsewhere) =>
+        `${payerUnknown(named)}, и сам агента не запускает. ${named.kind === "unreadable" ? "Проверьте файл или запустите агента сами." : "Запустите его сами."}`,
+      letterKept: (role: string, why: string) => `${role}: Есть письмо. ${why}`,
+      letterByKey:
+        "Работу здесь оплачивает ключ, поэтому агент прочитает его, когда вы ему напишете или запустите его.",
+    },
     /** Why adehq did not restart the agent by itself (docs/contracts/recovery.md). */
     restartObstacle: {
       off: "перезапуск после сброса лимита выключен в настройках роли",
@@ -8007,6 +8033,7 @@ export const ru: typeof en = {
       reapList: "Кого убрать",
       reasons: {
         api_account: "аккаунт с оплатой за использование",
+        payer_unknown: "неизвестно, кто оплачивает работу",
         overage_account: paidWork.title,
         unmeasured_limit:
           "расход подписки не измерить, а у проекта стоит предел",
@@ -8021,6 +8048,7 @@ export const ru: typeof en = {
       /** The reasons as the closed row names them, beside who asks. */
       tags: {
         api_account: "оплата за использование",
+        payer_unknown: "плательщик неизвестен",
         overage_account: paidWork.title,
         unmeasured_limit: "расход не измерить",
         standing_role: "постоянная роль",

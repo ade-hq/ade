@@ -81,7 +81,7 @@ import {
   problemText,
 } from "./HookStatusLine";
 import { strings } from "../strings";
-import { restartObstacle } from "../waiting/agent-wait";
+import { payerUnknown, restartObstacle } from "../waiting/agent-wait";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import { DeafMark, useDeafFor } from "./DeafMark";
 import { UnreadMail } from "./UnreadMail";
@@ -1093,8 +1093,9 @@ export function RoleTabHeader(props: {
     if (reset) {
       const line = text.limitReset(currentAccountLabel(), canGoOn());
       const why = restartObstacle(reset, agent().client);
+      const more = payerUnknown(reset) ?? (why && text.notRestarted(why));
       return {
-        line: why ? `${line} ${text.notRestarted(why)}` : line,
+        line: more ? `${line} ${more}` : line,
         restore: false,
         limit: false,
         describes: false,

@@ -11,7 +11,7 @@ use crate::{
     store::HistoryRow,
     wire::{
         accounts::{
-            AccountLimitReading, AccountLimitWindow, LimitSource, LimitVerdict,
+            AccountLimitReading, AccountLimitWindow, LimitSource, LimitVerdict, PaidElsewhere,
             parse_limit_timestamp,
         },
         terminals::RestartObstacle,
@@ -239,6 +239,8 @@ pub(crate) struct Standing {
     pub submissions: u64,
     /// Why the core does not restart it, asked again at every look.
     pub obstacle: Option<RestartObstacle>,
+    /// What pays there in place of the plan, where that kept the agent from going on.
+    pub paid_elsewhere: Option<PaidElsewhere>,
     /// When a refused restart is tried again.
     pub retry_at: Option<i64>,
     /// The core is restarting it now.
@@ -262,6 +264,7 @@ impl Standing {
             outcome: None,
             submissions: 0,
             obstacle: None,
+            paid_elsewhere: None,
             retry_at: None,
             restarting: false,
         }

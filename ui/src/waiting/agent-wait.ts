@@ -3,6 +3,7 @@
 // also beside another wait of the same tab.
 import type {
   Common_AccountClient,
+  Common_PaidElsewhere,
   Common_Terminal,
   Common_Waits,
 } from "../ipc/wire.generated";
@@ -29,19 +30,36 @@ const titles: Record<
   try_failed: strings.waiting.tryFailed,
 };
 
+/** Nobody can say who pays there: the whole sentence, with what to do. */
+export function payerUnknown(wait: Common_Waits): string | undefined {
+  const named = wait.paid_elsewhere;
+  return named && !byKey(named)
+    ? strings.waiting.payer.notStarted(named)
+    : undefined;
+}
+
+const byKey = ({ kind }: Common_PaidElsewhere) =>
+  kind === "key" || kind === "key_command";
+
 /** Why adehq did not restart the agent by itself after its limit had reset. */
 export function restartObstacle(
   wait: Common_Waits,
   client?: Common_AccountClient,
 ) {
   const reasons = strings.waiting.restartObstacle;
-  const reason = wait.obstacle;
+  // A dialogue names its payer without an obstacle.
+  const paid = wait.reason === "limit_reset" && wait.paid_elsewhere;
+  const reason = wait.obstacle ?? (paid ? "metered" : undefined);
   return reason === "unsupported"
     ? reasons.unsupported(client && strings.accounts.clients[client])
     : reason && reasons[reason];
 }
 
-export const waitTitle = (terminal: Common_Terminal, wait: Common_Waits) =>
-  wait.reason === "move_blocked"
-    ? moveBlockedText(terminal)
-    : titles[wait.reason](terminal.title, terminal.unread_mail_count ?? 1);
+export function waitTitle(terminal: Common_Terminal, wait: Common_Waits) {
+  if (wait.reason === "move_blocked") return moveBlockedText(terminal);
+  if (wait.reason === "unread" && wait.paid_elsewhere) {
+    const { letterKept, letterByKey } = strings.waiting.payer;
+    return letterKept(terminal.title, payerUnknown(wait) ?? letterByKey);
+  }
+  return titles[wait.reason](terminal.title, terminal.unread_mail_count ?? 1);
+}

@@ -8,7 +8,7 @@ use crate::{
     store::{Store, StoreError},
     supervisor::timestamp,
     wire::{
-        accounts::{AccountClient, parse_limit_timestamp},
+        accounts::{AccountClient, PaidElsewhere, parse_limit_timestamp},
         agents::{
             AdapterBinding, AdapterNote, AdapterSessionMode, AdapterState, AdapterVerification,
             RecoveryCause,
@@ -52,10 +52,14 @@ pub(crate) struct Asked {
     pub reset: Option<Reset>,
     /// Why the core did not restart it after that reset.
     pub obstacle: Option<RestartObstacle>,
+    /// What pays there in place of the plan, where that was why.
+    pub paid_elsewhere: Option<PaidElsewhere>,
     /// The earlier generation that came to this limit, when the session was resumed at it.
     pub limit_of: Option<u64>,
     /// The start of the state in which it stands idle with mail and nothing wakes it.
     pub unwoken: Option<i64>,
+    /// What pays there in place of the plan, where that is why the core does not wake it.
+    pub letters_kept: Option<PaidElsewhere>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +140,7 @@ pub(crate) fn read_with_mail(
                 reason: WaitReason::TryFailed,
                 since: timestamp(said.at),
                 obstacle: None,
+                paid_elsewhere: None,
             }
             .into(),
         ));
@@ -262,6 +267,7 @@ fn unread(
             reason: WaitReason::Unread,
             since: timestamp(since),
             obstacle: None,
+            paid_elsewhere: tab.asked.letters_kept.clone(),
         },
         queued,
     }))
@@ -309,6 +315,7 @@ fn stands_resumed(tab: &Tab, (at, reason): (i64, &str), began: bool) -> Option<W
         reason: WaitReason::ResumedIdle,
         since: timestamp(at),
         obstacle: None,
+        paid_elsewhere: None,
     })
 }
 
@@ -359,6 +366,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
         reason,
         since: timestamp(since),
         obstacle: None,
+        paid_elsewhere: None,
     };
     let runs = tab.state == State::Running;
     let pending = binding.session.verification == AdapterVerification::Pending;
@@ -379,6 +387,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
                 reason: tab.asked.reason(),
                 since: timestamp(since),
                 obstacle: None,
+                paid_elsewhere: None,
             });
         }
         AdapterState::Starting | AdapterState::Unknown
@@ -402,6 +411,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
             reason: WaitReason::LimitReset,
             since: timestamp(since),
             obstacle: tab.asked.obstacle,
+            paid_elsewhere: tab.asked.paid_elsewhere.clone(),
         });
     }
     if let Some((id, at)) = &moves.blocked {
@@ -410,6 +420,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
             reason: WaitReason::MoveBlocked,
             since: at.clone(),
             obstacle: None,
+            paid_elsewhere: None,
         });
     }
     let own_move = if moves.automatic { OWN_MOVE_BOUND } else { 0 };

@@ -4487,6 +4487,7 @@ export type Common_Waits = {
     | "try_failed";
   since: Common_Timestamp;
   obstacle?: Common_RestartObstacle;
+  paid_elsewhere?: Common_PaidElsewhere;
 };
 
 export type Projects_ci_run = {
@@ -7281,6 +7282,12 @@ export type Common_RestartObstacle =
   | "paused"
   | "refused";
 
+export type Common_PaidElsewhere = {
+  kind: Common_PaidElsewhereKind;
+  path?: string;
+  variable?: string;
+};
+
 export type Projects_ci_job = {
   name: string;
   status:
@@ -8123,6 +8130,7 @@ export type Common_ControlRequester =
 
 export type Common_ControlApprovalReason =
   | "api_account"
+  | "payer_unknown"
   | "overage_account"
   | "unmeasured_limit"
   | "standing_role"
@@ -8796,6 +8804,9 @@ export type Events_process_load = {
 
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";
 
+export type Common_PaidElsewhereKind =
+  "key" | "key_command" | "address" | "way" | "unreadable";
+
 export type Common_AdapterIntroduction = string;
 
 export type Common_ControlStartedBy =
@@ -9030,6 +9041,7 @@ export type Common_ControlTerms = {
   ignored_digest?: string;
   session_name?: Common_Slug;
   strictness?: Common_ControlStrictness;
+  paid_elsewhere?: Common_PaidElsewhere;
 };
 
 export type Common_ControlIgnored = {
