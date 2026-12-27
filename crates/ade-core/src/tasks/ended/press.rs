@@ -117,25 +117,23 @@ fn stays(
             }
         }
         let told = store
-            .times_told(&id, &assignment.id, &ended)
+            .told_after_a_press(&id, &assignment.id, &ended)
             .map_err(|_| internal())?;
         // The person knows of a stop of their own, and it is told once.
         let own = ended.reason == Reason::StoppedByPerson;
-        if own || ended.goes_on == Some(true) || told > 1 {
+        if own || ended.goes_on == Some(true) || told {
             write(service, store, &task, assignment, Some(ended))?;
             continue;
         }
         let at = now().max(millis(&task.summary.updated_at).map_err(|_| internal())?);
         let since = millis(&ended.at).map_err(|_| internal())?;
-        tell_record(
-            service,
-            store,
-            task,
-            &assignments,
-            assignment,
-            (ended, since, overloaded),
-            at,
-        )?;
+        let told = Told {
+            ended,
+            since,
+            overloaded,
+            cause: Some(TaskEventDataCause::Move),
+        };
+        tell_record(service, store, task, &assignments, assignment, told, at)?;
     }
     Ok(())
 }

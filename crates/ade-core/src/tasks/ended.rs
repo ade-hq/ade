@@ -745,20 +745,39 @@ fn tell(
     at: Millis,
 ) -> Result<(), TaskFault> {
     let ended = stop.record(at);
-    let record = (ended, stop.since, stop.overloaded);
-    tell_record(service, store, task, assignments, assignment, record, at)
+    let told = Told {
+        ended,
+        since: stop.since,
+        overloaded: stop.overloaded,
+        cause: None,
+    };
+    tell_record(service, store, task, assignments, assignment, told, at)
 }
 
-/// The same with a record that has its own time. `overloaded` as in `Stop`.
+/// A record that is told and has its own time. `overloaded` as in `Stop`.
+struct Told {
+    ended: TaskWorkerEnded,
+    since: Millis,
+    overloaded: bool,
+    /// `move` after a press that failed (`failed_press`).
+    cause: Option<TaskEventDataCause>,
+}
+
 fn tell_record(
     service: &Service,
     store: &mut Store,
     mut task: TaskRecord,
     assignments: &[TaskAssignment],
     assignment: &TaskAssignment,
-    (mut ended, since, overloaded): (TaskWorkerEnded, Millis, bool),
+    told: Told,
     at: Millis,
 ) -> Result<(), TaskFault> {
+    let Told {
+        mut ended,
+        since,
+        overloaded,
+        cause,
+    } = told;
     let role = match &assignment.holder {
         TaskHolder::Role { role_id } => store.role(role_id).map_err(|_| internal())?,
         TaskHolder::Cli { .. } => None,
@@ -803,6 +822,7 @@ fn tell_record(
         at,
         TaskEventData {
             assignment_id: Some(assignment.id.clone()),
+            cause,
             worker_ended: Some(ended),
             ..Default::default()
         },

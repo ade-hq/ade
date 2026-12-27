@@ -104,6 +104,36 @@ async fn a_second_press_with_the_same_end_sends_no_second_letter() {
     assert_eq!(told.len(), 2, "{told:?}");
 }
 
+/// Event: the recovery had given up on the agent. Its record then has no row in the journal and no
+/// notice of its own. The person presses twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_no_letter_told_of_gets_one_after_the_first_press_alone() {
+    let (team, role, work) = waits_for_the_reserve().await;
+    let id = role.id.as_str().unwrap();
+    {
+        let store = store(&team.core);
+        let mut store = store.lock().unwrap();
+        let cleared = "UPDATE task_assignments SET worker_ended = NULL WHERE role_id = ?1";
+        assert_eq!(team.core.db().execute(cleared, [id]).unwrap(), 1);
+        let gave_up = crate::store::Change::StaysStopped {
+            role: id,
+            at: now(),
+        };
+        store.apply(&[gave_up]).unwrap();
+    }
+    let before = work.ended(&team.core);
+    assert_eq!(before["reason"], "exited", "{before}");
+    assert_eq!(work.told(&team.core).len(), 1, "none of this stop");
+    presses_in_vain(&team, &role).await;
+    let (after, told) = (work.ended(&team.core), work.told(&team.core));
+    assert_eq!(after, before);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told[1].1.contains(ENDED), "{told:?}");
+    presses_in_vain(&team, &role).await;
+    assert_eq!(work.ended(&team.core), after);
+    assert_eq!(work.told(&team.core), told, "a second letter");
+}
+
 /// Event: the next press starts the agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_that_works_after_a_failed_press_takes_the_reason_away() {

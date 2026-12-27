@@ -400,28 +400,21 @@ impl Store {
         )
     }
 
-    /// How often whoever gave out this work was told of this very stop, by its time. At a limit the
-    /// notice after the reset is another one.
-    pub(crate) fn times_told(
+    /// Whether the notice after a failed press (tasks.md 2.4) has told of this very stop, by its
+    /// time. Other notices do not count: a stop can stand here that none has told of.
+    pub(crate) fn told_after_a_press(
         &self,
         task_id: &str,
         assignment: &str,
         stop: &TaskWorkerEnded,
-    ) -> Result<i64, StoreError> {
+    ) -> Result<bool, StoreError> {
         Ok(self.connection.query_row(
-            "SELECT count(*) FROM task_events WHERE task_id = ?1 AND kind = 'worker_ended'
+            "SELECT EXISTS (SELECT 1 FROM task_events WHERE task_id = ?1 AND kind = 'worker_ended'
                  AND json_extract(data, '$.assignment_id') = ?2
+                 AND json_extract(data, '$.cause') = 'move'
                  AND json_extract(data, '$.worker_ended.reason') = ?3
-                 AND json_extract(data, '$.worker_ended.at') = ?4
-                 AND (?3 <> 'at_limit'
-                     OR ifnull(json_extract(data, '$.worker_ended.wait_over'), 0) = ?5)",
-            params![
-                task_id,
-                assignment,
-                enum_text(stop.reason)?,
-                stop.at,
-                stop.wait_over == Some(true)
-            ],
+                 AND json_extract(data, '$.worker_ended.at') = ?4)",
+            params![task_id, assignment, enum_text(stop.reason)?, stop.at],
             |row| row.get(0),
         )?)
     }
