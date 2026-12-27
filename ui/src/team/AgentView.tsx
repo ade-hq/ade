@@ -613,11 +613,13 @@ function AgentPanel(props: {
                           <Show when={choice.detail}>
                             {(detail) => (
                               <span
-                                class="choice-detail"
-                                classList={{
-                                  "choice-warning":
-                                    choice.exhausted && !choice.warning,
-                                }}
+                                class={[
+                                  "choice-detail",
+                                  {
+                                    "choice-warning":
+                                      choice.exhausted && !choice.warning,
+                                  },
+                                ]}
                               >
                                 {detail()}
                               </span>
