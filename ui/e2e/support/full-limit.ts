@@ -2,12 +2,7 @@ import { expect, type Page } from "@playwright/test";
 import { en } from "../../src/i18n/en";
 import { ru } from "../../src/i18n/ru";
 import type { Common_Terminal } from "../../src/ipc/wire.generated";
-import {
-  accounts,
-  addControlCore,
-  roles,
-  terminals,
-} from "./control-core";
+import { accounts, addControlCore, roles, terminals } from "./control-core";
 
 const catalog = { en, ru };
 const readAt = "2026-12-27T07:00:00.000Z";
