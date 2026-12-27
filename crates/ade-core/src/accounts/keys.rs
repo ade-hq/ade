@@ -33,6 +33,7 @@ use crate::{
 };
 
 const RETIRING_KEY: &str = "retiring_previous_key";
+const RETIRING_KEY_LOCKED: &str = "retiring_previous_key_store_locked";
 
 pub(super) fn require_idle_key(store: &Store, id: &str) -> Result<()> {
     let terminals = store.account_live_terminals(id).map_err(store_error)?;
@@ -449,8 +450,6 @@ impl Service {
         if let Some(slot) = key.slot {
             self.remember_key_access(id, slot, state);
         }
-        // Checking may have unlocked the collection since a retirement was deferred.
-        let pending = store.operations_for_recovery().unwrap_or_default();
         if let Ok(checked) = &checked {
             self.remember_key_models(&row, checked.models.clone());
         } else {
@@ -459,17 +458,8 @@ impl Service {
         self.publish_account(row, false);
         drop(store);
         drop(pass);
-        for operation in pending {
-            if is_key_retirement(&operation)
-                && operation
-                    .request
-                    .target
-                    .as_ref()
-                    .is_some_and(|target| target.id == id)
-            {
-                let _ = self.finish_key_retirement(&handle, &operation);
-            }
-        }
+        // The new key's check has its own result. A held retirement remains in its receipt.
+        let _ = self.retire_previous_keys(&handle, id);
         checked.map(|checked| KeyChecked {
             payer: Payer::Key,
             models: checked.models,
@@ -503,7 +493,7 @@ impl Service {
                         .map_err(store_error)?;
                     if let Some(pending) = pending.filter(is_key_retirement) {
                         drop(store);
-                        return self.finish_key_retirement(&handle, &pending);
+                        return self.finish_key_retirement(&handle, &pending, Interaction::Allowed);
                     }
                     return Err(failure);
                 }
@@ -511,6 +501,23 @@ impl Service {
             }
             get_key_account(&store, id)?
         };
+        self.retire_previous_keys(&handle, id).map_err(|failure| {
+            if failure.code != ErrorCode::OpInProgress {
+                return failure;
+            }
+            store_failure(
+                if failure
+                    .details
+                    .get("reason")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("store_locked")
+                {
+                    KeyStoreError::Locked
+                } else {
+                    KeyStoreError::Unavailable
+                },
+            )
+        })?;
         let secret = args.key.value();
         let CheckedModels { payer_ref, models } =
             self.check_submitted_models(row.account.client, secret)?;
@@ -578,7 +585,7 @@ impl Service {
             .map_err(store_error)?
             .ok_or_else(internal)?;
         drop(store);
-        let result = self.finish_key_retirement(&handle, &pending);
+        let result = self.finish_key_retirement(&handle, &pending, Interaction::Allowed);
         if result.is_err() {
             self.retry_key_retirement(receipt.request.op_id);
         }
@@ -685,24 +692,36 @@ impl Service {
         &self,
         store: &Mutex<Store>,
         operation: &OperationRecord,
+        interaction: Interaction,
     ) -> Result<JsonObject> {
         let target = operation.request.target.as_ref().ok_or_else(internal)?;
         let plan = operation.progress.plan.as_ref().ok_or_else(internal)?;
         let replacement: KeyReplacement =
             serde_json::from_value(serde_json::Value::Object(plan.clone()))
                 .map_err(|_| internal())?;
-        if let Some(previous) = replacement.previous_slot
-            && self
-                .account_key_slot(&target.id, previous)
-                .delete(Interaction::NotAllowed)
-                .is_err()
-        {
-            self.trace("account.key_cleanup_pending");
-            return Err(key_retirement_pending());
-        }
         let receipt = Receipt {
             request: operation.request.clone(),
         };
+        if let Some(previous) = replacement.previous_slot
+            && let Err(failure) = self
+                .account_key_slot(&target.id, previous)
+                .delete(interaction)
+        {
+            self.trace("account.key_cleanup_pending");
+            let locked = matches!(failure, KeyStoreError::Locked);
+            if locked && operation.progress.phase.as_deref() != Some(RETIRING_KEY_LOCKED) {
+                let mut store = store.lock().expect("store poisoned");
+                let mut progress = operation.progress.clone();
+                progress.phase = Some(RETIRING_KEY_LOCKED.into());
+                if store
+                    .update_operation(receipt.request.op_id, &progress, None, now(), &[])
+                    .is_ok()
+                {
+                    self.publish_account_receipt(&store, &receipt);
+                }
+            }
+            return Err(key_retirement_pending(locked));
+        }
         let mut store = store.lock().expect("store poisoned");
         let pending = store
             .operation_row(receipt.request.op_id)
@@ -719,9 +738,28 @@ impl Service {
                 now(),
                 &[],
             )
-            .map_err(|_| key_retirement_pending())?;
+            .map_err(|_| key_retirement_pending(false))?;
         self.publish_account_receipt(&store, &receipt);
         Ok(replacement.result)
+    }
+
+    fn retire_previous_keys(&self, store: &Mutex<Store>, id: &str) -> Result<()> {
+        let pending = store
+            .lock()
+            .expect("store poisoned")
+            .operations_for_recovery()
+            .map_err(store_error)?;
+        for operation in pending.iter().filter(|operation| {
+            is_key_retirement(operation)
+                && operation
+                    .request
+                    .target
+                    .as_ref()
+                    .is_some_and(|target| target.id == id)
+        }) {
+            self.finish_key_retirement(store, operation, Interaction::Allowed)?;
+        }
+        Ok(())
     }
 
     fn retry_key_retirement(&self, id: Uuid) {
@@ -747,7 +785,10 @@ impl Service {
                     let pending = store.lock().expect("store poisoned").operation_row(id);
                     match pending {
                         Ok(Some(row)) if is_key_retirement(&row) => {
-                            if service.finish_key_retirement(&store, &row).is_ok() {
+                            if service
+                                .finish_key_retirement(&store, &row, Interaction::NotAllowed)
+                                .is_ok()
+                            {
                                 return;
                             }
                         }
@@ -766,7 +807,10 @@ impl Service {
         if !is_key_retirement(operation) {
             return false;
         }
-        if self.finish_key_retirement(store, operation).is_err() {
+        if self
+            .finish_key_retirement(store, operation, Interaction::NotAllowed)
+            .is_err()
+        {
             self.retry_key_retirement(operation.request.op_id);
         }
         true
@@ -856,15 +900,22 @@ impl Service {
 fn is_key_retirement(operation: &OperationRecord) -> bool {
     operation.finished.is_none()
         && operation.request.op == REPLACE
-        && operation.progress.phase.as_deref() == Some(RETIRING_KEY)
+        && matches!(
+            operation.progress.phase.as_deref(),
+            Some(RETIRING_KEY | RETIRING_KEY_LOCKED)
+        )
 }
 
-fn key_retirement_pending() -> Error<ErrorCode> {
+fn key_retirement_pending(locked: bool) -> Error<ErrorCode> {
     let mut failure = error(
         ErrorCode::OpInProgress,
         "The previous key still needs to be removed",
         true,
-        json!({}),
+        if locked {
+            json!({"reason": "store_locked"})
+        } else {
+            json!({})
+        },
     );
     failure.admitted = true;
     failure

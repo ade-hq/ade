@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -241,6 +241,129 @@ impl SecretStore for HoldDeletion {
     fn list(&self, interaction: Interaction) -> Result<SecretList, PlatformError> {
         self.store.list(interaction)
     }
+}
+
+struct PromptedDeletion {
+    store: Arc<dyn SecretStore>,
+    previous: Mutex<Option<SecretKey>>,
+    accept: AtomicBool,
+    prompts: AtomicUsize,
+}
+
+impl SecretStore for PromptedDeletion {
+    fn status(&self) -> SecretStoreState {
+        self.store.status()
+    }
+
+    fn get(
+        &self,
+        key: &SecretKey,
+        interaction: Interaction,
+    ) -> Result<Option<SecretValue>, PlatformError> {
+        self.store.get(key, interaction)
+    }
+
+    fn set(
+        &self,
+        key: &SecretKey,
+        label: &str,
+        value: &SecretValue,
+        interaction: Interaction,
+    ) -> Result<(), PlatformError> {
+        self.store.set(key, label, value, interaction)
+    }
+
+    fn delete(&self, key: &SecretKey, interaction: Interaction) -> Result<bool, PlatformError> {
+        if self.previous.lock().unwrap().as_ref() != Some(key) {
+            return self.store.delete(key, interaction);
+        }
+        if interaction == Interaction::Allowed {
+            self.prompts.fetch_add(1, Ordering::Relaxed);
+            if self.accept.load(Ordering::Relaxed) {
+                return self.store.delete(key, interaction);
+            }
+        }
+        Err(PlatformError::SecretStore {
+            state: SecretStoreState::Locked,
+        })
+    }
+
+    fn list(&self, interaction: Interaction) -> Result<SecretList, PlatformError> {
+        self.store.list(interaction)
+    }
+}
+
+fn replacement_with_retirement_prompt(dismiss_first: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let old = synthetic_key();
+    let replacement = synthetic_key();
+    let vendor = Vendor::start(vec![(&old, 200), (&replacement, 200)]);
+    let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+    let store = Arc::new(PromptedDeletion {
+        store: platform.secrets.clone(),
+        previous: Mutex::new(None),
+        accept: AtomicBool::new(!dismiss_first),
+        prompts: AtomicUsize::new(0),
+    });
+    platform.secrets = store.clone();
+    let (mut core, _, mut stream) = serve(platform, machine, &vendor);
+    let (added, id) = add(&core, &mut *stream, &old);
+    let previous = SecretKey {
+        account: format!("account-key:{}:{added}", id.as_str().unwrap()),
+    };
+    *store.previous.lock().unwrap() = Some(previous.clone());
+    let op_id = Uuid::now_v7();
+    let args = json!({"account_id": id, "key": replacement});
+    let first = write(
+        &core,
+        &mut *stream,
+        "account.key_replace",
+        op_id,
+        args.clone(),
+    );
+    let done = if dismiss_first {
+        assert_eq!(first["error"]["details"]["reason"], "store_locked");
+        let receipt = core.request(&mut *stream, 3, "operation.get", json!({"op_id": op_id}));
+        let operation = &receipt["result"]["operation"];
+        assert_eq!(operation["state"], "running");
+        assert_eq!(operation["phase"], "retiring_previous_key_store_locked");
+        assert!(
+            store
+                .get(&previous, Interaction::NotAllowed)
+                .unwrap()
+                .is_some()
+        );
+        store.accept.store(true, Ordering::Relaxed);
+        write(&core, &mut *stream, "account.key_replace", op_id, args)
+    } else {
+        first
+    };
+    assert_eq!(
+        done["ok"], true,
+        "owner replacement must be able to prompt for retirement"
+    );
+    assert_eq!(
+        store.prompts.load(Ordering::Relaxed),
+        if dismiss_first { 2 } else { 1 }
+    );
+    assert!(
+        store
+            .get(&previous, Interaction::NotAllowed)
+            .unwrap()
+            .is_none()
+    );
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn replacement_allows_the_system_to_prompt_for_retirement() {
+    replacement_with_retirement_prompt(false);
+}
+
+#[test]
+fn repeating_a_replacement_can_finish_the_declined_retirement() {
+    replacement_with_retirement_prompt(true);
 }
 
 #[test]

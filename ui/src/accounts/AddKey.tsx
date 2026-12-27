@@ -152,6 +152,8 @@ export function AddKey(props: {
         if (input) input.value = "";
         setReady(false);
         setPending(true);
+        setLastStoreLocked(cause.payload.details.reason === "store_locked");
+        if (lastStoreLocked()) setFailure("store_locked");
       } else if (cause instanceof CoreError) {
         opId = undefined;
         const reason = cause.payload.details.reason;
@@ -172,10 +174,21 @@ export function AddKey(props: {
     setChecking(true);
     setFailure(undefined);
     try {
-      const { operation } = await connected.request("operation.get", {
+      let { operation } = await connected.request("operation.get", {
         op_id: opId,
       });
       if (closed) return;
+      if (operation.state === "running" && props.accountId) {
+        // Retry the retirement through Check without sending the replacement key again.
+        await connected.request("account.key_check", {
+          account_id: props.accountId,
+        });
+        if (closed) return;
+        ({ operation } = await connected.request("operation.get", {
+          op_id: opId,
+        }));
+        if (closed) return;
+      }
       if (operation.state === "succeeded") {
         setPending(false);
         setSettled(true);
@@ -186,9 +199,17 @@ export function AddKey(props: {
         setPending(false);
         setLastStoreLocked(reason === "store_locked");
         setFailure(typeof reason === "string" ? reason : "interrupted");
+      } else if (operation.phase === "retiring_previous_key_store_locked") {
+        setLastStoreLocked(true);
+        setFailure("store_locked");
       }
-    } catch {
-      if (!closed) setFailure("interrupted");
+    } catch (cause) {
+      if (!closed) {
+        const reason =
+          cause instanceof CoreError ? cause.payload.details.reason : undefined;
+        setLastStoreLocked(reason === "store_locked");
+        setFailure(typeof reason === "string" ? reason : "interrupted");
+      }
     } finally {
       if (!closed) setChecking(false);
     }
@@ -203,7 +224,7 @@ export function AddKey(props: {
       case "vendor_silent":
         return text.silent(vendor.name);
       case "store_locked":
-        return text.notSaved;
+        return pending() && props.accountId ? text.notDeleted : text.notSaved;
       case "store_unavailable":
         return text.unavailable;
       case "insecure_channel":
@@ -256,6 +277,9 @@ export function AddKey(props: {
           <Show when={failure()}>
             <p role="alert">{failureText()}</p>
           </Show>
+          <Show when={checking() && lastStoreLocked()}>
+            <p>{text.unlockPrompt}</p>
+          </Show>
           <div class="core-form-actions">
             <Show when={pending()}>
               <button
@@ -263,7 +287,7 @@ export function AddKey(props: {
                 disabled={checking() || !props.core.terminalClient()}
                 onClick={() => void checkReceipt()}
               >
-                {text.checkStatus}
+                {lastStoreLocked() ? text.retry : text.checkStatus}
               </button>
             </Show>
             <button type="button" onClick={props.onClose}>
