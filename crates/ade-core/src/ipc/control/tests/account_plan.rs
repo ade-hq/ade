@@ -35,6 +35,7 @@ mod private_server;
 mod reading_questions;
 mod role_profile;
 mod room_wakes;
+mod shared_codex_home;
 mod slowdown;
 mod standing;
 mod team_dialogue;
