@@ -538,6 +538,10 @@
   font-size: var(--text-xs);
 }
 
+.usage-window-reached {
+  color: var(--danger);
+}
+
 .usage-slowdowns {
   display: grid;
   gap: var(--space-1);

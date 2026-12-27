@@ -11,8 +11,8 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { quotaRemaining } from "../i18n/quota";
-import { Bar, usageTone } from "../overview/parts";
+import { quotaRemaining, quotaTone } from "../i18n/quota";
+import { Bar } from "../overview/parts";
 import { ChevronDown } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
 import { strings } from "../strings";
@@ -353,6 +353,9 @@ export function WindowValue(props: {
     return value === null ? null : quotaRemaining(value, props.window.reached);
   };
   const fill = () => remaining() ?? 0;
+  const reached = () =>
+    remaining() === 0 ||
+    (props.window.state === "current" && props.window.reached);
   const forecast = () =>
     (props.summary || props.detail) && !props.paced
       ? props.window.forecast
@@ -362,18 +365,16 @@ export function WindowValue(props: {
     props.window.used_percent === null &&
     props.window.state === "current" &&
     !props.window.reached;
-  const said = () =>
-    [
-      unreportedPercent()
-        ? null
-        : (view().note ?? (remaining() === 0 ? text.limits.reached : null)),
-      view().end,
-    ].filter((part) => part !== null);
+  const note = () =>
+    unreportedPercent()
+      ? null
+      : (view().note ?? (reached() ? text.limits.reached : null));
+  const said = () => [note(), view().end].filter((part) => part !== null);
   return (
     <span class="usage-window" data-muted={props.muted ? "" : undefined}>
       <Show when={remaining() !== null}>
         <span class="usage-window-value">
-          <Bar value={fill()} tone={usageTone(100 - fill())} />
+          <Bar value={fill()} tone={quotaTone(fill())} />
           <Show when={remaining()}>
             {(value) => (
               <span class="usage-percent">{strings.quota.left(value())}</span>
@@ -382,7 +383,16 @@ export function WindowValue(props: {
         </span>
       </Show>
       <Show when={said().length > 0}>
-        <span class="usage-window-text">{text.list(said())}</span>
+        <span class="usage-window-text">
+          <Show when={reached() && note()} fallback={text.list(said())}>
+            {(word) => (
+              <>
+                <span class="usage-window-reached">{word()}</span>
+                <Show when={view().end}>{(end) => text.list(["", end()])}</Show>
+              </>
+            )}
+          </Show>
+        </span>
       </Show>
       <Show when={props.room}>
         {(said) => (

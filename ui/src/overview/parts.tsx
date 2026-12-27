@@ -242,7 +242,12 @@ export function Empty(props: { title: string; text: string }) {
 export function Bar(props: { value: number; tone?: "warn" | "danger" }) {
   const width = () => `${String(Math.max(0, Math.min(100, props.value)))}%`;
   return (
-    <span class="ov-bar" data-tone={props.tone} aria-hidden="true">
+    <span
+      class="ov-bar"
+      data-tone={props.tone}
+      data-empty={props.value === 0 ? "" : undefined}
+      aria-hidden="true"
+    >
       <span class="ov-bar-fill" style={{ "inline-size": width() }} />
     </span>
   );

@@ -6104,7 +6104,7 @@ export const ru: typeof en = {
         allowed: "в списке проекта",
         bound: "работает сейчас",
         saved: "сохранён у роли или выбран по умолчанию",
-        used: "расход за 30 д",
+        used: "расход за 30\u00a0д",
       },
       ceiling: (limit: string, state: string) =>
         `Потолок adehq ${limit}: ${state}`,
