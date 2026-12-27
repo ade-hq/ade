@@ -881,6 +881,16 @@ async fn a_queued_dispatch_in_another_project_starts_while_antigravity_is_silent
 
     // Each fixture project has its own Git common directory.
     let project = core.project("other-team");
+    {
+        // The shared Git stand-in only knows the first checkout. The second project
+        // has an explicit task policy, so its tasks do not need to discover one from Git.
+        let service = core.service();
+        let shared = service.store_handle().unwrap();
+        let store = shared.lock().unwrap();
+        let mut policy = store.task_policy(&team.project).unwrap().unwrap();
+        policy.prefix = "OTHER".into();
+        store.put_task_policy(&project, &policy).unwrap();
+    }
     let claude = team.claude.clone();
     let mut owner = core.owner().await;
     core.launch(&mut owner, &project, &claude, "pm", "pm").await;
@@ -969,6 +979,186 @@ async fn a_queued_dispatch_in_another_project_starts_while_antigravity_is_silent
         detail["queued_dispatches"][0]["assignment_id"]
     );
     assert!(codex_launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_dispatches_two_queued_entries_in_order() {
+    project_dispatch_order(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_entry_recalled_while_its_project_is_waiting_never_starts() {
+    project_dispatch_order(true).await;
+}
+
+async fn project_dispatch_order(recall: bool) {
+    use super::{
+        failed_answers::{agy, agy_usage},
+        unseen_payer::{has_a_session, the_person_starts},
+    };
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::start(&core).await;
+    let (account, _, agy_launches) = agy(&core, &mut team.owner).await;
+    let first = the_person_starts(
+        &mut team.owner,
+        &team.project,
+        &agy_launches,
+        (&account, false),
+    )
+    .await;
+    has_a_session(&core, &account, &first["terminal"]).await;
+    let mut args = stop(&first);
+    args["session"] = json!("resume");
+    let resumed = team
+        .owner
+        .mutation("agent.relaunch", args, Uuid::now_v7())
+        .await;
+    let first_idle = ok(&resumed);
+    agy_launches.recv_timeout(BOUND).unwrap();
+
+    let codex_launches = fake_codex(&core);
+    let codex = Account::create_codex(&mut team.owner, "codex-one").await;
+    codex.catalogue(&["gpt-6.2-sol"]);
+    codex.reading(&core, 20, now() + 3_600_000);
+    let mut idle = Vec::new();
+    for key in ["recalled", "following"]
+        .into_iter()
+        .skip(usize::from(!recall))
+    {
+        let worker = start_codex(&mut team.owner, &team.project, &codex, key).await;
+        let launch = codex_launches.recv_timeout(BOUND).unwrap();
+        write_codex_rollout(&codex, &launch);
+        prove_codex(&core, &worker["terminal"], &launch, false).await;
+        wait("the Codex worker can resume", || {
+            (adapter(&core, &worker["terminal"])?["binding"]["session"]["resumable"] == true)
+                .then_some(())
+        })
+        .await;
+        idle.push(team.resume(&worker, &codex_launches).await);
+    }
+    let (last_idle, last_launch) = idle.pop().unwrap();
+    let recalled_idle = idle.pop().map(|(role, _)| role);
+    plan(
+        &core,
+        &team.project,
+        &[(&account, None), (&codex, None)],
+        &[],
+        false,
+    );
+
+    let first_args = team.assignment(first_idle, "The first dispatch").await;
+    let recalled_args = if let Some(role) = &recalled_idle {
+        Some(team.assignment(role, "The recalled dispatch").await)
+    } else {
+        None
+    };
+    let last_args = team.assignment(&last_idle, "The last dispatch").await;
+    let first_task = first_args["task_id"].clone();
+    let last_task = last_args["task_id"].clone();
+
+    let (asked, question) = mpsc::channel();
+    let (release, kept) = mpsc::channel();
+    let kept = Mutex::new(Some(kept));
+    let (started, agy_starts) = mpsc::channel();
+    core.machine.register_program(
+        core.root.path().join("bin/agy"),
+        Arc::new(move |ctx: ProcCtx, args| match args.as_slice() {
+            [version] if version == "--version" => ctx.write_out(b"1.5.32\n").unwrap(),
+            [usage, format] if usage == "usage" && format == "--json" => {
+                if let Some(kept) = kept.lock().unwrap().take() {
+                    asked.send(()).unwrap();
+                    if kept.recv_timeout(2 * BOUND).is_err() {
+                        return;
+                    }
+                }
+                ctx.write_out(&agy_usage()).unwrap();
+            }
+            _ => {
+                started.send(ctx.pid()).unwrap();
+                while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                    ctx.next_event(true, BOUND)
+                {}
+            }
+        }),
+    );
+    let (mut lead, _) = core.capability(&team.lead_launch).await;
+    let response = dispatch(&mut lead, first_args).await;
+    assert!(ok(&response)["queued_dispatch"].is_object());
+    question
+        .recv_timeout(BOUND)
+        .expect("the first dispatch did not ask Antigravity for usage");
+
+    let recalled = if let Some(args) = recalled_args {
+        let task = args["task_id"].clone();
+        let response = dispatch(&mut lead, args).await;
+        let op = ok(&response)["queued_dispatch"]["op_id"]
+            .as_str()
+            .expect("the dispatch to recall was not queued")
+            .to_owned();
+        Some((task, op))
+    } else {
+        None
+    };
+    let response = dispatch(&mut team.owner, last_args).await;
+    assert!(ok(&response)["queued_dispatch"].is_object());
+    if let Some((task, op)) = &recalled {
+        let reply = lead
+            .mutation(
+                "task.recall",
+                json!({"queued_dispatch_id":op,"why":"Do not start this task"}),
+                Uuid::now_v7(),
+            )
+            .await;
+        ok(&reply);
+        let detail = task_detail(&mut team.owner, task).await;
+        assert_eq!(detail["queued_dispatches"][0]["state"], "withdrawn");
+    }
+    let detail = task_detail(&mut team.owner, &last_task).await;
+    assert_eq!(detail["queued_dispatches"][0]["state"], "queued");
+    release.send(()).unwrap();
+
+    agy_starts
+        .recv_timeout(BOUND)
+        .expect("the first dispatch did not start");
+    launched(
+        &codex_launches,
+        &last_launch.session,
+        "the last dispatch did not start",
+    );
+    tokio::time::timeout(BOUND, async {
+        loop {
+            let first_detail = task_detail(&mut team.owner, &first_task).await;
+            let last_detail = task_detail(&mut team.owner, &last_task).await;
+            if first_detail["queued_dispatches"][0]["state"] == "admitted"
+                && last_detail["queued_dispatches"][0]["state"] == "admitted"
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("both dispatches did not settle");
+    let dispatch_event = |task: &Value| {
+        core.db()
+            .query_row(
+                "SELECT max(n) FROM task_events WHERE task_id = ?1 AND kind = 'dispatched'",
+                [task.as_str().unwrap()],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    assert!(dispatch_event(&first_task) < dispatch_event(&last_task));
+    if let (Some(role), Some((task, _))) = (recalled_idle, recalled) {
+        let detail = task_detail(&mut team.owner, &task).await;
+        assert_eq!(detail["queued_dispatches"][0]["state"], "withdrawn");
+        assert!(terminal_generation(&core, &role["terminal"], 3).is_none());
+    }
+    assert!(
+        codex_launches.try_recv().is_err(),
+        "the recalled worker started"
+    );
 }
 
 async fn antigravity_queued_dispatch(core: &Core, scene: AgyDispatch) {
