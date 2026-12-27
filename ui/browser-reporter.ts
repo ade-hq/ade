@@ -22,6 +22,7 @@ import { nightTag } from "../scripts/ci/browser-shards.mjs";
 // test in the files without a cost.
 const fileCosts = new Map<string, [number | undefined, number | undefined]>([
   ["account-skills", [32, undefined]],
+  ["add-role", [196, undefined]],
   ["agent-hook-status", [69, 63]],
   ["agent-requests", [29, undefined]],
   ["approvals", [68, 72]],
@@ -49,7 +50,7 @@ const fileCosts = new Map<string, [number | undefined, number | undefined]>([
   ["qwen-accounts", [6, 6]],
   ["registries-i18n", [9, 10]],
   ["role-recovery", [2, undefined]],
-  ["role-tab", [205, 132]],
+  ["role-tab", [258, 132]],
   ["roles", [29, 32]],
   ["router-import", [51, undefined]],
   ["run-button", [37, 34]],
@@ -57,7 +58,9 @@ const fileCosts = new Map<string, [number | undefined, number | undefined]>([
   ["setup-checks", [22, 23]],
   ["shell", [36, 28]],
   ["start-account", [238, 225]],
+  ["stop-reasons", [107, undefined]],
   ["task-board", [21, 36]],
+  ["task-folders", [75, undefined]],
   ["team", [50, 84]],
   ["team-tasks", [29, 33]],
   ["terminal", [4, 4]],
