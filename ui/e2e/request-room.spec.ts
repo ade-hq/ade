@@ -29,7 +29,7 @@ type Setup = FixtureBuild & {
   epoch: string;
   slowRunReads: boolean;
   refusePmReads?: boolean;
-  reader?: "decision.list" | "agent.question" | "strictness.get";
+  reader?: "decision.list" | "agent.question" | "strictness.get" | "project.ci";
   press?: "strictness" | "page-retry" | "page-more" | "status";
 };
 
@@ -303,7 +303,8 @@ function bridge(setup: Setup) {
             features: [
               "agents",
               "project_run",
-              ...(setup.reader === "decision.list" || setup.press === "status"
+              ...(setup.reader === "decision.list" ||
+              setup.reader === "project.ci"
                 ? ["owner_pages"]
                 : []),
               ...(setup.reader === "agent.question" ? ["agent_answer"] : []),
@@ -346,6 +347,10 @@ function bridge(setup: Setup) {
           send({ t: "res", id: data.id, ev, ok: true, result });
         }
         function reader(result: object) {
+          if (setup.press && data.op !== setup.reader) {
+            reply(result);
+            return;
+          }
           readerReads++;
           if (setup.press) {
             if (
@@ -577,7 +582,7 @@ function bridge(setup: Setup) {
             break;
           }
           default:
-            if (data.op === "project.ci" && setup.press === "status") {
+            if (data.op === "project.ci" && setup.reader === "project.ci") {
               reader({
                 state: "connect_github",
               } satisfies Result<"project.ci">);
@@ -850,7 +855,7 @@ test.describe("foreground refresh", { tag: "@chromium" }, () => {
       press === "strictness"
         ? "strictness.get"
         : press === "status"
-          ? undefined
+          ? "project.ci"
           : "decision.list";
     const view =
       press === "strictness"
