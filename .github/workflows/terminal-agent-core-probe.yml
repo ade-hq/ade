@@ -20,6 +20,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Run the separate client cases through core IPC
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Build the embedded web assets
         run: |
-          cargo test --locked -p ade-core --lib ipc::control::tests::account_plan::terminal_agent:: -- --nocapture
+          bash scripts/ci/hosted-setup.sh bun
+          bun install --frozen-lockfile
+          bun run build
+      - name: Run the separate client cases through core IPC
+        shell: bash
+        run: |
+          cargo test --locked -p ade-core --lib ipc::control::tests::account_plan::terminal_agent:: -- --nocapture | tee "$RUNNER_TEMP/terminal-agent-core.log"
+          grep -F 'a_person_opens_separate_claude_codex_qwen_and_antigravity_tabs ... ok' "$RUNNER_TEMP/terminal-agent-core.log"
+          grep -F 'a_separate_opencode_tab_requires_its_model_and_reuses_its_account ... ok' "$RUNNER_TEMP/terminal-agent-core.log"
