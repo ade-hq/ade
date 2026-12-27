@@ -787,6 +787,7 @@ async fn antigravity_queued_dispatch(core: &Core, silent: bool) {
     let response = dispatch(&mut lead, args).await;
     let queue = &ok(&response)["queued_dispatch"];
     let op = queue["op_id"].as_str().expect("dispatch was not queued");
+    let op_id = Uuid::parse_str(op).expect("the queue operation has a UUID");
     let service = core.service();
     let shared = service.store_handle().unwrap();
     let dispatch = wait("the queued dispatch was decided", || {
@@ -797,7 +798,7 @@ async fn antigravity_queued_dispatch(core: &Core, silent: bool) {
             .unwrap()
             .into_iter()
             .find(|entry| {
-                entry.op_id.to_string() == op
+                entry.op_id == op_id
                     && entry.state != crate::wire::tasks::TaskDispatchQueueState::Queued
             })
     })
