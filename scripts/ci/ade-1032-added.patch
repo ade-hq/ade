@@ -1,0 +1,17 @@
+diff --git a/crates/ade-core/src/accounts/mod.rs b/crates/ade-core/src/accounts/mod.rs
+index ede7d8dba..afedac29c 100644
+--- a/crates/ade-core/src/accounts/mod.rs
++++ b/crates/ade-core/src/accounts/mod.rs
+@@ -596 +596 @@ impl Service {
+-        self.added(&row, previous);
++        self.added(&store, &row, previous);
+@@ -687 +687 @@ impl Service {
+-        self.added(&row, previous);
++        self.added(&store, &row, previous);
+@@ -1129 +1147 @@ impl Service {
+-    fn added(&self, row: &AccountRecord, previous: Option<AccountRecord>) {
++    fn added(&self, store: &Store, row: &AccountRecord, previous: Option<AccountRecord>) {
+@@ -1133,0 +1152,3 @@ impl Service {
++        if crate::supervisor::duty::limit_successor_eligible(row) {
++            self.pty.follow_limit_account(self, store, &row.account.id);
++        }
