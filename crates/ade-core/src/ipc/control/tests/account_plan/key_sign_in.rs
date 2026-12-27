@@ -3,6 +3,8 @@
 use super::*;
 use crate::wire::tasks::TaskMailKept;
 
+mod announced_mail;
+
 struct Session {
     started: Value,
     launch: Launch,
@@ -19,19 +21,7 @@ impl Session {
         if linked {
             // Card 2 still prohibits launching on a linked key. Set the launch evidence only
             // after starting the stand-in. The real-client carrier exercises admission separately.
-            key_without_limit::mark_key_without_limit(core, &pair.first);
-            let handle = core.service().store_handle().unwrap();
-            let _store = handle.lock().unwrap();
-            assert_eq!(
-                core.db()
-                    .execute(
-                        "UPDATE generations SET launch = json_set(launch, '$.adapter.uses_owned_key', json('true'))
-                         WHERE terminal_id = ?1 AND n = ?2",
-                        params![terminal["id"].as_str(), terminal["generation"].as_i64()],
-                    )
-                    .unwrap(),
-                1
-            );
+            mark_linked(core, &pair.first, terminal);
         }
         Self {
             started,
@@ -77,6 +67,22 @@ impl Session {
             .unwrap()
             .clone()
     }
+}
+
+fn mark_linked(core: &Core, account: &Account, terminal: &Value) {
+    key_without_limit::mark_key_without_limit(core, account);
+    let handle = core.service().store_handle().unwrap();
+    let _store = handle.lock().unwrap();
+    assert_eq!(
+        core.db()
+            .execute(
+                "UPDATE generations SET launch = json_set(launch, '$.adapter.uses_owned_key', json('true'))
+                 WHERE terminal_id = ?1 AND n = ?2",
+                params![terminal["id"].as_str(), terminal["generation"].as_i64()],
+            )
+            .unwrap(),
+        1
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
