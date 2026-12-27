@@ -18,6 +18,8 @@
 # it afterwards, to show a check going red.
 # Hosted CI runs the scenarios and display pass in separate jobs. With no argument, the runner
 # keeps its combined entry point and includes the display pass on GitHub Actions.
+# The CI phases share one checkout and target directory, with separate time limits for the
+# release guard, build, and window runs.
 set -euo pipefail
 
 # ADE-86: refuses on the owner's workstation; see scripts/local-test-guard.sh.
@@ -25,26 +27,26 @@ bash "$(dirname "${BASH_SOURCE[0]}")/local-test-guard.sh" --script "${BASH_SOURC
 export ADE_LOCAL_TEST_GUARD_PASSED=${ADE_ALLOW_LOCAL_MEASURE:-}
 
 suite=${1:-all}
-if (($# > 1)) || [[ $suite != all && $suite != scenarios && $suite != display ]]; then
-  echo "Usage: $0 [all|scenarios|display]" >&2
+phase=${2:-combined}
+if (($# > 2)) || [[ $suite != all && $suite != scenarios && $suite != display ]] ||
+  [[ $phase != combined && $phase != release-guard && $phase != prepare && $phase != run-prepared ]]; then
+  echo "Usage: $0 [all|scenarios|display] [combined|release-guard|prepare|run-prepared]" >&2
   exit 2
 fi
 
 repo=$PWD
 target=$(realpath -m "${CARGO_TARGET_DIR:-target}")
-# The LAN run's browser uses the runner's own Podman store and session, which the scratch HOME and
-# XDG directories set below would hide from it.
-browser_env=(-u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME
-  -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS "HOME=$HOME" "PATH=$PATH")
-for name in XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_RUNTIME_DIR \
-  DBUS_SESSION_BUS_ADDRESS; do
-  [[ -z ${!name:-} ]] || browser_env+=("$name=${!name}")
-done
 out="$repo/artifacts/desktop-e2e"
-rm -rf -- "$out"
+if [[ $phase == combined ]]; then
+  rm -rf -- "$out"
+fi
 mkdir -p "$out"
 
 if [[ -n ${ADE_E2E_BREAK:-} ]]; then
+  if [[ $phase != combined ]]; then
+    echo "ADE_E2E_BREAK requires the combined desktop run" >&2
+    exit 2
+  fi
   git apply "$ADE_E2E_BREAK"
   trap 'git apply -R "$ADE_E2E_BREAK"; node node_modules/vite/bin/vite.js build --config ui/vite.config.ts --logLevel warn' EXIT
   node node_modules/vite/bin/vite.js build --config ui/vite.config.ts --logLevel warn
@@ -52,7 +54,7 @@ fi
 
 # The e2e feature must refuse a build without debug assertions, as ade-core's test-loopback does:
 # checking ade-desktop alone without them stands in for a release build.
-if [[ $suite != display ]]; then
+if [[ $phase == release-guard || ( $phase == combined && $suite != display ) ]]; then
   if cargo check --locked -p ade-desktop --features e2e --target-dir "$target" \
     --config 'profile.dev.package.ade-desktop.debug-assertions=false' \
     --message-format short >"$out/release-guard.log" 2>&1; then
@@ -64,16 +66,33 @@ if [[ $suite != display ]]; then
     exit 1
   fi
   echo "pass: the e2e feature refuses a release build"
+  if [[ $phase == release-guard ]]; then exit 0; fi
 fi
 
 # The dev profile: ade-core refuses test-loopback in a release build. The window still embeds
 # ui/dist, since ade-desktop always enables Tauri's custom-protocol feature.
-built=$SECONDS
-cargo build --locked -p ade-desktop -p ade-core \
-  --features ade-desktop/e2e,ade-core/test-loopback,ade-core/sandbox --target-dir "$target"
-echo "Build took $((SECONDS - built)) s"
+if [[ $phase != run-prepared ]]; then
+  built=$SECONDS
+  cargo build --locked -p ade-desktop -p ade-core \
+    --features ade-desktop/e2e,ade-core/test-loopback,ade-core/sandbox --target-dir "$target"
+  echo "Build took $((SECONDS - built)) s"
+  if [[ $phase == prepare ]]; then exit 0; fi
+fi
 desktop="$target/debug/ade-desktop"
 core="$target/debug/ade-core"
+if [[ ! -x $desktop || ! -x $core ]]; then
+  echo "FAIL: prepared desktop and core executables are missing from $target/debug" >&2
+  exit 1
+fi
+
+# The LAN run's browser uses the runner's own Podman store and session, which the scratch HOME and
+# XDG directories set below would hide from it.
+browser_env=(-u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME
+  -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS "HOME=$HOME" "PATH=$PATH")
+for name in XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_RUNTIME_DIR \
+  DBUS_SESSION_BUS_ADDRESS; do
+  [[ -z ${!name:-} ]] || browser_env+=("$name=${!name}")
+done
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/ade-e2e.XXXXXX")
 root="$work/root"
