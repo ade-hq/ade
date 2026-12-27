@@ -134,7 +134,7 @@ impl Store {
     }
 
     /// Takes one agent off the list of those that wait, and puts its line in the place of the one that
-    /// said so. After a summary that the person has dismissed a new one begins.
+    /// said so. Its outcome shows a summary again that the person has dismissed.
     pub(crate) fn settle_restore(
         &self,
         settled: &RestoreRole,
@@ -151,34 +151,30 @@ impl Store {
             "UPDATE window_close SET restore_list = ?1 WHERE singleton = 1",
             [still_waiting(waiting)?],
         )?;
-        let shown = self.restore_summary()?;
         if let Some(line) = line {
             self.keep_restore_limit(line)?;
         }
-        if line.is_some() || shown.is_some() {
-            let mut summary = shown.unwrap_or_default();
-            let place = summary
-                .iter()
-                .position(|one| one.terminal_id == settled.terminal_id);
-            match (place, line) {
-                (Some(place), Some(line)) => summary[place] = line.clone(),
-                (Some(place), None) => {
-                    summary.remove(place);
-                }
-                (None, Some(line)) => summary.push(line.clone()),
-                (None, None) => {}
+        let (mut summary, dismissed) = self.running_summary()?;
+        let place = summary
+            .iter()
+            .position(|one| one.terminal_id == settled.terminal_id);
+        match (place, line) {
+            (Some(place), Some(line)) => summary[place] = line.clone(),
+            (Some(place), None) => {
+                summary.remove(place);
             }
-            self.save_restore_summary(&summary)?;
+            (None, Some(line)) => summary.push(line.clone()),
+            (None, None) => {}
         }
+        self.save_restore_summary(&summary, dismissed && line.is_none())?;
         transaction.commit()?;
         Ok(())
     }
 
     /// Says of the agents that still wait that their clients are silent. Whether a line has changed.
+    /// The person reads it once, also after they have dismissed the summary that said "checking".
     pub(crate) fn tell_silent_payers(&self) -> Result<bool, StoreError> {
-        let Some(mut summary) = self.restore_summary()? else {
-            return Ok(false);
-        };
+        let (mut summary, _) = self.running_summary()?;
         let mut told = false;
         for line in &mut summary {
             if line.outcome == RestoreOutcome::CheckingPayer {
@@ -187,15 +183,38 @@ impl Store {
             }
         }
         if told {
-            self.save_restore_summary(&summary)?;
+            self.save_restore_summary(&summary, false)?;
         }
         Ok(told)
     }
 
-    fn save_restore_summary(&self, summary: &[RestoreEntry]) -> Result<(), StoreError> {
+    /// The summary to go on with, and whether the person has dismissed it. Of a dismissed one only the
+    /// agents remain of whom it had no outcome to tell yet.
+    fn running_summary(&self) -> Result<(Vec<RestoreEntry>, bool), StoreError> {
+        let (summary, dismissed) = self.connection.query_row(
+            "SELECT restore_summary, summary_dismissed FROM window_close WHERE singleton = 1",
+            [],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?)),
+        )?;
+        let mut summary: Vec<RestoreEntry> = match summary {
+            Some(summary) => serde_json::from_str(&summary)?,
+            None => Vec::new(),
+        };
+        if dismissed {
+            summary.retain(|line| line.outcome == RestoreOutcome::CheckingPayer);
+        }
+        Ok((summary, dismissed))
+    }
+
+    fn save_restore_summary(
+        &self,
+        summary: &[RestoreEntry],
+        dismissed: bool,
+    ) -> Result<(), StoreError> {
+        let stored = (!summary.is_empty()).then(|| serde_json::to_string(summary));
         self.connection.execute(
-            "UPDATE window_close SET restore_summary = ?1, summary_dismissed = 0 WHERE singleton = 1",
-            [(!summary.is_empty()).then(|| serde_json::to_string(summary)).transpose()?],
+            "UPDATE window_close SET restore_summary = ?1, summary_dismissed = ?2 WHERE singleton = 1",
+            params![stored.transpose()?, dismissed],
         )?;
         Ok(())
     }

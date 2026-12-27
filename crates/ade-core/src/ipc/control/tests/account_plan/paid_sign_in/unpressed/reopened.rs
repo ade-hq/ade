@@ -81,6 +81,16 @@ impl Resting {
         gone.expect("the row still waits for the client");
     }
 
+    async fn is_shown_as(&self, owner: &mut Client, state: &str) {
+        let told = tokio::time::timeout(Duration::from_secs(5), async {
+            while self.shown(owner).await.as_deref() != Some(state) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+        let told = told.await;
+        told.unwrap_or_else(|_| panic!("the row never says {state}"));
+    }
+
     async fn shown(&self, owner: &mut Client) -> Option<String> {
         let status = owner.req("core.status", json!({})).await;
         let lines = ok(&status)["restore_summary"].as_array()?.clone();
@@ -361,6 +371,11 @@ async fn a_second_close_while_the_agents_wait_loses_none_of_them_codex() {
     are_closed_again_while_they_wait(AccountClient::Codex).await;
 }
 
+async fn dismissed(owner: &mut Client) {
+    let answer = owner.req("core.dismiss_restore_summary", json!({})).await;
+    ok(&answer);
+}
+
 /// How long the core took from its start to Ready, by its own clock.
 async fn opening(core: &Core) -> i64 {
     let status = core.owner().await.req("core.status", json!({})).await;
@@ -486,12 +501,7 @@ async fn is_silent_for_long(client: AccountClient) {
     let mut owner = case.core.owner().await;
     assert_eq!(agent.shown(&mut owner).await.as_deref(), Some(WAITS[0]));
     service.age_reopened(2 * MINUTE);
-    let told = tokio::time::timeout(Duration::from_secs(5), async {
-        while agent.shown(&mut owner).await.as_deref() != Some(WAITS[1]) {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    });
-    told.await.expect("the row says that the client is silent");
+    agent.is_shown_as(&mut owner, WAITS[1]).await;
     case.nobody_launched();
     let shown = || service.notifications.test_shown();
     wait("the notice", || (!shown().is_empty()).then_some(())).await;
@@ -515,6 +525,70 @@ async fn a_client_that_is_silent_for_long_is_named_and_asked_on_claude() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_client_that_is_silent_for_long_is_named_and_asked_on_codex() {
     is_silent_for_long(AccountClient::Codex).await;
+}
+
+/// Event: the person dismisses the summary while it still says that adehq checks who pays, and the
+/// client stays silent. The row comes back once, with the reason, and not after another dismissal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dismissed_row_comes_back_once_when_its_client_stays_silent() {
+    let client = AccountClient::ClaudeCode;
+    if !events(client).contains(&Now::Silent) {
+        return;
+    }
+    let mut case = Case::of_a_window(client).await;
+    let agent = Resting::new(&case, "worker", &case.own).await;
+    let _window = case.closes().await;
+    case.since_the_reading(&case.own, Now::Silent);
+    case.core.restart();
+    let service = case.hears_notices();
+    let mut owner = case.core.owner().await;
+    assert_eq!(agent.shown(&mut owner).await.as_deref(), Some(WAITS[0]));
+    dismissed(&mut owner).await;
+    // Nothing brings the row back before the two minutes are over.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(agent.shown(&mut owner).await, None);
+    service.age_reopened(2 * MINUTE);
+    agent.is_shown_as(&mut owner, WAITS[1]).await;
+    let shown = || service.notifications.test_shown();
+    wait("the notice", || (!shown().is_empty()).then_some(())).await;
+    dismissed(&mut owner).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(agent.shown(&mut owner).await, None, "the person knows it");
+    let notices = shown();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("did not say who pays"), "{notices:?}");
+    case.nobody_launched();
+}
+
+/// Event: the person dismisses the summary while two agents wait. One comes back, which begins a new
+/// summary, and the client of the other one stays silent: its row says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_outcome_after_a_dismissal_loses_no_agent_that_still_waits() {
+    let client = AccountClient::ClaudeCode;
+    if !events(client).contains(&Now::Silent) {
+        return;
+    }
+    let mut case = Case::of_a_window(client).await;
+    let held = Resting::new(&case, "held", &case.own).await;
+    let free = Resting::new(&case, "free", &case.other).await;
+    let _window = case.closes().await;
+    for account in [&case.own, &case.other] {
+        case.since_the_reading(account, Now::Plan);
+        fs::write(account.home.join(HANGS), "").unwrap();
+    }
+    case.core.restart();
+    let mut owner = case.core.owner().await;
+    dismissed(&mut owner).await;
+    for agent in [&held, &free] {
+        assert_eq!(agent.shown(&mut owner).await, None);
+    }
+    fs::remove_file(case.other.home.join(HANGS)).unwrap();
+    case.come_back(&[&free]).await;
+    assert_eq!(free.line(&case.core).await, "continued");
+    case.core.service().age_reopened(2 * MINUTE);
+    held.is_shown_as(&mut owner, WAITS[1]).await;
+    assert_eq!(free.shown(&mut owner).await.as_deref(), Some("continued"));
+    case.nobody_launched();
 }
 
 /// Event: one of two agents is back at once, and the client of the other one hangs for a while. The
