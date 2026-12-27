@@ -1,0 +1,56 @@
+name: ADE-1068 English key wording
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1068-english-key]
+
+permissions:
+  contents: read
+
+jobs:
+  english-key:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PRODUCT_HEAD: a11722f15be728be544ef95d5d30381731c6596f
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and the exact product cut
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "$ADE_PRODUCT_HEAD"
+          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . ':!.github/workflows/ade-1068-english-key-probe.yml' ':!.github/workflows/quick.yml'
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run test:ui ui/src/strings.test.ts
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Verify the English key scene once
+        run: |
+          mkdir -p artifacts/ade-1068
+          out=artifacts/ade-1068/english-key.json
+          status=0
+          bash scripts/browser-e2e.sh --project=chromium --workers=1 --retries=0 --reporter=json \
+            ui/e2e/start-account.spec.ts --grep 'ADE-1068 named Codex key has its own label and no Check \(en 390\)' \
+            > "$out" || status=$?
+          jq -r '.stats, (.. | objects | .message? // empty)' "$out"
+          test "$status" = 0
+          jq -e '.stats | .expected == 1 and .unexpected == 0 and .flaky == 0' "$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ade-1068-english-key
+          path: artifacts/ade-1068
+          if-no-files-found: ignore
+          retention-days: 7
