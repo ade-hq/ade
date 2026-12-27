@@ -1,0 +1,129 @@
+name: ADE probe 985 return
+
+# On the probe branch only, never merged.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-985-return"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  change:
+    name: The change
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun run format:rust
+      - run: bun run build
+      - name: Clippy
+        run: bun run lint:rust
+      - name: The web cases
+        if: ${{ !cancelled() }}
+        run: bun run test:ui ui/src/accounts/switch-line.test ui/src/core/moves.test
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Account plan, recovery and standing
+        if: ${{ !cancelled() }}
+        timeout-minutes: 45
+        run: |
+          code=0
+          cargo test --locked -p ade-core --features sandbox --lib --no-fail-fast -- account_plan:: recovery agents::standing:: > with-lib.log 2>&1 || code=$?
+          grep -a -A4 "panicked at\|^test result\|^error" with-lib.log | cut -c1-300 | tail -80 || true
+          grep -a "^test .*FAILED" with-lib.log | cut -c1-300 || true
+          exit "$code"
+      - name: The moves by hand
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: |
+          code=0
+          cargo test --locked -p ade-core --features sandbox --test claude_adapter --no-fail-fast -- move_by_hand > with-hand.log 2>&1 || code=$?
+          grep -a -A4 "panicked at\|^test result\|^error" with-hand.log | cut -c1-300 | tail -40 || true
+          grep -a "^test .*FAILED" with-hand.log | cut -c1-300 || true
+          exit "$code"
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: change-985
+          path: 'with-*.log'
+  halves:
+    name: The halves
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun run format:rust
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Each half turns its own cases red
+        timeout-minutes: 80
+        run: |
+          set +o pipefail
+          cp .github/probe/red985.py "$RUNNER_TEMP/red985.py"
+          bad=()
+          for half in $(python3 -I "$RUNNER_TEMP/red985.py" list none); do
+            git checkout -q -- crates ui
+            echo "== half $half"
+            python3 -I "$RUNNER_TEMP/red985.py" patch "$half" || { bad+=("$half"); continue; }
+            git diff --unified=0
+            python3 -I "$RUNNER_TEMP/red985.py" run "$half" > "half-$half.log" 2>&1 || true
+            grep -a -A4 "panicked at\|^test result\|^error" "half-$half.log" | cut -c1-300 | tail -40
+            python3 -I "$RUNNER_TEMP/red985.py" judge "$half" || bad+=("$half")
+          done
+          git checkout -q -- crates ui
+          echo "halves that did not turn as expected: ${bad[*]:-none}"
+          test "${#bad[@]}" -eq 0
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: halves-985
+          path: 'half-*'
