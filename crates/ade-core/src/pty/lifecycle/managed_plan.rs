@@ -39,6 +39,7 @@ use super::{
 };
 
 mod bans;
+mod charge_check;
 pub(super) mod history;
 pub(super) mod kept_off;
 mod other_model;
@@ -1840,6 +1841,7 @@ fn choose_with(
             &criteria.request.project_id,
             &decision,
             pressed,
+            inputs.at,
         )?
         else {
             break (store, policy, criteria, inputs, decision);
@@ -1847,18 +1849,22 @@ fn choose_with(
         drop(store);
         pressed.ask(service, target.account, cwd)?;
     };
-    let charge_check = if !scan.refresh && asker == Asker::Person {
-        pressed_target(
-            service,
-            &store,
-            &criteria.request.project_id,
-            &decision,
-            &PressedCharges::default(),
-        )?
-        .and_then(PressedTarget::charge_check)
-    } else {
-        None
-    };
+    let charge_check =
+        if (!scan.refresh && asker == Asker::Person) || matches!(asker, Asker::Agent(_)) {
+            pressed_target(
+                service,
+                &store,
+                &criteria.request.project_id,
+                &decision,
+                &PressedCharges::default(),
+                inputs.at,
+            )?
+            .map(|target| target.charge_check(service, cwd, matches!(asker, Asker::Agent(_))))
+            .transpose()?
+            .flatten()
+        } else {
+            None
+        };
     if asker != Asker::Core && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
         let evaluate =
             |criteria: &Criteria| criteria.evaluate(&store, &policy, inputs.clone(), None, None);
@@ -1899,10 +1905,8 @@ fn choose_with(
             history::refused(service, &mut store, &criteria, &made);
             let chosen = criteria.request.chosen_client();
             let mut failure = no_room(decision, chosen, own.as_ref());
-            if let Some(account) = charge_check {
-                failure
-                    .details
-                    .insert(CHARGE_CHECK.into(), charge_check_value(&account));
+            if let Some(check) = charge_check {
+                failure.details.insert(CHARGE_CHECK.into(), check);
             }
             criteria.name_by_hand(service, &store, &asker, &mut failure)?;
             Err(failure)
@@ -1915,11 +1919,28 @@ fn choose_with(
 struct PressedTarget {
     account: AccountRecord,
     only_charge: bool,
+    remaining_percent: Option<f64>,
 }
 
 impl PressedTarget {
-    fn charge_check(self) -> Option<String> {
-        self.only_charge.then_some(self.account.account.id)
+    fn charge_check(
+        self,
+        service: &Service,
+        cwd: &Path,
+        needs_quota: bool,
+    ) -> Result<Option<serde_json::Value>> {
+        if !self.only_charge {
+            return Ok(None);
+        }
+        let mut check = charge_check_value(&self.account.account.id);
+        if let Some(remaining) = self.remaining_percent
+            && charge_route_verified(service, self.account, cwd)?
+        {
+            check["remaining_percent"] = json!(remaining);
+        } else if needs_quota {
+            return Ok(None);
+        }
+        Ok(Some(check))
     }
 }
 
@@ -1929,8 +1950,9 @@ fn pressed_target(
     project: &str,
     decision: &Decision,
     pressed: &PressedCharges,
+    at: i64,
 ) -> Result<Option<PressedTarget>> {
-    if matches!(decision.outcome, pick::Outcome::Selected(_)) {
+    if !matches!(decision.outcome, pick::Outcome::Refused { code, .. } if code != PAUSED) {
         return Ok(None);
     }
     for candidate in &decision.candidates {
@@ -1965,6 +1987,7 @@ fn pressed_target(
             return Ok(Some(PressedTarget {
                 account: row,
                 only_charge,
+                remaining_percent: charge_check::remaining_if_only_metered(candidate, at),
             }));
         }
     }
@@ -2945,15 +2968,20 @@ pub(crate) fn preview(
     let automatic_accounts = automatic
         .then(|| automatic_rows(service, &store, &criteria, &decision, cwd.as_path()))
         .transpose()?;
-    let charge_check = if !automatic && active.is_none() && unchecked.is_none() && role.is_none() {
+    let move_preview = active_id.is_some() && criteria.plan.plan.auto_move;
+    let start_preview = active.is_none() && unchecked.is_none() && role.is_none();
+    let charge_check = if !automatic && (move_preview || start_preview) {
         pressed_target(
             service,
             &store,
             project_id,
             &decision,
             &PressedCharges::default(),
+            inputs.at,
         )?
-        .and_then(PressedTarget::charge_check)
+        .map(|target| target.charge_check(service, cwd.as_path(), move_preview))
+        .transpose()?
+        .flatten()
     } else {
         None
     };
@@ -3011,13 +3039,36 @@ pub(crate) fn preview(
     };
     let mut seen = BTreeSet::new();
     let taken = next.as_ref().and_then(|next| next["account_id"].as_str());
-    let skipped: Vec<_> = decision.candidates.iter().filter_map(|row| {
-        let id = row.account_id.as_deref()?;
-        let blocker = row.blockers.first()?;
-        (Some(id) != active_id && taken != Some(id) && seen.insert(id) &&
-            !matches!(&decision.outcome, pick::Outcome::Selected(selected) if selected.account_id == id))
-            .then(|| json!({"account_id": id, "reason": blocker.reason}))
-    }).collect();
+    let mut skipped = Vec::new();
+    for row in &decision.candidates {
+        let (Some(id), Some(blocker)) = (row.account_id.as_deref(), row.blockers.first()) else {
+            continue;
+        };
+        if Some(id) == active_id
+            || taken == Some(id)
+            || !seen.insert(id)
+            || matches!(&decision.outcome, pick::Outcome::Selected(selected) if selected.account_id == id)
+        {
+            continue;
+        }
+        let mut skip = json!({"account_id": id, "reason": blocker.reason});
+        if active_id.is_some()
+            && next.is_none()
+            && criteria.plan.plan.auto_move
+            && matches!(decision.outcome, pick::Outcome::Refused { code, .. } if code != PAUSED)
+            && let Some(remaining) = charge_check::known_charge_remaining(
+                service,
+                &store,
+                cwd.as_path(),
+                row,
+                id,
+                inputs.at,
+            )?
+        {
+            skip["remaining_percent"] = json!(remaining);
+        }
+        skipped.push(skip);
+    }
 
     let active = active.map(|row| {
         let mut active = json!({"account_id": row.account_id, "client": row.client});
@@ -3041,9 +3092,9 @@ pub(crate) fn preview(
         answer.insert("automatic_accounts".into(), json!(rows));
     }
     if next.is_none()
-        && let Some(account) = charge_check
+        && let Some(check) = charge_check
     {
-        answer.insert(CHARGE_CHECK.into(), charge_check_value(&account));
+        answer.insert(CHARGE_CHECK.into(), check);
     }
     answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));
     Ok(answer)

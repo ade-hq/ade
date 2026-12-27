@@ -2665,12 +2665,14 @@ export type Common_account_plan_preview_result = {
   skipped: {
     account_id: Common_Uuid7;
     reason: string;
+    remaining_percent?: number;
   }[];
   automatic_accounts?: Common_AccountPlanAutomaticAccount[];
   slowed_from?: Common_AccountPlanSlowedFrom;
   choice?: Common_AccountPlanRoleChoice | null;
   charge_check?: {
     account_id: Common_Uuid7;
+    remaining_percent?: number;
   };
 };
 

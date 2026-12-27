@@ -1193,7 +1193,18 @@ export const en = {
       newPair: (pair: string) => `Program and model: ${pair}.`,
       paidStart: "This account is paid: work costs money.",
       maybePaidStart: "This account may cost money.",
-      overageStart: "Use beyond the subscription may cost extra.",
+      overageUnknown: (account: string) =>
+        `Not checked: whether “${account}” charges extra once the plan's limit is used up.`,
+      overagePossible: (account: string) =>
+        `Once the plan's limit is used up, “${account}” can spend money on top of it.`,
+      moveNeedsChargeCheck: (account: string, quota: string) =>
+        `${quota} is left on “${account}”, but adehq will not move there until you confirm that it has no extra charges.`,
+      moveChecksProgram: (account: string, quota: string) =>
+        `${quota} is left on “${account}”. adehq needs to check extra charges before moving there.`,
+      moveChargesPossible: (account: string, quota: string) =>
+        `${quota} is left on “${account}”, but extra charges are possible.`,
+      currentLimitNearlyUsed: (account: string) =>
+        `The limit on “${account}” is nearly used up.`,
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `adehq picks the model: ${model}.`,
       newByPlan: (account: string) =>
@@ -6476,6 +6487,7 @@ export const en = {
       all: "All connected subscriptions",
       allHint:
         "Including ones you connect later. Paid keys are not part of this.",
+      allAppliesNow: "Applies at once, also to agents already at work.",
       chosen: "Only the ones I choose",
       chosenHint: "Tick the ones you want and put them in order.",
       pick: "adehq picks a model for the task, then the first account from the top that has that model and some limit left.",
