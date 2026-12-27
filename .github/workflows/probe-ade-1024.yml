@@ -29,7 +29,7 @@ jobs:
           git checkout -q --detach b940b8120e67ba497728bfdbc05dcadea9e14695
           git apply "$RUNNER_TEMP/p_reader4.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 8162215ea6fd46d3d0e31d857f70ca1925643f8d ]
+          [ "$(git write-tree)" = cfcbc0f8a53a321f474a73bc6ce7a8d898ab9853 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -41,8 +41,8 @@ jobs:
           node_modules/.bin/prettier --check ui/src/dialogue ui/src/on-change.ts ui/src/core ui/src/team ui/src/shell/palette ui/src/usage
           node_modules/.bin/oxlint --deny-warnings -D eslint/no-debugger -D typescript/no-explicit-any ui/src/dialogue ui/src/on-change.ts ui/src/core ui/src/team ui/src/shell/palette ui/src/usage
           bun run types
-  one:
-    name: the agent's case alone, and without its reason, Chromium
+  unit:
+    name: the unit cases of the page and a half for each mend
     needs: types
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
@@ -62,41 +62,39 @@ jobs:
           git checkout -q --detach b940b8120e67ba497728bfdbc05dcadea9e14695
           git apply "$RUNNER_TEMP/p_reader4.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 8162215ea6fd46d3d0e31d857f70ca1925643f8d ]
+          [ "$(git write-tree)" = cfcbc0f8a53a321f474a73bc6ce7a8d898ab9853 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
-      - if: success() || failure()
-        run: bash scripts/browser-e2e.sh --pull-image
-      - name: The case, then its half
+      - name: The unit cases of the page
         if: success() || failure()
-        env:
-          PLAYWRIGHT_PROJECT: chromium
-          ADE_PLAYWRIGHT_CONTAINER: "1"
-          ADE_CONTAINER_ENGINE: docker
-          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: bun run test:ui
+      - name: Without each mend, its case red at its own words
+        if: success() || failure()
         run: |
           bad=0
           clean() { sed 's/\x1b\[[0-9;]*m//g' half.log; }
-          half() { # name | file | sed | cases | how many | words
+          half() { # name | file | sed | spec | failed cases | words
             echo "##### half $1"
             sed -i "$3" "$2"
-            [ "$(git diff "$2" | grep -cE '^[-+][^-+]')" -ge 1 ] || { echo "NOTHING CHANGED"; bad=1; }
-            bun run build > build.log 2>&1 || { tail -20 build.log; bad=1; }
-            bun run e2e:browser --project=chromium --workers=2 --retries=0 --grep "$4" 'palette\.spec\.ts$' > half.log 2>&1 || true
+            ! git diff --quiet "$2" || { echo "NOTHING CHANGED"; bad=1; }
+            node_modules/.bin/vitest run --config ui/vite.config.ts "$4" > half.log 2>&1 || true
+            clean | grep -aE '^ *FAIL|AssertionError|Tests ' | cut -c1-300 | sed -n 1,20p
             git checkout -- "$2"
-            clean | grep -aE 'Error:|failed|passed|Expected|Received' | cut -c1-300 | sed -n 1,30p
-            clean | grep -aqE "^ +$5 failed" || { echo "NOT $5 FAILED"; bad=1; }
-            [ "$(clean | grep -acF "Error: $6")" -ge "$5" ] || { echo "NOT AT ITS WORDS"; bad=1; }
+            clean | grep -aqE "Tests +$5 failed" || { echo "NOT $5 FAILED"; bad=1; }
+            clean | grep -aqF "$6" || { echo "NOT AT ITS WORDS"; bad=1; }
           }
-          bun run build > build.log 2>&1 || { tail -20 build.log; bad=1; }
-          bun run e2e:browser --project=chromium --workers=2 --retries=0 --grep 'an old row of the palette .*right after the press' 'palette\.spec\.ts$' > half.log 2>&1 || bad=1
-          clean | grep -aE 'Error:|failed|passed|Expected|Received' | cut -c1-300 | sed -n 1,40p
-          clean | grep -aqE '^ +4 passed' || { echo "NOT 4 PASSED"; bad=1; }
-          rm -rf green && cp -r artifacts green 2>/dev/null || true
-          row='an old row of the palette in ru at 390px .*'
-          half 'the agent says nothing' ui/src/shell/palette/live.ts 's/^        host\.say(state\.reason);$/        void state;/' "$row"'right after the press' 1 'the press is silent'
+          half look-back ui/src/dialogue/reader.ts 's/return !same(grown, now\[0\])/return false \&\& !same(grown, now[0])/' ui/src/dialogue/reader.test.ts 3 'to have a length of 2 but got 1'
+          half move-line ui/src/core/move-follow.ts 's/if (!client || !current) return;/if (!client || !current || (failure \&\& failure.client !== client)) return;/' ui/src/core/move-follow.test.ts 1 'the line stands at an old step'
+          half next-move ui/src/core/move-follow.ts 's/failure?.client === client \&\& failure.move === move ? /failure?.client === client ? /' ui/src/core/move-follow.test.ts 1 'the next move is not followed'
+          half late-answer ui/src/core/move-follow.ts 's/^            if (!stands()) return;$//' ui/src/core/move-follow.test.ts 2 'the line shows the move before'
+          half late-failure ui/src/core/move-follow.ts 's/if (stands()) setFailure/setFailure/' ui/src/core/move-follow.test.ts 1 'the next move is asked for once too often'
+          half same-move ui/src/core/move-follow.ts 's/const stands = () => .*/const own = asked; const stands = () => asked === own;/' ui/src/core/move-follow.test.ts 1 'the answer is lost'
+          half gone ui/src/core/move-follow.ts 's/^  onCleanup(() => (asked = undefined));$//' ui/src/core/move-follow.test.ts 1 'a line that has gone is told'
+          half questions ui/src/team/core-team-source.ts 's/questionsOf(feed, feed.open.mail)/questionsOf(feed, mail)/' ui/src/team/core-team-source.test.ts 1 'the answered question is back'
+          half waiting-lists ui/src/waiting/reader.ts 's/^    } while (again/    } while (false \&\& again/' ui/src/waiting/project-reads.test.ts '[1-9]' 'a change during a read is read after it'
+          half pacer ui/src/usage/refresh.ts 's/if (stopped || current || !next || timer !== undefined) return;/if (stopped || !next || timer !== undefined) return;/' ui/src/core/project-run-reads.test.ts '[1-9]' 'one read at a time'
           [ "$bad" = 0 ]
