@@ -1,0 +1,62 @@
+name: ADE-1000 existing case decisions
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-1000-old-cases"]
+
+permissions:
+  contents: read
+
+env:
+  ADE_1000_HEAD: 07d1bd3016e1816312b4aee6b02a70205f48460d
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  check:
+    name: Clippy on the exact delivery head
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 07d1bd3016e1816312b4aee6b02a70205f48460d
+          persist-credentials: false
+      - name: Verify the delivery source
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$ADE_1000_HEAD"
+          test -z "$(git status --porcelain)"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Clippy with warnings denied
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - name: Run each existing case and count its result
+        run: |
+          bad=0
+          for case in \
+            an_answer_within_the_hour_starts_the_stopped_agent_once \
+            a_client_that_answers_at_the_one_look_takes_the_agent \
+            a_leads_task_starts_no_session_that_was_only_brought_back_where_another_payer_is_named \
+            resume_at_a_carried_limit_reports_an_enabled_automatic_restart \
+            resume_before_reset_keeps_the_task_unread_and_the_agent_at_limit
+          do
+            result=0
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case" -- --show-output > "$case.log" 2>&1 || result=$?
+            cat "$case.log"
+            if [ "$result" != 0 ] || ! grep -Fq 'test result: ok. 1 passed;' "$case.log"; then
+              bad=$((bad + 1))
+            fi
+          done
+          printf 'Existing cases passed: %s of 5\n' "$((5 - bad))"
+          test "$bad" = 0
