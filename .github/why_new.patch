@@ -1,0 +1,108 @@
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/asked_once.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/asked_once.rs
+index ac7c49e0a..ae97aceac 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/asked_once.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/asked_once.rs
+@@ -156,6 +156,14 @@ async fn a_core_that_stops_within_the_one_look_asks_no_third_time() {
+     let (mut team, role, work) = stopped_beside_a_silent_client(false).await;
+     client_says(&team.pair.second, "open");
+     within_the_hour("the one look", || asked(&team) > 1).await;
++    let began = Instant::now();
++    let stopped = team.core.lifetime.stop(Duration::from_secs(60));
++    println!("DIAG the stop: {stopped:?} after {:?}", began.elapsed());
++    {
++        let trace = team.core.trace.0.lock().unwrap();
++        let stages: Vec<String> = trace.iter().map(|event| format!("{:?}", event.stage)).collect();
++        println!("DIAG trace {}", stages[stages.len().saturating_sub(60)..].join(", "));
++    }
+     client_says(&team.pair.second, "claude.ai");
+     team.restarts().await;
+     within_the_hour("the end of the wait, or a third question", || {
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
+index cb670a034..edd7b1248 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
+@@ -47,6 +47,40 @@ async fn is_stopped(team: &Team, work: &Work) {
+     two_looks(&team.core).await;
+ }
+ 
++fn diag(team: &Team, work: &Work, when: &str) {
++    println!("DIAG ===== {when} at {}", timestamp(now()));
++    println!("DIAG first {} second {}", team.pair.first.id, team.pair.second.id);
++    let db = team.core.db();
++    for table in [
++        "account_move_blocks",
++        "recovery_episodes",
++        "recovery_history",
++        "account_readings",
++        "(SELECT terminal_id, n, ended_at FROM generations)",
++    ] {
++        let mut query = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
++        let names: Vec<String> = query.column_names().iter().map(|one| one.to_string()).collect();
++        let mut rows = query.query([]).unwrap();
++        while let Some(row) = rows.next().unwrap() {
++            let mut shown = String::new();
++            for (at, name) in names.iter().enumerate() {
++                let value: rusqlite::types::Value = row.get(at).unwrap();
++                shown.push_str(&format!("{name}={value:?} "));
++            }
++            println!("DIAG {table}: {shown}");
++        }
++    }
++    println!("DIAG told {:?}", work.told(&team.core));
++    println!("DIAG shown {:?}", team.core.service().notifications.test_shown());
++    while let Ok(launch) = team.core.launches.try_recv() {
++        let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
++        println!("DIAG launch in {home:?}: {:?}", launch.args);
++    }
++    let trace = team.core.trace.0.lock().unwrap();
++    let stages: Vec<String> = trace.iter().map(|event| format!("{:?}", event.stage)).collect();
++    println!("DIAG trace {}", stages[stages.len().saturating_sub(120)..].join(", "));
++}
++
+ /// How the block that stands names the second account.
+ fn second(team: &Team, role: &Role) -> Value {
+     let skipped = skipped(&team.core, &role.terminal);
+@@ -87,6 +121,10 @@ async fn only_a_key_that_the_client_named_is_told_by_the_name_of_the_account() {
+         let mut picker = directory_test_picker(&team.core).await;
+         let shown = ok(&picker.req("account.plan.preview", args).await).clone();
+         println!("{stands}: {left_out}, the plan: {shown}");
++        diag(&team, &work, stands);
++        if !stands.is_empty() {
++            continue;
++        }
+         assert_no_launch(&team.core);
+         assert_eq!(left_out["reason"], on_the_tab, "{stands}: {left_out}");
+         let id = json!(team.pair.second.id);
+@@ -176,6 +214,10 @@ async fn an_old_claude_code_is_told_once_and_a_new_one_brings_the_next_try() {
+         is_stopped(&team, &work).await;
+         let left_out = second(&team, &role);
+         println!("restarts {restarts}, room {has_room}: {left_out}");
++        diag(&team, &work, "too old");
++        if !has_room || has_room {
++            continue;
++        }
+         assert_eq!(left_out["client_version"], "too_old", "{left_out}");
+         assert_eq!(left_out["until"], Value::Null, "{left_out}");
+         assert_eq!(reads(&team, TOO_OLD), 1);
+@@ -286,7 +328,7 @@ async fn an_agent_that_would_cost_money_after_a_restart_is_told_with_that_word()
+     use crate::ipc::control::tests::account_plan::open_code::on_opencode;
+     for opencode in [false, true] {
+         let mut team = Team::of(WATCHES).await;
+-        let (role, _work) = team.works("worker").await;
++        let (role, work) = team.works("worker").await;
+         allow(&mut team.owner, &role, "ade", &["reboot"], 0).await;
+         if opencode {
+             let started = json!({"role": {"id": role.id}, "terminal": role.terminal});
+@@ -304,6 +346,12 @@ async fn an_agent_that_would_cost_money_after_a_restart_is_told_with_that_word()
+             fs::write(settings, key.to_string()).unwrap();
+         })
+         .await;
++        tokio::time::sleep(Duration::from_secs(5)).await;
++        listens(&team);
++        diag(&team, &work, if opencode { "OpenCode" } else { "a key in the settings" });
++        if opencode || !opencode {
++            continue;
++        }
+         let ended = "SELECT reason FROM recovery_episodes WHERE closed_at IS NOT NULL";
+         let reason: String = wait("the end of the recovery", || {
+             (team.core.db()).query_row(ended, [], |row| row.get(0)).ok()

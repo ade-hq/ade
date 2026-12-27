@@ -1,0 +1,27 @@
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/before_stop.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/before_stop.rs
+index 3475907ac..8c50fe0c4 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/before_stop.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/limit_move/before_stop.rs
+@@ -132,8 +132,21 @@ async fn rests_at_its_limit(core: &Core, pair: &Pair, role: &mut Role) {
+         (state["binding"]["limit"]["kind"] == "usage_limit").then_some(())
+     })
+     .await;
++    let mut seen = Vec::new();
++    let began = Instant::now();
+     wait("the account's own reading of it", || {
+-        let windows = stored(core, &pair.first)["windows"].clone();
++        let reading = stored(core, &pair.first);
++        if seen.last() != Some(&reading) {
++            println!("DIAG reading after {:?}: {reading}", began.elapsed());
++            seen.push(reading.clone());
++        }
++        if began.elapsed() > BOUND - Duration::from_millis(300) {
++            let trace = core.trace.0.lock().unwrap();
++            let stages: Vec<String> =
++                trace.iter().map(|event| format!("{:?}", event.stage)).collect();
++            println!("DIAG trace {}", stages[stages.len().saturating_sub(80)..].join(", "));
++        }
++        let windows = reading["windows"].clone();
+         let mut windows = windows.as_array()?.iter();
+         windows
+             .any(|window| window["used_percent"].as_f64() >= Some(100.0))

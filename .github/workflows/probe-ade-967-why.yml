@@ -1,0 +1,110 @@
+name: probe ADE-967 why red
+on:
+  push:
+    branches: ["DXVSI/probe-ade-967-why-a"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  new:
+    name: what the store held
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/why_new.patch
+      - run: cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: Each case with its prints
+        run: |
+          ran=0
+          for case in by_name::only_a_key_that_the_client_named_is_told_by_the_name_of_the_account by_name::an_old_claude_code_is_told_once_and_a_new_one_brings_the_next_try by_name::an_agent_that_would_cost_money_after_a_restart_is_told_with_that_word asked_once::a_core_that_stops_within_the_one_look_asks_no_third_time; do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::$case" --nocapture > one.log 2>&1 || true
+            echo "##### $case"; cut -c1-6000 one.log
+            if grep -aqE '^test result: .* (1 passed; 0 failed|0 passed; 1 failed);' one.log; then ran=$((ran + 1)); fi
+            cat one.log >> new.log
+          done
+          echo "RAN $ran of 4"; [ "$ran" = 4 ]
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why new
+          path: "*.log"
+          retention-days: 7
+
+  rest:
+    name: the reading at rest, ${{ matrix.at }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { at: "with the last commits", commit: 62e6abc7c933af1607211ade1d0cc97f88899abf }
+          - { at: "before them", commit: 2e4ad6792 }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git checkout ${{ matrix.commit }} -- crates
+      - run: git apply .github/why_rest.patch
+      - run: cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: Alone and in its group
+        run: |
+          ran=0; red=0
+          for n in $(seq 1 20); do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::limit_move::before_stop::unasked::no_new_session_begins_from_a_limit_on_a_key_where_the_limits_are_not_asked" --nocapture > one.log 2>&1 || { red=$((red + 1)); echo "##### red alone, $n"; cut -c1-3000 one.log; }
+            if grep -aqE '^test result: .* (1 passed; 0 failed|0 passed; 1 failed);' one.log; then ran=$((ran + 1)); fi
+            cat one.log >> alone.log
+          done
+          echo "ALONE: RAN $ran of 20, RED $red"
+          for n in 1 2 3; do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- account_plan::standing --skip stopped_work > "group$n.log" 2>&1 || { echo "##### red in group $n"; sed -n '/^failures:/,$p' "group$n.log" | cut -c1-3000 | head -150; }
+            grep -a '^test result' "group$n.log"
+          done
+          [ "$ran" = 20 ]
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why rest ${{ matrix.at }}
+          path: "*.log"
+          retention-days: 7
