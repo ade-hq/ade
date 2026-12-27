@@ -41,6 +41,16 @@ jobs:
       - name: Install the Ubuntu build libraries
         if: runner.os == 'Linux'
         run: bash scripts/ci/hosted-setup.sh build
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build the web assets embedded by the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
       - name: Restore Cargo downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -51,7 +61,7 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Check the three reset states and Linux command output
         run: |
-          mkdir -p ui/dist artifacts
+          mkdir -p artifacts
           status=0
           for case in past_and_equal future_today_and_other_dates unknown; do
             cargo test --locked -p ade-core --lib "cli::terminals::tests::limit_reset_line_${case}" -- --exact --nocapture \
