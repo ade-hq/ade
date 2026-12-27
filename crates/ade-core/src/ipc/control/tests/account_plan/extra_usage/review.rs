@@ -809,6 +809,85 @@ async fn a_press_that_chooses_again_waits_five_seconds_for_charges_in_all() {
     }
 }
 
+/// Event: a person starts an agent on the account they chose, which by its old numbers is used up.
+/// It is asked, and meanwhile the agent gets another title and another chosen account, used up by
+/// old numbers too. That one stays silent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chosen_account_is_asked_within_the_same_five_seconds() {
+    use super::super::choice::choose;
+
+    if !claude_usage_is_supported() {
+        return;
+    }
+    for op in ["agent.start", "agent.relaunch"] {
+        let core = core();
+        let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let client = AccountClient::ClaudeCode;
+        let first = register(&core, &mut owner, client, "unknown").await;
+        let second = register_with_home(&core, &mut owner, client, "unknown", "second").await;
+        let both = [(&first, None), (&second, None)];
+        plan(&core, &project, &both, &[], false);
+        for account in [&first, &second] {
+            read(&mut owner, account).await;
+        }
+        let started = worker_at_rest(&mut owner, &vendor, &project).await;
+        let role = started["role"]["id"].clone();
+        let old = now() - HOUR_MS / 10;
+        for account in [&first, &second] {
+            account.reading_at(&core, 100, now() + HOUR_MS, old);
+        }
+        choose(&core, &role, &first);
+        let [release_first, release_second] = [(); 2].map(|()| Arc::new(AtomicBool::new(false)));
+        *vendor.reply.lock().unwrap() = ClaudeReply::Held {
+            release: release_first.clone(),
+            enabled: false,
+        };
+        let before = vendor.reads.load(Ordering::SeqCst);
+        let gate = core.service().pty.park_choice();
+        let args = json!({"role_id": role, "expect_generation": 1, "grace_ms": 0,
+            "session": "new"});
+        let press = tokio::spawn(async move {
+            if op == "agent.start" {
+                start(&mut owner, &project, "worker").await
+            } else {
+                owner.mutation(op, args, Uuid::now_v7()).await
+            }
+        });
+        wait("the question to the first chosen account", || {
+            (vendor.reads.load(Ordering::SeqCst) > before).then_some(())
+        })
+        .await;
+        let title = "UPDATE roles SET title = 'renamed' WHERE id = ?1";
+        assert_eq!(core.db().execute(title, [role.as_str()]).unwrap(), 1);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        *vendor.reply.lock().unwrap() = ClaudeReply::Held {
+            release: release_second.clone(),
+            enabled: false,
+        };
+        release_first.store(true, Ordering::SeqCst);
+        assert!(gate.parks_within(BOUND), "{op}: it does not choose again");
+        choose(&core, &role, &second);
+        gate.open();
+
+        let answer = tokio::time::timeout(Duration::from_secs(4), press).await;
+        release_second.store(true, Ordering::SeqCst);
+        let answer =
+            answer.unwrap_or_else(|_| panic!("{op}: five seconds more for the chosen account"));
+        let answer = answer.unwrap();
+        let details = &answer["error"]["details"];
+        assert_eq!(details["account_id"], second.id, "{op}: {answer}");
+        assert_eq!(
+            details["confirm_full_limit"]["read_at"],
+            timestamp(old),
+            "{op}: {answer}"
+        );
+        assert_eq!(vendor.reads.load(Ordering::SeqCst), before + 2, "{op}");
+        assert_eq!(vendor.launches.load(Ordering::SeqCst), 1, "{op}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_expiry_needs_a_new_top_up_answer_when_the_returning_identity_is_unclear() {
     use crate::wire::accounts::{AccountOverage, SignInState};

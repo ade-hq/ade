@@ -145,6 +145,7 @@ async function open(
     | "accountMove"
     | "handoverFiles"
     | "holdRelaunch"
+    | "fullLimit"
   > & {
     localRole?: string;
     roleModels?: Record<string, string | null>;
@@ -1958,7 +1959,11 @@ test("@chromium @nightly-webkit ADE-1008 in the list of all projects a start say
   await page.clock.runFor(2_100);
   await expect(button).toHaveText(checking);
   await expect(line, "a late line beside the button").toHaveCount(0);
-  await expect(list.getByText(ru.terminal.role.busy)).toHaveCount(0);
+  await expect(
+    list.locator(".role-action-reason"),
+    "a reason drawn beside the button",
+  ).toHaveCount(0);
+  await expect(button).toHaveAccessibleDescription(ru.terminal.role.busy);
   await expect(
     list.getByText(ru.core.launchAccount.byPlanChargeCheck),
   ).toHaveCount(0);
@@ -1989,6 +1994,80 @@ test("@chromium @nightly-webkit ADE-1008 in the list of all projects a start say
   await shot(page, { path: info.outputPath("all-projects-late-390.png") });
   expect(await heldRelaunches(page, true)).toBe(1);
   expect(await starts(page)).toHaveLength(1);
+});
+
+test("@chromium @nightly-webkit ADE-1008 nothing is checked and nothing is late while a start asks the person", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install();
+  const tab = {
+    ...stopped(1, "Проверяющий доплату"),
+    state: "lost" as const,
+  };
+  const account: Common_Account = { ...includedAccount, overage: "unknown" };
+  const readAt = "2026-12-27T07:00:00.000Z";
+  await open(
+    page,
+    [tab],
+    {
+      accounts: [account, ...accounts.slice(1)],
+      planPreviews: {
+        [tab.agent.role_id]: {
+          ...planned,
+          next: null,
+          reason: "metered",
+          skipped: [{ account_id: account.id, reason: "metered" }],
+          charge_check: { account_id: account.id },
+        },
+      },
+      launches: ["started"],
+      holdRelaunch: true,
+      fullLimit: { account: account.id, readAt, mayChargeExtra: true },
+    },
+    "common list",
+  );
+  const list = page.locator(".global-roster");
+  const button = list
+    .locator(".roster-item")
+    .filter({ has: page.getByText(tab.title, { exact: true }) })
+    .locator(".global-roster-relaunch")
+    .getByRole("button");
+  const line = list.locator(".core-progress");
+  const checking = ru.core.launchAccount.checkingCharges;
+  const question = page.locator(".full-limit-dialog[open]");
+  await expect(button).toHaveText(ru.terminal.role.newSession);
+  await expect(button).toBeEnabled();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  await button.dispatchEvent("click");
+  await expect.poll(() => heldRelaunches(page)).toBe(1);
+  await expect(button).toHaveText(checking);
+  await page.clock.runFor(1_000);
+
+  expect(await heldRelaunches(page, true)).toBe(1);
+  await expect(question).toBeVisible();
+  await expect(button, "the check goes on under the question").not.toHaveText(
+    checking,
+  );
+  await page.clock.runFor(2_100);
+  await expect(line, "a line under the question").toHaveCount(0);
+  await shot(page, { path: info.outputPath("question-charges-390.png") });
+
+  await question
+    .getByRole("button", { name: ru.core.launchAccount.fullLimit.start })
+    .click();
+  await expect.poll(() => heldRelaunches(page)).toBe(1);
+  await expect(question).toHaveCount(0);
+  await expect(button, "the old check comes back").not.toHaveText(checking);
+  await expect(line, "late at once after the answer").toHaveText(
+    ru.terminal.startingRole,
+  );
+  await page.clock.runFor(2_100);
+  await expect(line).toContainText(ru.terminal.startLate);
+  expect(await heldRelaunches(page, true)).toBe(1);
+  expect((await starts(page))[1]).toMatchObject({
+    confirm_full_limit: { read_at: readAt, confirm_extra_charge: true },
+  });
 });
 
 for (const width of [390, 1200])
