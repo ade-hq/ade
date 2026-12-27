@@ -1,7 +1,7 @@
 //! Account-level readings from admitted adapter reports and one-shot probes.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, Weak},
 };
 
@@ -37,6 +37,7 @@ pub(crate) struct Policy {
     pub(crate) fresh_ms: i64,
     pub(crate) min_interval_ms: i64,
     probes: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    message_reads: Mutex<HashSet<(String, i64)>>,
     /// When each account was last asked beside its live session, as it counts for a start. The
     /// store keeps no time of a question that failed there.
     beside: Mutex<HashMap<String, i64>>,
@@ -53,6 +54,7 @@ impl Default for Policy {
             fresh_ms: super::extra_usage::DEFAULT_FRESH_MS,
             min_interval_ms: 60_000,
             probes: Mutex::default(),
+            message_reads: Mutex::default(),
             beside: Mutex::default(),
             agy_asked: Mutex::default(),
             qwen_console: super::qwen_console::Readings::default(),
@@ -310,6 +312,39 @@ impl Service {
     /// A recent question from before the stop cannot stand in for this one.
     pub(crate) fn read_limits_after_stop(&self, id: &str, since: i64) -> Result<ReadLimitsResult> {
         self.read_limits(id, Beside::Start, Some(since))
+    }
+
+    /// A person's accepted message also asks about the live session's hold. The message and
+    /// other terminal input can proceed while the reader works.
+    pub(crate) fn read_limits_after_message(&self, question: Option<(String, i64)>) {
+        let (Some(question), Some(runtime), Some(service)) = (
+            question,
+            self.runtime_handle.get(),
+            self.self_weak.get().and_then(Weak::upgrade),
+        ) else {
+            return;
+        };
+        let reads = &self.accounts.limits.message_reads;
+        if !reads
+            .lock()
+            .expect("message quota reads poisoned")
+            .insert(question.clone())
+        {
+            return;
+        }
+        runtime.spawn_blocking(move || {
+            let (account, since) = &question;
+            if let Ok(_active) = service.active_requests.try_read() {
+                let _ = service.read_limits_after_stop(account, *since);
+            }
+            service
+                .accounts
+                .limits
+                .message_reads
+                .lock()
+                .expect("message quota reads poisoned")
+                .remove(&question);
+        });
     }
 
     fn read_limits(

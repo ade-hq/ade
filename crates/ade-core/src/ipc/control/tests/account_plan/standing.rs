@@ -339,6 +339,83 @@ fn has_a_probe() -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sending_a_dialogue_message_at_an_undated_limit_asks_for_room() {
+    if !has_a_probe() {
+        println!("Claude Code quota probing is unavailable on this platform");
+        return;
+    }
+    let (core, vendor, mut owner, pair) = with_pair(Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 30000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    ))
+    .await;
+    let dialogue = Dialogue::install(&core)
+        .await
+        .expect("managed Claude fixture");
+    let started = ok(&owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id": pair.project, "client": "claude_code", "managed": true,
+                "account_id": pair.first.id,
+                "role": {"key": "worker", "title": "Worker"}, "cwd": {"kind": "project"},
+                "control": {"set": "worker"},
+            }),
+            Uuid::now_v7(),
+        )
+        .await)
+    .clone();
+    let launch = dialogue.launch();
+    assert_home(&launch, &pair.first);
+    let role = Role::reaches_its_limit(&core, &started, launch).await;
+    dialogue.deaf.store(true, Ordering::SeqCst);
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let shared = core.service().store_handle().unwrap();
+    let since = shared
+        .lock()
+        .unwrap()
+        .undated_limit(terminal, 1)
+        .unwrap()
+        .unwrap()
+        .1
+        .since;
+    let reset = now() + 300 * MINUTE;
+    vendor.says(2, reset);
+    *vendor.seven_day.lock().unwrap() = Some((5, reset + 6 * 24 * 60 * MINUTE));
+    let before = vendor.asked_of(&pair.first);
+    let call = |action| json!({"terminal_id": terminal, "expect_generation": 1, "action": action});
+    ok(&owner
+        .req("dialogue.turn", call(json!({"kind":"status"})))
+        .await);
+    assert_eq!(
+        vendor.asked_of(&pair.first),
+        before,
+        "reading the dialogue asks nothing"
+    );
+    let action = call(
+        json!({"kind":"submit", "id":"8d3f2f1e-4c5b-4a6d-9e7f-0a1b2c3d4e5f",
+                            "text":"Continue the work"}),
+    );
+    ok(&owner.req("dialogue.turn", action.clone()).await);
+    wait(
+        "the dialogue message asks and saves quota for live Claude",
+        || {
+            let store = shared.lock().unwrap();
+            let asked_at = store.limits_asked_at(&pair.first.id).unwrap()?;
+            (vendor.asked_of(&pair.first) == before + 1
+                && asked_at > since
+                && store.undated_limit(terminal, 1).unwrap().is_none())
+            .then_some(())
+        },
+    )
+    .await;
+    ok(&owner.req("dialogue.turn", action).await);
+    assert_eq!(vendor.asked_of(&pair.first), before + 1);
+    assert!(dialogue.launches.lock().unwrap().try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn standing_roles_are_read_once_beside_their_sessions_with_the_switch_or_without_it() {
     let (core, vendor, mut owner, pair) = fixture().await;
     let watched = Role::limited(&core, &mut owner, &pair, "watched").await;

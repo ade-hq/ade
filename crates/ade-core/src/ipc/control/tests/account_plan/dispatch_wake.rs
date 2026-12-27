@@ -1745,6 +1745,117 @@ async fn an_undated_codex_account_is_asked_once_per_half_hour_across_a_restart()
     assert!(launches.try_recv().is_err());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sending_a_terminal_line_at_an_undated_limit_asks_for_room() {
+    for used in [20, 100] {
+        let core = Core::start_fixture(
+            FakeContainment::Cgroup,
+            "recovery_tick_ms = 600000\nreading_min_interval_ms = 30000\n",
+            Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+        );
+        core.service().pty.test_queue_turn_gates();
+        let questions = Arc::new(AtomicUsize::new(0));
+        let asked = questions.clone();
+        let launches = fake_codex_with_limit(
+            &core,
+            move |_, method| {
+                if method == "account/rateLimits/read" {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                }
+            },
+            |_, _| {},
+            move || used,
+        );
+        let mut team = Team::start(&core).await;
+        let (account, worker, first) = team.codex(&core, &launches).await;
+        let before_stop = now();
+        account.reading_at(&core, 20, before_stop + 60 * 60_000, before_stop);
+        wait("the cached question predates the stop", || {
+            (now() > before_stop).then_some(())
+        })
+        .await;
+        codex_reaches_limit(&core, &account, &worker, &first).await;
+        let terminal = &worker["terminal"];
+        let id = terminal["id"].as_str().unwrap();
+        let generation = terminal["generation"].as_u64().unwrap();
+        let shared = core.service().store_handle().unwrap();
+        let since = shared
+            .lock()
+            .unwrap()
+            .undated_limit(id, generation)
+            .unwrap()
+            .unwrap()
+            .1
+            .since;
+        assert!(before_stop < since);
+        let args = team
+            .assignment(&worker, "A letter for the agent at its limit")
+            .await;
+        ok(&dispatch(&mut team.owner, args).await);
+        assert_one_letter(&core, &worker);
+
+        let attached = terminal_call(
+            &mut team.owner,
+            "terminal.attach",
+            json!({"terminal_id": id, "mode": "control"}),
+        )
+        .await;
+        let before = questions.load(Ordering::SeqCst);
+        let input = |data| json!({"stream": attached["stream"], "expect_generation": generation, "data": data});
+        terminal_call(&mut team.owner, "terminal.input", input("Q29udGludWU=")).await;
+        assert_eq!(
+            questions.load(Ordering::SeqCst),
+            before,
+            "a draft asks nothing"
+        );
+        terminal_call(&mut team.owner, "terminal.input", input("DQ==")).await;
+        terminal_call(
+            &mut team.owner,
+            "terminal.detach",
+            json!({"stream": attached["stream"]}),
+        )
+        .await;
+        wait(
+            "the Enter press asks and saves quota for the running Codex",
+            || {
+                let store = shared.lock().unwrap();
+                let asked_at = store.limits_asked_at(&account.id).unwrap()?;
+                (questions.load(Ordering::SeqCst) == before + 1 && asked_at > since).then_some(())
+            },
+        )
+        .await;
+        let (limit, room) = {
+            let store = shared.lock().unwrap();
+            let current = store.claude_generation(id, generation).unwrap().unwrap();
+            store
+                .limit_before_resume(
+                    id,
+                    generation + 1,
+                    &current.binding.session,
+                    Some(&account.id),
+                )
+                .unwrap()
+        };
+        assert_eq!(room, used == 20);
+        assert_eq!(limit.is_none(), room);
+        assert!(
+            launches.try_recv().is_err(),
+            "the quota question begins no turn"
+        );
+        if room {
+            let (_, resumed) = team.resume(&worker, &launches).await;
+            assert!(resumed.args.last().unwrap().contains("ade mail inbox"));
+            assert_eq!(
+                questions.load(Ordering::SeqCst),
+                before + 1,
+                "the resume reuses the answer from the press"
+            );
+        } else {
+            assert_one_letter(&core, &worker);
+        }
+    }
+}
+
 async fn codex_reaches_limit(core: &Core, account: &Account, worker: &Value, launch: &Launch) {
     codex_turn(core, account, worker, launch, "task_started").await;
     let rollout = account.home.join("sessions/2026/12/18").join(format!(

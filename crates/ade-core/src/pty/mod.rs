@@ -68,7 +68,7 @@ use crate::{
             AccountClient, AdapterNote, AdapterReportSource, AdapterSession, AdapterSessionMode,
             AdapterState, AdapterVerification, ReportArgs,
         },
-        common::{Error, ErrorCode, Principal, Size},
+        common::{Error, ErrorCode, Principal, PrincipalKind, Size},
         envelope::Success,
         events::SubscriptionData,
         terminals::{
@@ -1684,7 +1684,15 @@ impl Manager {
                 service.trace("size_owner_resize_failed");
             }
         }
-        let _pass = enter(fence, principal)?;
+        let quota = (matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone)
+            && input::presses_enter(&data))
+        .then(|| {
+            let shared = service.store_handle()?;
+            let store = shared.lock().expect("store poisoned");
+            message_limit_question(service, &store, &session.id, process.generation)
+        })
+        .flatten();
+        let pass = enter(fence, principal)?;
         let stood = process.writer.line_stands();
         let completion = reserved.submit(data)?;
         if process.writer.line_stands() != stood {
@@ -1693,6 +1701,8 @@ impl Manager {
         if let Some(agent) = &process.agent {
             agent.input();
         }
+        drop(pass);
+        service.read_limits_after_message(quota);
         Ok(completion)
     }
 
@@ -2090,6 +2100,27 @@ impl Manager {
         }
         Ok(())
     }
+}
+
+fn message_limit_question(
+    service: &Service,
+    store: &Store,
+    terminal: &str,
+    generation: u64,
+) -> Option<(String, i64)> {
+    let question = || -> std::result::Result<_, StoreError> {
+        let Some((id, limit)) = store.undated_limit(terminal, generation)? else {
+            return Ok(None);
+        };
+        Ok(store
+            .account(&id)?
+            .filter(|row| row.reads_undated_limits())
+            .map(|_| (id, limit.since)))
+    };
+    question().unwrap_or_else(|_| {
+        service.trace("recovery.message_limit_read_failed");
+        None
+    })
 }
 
 fn terminal(store: &Store, id: &str) -> Result<TerminalRecord> {
