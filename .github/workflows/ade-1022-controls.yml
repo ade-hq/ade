@@ -1,0 +1,82 @@
+name: ADE-1022 controls
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1022-controls"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  controls:
+    name: ${{ matrix.label }} Codex controls
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            label: Linux
+          - os: windows-2025
+            label: Windows
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Windows'
+        name: Use a short temporary directory for fixtures
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Classify the two refusals on the baseline
+        run: |
+          cargo test --locked -p ade-core --lib --no-run
+          control() {
+            local name="$1" assertion="$2" reason="$3" log
+            log="$(mktemp)"
+            if cargo test --locked -p ade-core --lib "$name" -- --test-threads=1 2>&1 | tee "$log"; then
+              printf 'Unexpected pass: %s\n' "$name"
+              return 1
+            fi
+            if grep -Eq '^running 1 test[[:space:]]*$' "$log" &&
+               grep -Fq 'test result: FAILED. 0 passed; 1 failed; 0 ignored' "$log" &&
+               grep -F "$assertion" "$log" | grep -F "$reason"; then
+              printf 'Expected refusal at the named assertion: %s\n' "$name"
+              return 0
+            fi
+            printf 'Control did not reach the required assertion: %s\n' "$name"
+            return 1
+          }
+          failed=0
+          control a_new_session_can_use_a_subscription_with_a_shared_sqlite_home \
+            'shared SQLite home refused:' 'billing_unverified' || failed=1
+          control the_codex_catalogue_is_read_when_two_paths_reach_the_same_launcher \
+            "the same launcher's catalogue:" 'unsupported' || failed=1
+          if [ "$failed" -eq 0 ]; then
+            printf 'Both regression cases fail at their expected assertions on the baseline.\n'
+          fi
+          exit 1
