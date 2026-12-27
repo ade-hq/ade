@@ -1,0 +1,248 @@
+name: ADE-1025 event readers and request room review controls
+
+on:
+  push:
+    branches:
+      - DXVSI/probe-ade-1025-review-delta
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: Linux request room and timing controls
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      NO_COLOR: "1"
+      FORCE_COLOR: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and install Bun
+        run: |
+          node scripts/check-public.mjs
+          bash scripts/ci/hosted-setup.sh bun
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Verify the transport and its readers
+        shell: bash
+        run: |
+          bun run test:ui --reporter=verbose \
+            src/ipc/request-room.test.ts src/ipc/event-requests.test.ts \
+            src/ipc/client.test.ts src/ipc/store.test.ts src/team/core-team-source.test.ts \
+            src/team/sprints.test.ts \
+            src/terminal/attachment.test.ts src/dialogue/reader.test.ts \
+            src/waiting/project-reads.test.ts | tee "$RUNNER_TEMP/request-room-unit.log"
+          grep -F 'ends a foreground wait at its own deadline' "$RUNNER_TEMP/request-room-unit.log"
+          grep -F 'when its terminal tab closes' "$RUNNER_TEMP/request-room-unit.log"
+          grep -F 'reports occupants once at 48' "$RUNNER_TEMP/request-room-unit.log"
+          grep -F 'uses a late merge check' "$RUNNER_TEMP/request-room-unit.log"
+          grep -F "handles its late stream when the tab is open" "$RUNNER_TEMP/request-room-unit.log"
+          grep -F "handles its late stream when the tab is closed" "$RUNNER_TEMP/request-room-unit.log"
+          grep -F 'admits two queued presses at full capacity in submission order' "$RUNNER_TEMP/request-room-unit.log"
+          grep -F 'checks for a place when the last retry pause ends' "$RUNNER_TEMP/request-room-unit.log"
+          grep -F 'skips repeated poll ticks' "$RUNNER_TEMP/request-room-unit.log"
+      - name: Show the press cannot get through without its reserved places
+        shell: bash
+        run: |
+          test "$(grep -Fxc 'const FOREGROUND_PLACES = 8;' ui/src/ipc/client.ts)" -eq 1
+          sed -i 's/^const FOREGROUND_PLACES = 8;$/const FOREGROUND_PLACES = 0;/' ui/src/ipc/client.ts
+          if bun run test:ui --reporter=verbose src/ipc/request-room.test.ts \
+              -t 'reserves room for a press even if one background reader has no pacer' \
+              > "$RUNNER_TEMP/request-room-unreserved.log" 2>&1; then
+            cat "$RUNNER_TEMP/request-room-unreserved.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/request-room-unreserved.log"
+          grep -F "the button's request reached the core" "$RUNNER_TEMP/request-room-unreserved.log"
+          grep -E 'Tests +1 failed' "$RUNNER_TEMP/request-room-unreserved.log"
+          git restore -- ui/src/ipc/client.ts
+      - name: Show an admitted merge check loses its late answer with a reply deadline
+        shell: bash
+        run: |
+          node --input-type=module <<'EOF'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const path = "ui/src/ipc/client.ts";
+          const source = readFileSync(path, "utf8");
+          const anchor = "        request.sent = true;\n";
+          if (source.split(anchor).length !== 2) throw new Error("Missing reply timer insertion point");
+          writeFileSync(path, source.replace(anchor, anchor + `        if (op === "merge.check") {
+                    timer = setTimeout(() => {
+                      abandoned = true;
+                      reject(new CoreSilent("No answer to merge.check"));
+                    }, SLOW_REPLY_MS);
+                  }
+          `));
+          EOF
+          if bun run test:ui --reporter=verbose src/ipc/request-room.test.ts \
+              -t 'uses a late merge check and leaves a different reader free to finish' \
+              > "$RUNNER_TEMP/request-room-merge-deadline.log" 2>&1; then
+            cat "$RUNNER_TEMP/request-room-merge-deadline.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/request-room-merge-deadline.log"
+          grep -F 'merge.check stays pending while the core works' "$RUNNER_TEMP/request-room-merge-deadline.log"
+          grep -E 'Tests +1 failed' "$RUNNER_TEMP/request-room-merge-deadline.log"
+          git restore -- ui/src/ipc/client.ts
+      - name: Show the poll goes out again without the in-flight guard
+        shell: bash
+        run: |
+          test "$(grep -Fxc '    if (reading) return;' ui/src/usage/refresh.ts)" -eq 1
+          sed -i '/^    if (reading) return;$/d' ui/src/usage/refresh.ts
+          if bun run test:ui --reporter=verbose src/ipc/request-room.test.ts \
+              -t 'skips repeated poll ticks while a read is still waiting' \
+              > "$RUNNER_TEMP/request-room-unguarded-poll.log" 2>&1; then
+            cat "$RUNNER_TEMP/request-room-unguarded-poll.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/request-room-unguarded-poll.log"
+          grep -F 'only one poll while its answer is held' "$RUNNER_TEMP/request-room-unguarded-poll.log"
+          grep -E 'Tests +1 failed' "$RUNNER_TEMP/request-room-unguarded-poll.log"
+          git restore -- ui/src/usage/refresh.ts
+      - name: Show a read misses room without its final admission attempt
+        shell: bash
+        run: |
+          test "$(grep -Fc 'await waitBeforeRetry(Math.min(left, delay), signal);' ui/src/ipc/client.ts)" -eq 1
+          sed -i '/await waitBeforeRetry(Math.min(left, delay), signal);/a\      if (performance.now() >= due) throw new CoreSilent("No answer while waiting for request room");' ui/src/ipc/client.ts
+          if bun run test:ui --reporter=verbose src/ipc/request-room.test.ts \
+              -t 'checks for a place when the last retry pause ends' \
+              > "$RUNNER_TEMP/request-room-last-wait.log" 2>&1; then
+            cat "$RUNNER_TEMP/request-room-last-wait.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/request-room-last-wait.log"
+          grep -F 'the last wait checks for free room' "$RUNNER_TEMP/request-room-last-wait.log"
+          grep -E 'Tests +1 failed' "$RUNNER_TEMP/request-room-last-wait.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ always() }}
+        with:
+          name: request-room-unit
+          path: ${{ runner.temp }}/request-room-*.log
+          if-no-files-found: warn
+          retention-days: 7
+
+  browser:
+    name: Linux ${{ matrix.engine }} request room and recovery
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
+      NO_COLOR: "1"
+      FORCE_COLOR: "0"
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and install Bun
+        run: |
+          node scripts/check-public.mjs
+          bash scripts/ci/hosted-setup.sh bun
+      - name: Build the product candidate
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Check coalescing and recovery in the PM tab
+        shell: bash
+        run: |
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 \
+            --reporter=list --trace=retain-on-failure ui/e2e/request-room.spec.ts | tee "$RUNNER_TEMP/request-room-browser.log"
+          grep -E '6 passed' "$RUNNER_TEMP/request-room-browser.log"
+          sed -n 's/^.*ADE-1025 request room: //p' "$RUNNER_TEMP/request-room-browser.log" |
+            jq --exit-status --slurp '
+              length == 3 and
+              all(.[]; (.afterSwitch.limits | length) == 0) and
+              (map(.afterBurst.pending | length) | sort) == [0, 0, 1] and
+              (map(.afterSwitch.refusedPm | length) | sort) == [0, 0, 2] and
+              all(.[]; all(.afterBurst.pending[]; .operation == "project.run.show"))
+            '
+      - name: Show a refused tab stays empty without automatic retry
+        shell: bash
+        run: |
+          test "$(grep -Fc 'if (!roomUnadmitted(error, limit)) throw error;' ui/src/ipc/client.ts)" -eq 1
+          sed -i 's/if (!roomUnadmitted(error, limit)) throw error;/if (error instanceof CoreError || !roomUnadmitted(error, limit)) throw error;/' ui/src/ipc/client.ts
+          bun run build
+          if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 \
+              --reporter=list --trace=retain-on-failure --grep 'PM tab loads by itself|immediate project run replies' \
+              ui/e2e/request-room.spec.ts > "$RUNNER_TEMP/request-room-no-retry.log" 2>&1; then
+            cat "$RUNNER_TEMP/request-room-no-retry.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/request-room-no-retry.log"
+          grep -E '1 passed' "$RUNNER_TEMP/request-room-no-retry.log"
+          grep -E '1 failed' "$RUNNER_TEMP/request-room-no-retry.log"
+          grep -E 'Expected:.*attaching' "$RUNNER_TEMP/request-room-no-retry.log"
+          grep -E 'Received:.*error' "$RUNNER_TEMP/request-room-no-retry.log"
+          git restore -- ui/src/ipc/client.ts
+      - name: Show each burst fails without its reader pacer
+        shell: bash
+        run: |
+          without_pacer() {
+            local base="$1" path="$2" pattern="$3" assertion="$4" label="$5"
+            local log="$RUNNER_TEMP/request-room-unpaced-$label.log"
+            git restore --source="$base" -- "$path"
+            bun run build
+            if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 \
+                --reporter=list --trace=retain-on-failure --grep "$pattern" \
+                ui/e2e/request-room.spec.ts > "$log" 2>&1; then
+              cat "$log"
+              exit 1
+            fi
+            cat "$log"
+            grep -F "$assertion" "$log"
+            grep -E '1 failed' "$log"
+            git restore -- "$path"
+          }
+          without_pacer 53f38f8ff0c905d4f49b21dd540a80de24054169 ui/src/core/ProjectRun.tsx \
+            'PM tab with slow project run replies' 'only one project.run.show may be in flight' project-run
+          without_pacer e7db359207db3d07d31eaa771d682ea36a26c865 ui/src/team/OwnerPages.tsx \
+            'decision\.list.*joins a burst' 'only one reader request may be in flight' decisions
+          without_pacer e7db359207db3d07d31eaa771d682ea36a26c865 ui/src/terminal/AnswerStrip.tsx \
+            'agent\.question.*joins a burst' 'only one reader request may be in flight' question
+          without_pacer e7db359207db3d07d31eaa771d682ea36a26c865 ui/src/overview/StrictnessCard.tsx \
+            'strictness\.get.*joins a burst' 'only one reader request may be in flight' strictness
+      - name: Show a failed repeat clears the question without keeping the last answer
+        shell: bash
+        run: |
+          test "$(grep -Fxc '        if (next === undefined) return;' ui/src/terminal/AnswerStrip.tsx)" -eq 1
+          sed -i '/^        if (next === undefined) return;$/d; s/setQuestion(next);/setQuestion(next ?? null);/' ui/src/terminal/AnswerStrip.tsx
+          bun run build
+          if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 \
+              --reporter=list --trace=retain-on-failure --grep 'agent\.question.*joins a burst' \
+              ui/e2e/request-room.spec.ts > "$RUNNER_TEMP/request-room-failed-question.log" 2>&1; then
+            cat "$RUNNER_TEMP/request-room-failed-question.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/request-room-failed-question.log"
+          grep -F 'a failed repeat keeps the question and its buttons visible' "$RUNNER_TEMP/request-room-failed-question.log"
+          grep -E '1 failed' "$RUNNER_TEMP/request-room-failed-question.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ always() }}
+        with:
+          name: request-room-${{ matrix.engine }}
+          path: |
+            artifacts/browser
+            ${{ runner.temp }}/request-room-*.log
+          if-no-files-found: warn
+          retention-days: 7
