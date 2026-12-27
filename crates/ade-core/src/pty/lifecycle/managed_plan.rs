@@ -44,11 +44,14 @@ pub(super) mod kept_off;
 mod other_model;
 pub(super) mod route;
 pub(super) mod silence;
+mod stored_token;
 mod successor;
 pub(super) mod unread;
 
 pub(super) use bans::Launching;
 use history::{Asked, Made};
+use stored_token::NamedPlan;
+pub(super) use stored_token::TokenQuestion;
 pub(super) use successor::{
     chosen_client, failback, failback_waits, running_overloaded, start_fresh_on, successor,
 };
@@ -412,6 +415,8 @@ struct Criteria {
     /// where the token of a subscription pays. The token pays for the asking agent already, so the
     /// start may go there when no other account takes it (`or_own_token`).
     own_token: Option<String>,
+    /// The account whose client named the plan for this very start, over a stored token.
+    named_plan: Option<NamedPlan>,
     /// This choice came to that point.
     token_admitted: bool,
 }
@@ -759,6 +764,7 @@ impl Criteria {
         }
         self.waive(store, &mut snapshot, false)?;
         self.admit_own_token(store, &mut snapshot)?;
+        self.admit_named_plan(store, &mut snapshot)?;
         if let Some(at) = admitted_at
             && let Some(account) = snapshot
                 .accounts
@@ -784,6 +790,13 @@ impl Criteria {
 impl Pick {
     pub(super) fn plan(&self) -> &EffectiveAccountPlan {
         &self.criteria.plan
+    }
+
+    /// Whether the client of the chosen account has just named the plan for this start
+    /// (`TokenQuestion`), so that nobody asks it again.
+    pub(super) fn on_named_plan(&self) -> bool {
+        let named = self.criteria.named_plan.as_ref();
+        named.is_some_and(|named| named.is_on(&self.selected.account_id))
     }
 
     /// Whether the start goes to the asking agent's own account on a token.
@@ -868,6 +881,9 @@ impl Pick {
             Hold::on(store, &self.selected.account_id, now()).map_err(store_failure)?
         {
             return Err(held_after_choice(&hold));
+        }
+        if let Some(named) = (self.criteria.named_plan.as_ref()).filter(|_| self.on_named_plan()) {
+            named.still_stands(service, store)?;
         }
         let decision = self.criteria.evaluate(
             store,
@@ -1746,6 +1762,16 @@ pub(super) fn choose(
     choose_after_reset(service, db, plan, request, review, cwd, choice)
 }
 
+/// Who asks, the accounts that the start leaves out, what is written down of the choice, and the
+/// questions that it may put to a client.
+pub(super) type AskedChoice<'a> = (
+    Asker,
+    BTreeSet<String>,
+    Asked,
+    &'a mut PressedCharges,
+    &'a mut TokenQuestion,
+);
+
 /// `choose` for a start that somebody asked for (`Criteria::or_unasked`).
 pub(super) fn choose_asked(
     service: &Service,
@@ -1754,7 +1780,7 @@ pub(super) fn choose_asked(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (asker, excluded, asked, pressed): (Asker, BTreeSet<String>, Asked, &mut PressedCharges),
+    (asker, excluded, asked, pressed, token): AskedChoice<'_>,
 ) -> Result<Pick> {
     let scan = Scan {
         excluded,
@@ -1773,7 +1799,7 @@ pub(super) fn choose_asked(
         request,
         review,
         cwd,
-        (scan, Some(asked), Some(pressed)),
+        (scan, Some(asked), Some((pressed, token))),
     )
 }
 
@@ -1808,8 +1834,13 @@ fn choose_with(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (mut scan, asked, mut pressed): (Scan, Option<Asked>, Option<&mut PressedCharges>),
+    (mut scan, asked, questions): (
+        Scan,
+        Option<Asked>,
+        Option<(&mut PressedCharges, &mut TokenQuestion)>,
+    ),
 ) -> Result<Pick> {
+    let (mut pressed, mut token) = questions.unzip();
     let own = scan.own.take();
     let proven = scan.proven.take();
     let asker = scan.asker.clone();
@@ -1823,6 +1854,7 @@ fn choose_with(
             cwd,
             scan.clone(),
         )?;
+        criteria.named_plan = token.as_deref().and_then(TokenQuestion::named);
         let store = db.lock().expect("store poisoned");
         if let Some(account) = &proven {
             criteria.proven = Proven::of(service, &store, account.clone())?;
@@ -1898,7 +1930,14 @@ fn choose_with(
             })
         }
         pick::Outcome::Refused { .. } => {
-            history::refused(service, &mut store, &criteria, &made);
+            // With a question still open the start is not refused yet, so nothing is written down.
+            let open = match token.as_deref_mut() {
+                Some(token) => token.opens(&store, &criteria, &asker, decision)?,
+                None => false,
+            };
+            if !open {
+                history::refused(service, &mut store, &criteria, &made);
+            }
             let chosen = criteria.request.chosen_client();
             let mut failure = no_room(decision, chosen, own.as_ref());
             if let Some(account) = charge_check {
@@ -2353,6 +2392,7 @@ fn prepare(
         proven: None,
         unasked: Vec::new(),
         own_token,
+        named_plan: None,
         token_admitted: false,
     };
     Ok((policy, criteria))
@@ -2427,10 +2467,15 @@ impl Walk {
         }
     }
 
+    /// Whether its time is used up.
+    pub(super) fn spent(&self) -> bool {
+        (self.until).is_some_and(|until| std::time::Instant::now() >= until)
+    }
+
     /// Whether no further account is asked. The first one always is.
     pub(super) fn over(&mut self) -> bool {
         let further = std::mem::replace(&mut self.asked, true);
-        further && (self.until).is_some_and(|until| std::time::Instant::now() >= until)
+        further && self.spent()
     }
 }
 
