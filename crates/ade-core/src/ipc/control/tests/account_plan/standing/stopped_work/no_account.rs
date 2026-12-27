@@ -39,16 +39,28 @@ async fn set_reset_recovery(core: &Core, owner: &mut Client, role: &Value, on: b
 
 /// The recovery has looked for an account and waits for this.
 async fn waits_for(core: &Core, reason: &str) {
+    wait("the first look of the recovery", || waits(core, reason)).await;
+}
+
+/// The same where the core looks by itself only every ten minutes. The end of the agent is stored
+/// before the recovery is told of it, and a look between the two finds nothing.
+async fn looks_until_it_waits_for(core: &Core, reason: &str) {
+    let service = core.service();
     wait("the first look of the recovery", || {
-        let waits = "SELECT count(*) FROM recovery_episodes
-                     WHERE closed_at IS NULL AND wait_reason = ?1";
-        let waits: i64 = core
-            .db()
-            .query_row(waits, [reason], |row| row.get(0))
-            .unwrap();
-        (waits == 1).then_some(())
+        crate::supervisor::duty::tick(&service);
+        waits(core, reason)
     })
     .await;
+}
+
+fn waits(core: &Core, reason: &str) -> Option<()> {
+    let waits = "SELECT count(*) FROM recovery_episodes
+                 WHERE closed_at IS NULL AND wait_reason = ?1";
+    let waits: i64 = core
+        .db()
+        .query_row(waits, [reason], |row| row.get(0))
+        .unwrap();
+    (waits == 1).then_some(())
 }
 
 fn deadline_passes(core: &Core) {
@@ -627,8 +639,7 @@ async fn wait_at_all_accounts_limit(core: &Core, owner: &mut Client, pair: &Pair
         .pty
         .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
     stopped(core, &worker.started["terminal"]).await;
-    crate::supervisor::duty::tick(&service);
-    waits_for(core, "limit").await;
+    looks_until_it_waits_for(core, "limit").await;
     let overage = json!({"account_id": pair.first.id, "overage": "possible"});
     ok(&owner.req("account.update", overage).await);
 }
