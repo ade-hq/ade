@@ -1,4 +1,4 @@
-name: ADE-1072 charge question after a status report
+name: ADE-1072 charge question receipts
 on:
   push:
     branches: ["DXVSI/probe-ade-1072-status-reading"]
@@ -8,84 +8,142 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
-  BASE: 0b9abe8f88abf50f311af73ec5aaa28d62972f97
-  CASES: ipc::control::tests::account_plan::standing::charge_recovery::review
+  BEFORE_SEND: 2df5e843a2e0e5ba3d48a8ec1ba6bbaa6f76eb1e
+  BEFORE_NOTICE: 8a4dbb3476ce855913d4a8e9bc577e368f9120ed
+  RECOVERY: ipc::control::tests::account_plan::standing::charge_recovery
+  NO_ACCOUNT: ipc::control::tests::account_plan::standing::stopped_work::no_account
 defaults:
   run:
     shell: bash
 jobs:
-  cases:
+  clippy:
     if: github.repository == 'ade-hq/ade'
-    name: Charge recovery (${{ matrix.lane }})
+    name: Clippy (${{ matrix.runner }})
     strategy:
       fail-fast: false
       matrix:
-        lane: [review-fixes, before-review]
-    runs-on: ubuntu-24.04
+        include:
+          - { runner: ubuntu-24.04, features: "test-loopback,sandbox" }
+          - { runner: windows-2025, features: test-loopback }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    env:
+      FEATURES: ${{ matrix.features }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Restore the reviewed core
-        if: matrix.lane == 'before-review'
-        run: |
-          git fetch --depth=1 origin "$BASE"
-          git restore --source "$BASE" --worktree -- \
-            crates/ade-core/src/accounts/{claude_question,extra_usage,limits}.rs \
-            crates/ade-core/src/pty/lifecycle/roles/recovery.rs \
-            crates/ade-core/src/store/recovery.rs crates/ade-core/src/supervisor/duty.rs
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - run: bun install --frozen-lockfile
-      - id: assets
-        run: bun run build
-      - run: bash scripts/ci/tests-in-memory.sh
-      - name: Run the three corrected scenes
-        env:
-          LANE: ${{ matrix.lane }}
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
         run: |
-          cases=(
-            the_first_repeat_reaches_the_program_after_the_default_reader_interval
-            one_episode_gets_a_new_charge_schedule_after_its_limit_wait
-            an_unknown_charge_answer_does_not_replace_a_reached_limit_reason
-          )
-          markers=(
-            'the first scheduled repeat reaches the stand-in program'
-            'a limit ends the earlier charge wait|charge_recovery/review.rs:205:'
-            'the reached limit names its own reason'
-          )
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: cargo clippy --locked -p ade-core --features "$FEATURES" --all-targets -- -D warnings
+  cases:
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    name: Charge recovery (${{ matrix.lane }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { lane: linux, runner: ubuntu-24.04, features: "test-loopback,sandbox" }
+          - { lane: windows, runner: windows-2025, features: test-loopback }
+          - { lane: before-send, runner: ubuntu-24.04, features: "test-loopback,sandbox" }
+          - { lane: before-notice, runner: ubuntu-24.04, features: "test-loopback,sandbox" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      LANE: ${{ matrix.lane }}
+      FEATURES: ${{ matrix.features }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - id: assets
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Windows repeat with all Git failure output
+        id: windows-repeat
+        if: matrix.lane == 'windows'
+        run: |
+          case_name="$RECOVERY::a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait"
+          for round in 1 2 3; do
+            echo "Codex recovery round $round"
+            cargo test --locked -p ade-core --features "$FEATURES" --lib "$case_name" -- --exact --nocapture
+          done
+      - name: Run both whole groups
+        if: >-
+          (matrix.lane == 'linux' && success()) ||
+          (matrix.lane == 'windows' && steps.windows-repeat.outcome == 'success')
+        run: |
+          failures=0
+          for group in "$RECOVERY" "$NO_ACCOUNT"; do
+            cargo test --locked -p ade-core --features "$FEATURES" --lib "$group" -- --nocapture || failures=1
+          done
+          exit "$failures"
+      - name: Restore the product without the relevant change
+        if: matrix.lane == 'before-send' || matrix.lane == 'before-notice'
+        run: |
+          if [[ "$LANE" == before-send ]]; then
+            git restore --source "$BEFORE_SEND" --worktree -- \
+              crates/ade-core/src/accounts/{claude_question,codex,limits}.rs \
+              crates/ade-core/src/supervisor/duty.rs
+          else
+            git restore --source "$BEFORE_NOTICE" --worktree -- crates/ade-core/src/supervisor/duty.rs
+          fi
+      - name: Check the negative assertions
+        if: matrix.lane == 'before-send' || matrix.lane == 'before-notice'
+        run: |
+          if [[ "$LANE" == before-send ]]; then
+            cases=(
+              a_newer_status_line_does_not_skip_the_waiting_roles_charge_question
+              a_busy_claude_folder_does_not_consume_the_charge_retry
+            )
+            markers=(
+              "a real status report cannot answer the waiting roles' charge question"
+              "the busy home sent no charge question"
+            )
+          else
+            cases=(a_codex_server_that_never_initializes_still_sends_one_wait_notice)
+            markers=("one notice after half an hour even if no charge question could be sent")
+          fi
           mismatch=0
           for index in "${!cases[@]}"; do
-            case_name="$CASES::${cases[index]}"
+            case_name="$RECOVERY::review::${cases[index]}"
             log=$(mktemp)
-            result=0
-            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" -- --exact --nocapture 2>&1 | tee "$log" || result=${PIPESTATUS[0]}
-            if [[ "$LANE" == review-fixes ]]; then
-              if (( result != 0 )) || ! grep -qF "test $case_name ... ok" "$log"; then
-                mismatch=1
-              fi
-            elif (( result == 0 )) || ! grep -qF "test $case_name ... FAILED" "$log" || ! grep -Eq "${markers[index]}" "$log"; then
+            if cargo test --locked -p ade-core --features "$FEATURES" --lib "$case_name" -- --exact --nocapture 2>&1 | tee "$log"; then
+              echo "::error::The case passed without its product change: $case_name"
+              mismatch=1
+            elif ! grep -qF "test $case_name ... FAILED" "$log" ||
+                 ! grep -qF "assertion \`left == right\` failed: ${markers[index]}" "$log"; then
+              echo "::error::The case failed before reaching its assertion: $case_name"
               mismatch=1
             fi
           done
           if (( mismatch )); then exit 2; fi
-          if [[ "$LANE" == before-review ]]; then exit 1; fi
-      - name: Reproduce the skipped charge question
-        if: always() && !cancelled() && steps.assets.outcome == 'success' && matrix.lane == 'review-fixes'
-        run: |
-          case_name="$CASES::a_newer_status_line_does_not_skip_the_waiting_roles_charge_question"
-          log=$(mktemp)
-          if cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" -- --exact --nocapture 2>&1 | tee "$log"; then
-            echo '::error::The current product did not reproduce the skipped question.'
-            exit 2
-          fi
-          if ! grep -qF "test $case_name ... FAILED" "$log" ||
-            ! grep -qF "a real status report cannot answer the waiting roles' charge question" "$log"; then
-            echo '::error::The case did not reach the missing question assertion.'
-            exit 2
-          fi
           exit 1
