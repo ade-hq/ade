@@ -37,10 +37,9 @@ jobs:
           python3 - <<'PY_GRANT'
           import json
           import os
-          import re
           import time
           from datetime import datetime
-          from urllib.error import URLError
+          from http.client import HTTPException
           from urllib.parse import urlencode
           from urllib.request import Request, urlopen
 
@@ -50,16 +49,25 @@ jobs:
           sha = os.environ["GITHUB_SHA"]
           base = f"https://api.github.com/repos/{repository}/actions/"
 
-          def api(path):
+          def api(path, end):
               request = Request(base + path, headers={
                   "Accept": "application/vnd.github+json",
                   "Authorization": "Bearer " + os.environ["GH_TOKEN"],
               })
-              with urlopen(request, timeout=4) as response:
-                  return json.load(response)
+              while True:
+                  remaining = end - time.time()
+                  if remaining <= 0:
+                      raise TimeoutError
+                  try:
+                      with urlopen(request, timeout=min(4, remaining)) as response:
+                          return json.load(response)
+                  except (OSError, HTTPException):
+                      time.sleep(min(5, max(0, end - time.time())))
 
           def receives_grant():
-              owned = api(f"runs/{companion}")
+              # The first successful read supplies the real run deadline.
+              end = time.time() + 240
+              owned = api(f"runs/{companion}", end)
               if owned["path"].split("@", 1)[0] != ".github/workflows/page-side-companion.yml":
                   return False
               if (
@@ -70,9 +78,9 @@ jobs:
               ):
                   return False
               query = urlencode({"event": "push", "branch": branch, "head_sha": sha})
-              end = datetime.fromisoformat(owned["created_at"]).timestamp() + 240
+              end = min(end, datetime.fromisoformat(owned["created_at"]).timestamp() + 240)
               while time.time() < end:
-                  receipt = api(f"workflows/page-side.yml/runs?{query}&per_page=100")
+                  receipt = api(f"workflows/page-side.yml/runs?{query}&per_page=100", end)
                   runs = receipt["workflow_runs"]
                   if receipt["total_count"] > len(runs):
                       return False
@@ -89,9 +97,8 @@ jobs:
                   if exact:
                       controller = exact[0]
                       cutoff = int(datetime.fromisoformat(controller["created_at"]).timestamp()) + 240
-                      if time.time() > cutoff:
-                          return False
-                      artifacts = api(f"runs/{controller['id']}/artifacts")["artifacts"]
+                      end = min(end, cutoff)
+                      artifacts = api(f"runs/{controller['id']}/artifacts", end)["artifacts"]
                       decisions = [
                           item for item in artifacts
                           if item["name"].startswith("page-route-") and not item["expired"]
@@ -99,22 +106,22 @@ jobs:
                       if decisions:
                           if len(decisions) != 1 or decisions[0]["name"] != f"page-route-owned-{companion}-{cutoff}":
                               return False
-                          jobs = api(f"runs/{companion}/attempts/1/jobs")["jobs"]
+                          jobs = api(f"runs/{companion}/attempts/1/jobs", end)["jobs"]
                           return (
                               len(jobs) == 1
                               and jobs[0]["status"] == "in_progress"
                               and jobs[0]["runner_id"]
                               and datetime.fromisoformat(jobs[0]["started_at"]).timestamp() <= cutoff - 60
-                              and time.time() <= cutoff
+                              and time.time() <= end
                           )
                       if controller["status"] == "completed":
                           return False
-                  time.sleep(5)
+                  time.sleep(min(5, max(0, end - time.time())))
               return False
 
           try:
               granted = receives_grant()
-          except (URLError, TimeoutError, ValueError, KeyError, TypeError):
+          except (OSError, HTTPException, ValueError, KeyError, TypeError):
               granted = False
           if not granted:
               raise SystemExit("Missing or expired page route grant. Checkout did not run.")
