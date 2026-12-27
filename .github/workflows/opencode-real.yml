@@ -1,4 +1,5 @@
 name: real opencode
+# ADE-1000: run the unchanged OpenCode suite on the corrected group 80 join.
 
 # ADE-537: the official OpenCode 2 builds that ADE pins, started, stopped, killed and resumed by
 # ADE's own adapter. The model provider is a local stand-in (aimock, MIT), so there is no account,
