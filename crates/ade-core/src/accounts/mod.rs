@@ -80,9 +80,12 @@ use crate::{
 
 type Result<T> = std::result::Result<T, Error<ErrorCode>>;
 
+pub(crate) mod unknown_limit;
+
 pub(crate) struct Registry {
     pub(crate) vendor_timeout: Duration,
     pub(crate) limits: limits::Policy,
+    pub(crate) unknown_limits: unknown_limit::Offers,
     pub(crate) moves: moves::Policy,
     // The latest install of each client (accounts.md 2.7), in memory.
     pub(crate) installs: install::Installs,
@@ -142,6 +145,7 @@ impl Default for Registry {
         Self {
             vendor_timeout: Duration::from_secs(15),
             limits: limits::Policy::default(),
+            unknown_limits: unknown_limit::Offers::default(),
             moves: moves::Policy::default(),
             installs: install::Installs::default(),
             folders: Arc::default(),
@@ -436,7 +440,7 @@ impl Service {
                 Ok(selected) => selected,
                 Err(mut refusal) => {
                     drop(store);
-                    if gates == gate::Gates::Pressed
+                    if gates.direct_press()
                         && refusal.code == ErrorCode::NoAccount
                         && refusal
                             .details

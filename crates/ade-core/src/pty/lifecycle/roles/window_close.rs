@@ -547,7 +547,7 @@ pub(in crate::pty::lifecycle) fn check_pressed_resume_limit(
         json!({"reason": "restore_limit", "resets_at": reset}),
     );
     if let Some(account) = &account
-        && matches!(gates, gate::Gates::Pressed | gate::Gates::PressedAtFull(_))
+        && gates.offers_full_confirmation()
         && gate::can_offer_full_confirmation(service, store, account, row.project_id.as_deref(), at)
             .map_err(store_failure)?
     {
@@ -565,7 +565,13 @@ pub(in crate::pty::lifecycle) fn keep_restore_reason(
         && cause.code == ErrorCode::AccountUnusable
         && cause.details.get("reason").and_then(Value::as_str) == Some("vendor_limit_reached")
     {
-        for key in ["account_id", "client", "confirm_full_limit", "resets_at"] {
+        for key in [
+            "account_id",
+            "client",
+            "confirm_full_limit",
+            crate::accounts::unknown_limit::FIELD,
+            "resets_at",
+        ] {
             if let Some(value) = cause.details.remove(key) {
                 held.details.insert(key.into(), value);
             }

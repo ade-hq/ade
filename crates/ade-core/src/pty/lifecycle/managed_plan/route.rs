@@ -122,7 +122,7 @@ pub(in crate::pty::lifecycle) struct Press {
     asked: Option<Asked>,
     /// `Gates::Pressed` for a preview: it answers for the person's press.
     gates: Gates,
-    /// The session account shown when the owner confirmed the saved vendor limit.
+    /// The session account named in the person's limit confirmation.
     confirmed_account: Option<String>,
     asker: Asker,
     /// An agent asked for the start and no person: the client says first who pays.
@@ -456,7 +456,7 @@ impl Press {
         press.by_person = super::is_person(&request.principal);
         press.asks = Some(request.principal.clone());
         press.gates = gates;
-        if matches!(gates, Gates::PressedAtFull(_)) {
+        if gates.confirmation_pointer().is_some() {
             press.confirmed_account.clone_from(&args.expect_account_id);
         }
         press.asker = match gates {
@@ -466,6 +466,9 @@ impl Press {
             | Gates::AskedOnOwn
             | Gates::Pressed
             | Gates::PressedWithoutFull
+            | Gates::PressedWithUnknown
+            | Gates::PressedByPlan
+            | Gates::PressedAtUnknown(_)
             | Gates::PressedAtFull(_) => Asker::of(store, &request.principal)?,
         };
         press.unpressed = !is_person(&request.principal);
@@ -637,8 +640,8 @@ impl Press {
                 open: false,
             });
         }
-        if matches!(self.gates, Gates::PressedAtFull(_)) {
-            return Err(super::super::invalid("/args/confirm_full_limit"));
+        if let Some(pointer) = self.gates.confirmation_pointer() {
+            return Err(super::super::invalid(pointer));
         }
         self.by_plan(service, db, false)
     }
@@ -748,7 +751,7 @@ impl Press {
         }
         let asks = self.unpressed && !preview;
         let project = self.role.project_id.as_str();
-        let confirming = matches!(self.gates, Gates::PressedAtFull(_));
+        let confirming = self.gates.confirmation_pointer().is_some();
         let key = |row: &AccountRecord| {
             row.account.payer() == Payer::Key
                 || if confirming {
@@ -758,9 +761,14 @@ impl Press {
                 }
         };
         let offers = |store: &Store, row: &AccountRecord| -> Result<bool> {
-            Ok(!preview
-                && self.gates == Gates::Pressed
-                && gate::can_offer_full_confirmation(service, store, row, Some(project), now())
+            if preview {
+                return Ok(false);
+            }
+            let at = now();
+            Ok(self.gates.direct_press()
+                && gate::can_offer_full_confirmation(service, store, row, Some(project), at)
+                    .map_err(store_failure)?
+                || gate::can_offer_unknown(service, store, row, Some(project), at, self.gates)
                     .map_err(store_failure)?)
         };
         let (row, read_due, refresh_full) = {
@@ -825,7 +833,11 @@ impl Press {
                 .account(id)
                 .map_err(store_failure)?
                 .ok_or_else(changed)?;
-            if gate::confirmed_full_at(service, &current, now(), self.gates).is_some() {
+            let at = now();
+            if gate::confirmed_full_at(service, &current, at, self.gates).is_some()
+                || gate::confirmed_unknown(service, &store, &current, Some(project), at, self.gates)
+                    .map_err(store_failure)?
+            {
                 if checked && !pressed.read(id) {
                     pressed.note_gate_read(id);
                 }
@@ -1041,7 +1053,7 @@ impl Press {
                 self.own_account(service, db, source, preview, pressed.gate_read(&account_id))?
             } else {
                 let to = (client, account_id.as_str());
-                if !preview && self.gates == Gates::Pressed {
+                if !preview && (self.gates.direct_press() || self.gates == Gates::PressedByPlan) {
                     let (kind, _) = active_route(db, &self.role)?;
                     let store = db.lock().expect("store poisoned");
                     super::refuse_ambiguous_full(
@@ -1103,7 +1115,7 @@ impl Press {
                     }
                     own_charge_check = cause.details.get(CHARGE_CHECK).cloned();
                     own = no_room_there(&source.account_id, &cause);
-                    if !preview && cause.details.contains_key("confirm_full_limit") {
+                    if !preview && gate::has_limit_offer(&cause) {
                         own_confirmation = Some((source.client, cause));
                     }
                 }
@@ -1148,9 +1160,11 @@ impl Press {
                         own: own.clone(),
                         proven: None,
                         asker: self.asker.clone(),
-                        offer_full: self.source.is_none()
-                            && self.gates == Gates::Pressed
-                            && !preview,
+                        limit_offers: if self.source.is_none() && !preview {
+                            self.gates
+                        } else {
+                            Gates::Strict
+                        },
                         new_agent: false,
                         new_project: false,
                     },
@@ -1334,7 +1348,7 @@ pub(in crate::pty::lifecycle) fn again(
         proven: None,
         // Only a person replaces an agent so.
         asker: if asked { Asker::Person } else { Asker::Core },
-        offer_full: false,
+        limit_offers: Gates::Strict,
         new_agent: false,
         new_project: false,
     };

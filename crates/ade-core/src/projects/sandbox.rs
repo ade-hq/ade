@@ -215,6 +215,7 @@ pub(crate) fn create(
                 by_plan: false,
                 expect_account_id: None,
                 confirm_full_limit: None,
+                confirm_unknown_limit: None,
                 model: None,
                 effort: None,
                 prompt: None,

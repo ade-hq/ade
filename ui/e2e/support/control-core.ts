@@ -9,6 +9,7 @@ import type { Args, Result } from "../../src/ipc/wire";
 import type {
   Common_Account,
   Common_ConfirmFullLimit,
+  Common_ConfirmUnknownLimit,
   Common_AccountClientInfo,
   Common_AccountMove,
   Common_AdapterHandoverFile,
@@ -718,6 +719,12 @@ export type ControlSetup = {
     legacy?: true;
     reason?: "restore_limit";
   };
+  unknownLimit?: {
+    account: string;
+    name: string;
+    offerId: string;
+    mayChargeExtra: boolean;
+  };
   /** Hold the role snapshot until the case lets the core answer. */
   holdRoleList?: boolean;
   /** The files of the role's pack: the core answers `agent.handover_pack`. */
@@ -1136,6 +1143,7 @@ function controlBridge(setup: BridgeSetup) {
     ...(setup.fullLimit && !setup.fullLimit.legacy
       ? ["confirm_full_limit"]
       : []),
+    ...(setup.unknownLimit ? ["confirm_unknown_limit"] : []),
     ...(setup.unreadWait ? ["unread_wait"] : []),
     ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),
@@ -1912,6 +1920,26 @@ function controlBridge(setup: BridgeSetup) {
                   ? { stale_undated: true }
                   : {}),
                 ...(mayChargeExtra ? { may_charge_extra: true } : {}),
+              },
+            });
+        }
+        if (setup.unknownLimit) {
+          const { account, name, offerId, mayChargeExtra } = setup.unknownLimit;
+          const confirm = args.confirm_unknown_limit as
+            Common_ConfirmUnknownLimit | undefined;
+          if (
+            confirm?.offer_id !== offerId ||
+            args.expect_account_id !== account ||
+            Boolean(confirm.confirm_extra_charge) !== mayChargeExtra
+          )
+            return refuse(id, "account_unusable", {
+              account_id: account,
+              client: setup.accounts?.find(({ id }) => id === account)?.client,
+              reason: "vendor_limit_unknown",
+              confirm_unknown_limit: {
+                offer_id: offerId,
+                account_name: name,
+                may_charge_extra: mayChargeExtra,
               },
             });
         }
