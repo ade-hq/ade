@@ -150,6 +150,8 @@ pub(super) fn prepare(
         AccountClient::ClaudeCode => {
             let mut found = claude_environment(env);
             found.push(claude_config(home, "settings.json"));
+            // The client's own copy of what its server sets for an organisation.
+            found.push(claude_config(home, "remote-settings.json"));
             for root in project_ancestors(cwd) {
                 found.push(claude_config(root, ".claude/settings.json"));
                 found.push(claude_config(root, ".claude/settings.local.json"));
