@@ -503,7 +503,7 @@ impl Manager {
 
     /// Handle agent.go_on: the letters and events that wait since the payer changed come now, and so
     /// do the next ones, until another payer or another session is there (accounts.md 1.7).
-    pub(crate) fn go_on(
+    pub(crate) fn let_go_on(
         &self,
         service: &Service,
         principal: &Principal,

@@ -1454,7 +1454,7 @@ impl Service {
                     .answer(self, principal, &call.args)
                     .map(Execution::Answer);
             }
-            Request::AgentGoOn(call) => object(self.pty.go_on(self, principal, &call.args)?),
+            Request::AgentGoOn(call) => object(self.pty.let_go_on(self, principal, &call.args)?),
             Request::DialogueTurn(call) => {
                 object(self.pty.dialogue_turn(self, principal, &call.args)?)
             }
