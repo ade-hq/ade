@@ -1,0 +1,186 @@
+name: ADE-1000 undated vendor window and launch consent
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1000-r6"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  WINDOW: ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::vendor_window::a_full_window_without_a_reset_needs_a_finished_turn_to_show_room
+  DELIVERY: abc0072468d887d9e51c2ef616d3f363e24bdcce
+jobs:
+  window:
+    name: Undated vendor window and status-line parser
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Red without retention of undated full windows
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("crates/ade-core/src/accounts/limits.rs")
+          program = path.read_text()
+          before, part = program.split("fn full_claude_window(", 1)
+          body, after = part.split("\n}", 1)
+          old = ".is_none_or(|reset| reset > at)"
+          assert body.count(old) == 1
+          path.write_text(before + "fn full_claude_window(" + body.replace(old, ".is_some_and(|reset| reset > at)") + "\n}" + after, newline="\n")
+          PY
+          rc=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$WINDOW" -- --exact --nocapture > red.log 2>&1 || rc=$?
+          cat red.log
+          git restore crates/ade-core/src/accounts/limits.rs
+          test "$rc" -ne 0
+          grep -F "test $WINDOW ... FAILED" red.log
+          grep -F "an unproven lower line must keep a full window with no reset time" red.log
+      - name: Undated window and accounts registry on the exact product
+        if: '!cancelled()'
+        run: |
+          test "$(git rev-parse HEAD^)" = "$DELIVERY"
+          git diff --exit-code
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$WINDOW" -- --exact --nocapture | tee window.log
+          grep -F "test $WINDOW ... ok" window.log
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib standing::went_on:: -- --nocapture | tee went-on.log
+          grep -F '::went_on::a_new_start_keeps_the_account_whose_limit_is_over_before_its_reset ... ok' went-on.log
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance accounts_registry:: -- --nocapture | tee registry.log
+          grep -F "test accounts_registry::admitted_claude_statuslines_publish_account_verdicts ... ok" registry.log
+
+  consent:
+    name: Launch consent through roster updates (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      NO_COLOR: "1"
+      ENGINE: ${{ matrix.engine }}
+      OTHER_AGENTS: other agents starting and stopping leave the full-limit question open
+      TAB_SWITCH: ADE-1010 switching terminal tabs cancels the full account question
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: |
+          test "$(git rev-parse HEAD^)" = "$DELIVERY"
+          bun install --frozen-lockfile
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Red when consent follows the fallback terminal
+        run: |
+          source=ui/src/core/ProjectTerminals.tsx
+          test "$(grep -Fc 'const consentRoute = useConsentRoute(chosen);' "$source")" = 1
+          sed -i 's/useConsentRoute(chosen)/useConsentRoute(() => terminal()?.id)/' "$source"
+          trap 'git restore -- "$source"' EXIT
+          bun run build
+          result=0
+          bun run e2e:browser --project="$ENGINE" ui/e2e/full-limit.spec.ts --grep "$OTHER_AGENTS" > consent-red.log 2>&1 || result=$?
+          cat consent-red.log
+          test "$result" != 0
+          grep -F '1 failed' consent-red.log
+          grep -F 'Error: the full-limit question survives an unrelated terminal update' consent-red.log
+      - name: Consent survives roster changes and ends on an explicit tab switch
+        if: '!cancelled()'
+        run: |
+          git diff --exit-code
+          bun run build
+          # This proof also runs the existing WebKit tab case in Chromium.
+          if [ "$ENGINE" = chromium ]; then
+            spec=ui/e2e/full-limit.spec.ts
+            sed -i '/"ADE-1010 switching terminal tabs cancels the full account question",/{n;s/{ tag: "@webkit" }/{}/;}' "$spec"
+            trap 'git restore -- "$spec"' EXIT
+          fi
+          bun run e2e:browser --project="$ENGINE" ui/e2e/full-limit.spec.ts --grep "$OTHER_AGENTS|$TAB_SWITCH" | tee consent-green.log
+          grep -F '2 passed' consent-green.log
+      - name: Red when an explicit tab switch leaves consent open
+        if: '!cancelled()'
+        run: |
+          source=ui/src/core/ProjectTerminals.tsx
+          spec=ui/e2e/full-limit.spec.ts
+          trap 'git restore -- "$source" "$spec"' EXIT
+          test "$(grep -Fc 'const consentRoute = useConsentRoute(chosen);' "$source")" = 1
+          sed -i 's/useConsentRoute(chosen)/useConsentRoute()/' "$source"
+          if [ "$ENGINE" = chromium ]; then
+            sed -i '/"ADE-1010 switching terminal tabs cancels the full account question",/{n;s/{ tag: "@webkit" }/{}/;}' "$spec"
+          fi
+          bun run build
+          result=0
+          bun run e2e:browser --project="$ENGINE" ui/e2e/full-limit.spec.ts --grep "$TAB_SWITCH" > tab-red.log 2>&1 || result=$?
+          cat tab-red.log
+          test "$result" != 0
+          grep -F '1 failed' tab-red.log
+          grep -F 'toHaveCount(0)' tab-red.log
+      - name: Paid actions only send on a new Enter
+        if: '!cancelled()'
+        run: |
+          bun run build
+          bun run e2e:browser --project="$ENGINE" --reporter=line --retries=0 \
+            ui/e2e/{terminal-focus,past-sessions,limit-reset,managed-dialogue,start-account}.spec.ts \
+            --grep 'ADE-1010 (?!a (paid|stop-only) interruption)' | tee launch-green.log
+          grep -F '9 passed' launch-green.log
+      - name: Red when a held Enter sends each previously uncovered action
+        if: '!cancelled()'
+        run: |
+          files=(ui/src/core/{PastSessions,ProjectTerminals,RoleTabHeader}.tsx ui/src/dialogue/ManagedApproval.tsx)
+          trap 'git restore -- "${files[@]}"' EXIT
+          git diff 47a4135f5^ 47a4135f5 -- "${files[@]}" | git apply -R
+          bun run build
+          result=0
+          bun run e2e:browser --project="$ENGINE" --reporter=line --retries=0 \
+            ui/e2e/{terminal-focus,past-sessions,limit-reset,managed-dialogue}.spec.ts \
+            --grep 'ADE-1010' > launch-red.log 2>&1 || result=$?
+          cat launch-red.log
+          test "$result" != 0
+          grep -F '7 failed' launch-red.log
+          grep -F 'a repeated Enter submitted the past session form' launch-red.log
+          grep -F 'a repeated Enter sent Restart and go on' launch-red.log
+          grep -F 'a repeated Enter sent a permission reply' launch-red.log
+          test "$(grep -Fc 'Error: a repeated Enter retried the launch' launch-red.log)" -eq 2
+          test "$(grep -Fc 'Error: a repeated Enter sent a terminal launch' launch-red.log)" -eq 2
+      - name: A held Enter still repeats in textarea and editable fields
+        if: matrix.engine == 'chromium' && !cancelled()
+        run: |
+          bun run test:ui press.test.ts
+          source=ui/src/shell/press.ts
+          trap 'git restore -- "$source"' EXIT
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("ui/src/shell/press.ts")
+          source = path.read_text()
+          start = source.index("      const target = event.target;")
+          end = source.index("      event.preventDefault();", start)
+          path.write_text(source[:start] + source[end:], newline="\n")
+          PY
+          result=0
+          bun run test:ui press.test.ts > press-red.log 2>&1 || result=$?
+          cat press-red.log
+          test "$result" != 0
+          grep -F 'a textarea and an editable field keep repeated Enter' press-red.log
+          grep -F 'expected false to be true' press-red.log
