@@ -2983,7 +2983,7 @@ impl Manager {
             rollback,
             non_metered,
             // Only the question before the start needs it.
-            open: _,
+            unnamed: _,
             mut handover,
             move_preferences,
             recovery,
