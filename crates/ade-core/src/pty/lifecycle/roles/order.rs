@@ -179,9 +179,9 @@ impl Manager {
     }
 
     /// The answer to a request that ended with `cause` before it was admitted. `seen`: the agent as
-    /// it was when a client was asked, or a package fetched, if the request has not looked at it
-    /// since. A refusal for an agent that a person has stopped or removed meanwhile would offer them
-    /// a start that they have ended, and one for another setup is no answer to the present one.
+    /// it was when a client was asked, if the request has not looked at it since. A refusal for an
+    /// agent that a person has stopped or removed meanwhile would offer them a start that they have
+    /// ended, and one for another setup is no answer to the present one.
     pub(in crate::pty::lifecycle) fn refused_after_question(
         &self,
         store: &SharedStore,

@@ -1485,15 +1485,16 @@ impl Manager {
                     && let Some(role) = &existing
                     && let Ok(row) = role_terminal(&store, role)
                 {
-                    *seen = Some(first.sees(self, &store, role, Some(&row))?);
+                    first.sees(self, &store, role, Some(&row))?;
                 }
                 prepare
             };
+            // The charge questions are over. A download that fails says so itself.
+            *seen = None;
             if prepare {
                 managed_package::prepare(service)?;
             }
         }
-        *seen = None;
         // Another start of the same agent waits for this one. One of another agent does not: the
         // project's order is given back while a client is asked.
         let operations = self.project_role_operations(&args.project_id);
@@ -2362,7 +2363,7 @@ impl Manager {
                 )?;
                 let row = role_terminal(&store, &role)?;
                 expect_generation(row.generation, Some(args.expect_generation))?;
-                *seen = Some(first.sees(self, &store, &role, Some(&row))?);
+                first.sees(self, &store, &role, Some(&row))?;
                 (role.project_id, role.key, Some(row))
             } else {
                 (role.project_id, role.key, None)
@@ -2371,7 +2372,6 @@ impl Manager {
         if let Some(row) = &prepare {
             super::super::managed::prepare_restart(service, store, row)?;
         }
-        *seen = None;
         if let Some(request) = &args.handover {
             if prepare.is_some() {
                 let store = store.lock().expect("store poisoned");

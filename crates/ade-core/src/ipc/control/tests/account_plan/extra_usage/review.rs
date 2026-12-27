@@ -753,8 +753,8 @@ enum Meanwhile {
 
 /// The answer to a person's press whose question ends as a refusal. `chosen`: on the account they
 /// chose, which is used up by old numbers; without it by the plan, whose account has an old answer
-/// about extra charges.
-async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) -> Value {
+/// about extra charges. Beside it, whether the press has chosen again.
+async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) -> (Value, bool) {
     let core = core();
     let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
     let mut owner = core.owner().await;
@@ -809,9 +809,11 @@ async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) 
         Meanwhile::Nothing => {}
     }
     assert!(!press.is_finished(), "{op}: the press waits for the answer");
+    let mut again = false;
     if let Some(gate) = gate {
-        wait("the press to choose again", || {
-            gate.parks_within(Duration::ZERO).then_some(())
+        again = wait("the press to choose again or to end", || {
+            let parks = gate.parks_within(Duration::ZERO);
+            (parks || press.is_finished()).then_some(parks)
         })
         .await;
         gate.open();
@@ -819,7 +821,7 @@ async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) 
     let answer = press.await.unwrap();
     release.store(true, Ordering::SeqCst);
     assert_eq!(vendor.launches.load(Ordering::SeqCst), 1, "{op}: {answer}");
-    answer["error"].clone()
+    (answer["error"].clone(), again)
 }
 
 /// Event: the client says nothing for the five seconds of a press, so the start is refused, by an
@@ -836,7 +838,7 @@ async fn a_stop_during_a_question_wins_over_its_refusal() {
         ("agent.start", false),
         ("agent.relaunch", false),
     ] {
-        let (stopped, removed, renamed, nothing) = tokio::join!(
+        let ((stopped, _), (removed, _), (renamed, again), (nothing, _)) = tokio::join!(
             refused_after_a_question(op, chosen, Meanwhile::Stopped),
             refused_after_a_question(op, chosen, Meanwhile::Removed),
             refused_after_a_question(op, chosen, Meanwhile::Renamed),
@@ -857,6 +859,7 @@ async fn a_stop_during_a_question_wins_over_its_refusal() {
             ["interrupted", "not_found", refusal, refusal],
             "{op}, an account of their choice {chosen}: the refusal goes out first: {stopped}"
         );
+        assert!(again, "{op}: a renamed agent is not chosen for again");
         for refused in [&renamed, &nothing] {
             let offer = &refused["details"]["confirm_full_limit"]["read_at"];
             assert_eq!(offer.is_string(), chosen, "{op}: the offer: {refused}");
