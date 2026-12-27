@@ -2,14 +2,20 @@
 //! is a start like the others, so who pays there is asked before it (docs/contracts/accounts.md 4.4).
 use super::*;
 
-/// `by` gives the resting role a task, which has to wait for the role's start.
-async fn gives(case: &Case, by: &mut Client, role: &Value) {
+/// `by` gives the role a task.
+async fn given(case: &Case, by: &mut Client, role: &Value) -> Value {
     let task = json!({"project_id": case.project, "kind": "research", "title": "Count the rows"});
     let created = by.mutation("task.create", task, Uuid::now_v7()).await;
     let given = json!({"task_id": ok(&created)["task"]["id"], "purpose": "work",
         "to": {"kind": "role", "role_id": role["role"]["id"]}});
     let given = by.mutation("task.dispatch", given, Uuid::now_v7()).await;
-    let queued = &ok(&given)["queued_dispatch"]["state"];
+    ok(&given).clone()
+}
+
+/// The same with a role at rest, whose start the task has to wait for.
+async fn gives(case: &Case, by: &mut Client, role: &Value) {
+    let given = given(case, by, role).await;
+    let queued = &given["queued_dispatch"]["state"];
     assert_eq!(queued, "queued", "{given}");
 }
 
@@ -46,21 +52,15 @@ fn still_at_rest(case: &Case, role: &Working) {
 /// worker goes on with it after one question.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_takes_a_resting_role_up_again_after_one_question() {
-    use AccountClient::{ClaudeCode, Codex};
-    for (client, now_stands) in [
-        (ClaudeCode, Now::Plan),
-        (ClaudeCode, Now::Token),
-        (Codex, Now::Plan),
-    ] {
-        let (case, mut lead, role) = at_rest(client, "", now_stands).await;
+    for now_stands in [Now::Plan, Now::Token] {
+        let (case, mut lead, role) = at_rest(AccountClient::ClaudeCode, "", now_stands).await;
         let before = asked_who(&case.own);
         gives(&case, &mut lead, &role.started).await;
         let next = case.launched();
         let asked = asked_who(&case.own) - before;
-        println!("{client:?}, {now_stands:?}: asked {asked}");
+        println!("{now_stands:?}: asked {asked}");
         assert_eq!(next.session, role.launch.session);
-        // Only the stand-in for Claude Code counts the questions.
-        assert_eq!(asked, usize::from(client == ClaudeCode));
+        assert_eq!(asked, 1);
     }
 }
 
@@ -68,56 +68,50 @@ async fn a_task_takes_a_resting_role_up_again_after_one_question() {
 /// once, while the worker still stands, and nobody asks the client again while they decide.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_asks_the_person_where_a_key_pays_by_now_before_the_role_is_stopped() {
-    for client in CLIENTS {
-        let (mut case, mut lead, role) = at_rest(client, "", Now::Key).await;
-        let before = asked_who(&case.own);
-        gives(&case, &mut lead, &role.started).await;
-        wait("the question to the person", || {
-            let (state, reason, error) = queue(&case);
-            assert_eq!((state.as_str(), &error), ("queued", &Value::Null));
-            (reason.as_deref() == Some("approval_pending")).then_some(())
-        })
-        .await;
-        // Two more looks at the queue.
-        tokio::time::sleep(Duration::from_millis(1_200)).await;
-        let args = json!({"project_id": case.project});
-        let list = case.owner.req("control.approval.list", args).await;
-        let cards = ok(&list)["approvals"].as_array().unwrap().clone();
-        let cards: Vec<_> = (cards.iter())
-            .filter(|card| card["op"] == "task.dispatch")
-            .collect();
-        println!("{client:?}: {cards:?}");
-        assert_eq!(cards.len(), 1);
-        assert_eq!(cards[0]["reasons"], json!(["api_account"]));
-        still_at_rest(&case, &role);
-        let asked = asked_who(&case.own) - before;
-        assert_eq!(asked, usize::from(client == AccountClient::ClaudeCode));
-    }
+    let (mut case, mut lead, role) = at_rest(AccountClient::ClaudeCode, "", Now::Key).await;
+    let before = asked_who(&case.own);
+    gives(&case, &mut lead, &role.started).await;
+    wait("the question to the person", || {
+        let (state, reason, error) = queue(&case);
+        assert_eq!((state.as_str(), &error), ("queued", &Value::Null));
+        (reason.as_deref() == Some("approval_pending")).then_some(())
+    })
+    .await;
+    // Two more looks at the queue.
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    let args = json!({"project_id": case.project});
+    let list = case.owner.req("control.approval.list", args).await;
+    let cards = ok(&list)["approvals"].as_array().unwrap().clone();
+    let cards: Vec<_> = (cards.iter())
+        .filter(|card| card["op"] == "task.dispatch")
+        .collect();
+    println!("{cards:?}");
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["reasons"], json!(["api_account"]));
+    still_at_rest(&case, &role);
+    let asked = asked_who(&case.own) - before;
+    assert_eq!(asked, 1);
 }
 
 /// Event: the same, and the client does not say who is signed in. The task waits through the tries
 /// that the queue has, the worker stands, and then the one who gave the task hears the reason.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_waits_for_a_silent_client_and_is_given_back_with_the_reason() {
-    for client in CLIENTS {
-        let config = "recovery_retry_ms = 10\n";
-        let (case, mut lead, role) = at_rest(client, config, Now::Silent).await;
-        let before = asked_who(&case.own);
-        gives(&case, &mut lead, &role.started).await;
-        let error = wait("the end of the tries", || {
-            let (state, _, error) = queue(&case);
-            still_at_rest(&case, &role);
-            (state != "queued").then_some((state, error))
-        })
-        .await;
-        println!("{client:?}: {error:?}");
-        assert_eq!(error.0, "refused");
-        assert_eq!(error.1["details"]["reason"], "sign_in_unanswered");
-        assert_eq!(error.1["details"]["account_id"], json!(case.own.id));
-        if client == AccountClient::ClaudeCode {
-            assert_eq!(asked_who(&case.own) - before, 10);
-        }
-    }
+    let config = "recovery_retry_ms = 10\n";
+    let (case, mut lead, role) = at_rest(AccountClient::ClaudeCode, config, Now::Silent).await;
+    let before = asked_who(&case.own);
+    gives(&case, &mut lead, &role.started).await;
+    let error = wait("the end of the tries", || {
+        let (state, _, error) = queue(&case);
+        still_at_rest(&case, &role);
+        (state != "queued").then_some((state, error))
+    })
+    .await;
+    println!("{error:?}");
+    assert_eq!(error.0, "refused");
+    assert_eq!(error.1["details"]["reason"], "sign_in_unanswered");
+    assert_eq!(error.1["details"]["account_id"], json!(case.own.id));
+    assert_eq!(asked_who(&case.own) - before, 10);
 }
 
 /// Event: the person gives the task themselves, and a key pays there by now. Their own word starts the
@@ -132,10 +126,36 @@ async fn a_task_of_the_person_takes_the_role_up_again_and_asks_nobody_who_pays()
     assert_eq!(asked_who(&case.own), before);
 }
 
-/// Event: the resting worker is one of Antigravity, which can never say who pays. The kind that the
-/// person gave the account counts, and the task starts the worker as before.
+/// A task starts no role of another client: it is given, and whoever gave it hears that the agent will
+/// not read it by itself.
+fn waits_unread(case: &Case, given: &Value, resume: bool) {
+    println!("{given}");
+    assert!(given["queued_dispatch"].is_null(), "{given}");
+    let unread = &given["unread_dispatch"];
+    assert_eq!(unread["role"], "worker", "{given}");
+    assert_eq!(unread["resume"], resume, "{given}");
+    let queued = "SELECT count(*) FROM task_dispatch_queue";
+    let queued = (case.core.db()).query_row(queued, [], |row| row.get::<_, i64>(0));
+    assert_eq!(queued.unwrap(), 0);
+}
+
+/// Event: the resting worker is one of Codex. Only Claude Code proves that its agent stands, so the
+/// task starts nobody here, whoever pays, and the start that its giver asks for then asks who pays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_task_starts_a_resting_role_whose_client_never_says_who_pays_as_before() {
+async fn a_task_to_a_resting_role_of_codex_starts_nobody() {
+    for now_stands in [Now::Key, Now::Silent, Now::Plan] {
+        let (case, mut lead, role) = at_rest(AccountClient::Codex, "", now_stands).await;
+        let given = given(&case, &mut lead, &role.started).await;
+        waits_unread(&case, &given, true);
+        // Time for the start that would follow.
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+        still_at_rest(&case, &role);
+    }
+}
+
+/// Event: the same with Antigravity, which can never say who pays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_to_a_resting_role_whose_client_never_says_who_pays_starts_nobody() {
     let mut case = Case::new(AccountClient::ClaudeCode).await;
     let mut lead = case.lead().await;
     let (account, _, launches) =
@@ -167,10 +187,8 @@ async fn a_task_starts_a_resting_role_whose_client_never_says_who_pays_as_before
         let accepted = matches!(outcome, crate::agents::ReportOutcome::Accepted);
         assert!(accepted, "{event}");
     }
-    gives(&case, &mut lead, &started).await;
-    launches.recv_timeout(BOUND).expect("the worker went on");
-    let (state, reason, error) = queue(&case);
-    println!("{state}, {reason:?}, {error}");
-    assert_eq!(reason, None);
-    assert_eq!(error, Value::Null);
+    let given = given(&case, &mut lead, &started).await;
+    waits_unread(&case, &given, false);
+    let next = launches.recv_timeout(Duration::from_millis(1_200));
+    assert!(next.is_err(), "the worker was started again");
 }

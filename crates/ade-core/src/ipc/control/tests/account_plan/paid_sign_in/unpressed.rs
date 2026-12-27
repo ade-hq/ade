@@ -1072,7 +1072,13 @@ async fn a_start_of_an_agent_on_an_account_that_nobody_named_asks_who_pays_there
 /// Event: the same with Codex.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_start_of_an_agent_on_an_account_that_nobody_named_asks_who_pays_there_now() {
-    an_agent_asks(AccountClient::Codex, &BY_NOBODY).await;
+    // Only Claude Code proves that its agent stands, so nobody makes a Codex agent at work the lead.
+    let roads = [
+        Road::InNoPlan,
+        Road::InNoPlanByDefault,
+        Road::InNoPlanResumed,
+    ];
+    an_agent_asks(AccountClient::Codex, &roads).await;
 }
 
 /// Event: the client does not say for long who is signed in, so the command of the agent that asks is
