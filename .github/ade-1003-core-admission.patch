@@ -1,8 +1,12 @@
 diff --git a/crates/ade-core/src/accounts/detection.rs b/crates/ade-core/src/accounts/detection.rs
-index 883b4241b..2a47e990a 100644
+index 883b4241b..310fb676b 100644
 --- a/crates/ade-core/src/accounts/detection.rs
 +++ b/crates/ade-core/src/accounts/detection.rs
-@@ -40,7 +40,3 @@ pub(super) fn program(
+@@ -15 +14,0 @@ use crate::{
+-    claude::LaunchAccount,
+@@ -38,9 +37 @@ pub(super) fn program(
+-        let mut scoped = env.clone();
+-        scoped.set("OPENCODE_DISABLE_AUTOUPDATE", "1");
 -        return crate::claude::LaunchAccount::qualified_opencode(
 -            platform,
 -            platform.paths.home(),
@@ -10,10 +14,44 @@ index 883b4241b..2a47e990a 100644
 -        )
 -        .ok()
 -        .map(|(path, _)| path);
-+        return LaunchAccount::qualified_opencode(platform, platform.paths.home(), &scoped)
-+            .ok()
-+            .map(|(path, _)| path);
-@@ -473,0 +470,26 @@ pub(super) fn version(
++        return start::opencode_candidates(platform, env).find(|path| named_opencode(path));
+@@ -50,0 +42,4 @@ pub(super) fn program(
++fn named_opencode(path: &Path) -> bool {
++    path.file_name() == Some(OsStr::new(AccountClient::OpenCode2.program()))
++}
++
+@@ -79 +74 @@ fn detect_opencode(
+-    read: Option<&impl Fn(&Path) -> OpenCodeVersion>,
++    read: &impl Fn(&Path) -> OpenCodeVersion,
+@@ -85,4 +80 @@ fn detect_opencode(
+-    let mut paths = start::opencode_candidates(platform, env);
+-    let Some(read) = read else {
+-        return (paths.next().ok_or(None), None, None);
+-    };
++    let mut named = false;
+@@ -90 +82,2 @@ fn detect_opencode(
+-    for path in paths {
++    for path in start::opencode_candidates(platform, env) {
++        named |= named_opencode(&path);
+@@ -99,2 +92,2 @@ fn detect_opencode(
+-            OpenCodeVersion::Named(version) => (Some(version), LaunchVersionStatus::Unsupported, 0),
+-            OpenCodeVersion::Checking => (None, LaunchVersionStatus::Checking, 1),
++            OpenCodeVersion::Named(version) => (Some(version), LaunchVersionStatus::Unsupported, 1),
++            OpenCodeVersion::Checking => (None, LaunchVersionStatus::Checking, 0),
+@@ -108 +101,5 @@ fn detect_opencode(
+-        Some((path, version, status, _)) => (Ok(path), version, Some(status)),
++        Some((path, version, status, _)) => (
++            if named { Ok(path) } else { Err(Some(path)) },
++            version,
++            Some(status),
++        ),
+@@ -118 +115 @@ pub(super) fn detect(
+-    read_opencode: Option<impl Fn(&Path) -> OpenCodeVersion>,
++    read_opencode: impl Fn(&Path) -> OpenCodeVersion,
+@@ -186 +183 @@ pub(super) fn detect(
+-                detect_opencode(platform, env, read_opencode.as_ref())
++                detect_opencode(platform, env, &read_opencode)
+@@ -473,0 +471,28 @@ pub(super) fn version(
 +) -> Option<String> {
 +    let answer = version_answer(platform, env, program, timeout)?;
 +    answer
@@ -30,7 +68,9 @@ index 883b4241b..2a47e990a 100644
 +    program: &Path,
 +    timeout: Duration,
 +) -> Option<String> {
-+    let answer = version_answer(platform, env, program, timeout)?;
++    let mut env = env.clone();
++    env.set("OPENCODE_DISABLE_AUTOUPDATE", "1");
++    let answer = version_answer(platform, &env, program, timeout)?;
 +    let version = crate::agents::opencode::version_in(&answer);
 +    is_version(version).then(|| version.to_owned())
 +}
@@ -40,7 +80,7 @@ index 883b4241b..2a47e990a 100644
 +    env: &Environment,
 +    program: &Path,
 +    timeout: Duration,
-@@ -488,20 +510,17 @@ pub(super) fn version(
+@@ -488,20 +513,17 @@ pub(super) fn version(
 -    if code != 0 {
 -        return None;
 -    }
@@ -78,11 +118,100 @@ index 883b4241b..2a47e990a 100644
 +        && numbers
 +            .split('.')
 +            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+diff --git a/crates/ade-core/src/accounts/launch.rs b/crates/ade-core/src/accounts/launch.rs
+index ac1c78f09..2d637dcc0 100644
+--- a/crates/ade-core/src/accounts/launch.rs
++++ b/crates/ade-core/src/accounts/launch.rs
+@@ -169,0 +170,10 @@ impl Service {
++        if bindings
++            .iter()
++            .any(|binding| binding.client == AccountClient::OpenCode2)
++        {
++            super::versions::opencode_program(
++                self,
++                env,
++                Some(super::model_catalog::CODEX_VERSION_BUDGET),
++            );
++        }
+@@ -446 +456,6 @@ impl Service {
+-        if detection::program(&self.platform, binding.client, env).is_none() {
++        let installed = if binding.client == AccountClient::OpenCode2 {
++            super::versions::opencode_program(self, env, None).is_some()
++        } else {
++            detection::program(&self.platform, binding.client, env).is_some()
++        };
++        if !installed {
+diff --git a/crates/ade-core/src/accounts/mod.rs b/crates/ade-core/src/accounts/mod.rs
+index 77d039c72..1d03762f5 100644
+--- a/crates/ade-core/src/accounts/mod.rs
++++ b/crates/ade-core/src/accounts/mod.rs
+@@ -171,0 +172,3 @@ impl Service {
++        if client == AccountClient::OpenCode2 {
++            return versions::opencode_program(self, &env.env, None).map(|(_, version)| version);
++        }
+@@ -181,0 +185,5 @@ impl Service {
++        let budget = model_catalog::CODEX_VERSION_BUDGET;
++        if client == AccountClient::OpenCode2 {
++            return versions::opencode_program(self, &env, Some(budget))
++                .map(|(_, version)| version);
++        }
+@@ -186 +193,0 @@ impl Service {
+-        let budget = model_catalog::CODEX_VERSION_BUDGET;
+@@ -233,3 +240,9 @@ impl Service {
+-            (rescan || args.launch_versions == Some(true)).then_some(|program: &Path| {
+-                versions::read_opencode(self, program, &env.env, rescan)
+-            }),
++            |program| {
++                versions::read_opencode(
++                    self,
++                    program,
++                    &env.env,
++                    rescan || args.launch_versions == Some(true),
++                    rescan,
++                )
++            },
 diff --git a/crates/ade-core/src/accounts/versions.rs b/crates/ade-core/src/accounts/versions.rs
-index 76bda1278..d8c6b4663 100644
+index 76bda1278..b55d5546d 100644
 --- a/crates/ade-core/src/accounts/versions.rs
 +++ b/crates/ade-core/src/accounts/versions.rs
-@@ -245 +245,6 @@ fn probe_version(
+@@ -143 +143 @@ pub(super) fn read(
+-        let mut env = env.clone();
++        let env = env.clone();
+@@ -145 +144,0 @@ pub(super) fn read(
+-            env.set("OPENCODE_DISABLE_AUTOUPDATE", "1");
+@@ -174,0 +174 @@ pub(super) fn read_opencode(
++    probe: bool,
+@@ -177,0 +178,3 @@ pub(super) fn read_opencode(
++    if probe {
++        read(service, client, program, env, force);
++    }
+@@ -181 +183,0 @@ pub(super) fn read_opencode(
+-    read(service, client, program, env, force);
+@@ -197,0 +200,23 @@ pub(super) fn read_opencode(
++/// A locked caller only checks the executable identities already qualified.
++pub(super) fn opencode_program(
++    service: &Service,
++    env: &Environment,
++    budget: Option<Duration>,
++) -> Option<(PathBuf, String)> {
++    let client = AccountClient::OpenCode2;
++    if !client.definition().launch_available {
++        return None;
++    }
++    crate::clients::start::opencode_candidates(&service.platform, env).find_map(|path| {
++        let version = if let Some(budget) = budget {
++            verified_program(service, client, path.clone(), env, budget)
++        } else {
++            service
++                .accounts
++                .versions
++                .observed(service.platform.paths.as_ref(), client, &path)
++        }?;
++        crate::agents::opencode::pinned(&version).then_some((path, version))
++    })
++}
++
+@@ -245 +270,6 @@ fn probe_version(
 -    let result = detection::version(&service.platform, env, program, timeout).filter(|_| {
 +    let probe = if client == AccountClient::OpenCode2 {
 +        detection::opencode_version
@@ -90,8 +219,70 @@ index 76bda1278..d8c6b4663 100644
 +        detection::version
 +    };
 +    let result = probe(&service.platform, env, program, timeout).filter(|_| {
+diff --git a/crates/ade-core/src/agents/claude/launch.rs b/crates/ade-core/src/agents/claude/launch.rs
+index 075ab3500..9d6eb7385 100644
+--- a/crates/ade-core/src/agents/claude/launch.rs
++++ b/crates/ade-core/src/agents/claude/launch.rs
+@@ -82,0 +83,34 @@ impl LaunchAccount {
++    ) -> Result<Self, Error<ErrorCode>> {
++        Self::resolve_for(
++            service,
++            args,
++            cwd,
++            env,
++            gates,
++            LaunchResolution::Role { managed },
++        )
++    }
++
++    pub(crate) fn resolve_tab(
++        service: &Service,
++        args: &ResolveArgs,
++        cwd: &Path,
++        env: &Environment,
++    ) -> Result<Self, Error<ErrorCode>> {
++        Self::resolve_for(
++            service,
++            args,
++            cwd,
++            env,
++            Gates::Pressed,
++            LaunchResolution::Tab,
++        )
++    }
++
++    fn resolve_for(
++        service: &Service,
++        args: &ResolveArgs,
++        cwd: &Path,
++        env: &Environment,
++        gates: Gates,
++        mode: LaunchResolution,
+@@ -84,0 +119 @@ impl LaunchAccount {
++        let managed = matches!(mode, LaunchResolution::Role { managed: true });
+@@ -110 +145,5 @@ impl LaunchAccount {
+-            Self::program(service, args.client, cwd, env, client.launch_version_probe)?
++            let probe = match mode {
++                LaunchResolution::Role { .. } => client.launch_version_probe,
++                LaunchResolution::Tab => args.client == AccountClient::Antigravity,
++            };
++            Self::program(service, args.client, cwd, env, probe)?
+@@ -171 +210,3 @@ impl LaunchAccount {
+-        crate::clients::start::opencode_candidates(platform, scoped)
++        let mut scoped = scoped.clone();
++        scoped.set("OPENCODE_DISABLE_AUTOUPDATE", "1");
++        crate::clients::start::opencode_candidates(platform, &scoped)
+@@ -173 +214 @@ impl LaunchAccount {
+-                let version = detect_version(platform, &program, cwd, scoped)?;
++                let version = detect_version(platform, &program, cwd, &scoped)?;
+@@ -180,0 +222,5 @@ impl LaunchAccount {
++enum LaunchResolution {
++    Role { managed: bool },
++    Tab,
++}
++
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/terminal_agent.rs b/crates/ade-core/src/ipc/control/tests/account_plan/terminal_agent.rs
-index 3a30744a2..84655fe68 100644
+index 3a30744a2..31b75f8d9 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/terminal_agent.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/terminal_agent.rs
 @@ -58,0 +59,39 @@ async fn terms(
@@ -134,7 +325,7 @@ index 3a30744a2..84655fe68 100644
 +        .await
 +}
 +
-@@ -94,0 +134,231 @@ fn own_tab(response: &Value, account: &Account) -> Value {
+@@ -94,0 +134,240 @@ fn own_tab(response: &Value, account: &Account) -> Value {
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 +async fn claude_and_codex_subscription_roles_and_tabs_remove_the_shell_key() {
 +    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -147,18 +338,20 @@ index 3a30744a2..84655fe68 100644
 +    );
 +    let mut owner = owner(&core).await;
 +    let project = core.project("team");
-+    for (client, version, variable, key) in [
++    for (client, version, variable, key, method) in [
 +        (
 +            AccountClient::ClaudeCode,
 +            "2.1.341 (Claude Code)\n",
 +            "ANTHROPIC_API_KEY",
 +            "claude",
++            "claude.ai",
 +        ),
 +        (
 +            AccountClient::Codex,
 +            "codex-cli 0.177.0\n",
 +            "CODEX_API_KEY",
 +            "codex",
++            "chatgpt",
 +        ),
 +    ] {
 +        let launches = stand_in(
@@ -167,12 +360,19 @@ index 3a30744a2..84655fe68 100644
 +            version,
 +        );
 +        let account = Account::register(&core, &mut owner, key, client, false).await;
++        assert_eq!(
++            core.db().execute(
++                "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_in', '$.method', ?1, '$.checked_at', ?2) WHERE id = ?3",
++                params![method, timestamp(now()), account.id],
++            ).unwrap(),
++            1
++        );
 +        account.reading(&core, 20, now() + FIVE_HOURS);
 +        let preview = terms(&mut owner, &project, client, &account.id)
 +            .await
 +            .unwrap();
 +        assert!(preview["route"].is_null(), "{preview}");
-+        assert_ne!(preview["payer"], "key", "{preview}");
++        assert_eq!(preview["payer"], "subscription", "{preview}");
 +        own_tab(
 +            &start(&mut owner, &project, client, &account.id, None).await,
 +            &account,
@@ -274,11 +474,11 @@ index 3a30744a2..84655fe68 100644
 +        }),
 +    );
 +    account.reading(&core, 20, now() + FIVE_HOURS);
-+    owner.req("account.detect", json!({})).await;
-+    wait("Antigravity's detected version", || {
-+        core.service().observed_client_version(account.client)
-+    })
-+    .await;
++    assert!(
++        core.service()
++            .observed_client_version(account.client)
++            .is_none()
++    );
 +    let preview = terms(&mut owner, &project, account.client, &account.id)
 +        .await
 +        .unwrap();
@@ -366,11 +566,11 @@ index 3a30744a2..84655fe68 100644
 +    }
 +}
 +
-@@ -344 +614,2 @@ async fn a_separate_opencode_tab_requires_its_model_and_reuses_its_account() {
+@@ -344 +623,2 @@ async fn a_separate_opencode_tab_requires_its_model_and_reuses_its_account() {
 -    let core = Core::start(FakeContainment::Cgroup);
 +    let mut core = Core::start(FakeContainment::Cgroup);
 +    restart_with_environment(&mut core, &[("OPENCODE_CONFIG_CONTENT", " ")]);
-@@ -377,0 +649,8 @@ async fn a_separate_opencode_tab_requires_its_model_and_reuses_its_account() {
+@@ -377,0 +658,8 @@ async fn a_separate_opencode_tab_requires_its_model_and_reuses_its_account() {
 +        let settings: Value = serde_json::from_str(
 +            env.get(OsStr::new("OPENCODE_CONFIG_CONTENT"))
 +                .unwrap()
@@ -379,6 +579,61 @@ index 3a30744a2..84655fe68 100644
 +        )
 +        .unwrap();
 +        assert_eq!(settings["model"], MODEL);
+@@ -427,2 +715,3 @@ async fn opencode_one_on_path_is_unavailable_and_the_vendor_install_takes_preced
+-    assert_eq!(ordinary["installed"], true, "{ordinary}");
+-    assert!(ordinary["launch_version_status"].is_null(), "{ordinary}");
++    assert_eq!(ordinary["installed"], false, "{ordinary}");
++    assert_eq!(ordinary["program"], json!(path_program), "{ordinary}");
++    assert_eq!(ordinary["launch_version_status"], "checking", "{ordinary}");
+@@ -429,0 +719 @@ async fn opencode_one_on_path_is_unavailable_and_the_vendor_install_takes_preced
++    assert_eq!(found["installed"], false, "{found}");
+@@ -452,0 +743,2 @@ async fn opencode_one_on_path_is_unavailable_and_the_vendor_install_takes_preced
++    let found = opencode_detection(&mut owner, "supported").await;
++    assert_eq!(found["program"], json!(vendor), "{found}");
+@@ -480 +771,0 @@ async fn opencode_detection(owner: &mut Client, version_status: &str) -> Value {
+-        assert_eq!(found["installed"], true, "{found}");
+@@ -508,0 +800 @@ async fn a_replacement_opencode_with_no_version_reply_is_installed_but_unverifie
++    assert_eq!(found["installed"], true, "{found}");
+diff --git a/crates/ade-core/src/ipc/dispatch.rs b/crates/ade-core/src/ipc/dispatch.rs
+index eaf3a0517..ed4261ed7 100644
+--- a/crates/ade-core/src/ipc/dispatch.rs
++++ b/crates/ade-core/src/ipc/dispatch.rs
+@@ -879,0 +880,13 @@ impl Service {
++        let launch_field = match request {
++            Request::TerminalCreate(call) if call.args.agent.is_some() => Some("/args/agent"),
++            Request::TerminalRespawn(call) if call.args.agent_terms.is_some() => {
++                Some("/args/agent_terms")
++            }
++            Request::AccountResolve(call) if call.args.terminal_cwd.is_some() => {
++                Some("/args/terminal_cwd")
++            }
++            Request::AccountDetect(call) if call.args.launch_versions.is_some() => {
++                Some("/args/launch_versions")
++            }
++            _ => None,
++        };
+@@ -881,4 +894 @@ impl Service {
+-            && (matches!(request, Request::TerminalCreate(call) if call.args.agent.is_some())
+-                || matches!(request, Request::TerminalRespawn(call) if call.args.agent_terms.is_some())
+-                || matches!(request, Request::AccountResolve(call) if call.args.terminal_cwd.is_some())
+-                || matches!(request, Request::AccountDetect(call) if call.args.launch_versions == Some(true)))
++            && let Some(pointer) = launch_field
+@@ -890 +900 @@ impl Service {
+-                json!({"pointer": "/args/agent"}),
++                json!({"pointer": pointer}),
+diff --git a/crates/ade-core/src/pty/lifecycle.rs b/crates/ade-core/src/pty/lifecycle.rs
+index 3150da72d..ca5effdfd 100644
+--- a/crates/ade-core/src/pty/lifecycle.rs
++++ b/crates/ade-core/src/pty/lifecycle.rs
+@@ -595,0 +596,8 @@ impl Manager {
++        let account_lock = match &start.accounts {
++            Accounts::Agent(launch) => Some(service.before_launch(&launch.account_id)),
++            _ => None,
++        };
++        let _account_held = account_lock.as_ref().map(|lock| {
++            lock.lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++        });
 diff --git a/crates/ade-core/src/pty/lifecycle/account_start.rs b/crates/ade-core/src/pty/lifecycle/account_start.rs
 index 8cb615e34..e426bd22d 100644
 --- a/crates/ade-core/src/pty/lifecycle/account_start.rs
@@ -399,12 +654,33 @@ index 8cb615e34..e426bd22d 100644
 -    gate::refuse_held(store, &launch.account_id)?;
 +    gate::refuse_held(store, account_id)?;
 diff --git a/crates/ade-core/src/pty/lifecycle/agent_tab.rs b/crates/ade-core/src/pty/lifecycle/agent_tab.rs
-index 0eeaaf4bd..26224fa07 100644
+index 0eeaaf4bd..072eec9d3 100644
 --- a/crates/ade-core/src/pty/lifecycle/agent_tab.rs
 +++ b/crates/ade-core/src/pty/lifecycle/agent_tab.rs
-@@ -227 +226,0 @@ impl Prepared {
+@@ -10 +10 @@ use crate::{
+-    accounts::{self, gate::Gates},
++    accounts,
+@@ -64 +64,5 @@ pub(crate) fn preview_terms(
+-        .then(|| service.observed_client_version(client))
++        .then(|| {
++            service
++                .observed_client_version(client)
++                .or_else(|| service.installed_client_version(client))
++        })
+@@ -153,8 +157,2 @@ pub(super) fn prepare(
+-    let account = LaunchAccount::resolve(
+-        service,
+-        &resolve,
+-        location.cwd.as_path(),
+-        &environment,
+-        Gates::Pressed,
+-        false,
+-    )?;
++    let account =
++        LaunchAccount::resolve_tab(service, &resolve, location.cwd.as_path(), &environment)?;
+@@ -227 +224,0 @@ impl Prepared {
 -            &self.account,
-@@ -228,0 +228,8 @@ impl Prepared {
+@@ -228,0 +226,8 @@ impl Prepared {
 +        if launch_home(&row.account)? != self.account.home {
 +            return Err(error(
 +                ErrorCode::AccountUnusable,

@@ -98,6 +98,7 @@ import { startInPlace, type GivesPlace } from "./sent-role";
 import { StartError } from "./StartError";
 import { endedUnreported } from "./ended-unreported";
 import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
+import { createPress } from "../shell/press";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
 import { createMedia, PHONE_QUERY, SHORT_TERMINALS } from "../shell/phone";
@@ -921,6 +922,7 @@ export function createProjectTerminals(
     terminal: Common_Terminal;
     choice: TerminalAgentChoice;
     onConsentRoute: () => boolean;
+    canConfirm: () => boolean;
   }>();
   let respawnIntent = 0;
   const dismissRespawn = () => {
@@ -942,7 +944,16 @@ export function createProjectTerminals(
     const from = startPlace();
     const onConsentRoute = captureConsentRoute();
     const intent = ++respawnIntent;
-    const stillHere = () => intent === respawnIntent && onConsentRoute();
+    const stillHere = () => {
+      const selected = terminal();
+      return (
+        intent === respawnIntent &&
+        onConsentRoute() &&
+        selected?.id === current.id &&
+        selected.generation === current.generation &&
+        (selected.state === "exited" || selected.state === "lost")
+      );
+    };
     return action.run(async (track) => {
       const binding = current.agent_tab ? current.accounts?.[0] : undefined;
       const connected = client();
@@ -969,7 +980,12 @@ export function createProjectTerminals(
             ...(terms ? terminalAgentPayment(terms) : {}),
           };
           if (choice.cost) {
-            setRespawnPrompt({ terminal: current, choice, onConsentRoute });
+            setRespawnPrompt({
+              terminal: current,
+              choice,
+              onConsentRoute,
+              canConfirm: stillHere,
+            });
             return;
           }
         }
@@ -993,6 +1009,7 @@ export function createProjectTerminals(
                 changed: true,
               },
               onConsentRoute,
+              canConfirm: stillHere,
             });
           throw error;
         }
@@ -1190,7 +1207,10 @@ export function createProjectTerminals(
     setChosen: (id: string) => {
       const changed = id !== terminal()?.id;
       setChosen(id);
-      if (changed) noteMove();
+      if (changed) {
+        respawnIntent += 1;
+        noteMove();
+      }
     },
     startedAgent,
     clearStartedAgent: () => setStartedAgent(undefined),
@@ -1209,7 +1229,7 @@ export function createProjectTerminals(
     dismissRespawn,
     confirmRespawn: () => {
       const pending = respawnPrompt();
-      return pending?.onConsentRoute()
+      return pending?.canConfirm()
         ? respawn(pending.terminal, pending.choice)
         : undefined;
     },
@@ -1291,18 +1311,19 @@ export function ProjectTerminals(props: {
     id: string;
     from?: StartPlace;
   }>();
-  const dismissLaunches = () => {
+  const dismissFreshLaunch = () => {
     setChoosing(undefined);
     setPrompt(undefined);
     setFreshStart(undefined);
+  };
+  const dismissLaunches = () => {
+    dismissFreshLaunch();
     props.controls.dismissRespawn();
   };
   createEffect(
-    () =>
-      freshStart()?.onConsentRoute() === false ||
-      props.controls.respawnPrompt()?.onConsentRoute() === false,
+    () => freshStart()?.onConsentRoute() === false,
     (left) => {
-      if (left) dismissLaunches();
+      if (left) dismissFreshLaunch();
     },
   );
   onCleanup(dismissLaunches);
@@ -1333,7 +1354,11 @@ export function ProjectTerminals(props: {
   };
   const dismissTeam = () => {
     setTeam(false);
-    onSettled(() => teamTrigger?.focus());
+    const trigger = teamTrigger;
+    onSettled(() => {
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+      else if (props.open) focusHeading();
+    });
   };
   /** Why nothing can be pressed: an operation under way, or no connection. */
   const busyReason = () =>
@@ -1385,26 +1410,31 @@ export function ProjectTerminals(props: {
   function beginLaunch(
     program: TerminalAgentProgram,
     from: "menu" | "palette",
+    choice: TerminalAgentChoice | undefined,
   ) {
-    const choice = menu.available() ? menu.choice(program) : undefined;
     if (choice && choice.state !== "ready") return;
     const needsConsent = Boolean(
       choice?.confirmKey || (from === "palette" && choice?.cost),
     );
-    if (choice)
-      setFreshStart({
-        program,
-        choice,
-        worktree: props.controls.worktreeId() || null,
-        onConsentRoute: captureConsentRoute(),
-        needsConsent,
-      });
+    const selection = choice
+      ? {
+          program,
+          choice,
+          worktree: props.controls.worktreeId() || null,
+          onConsentRoute: captureConsentRoute(),
+          needsConsent,
+        }
+      : undefined;
+    if (selection) setFreshStart(selection);
     if (program === "claude" || program === "codex") setChoosing(program);
     else if (program === "opencode2" || needsConsent) setPrompt(program);
-    else void launchFresh(program);
+    else void launchFresh(program, selection);
   }
-  async function launchFresh(program: TerminalAgentProgram, model?: string) {
-    const selection = freshStart();
+  async function launchFresh(
+    program: TerminalAgentProgram,
+    selection: ReturnType<typeof freshStart>,
+    model?: string,
+  ) {
     if (
       !props.open ||
       selection?.program !== program ||
@@ -1835,6 +1865,7 @@ export function ProjectTerminals(props: {
   // The launchers close the header actions, or stand on their own before
   // a project has any terminals.
   let launchTrigger: HTMLButtonElement | undefined;
+  const launchPress = createPress();
   const restoreLaunchFocus = () => {
     const trigger = launchTrigger;
     onSettled(() => {
@@ -1895,8 +1926,9 @@ export function ProjectTerminals(props: {
             const costId = createUniqueId();
             const legacy =
               program === "claude" || program === "codex" ? program : undefined;
-            const choice = () =>
-              menu.available() ? menu.choice(program) : undefined;
+            const choice = launchPress.hold(() =>
+              menu.available() ? menu.choice(program) : undefined,
+            );
             const hint = () => choice()?.hint ?? (legacy && launchHint(legacy));
             const blocked = () => {
               const current = choice();
@@ -1917,7 +1949,7 @@ export function ProjectTerminals(props: {
                   .closest(".more-menu")
                   ?.querySelector<HTMLButtonElement>(":scope > button") ??
                 undefined;
-              beginLaunch(program, "menu");
+              beginLaunch(program, "menu", current);
             };
             return (
               <button
@@ -1941,6 +1973,7 @@ export function ProjectTerminals(props: {
                         .join(" ") || undefined
                 }
                 aria-label={launchName(program)}
+                onPointerDown={launchPress.begin}
                 onClick={press}
               >
                 <ClientMark client={terminalAgentClients[program]} />
@@ -2271,6 +2304,30 @@ export function ProjectTerminals(props: {
     onSettled(() =>
       section?.querySelector<HTMLElement>("h4")?.focus({ preventScroll: true }),
     );
+  const restoreRespawnFocus = (terminalId: string) => {
+    onSettled(() => {
+      if (!props.open) return;
+      const button =
+        terminal()?.id === terminalId
+          ? section?.querySelector<HTMLButtonElement>(
+              ".terminal-standalone-menu > button",
+            )
+          : null;
+      if (button?.isConnected) button.focus({ preventScroll: true });
+      else focusHeading();
+    });
+  };
+  createEffect(
+    () => {
+      const pending = props.controls.respawnPrompt();
+      return pending && !pending.canConfirm() ? pending : undefined;
+    },
+    (stale) => {
+      if (!stale) return;
+      props.controls.dismissRespawn();
+      if (stale.onConsentRoute()) restoreRespawnFocus(stale.terminal.id);
+    },
+  );
   const host: TerminalsHost = {
     visible: () => Boolean(section && isRendered(section)),
     newTerminal: () =>
@@ -2284,7 +2341,12 @@ export function ProjectTerminals(props: {
       whenTrue(startsRead, () => {
         if (!host.visible()) return;
         launchTrigger = undefined;
-        if (!launchBlocked(program) && !busy()) beginLaunch(program, "palette");
+        if (!launchBlocked(program) && !busy())
+          beginLaunch(
+            program,
+            "palette",
+            menu.available() ? menu.choice(program) : undefined,
+          );
         else focusHeading();
       });
     },
@@ -2370,7 +2432,7 @@ export function ProjectTerminals(props: {
                       get disabled() {
                         return freshStart()?.choice.state !== "ready";
                       },
-                      launch: () => launchFresh(program),
+                      launch: () => launchFresh(program, freshStart()),
                     }
                   : undefined
               }
@@ -2383,6 +2445,7 @@ export function ProjectTerminals(props: {
                   : undefined
               }
               close={() => setChoosing(undefined)}
+              onCancel={dismissFreshLaunch}
               restoreFocus={restoreLaunchFocus}
             />
           )}
@@ -2395,9 +2458,9 @@ export function ProjectTerminals(props: {
               title={launchQuestion(program)}
               label={text.single.startClient(launchClientName(program))}
               controls={props.controls}
-              start={(model) => launchFresh(program, model)}
+              start={(model) => launchFresh(program, freshStart(), model)}
               operationError={() => operationError()}
-              close={() => setPrompt(undefined)}
+              close={dismissFreshLaunch}
               restoreFocus={restoreLaunchFocus}
             />
           )}
@@ -2413,16 +2476,7 @@ export function ProjectTerminals(props: {
               start={props.controls.confirmRespawn}
               operationError={() => operationError()}
               close={props.controls.dismissRespawn}
-              restoreFocus={() =>
-                onSettled(() => {
-                  if (terminal()?.id === restarting.id)
-                    section
-                      ?.querySelector<HTMLButtonElement>(
-                        ".terminal-standalone-menu > button",
-                      )
-                      ?.focus({ preventScroll: true });
-                })
-              }
+              restoreFocus={() => restoreRespawnFocus(restarting.id)}
             />
           )}
         </Show>

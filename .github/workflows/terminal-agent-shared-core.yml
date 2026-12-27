@@ -46,26 +46,17 @@ jobs:
         run: |
           cargo test --locked -p ade-core --features test-loopback,sandbox --test conformance accounts_registry::an_installed_opencode_is_found_only_where_it_starts -- --exact | tee "$RUNNER_TEMP/opencode-installation.log"
           grep -F 'accounts_registry::an_installed_opencode_is_found_only_where_it_starts ... ok' "$RUNNER_TEMP/opencode-installation.log"
-      - name: Verify the targeted cases reject the previous behavior
+      - name: Prove an unverified alias cannot count as installed
         shell: bash
         run: |
           node .github/ade-1003-core-controls.mjs
-          prefix=ipc::control::tests::account_plan::terminal_agent::
-          cases=(
-            claude_and_codex_subscription_roles_and_tabs_remove_the_shell_key
-            qwen_subscription_roles_and_tabs_override_a_different_provider_in_settings
-            antigravity_subscription_roles_and_tabs_override_the_owner_payer
-            a_held_account_cannot_start_a_new_tab_or_restart_an_existing_one
-            the_terminals_account_must_be_confirmed_again_when_its_settings_name_a_key
-            a_separate_opencode_tab_requires_its_model_and_reuses_its_account
-          )
-          for case_name in "${cases[@]}"; do
-            log="$RUNNER_TEMP/$case_name.log"
-            if cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$prefix$case_name" -- --exact > "$log" 2>&1; then
-              tail -n 50 "$log"
-              exit 1
-            fi
+          case_name=ipc::control::tests::account_plan::terminal_agent::opencode_one_on_path_is_unavailable_and_the_vendor_install_takes_precedence
+          log="$RUNNER_TEMP/opencode-alias-control.log"
+          if cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" -- --exact > "$log" 2>&1; then
             tail -n 50 "$log"
-            grep -Fx "test $prefix$case_name ... FAILED" "$log"
-            grep -F 'test result: FAILED. 0 passed; 1 failed' "$log"
-          done
+            exit 1
+          fi
+          tail -n 50 "$log"
+          grep -Fx "test $case_name ... FAILED" "$log"
+          grep -F '"installed":true' "$log"
+          grep -F "test result: FAILED. 0 passed; 1 failed" "$log"
