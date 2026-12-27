@@ -1,0 +1,624 @@
+diff --git a/crates/ade-core/src/accounts/moves.rs b/crates/ade-core/src/accounts/moves.rs
+index cd1e2e6d4..a55c1a1ff 100644
+--- a/crates/ade-core/src/accounts/moves.rs
++++ b/crates/ade-core/src/accounts/moves.rs
+@@ -861,7 +861,89 @@ impl Service {
+         whose: Whose,
+     ) -> std::result::Result<(), RouteFailure> {
+         self.route_stands(row, cwd, billing, whose)?;
+-        let live = match row.account.client {
++        if let Some((live, method)) = self.live_sign_in(row, cwd, start)? {
++            match live.state {
++                SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
++                _ if whose == Whose::AgentsOwn && names_a_token(row, &live) => {}
++                // No answer from the client: ask again at the next check.
++                SignInState::Unknown => return Err(RouteFailure::Wait("sign_in_check")),
++                SignInState::SignedIn => {
++                    return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
++                }
++                _ => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
++            }
++        }
++        Ok(())
++    }
++
++    /// Who is signed in on the account that the person chose, before a start there that an agent asked
++    /// for (accounts.md 5.3). The person's word on the account stands, so nothing is refused for what it
++    /// costs: the start goes on to the approval, which goes by what is known of the account. For that
++    /// the client's answer is stored as the account's own check stores it.
++    pub(crate) fn ask_choice_payer(
++        &self,
++        row: &AccountRecord,
++        cwd: &Path,
++        env: &Environment,
++    ) -> Result<()> {
++        // The approval knows of these without the client.
++        if row.account.has_no_plan() {
++            return Ok(());
++        }
++        let shown = self.route_shown(row, cwd, &mut env.clone(), true, Whose::AgentsOwn);
++        if matches!(shown, Err(NoPlan::Named(_))) {
++            return Ok(());
++        }
++        let live = match self.live_sign_in(row, cwd, Start::Unpressed) {
++            Ok(Some((live, _))) => live,
++            // The launch says itself that there is no program, and a client that gives no numbers has
++            // named a plan.
++            Ok(None)
++            | Err(RouteFailure::GiveUp(
++                RecoveryEndReason::ClientNotInstalled | RecoveryEndReason::Forwarded(_),
++            )) => return Ok(()),
++            Err(cause) => return Err(left_out(row, cause)),
++        };
++        match live.state {
++            SignInState::SignedIn => self.store_live_sign_in(row, live),
++            SignInState::Unknown => Err(left_out(row, RouteFailure::Wait("sign_in_check"))),
++            _ => {
++                let cause = RouteFailure::GiveUp(RecoveryEndReason::SignIn);
++                Err(left_out(row, cause))
++            }
++        }
++    }
++
++    /// Only over the sign-in that the client was asked about. Of Claude Code only news of who pays is
++    /// written. Codex would be asked once more by the launch without the time of this answer.
++    fn store_live_sign_in(&self, row: &AccountRecord, live: AccountSignIn) -> Result<()> {
++        let claude = row.account.client == AccountClient::ClaudeCode;
++        if claude && row.account.sign_in.method == live.method {
++            return Ok(());
++        }
++        let handle = self.store_handle().ok_or_else(internal)?;
++        let mut store = handle.lock().expect("store poisoned");
++        let mut current = get(&store, &row.account.id)?;
++        if current.file_id == row.file_id
++            && current.account.sign_in == row.account.sign_in
++            && store
++                .save_account_sign_in(&mut current, live, now())
++                .map_err(super::store_error)?
++        {
++            self.publish_account(current, false);
++        }
++        Ok(())
++    }
++
++    /// The sign-in that the client names now, and the one of a plan. `None`: this client has no report
++    /// of it.
++    fn live_sign_in(
++        &self,
++        row: &AccountRecord,
++        cwd: &Path,
++        start: Start,
++    ) -> std::result::Result<Option<(AccountSignIn, &'static str)>, RouteFailure> {
++        Ok(match row.account.client {
+             AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
+                 Ok(Live::SignIn(live)) => Some((live, "claude.ai")),
+                 Ok(Live::Nobody) => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
+@@ -896,20 +978,7 @@ impl Service {
+                 "chatgpt",
+             )),
+             _ => None,
+-        };
+-        if let Some((live, method)) = live {
+-            match live.state {
+-                SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
+-                _ if whose == Whose::AgentsOwn && names_a_token(row, &live) => {}
+-                // No answer from the client: ask again at the next check.
+-                SignInState::Unknown => return Err(RouteFailure::Wait("sign_in_check")),
+-                SignInState::SignedIn => {
+-                    return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
+-                }
+-                _ => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
+-            }
+-        }
+-        Ok(())
++        })
+     }
+ 
+     /// The part of `own_recovery_route` that asks no client.
+diff --git a/crates/ade-core/src/ipc/control/tests.rs b/crates/ade-core/src/ipc/control/tests.rs
+index 681f2ced9..6449ea3cb 100644
+--- a/crates/ade-core/src/ipc/control/tests.rs
++++ b/crates/ade-core/src/ipc/control/tests.rs
+@@ -233,8 +233,12 @@ impl Core {
+                         return;
+                     }
+                     if method == "open" {
+-                        // The client says nothing and stays until it is ended.
+-                        while matches!(ctx.sleep(Duration::from_millis(10)), Ok(None)) {}
++                        // The client says nothing, and stays until the case names another method.
++                        let named = home.as_ref().unwrap().join("auth-method");
++                        while fs::read_to_string(&named).is_ok_and(|named| named == "open")
++                            && matches!(ctx.sleep(Duration::from_millis(10)), Ok(None))
++                        {
++                        }
+                         return;
+                     }
+                     let status = if method == "untold" {
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in.rs b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in.rs
+index 9e4b392b7..84b1c5814 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in.rs
+@@ -295,6 +295,9 @@ const GAVE_AN_ORGANISATION: &str = "claude-named-an-organisation";
+ /// The client has no new numbers, only those of two hours ago, and does not say who is signed in.
+ const OLD_NUMBERS: &str = "old numbers";
+ 
++/// In the account's folder: one byte for each time its Claude was asked who is signed in.
++const ASKED_WHO: &str = "claude-asked-who";
++
+ /// In the account's folder: how this one is signed in, whatever the others answer.
+ const CLAUDE_SIGNED_IN_WITH: &str = "claude-signed-in-with";
+ 
+@@ -318,6 +321,13 @@ fn fake_claude(core: &mut Core, answer: Answer) {
+             match words.as_slice() {
+                 ["--version"] => ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap(),
+                 ["auth", "status"] => {
++                    let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
++                    if let Some(home) = home {
++                        let asked = Path::new(home).join(ASKED_WHO);
++                        let mut all = fs::read(&asked).unwrap_or_default();
++                        all.push(b'.');
++                        fs::write(asked, all).unwrap();
++                    }
+                     let Some(method) =
+                         told.filter(|method| !["silent", OLD_NUMBERS].contains(method))
+                     else {
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs
+index 8c871fbf2..ba3e43fd9 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs
+@@ -601,7 +601,8 @@ async fn no_session_begins_after_a_stop_where_a_token_pays_by_now() {
+ }
+ 
+ /// Event: an agent on Codex comes to the limit of its account. The client of the other one names a key,
+-/// or nobody knows of extra charges past its plan. Nobody goes there, and the tab says which it is.
++/// or nobody knows of extra charges past its plan. Nobody goes there. The agent waits for neither, so
++/// its tab has the limit of its own account with the reset, and the plan's list says which it is.
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn a_codex_agent_that_goes_nowhere_says_whether_a_key_or_extra_charges_are_in_the_way() {
+     let mut came = Vec::new();
+@@ -610,31 +611,46 @@ async fn a_codex_agent_that_goes_nowhere_says_whether_a_key_or_extra_charges_are
+         let role = case.working().await;
+         let both = [(&case.own, None), (&case.other, None)];
+         plan(&case.core, &case.project, &both, &[], true);
+-        trust_hooks(&case.core, &case.other);
+         if by_key {
+             case.since_the_reading(&case.other, Now::Key);
+         } else {
+             let row = ("subscription", "unknown", Some("chatgpt"));
+             stands(&case.core, &case.other, row);
+         }
+-        case.own.reading(&case.core, 100, now() + HOUR);
++        let reset = now() + HOUR;
++        case.own.reading(&case.core, 100, reset);
+         check_gates(&case.core, &case.project);
+-        let skipped = "SELECT skipped FROM account_move_blocks
+-                       WHERE terminal_id = ?1 AND cleared_at IS NULL";
+-        let skipped: String = wait("the reason why nobody moved", || {
++        wait("the stop at the limit", || {
++            let ended = "SELECT end_reason FROM generations WHERE terminal_id = ?1 AND n = 1";
++            let terminal = [role.terminal()["id"].as_str()];
+             (case.core.db())
+-                .query_row(skipped, [role.terminal()["id"].as_str()], |row| row.get(0))
+-                .ok()
++                .query_row(ended, terminal, |row| row.get::<_, Option<String>>(0))
++                .unwrap()
+         })
+         .await;
+-        println!("a key {by_key}: {skipped}");
++        // Time for the start that would follow the stop.
++        tokio::time::sleep(Duration::from_secs(2)).await;
+         case.nobody_launched();
+-        let skipped: Vec<Value> = serde_json::from_str(&skipped).unwrap();
++        let project = json!({"project_id": case.project});
++        let tabs = ok(&case.owner.req("terminal.list", project).await)["terminals"].clone();
++        let tabs = tabs.as_array().unwrap();
++        let tab = tabs.iter().find(|tab| tab["id"] == role.terminal()["id"]);
++        let tab = tab.unwrap();
++        let mut picker = directory_test_picker(&case.core).await;
++        let args = json!({"project_id": case.project, "target": "new_agent",
++            "client": case.own.client});
++        let shown = ok(&picker.req("account.plan.preview", args).await).clone();
++        println!("a key {by_key}: {tab}, the plan: {shown}");
++        assert!(tab["account_move_blocked"].is_null(), "{tab}");
++        let stop = &tab["agent"]["gate_stop"];
++        assert_eq!(stop["gate"], "vendor_limit", "{tab}");
++        assert_eq!(stop["resets_at"], timestamp(reset), "{tab}");
+         let other = json!(case.other.id);
++        let skipped = shown["skipped"].as_array().unwrap();
+         let other = skipped.iter().find(|skip| skip["account_id"] == other);
+         came.push(other.unwrap()["reason"].as_str().unwrap().to_owned());
+     }
+-    assert_eq!(came, ["billing_route_unknown", "metered"]);
++    assert_eq!(came, ["billing_unverified", "metered"]);
+ }
+ 
+ /// Event: the same, and the other account is on a plan of an organisation, for which the service gives
+@@ -745,19 +761,23 @@ async fn an_agents_start_asks_no_further_account_once_its_time_is_over() {
+     assert_eq!(error["details"]["reason"], "sign_in_unanswered", "{answer}");
+     assert_eq!(error["retryable"], true, "{answer}");
+     assert_no_launch(&core);
++    // The clients leave, or the stop of the core would wait for them.
++    for account in accounts {
++        fs::write(account.home.join("auth-method"), "claude.ai").unwrap();
++    }
+ }
+ 
+-/// Event: a person has chosen an account for the agent, and since then its client names a key, or
+-/// nobody knows of extra charges past its plan. The form and the refusal of an agent's press say
+-/// which of the two it is.
++/// Event: a person has chosen an account for the agent, and adehq knows that its client names a key,
++/// or nobody knows of extra charges past its plan. The person may start there. Another agent's press
++/// starts nobody: the person is asked, with which of the two it is.
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+-async fn a_chosen_account_is_refused_with_the_word_for_a_key_or_for_extra_charges() {
+-    for (row, word) in [
++async fn a_press_of_an_agent_on_a_chosen_account_that_costs_money_is_asked_of_the_person() {
++    for (row, reason) in [
++        (("subscription", "none", Some("api_key")), "api_account"),
+         (
+-            ("subscription", "none", Some("api_key")),
+-            "billing_unverified",
++            ("subscription", "unknown", Some("claude.ai")),
++            "overage_account",
+         ),
+-        (("subscription", "unknown", Some("claude.ai")), "metered"),
+     ] {
+         let (case, mut lead, role) = Case::with_an_agent(AccountClient::ClaudeCode).await;
+         let both = [(&case.own, None), (&case.other, None)];
+@@ -765,15 +785,185 @@ async fn a_chosen_account_is_refused_with_the_word_for_a_key_or_for_extra_charge
+         super::super::choice::choose(&case.core, &role.started["role"]["id"], &case.other);
+         stands(&case.core, &case.other, row);
+         let shown = role.preview(&case.core, &case.project, "new").await;
+-        println!("{word}: {shown}");
++        println!("{reason}: {shown}");
+         let choice = &shown["choice"];
+         assert_eq!(choice["account_id"], json!(case.other.id), "{shown}");
+-        assert_eq!(choice["reason"], word, "{shown}");
+-        let refused = role.relaunch(&mut lead, 1, json!({})).await;
+-        println!("{word}: {refused}");
+-        let details = &refused["error"]["details"];
+-        assert_eq!(details["reason"], word, "{refused}");
++        assert_eq!(choice["applies"], true, "{shown}");
++        let asked = role.relaunch(&mut lead, 1, json!({})).await;
++        println!("{reason}: {asked}");
++        assert_eq!(reasons(&asked), json!([reason]), "{asked}");
+         case.nobody_launched();
++        assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
++    }
++}
++
++/// How a start on the account that the person chose for the agent is asked for.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Road {
++    /// The session goes on where it is.
++    Resumed,
++    /// A new session on the account where the agent works.
++    NewThere,
++    /// A new session on another account.
++    NewElsewhere,
++    /// The agent has been stopped and is started once more.
++    StartedAgain,
++    /// The session goes to another account, which is a move.
++    TakenElsewhere,
++}
++
++impl Road {
++    fn account(self, case: &Case) -> &Account {
++        match self {
++            Self::Resumed | Self::NewThere | Self::StartedAgain => &case.own,
++            Self::NewElsewhere | Self::TakenElsewhere => &case.other,
++        }
++    }
++}
++
++/// An agent on the account that the person chose, and what holds there since adehq last heard of it.
++async fn chosen(client: AccountClient, road: Road, now_stands: Now) -> (Case, Client, Working) {
++    let (mut case, lead, role) = Case::with_an_agent(client).await;
++    let both = [(&case.own, None), (&case.other, None)];
++    plan(&case.core, &case.project, &both, &[], false);
++    let account = road.account(&case);
++    super::super::choice::choose(&case.core, &role.started["role"]["id"], account);
++    if road == Road::StartedAgain {
++        let stopped = case
++            .owner
++            .mutation("agent.stop", stop(&role.started), Uuid::now_v7());
++        ok(&stopped.await);
++    }
++    case.since_the_reading(road.account(&case), now_stands);
++    (case, lead, role)
++}
++
++/// This start, asked for by `by`.
++async fn asks_for(case: &Case, by: &mut Client, role: &Working, road: Road) -> Value {
++    let session = match road {
++        Road::StartedAgain => {
++            let args = json!({"project_id": case.project, "client": case.own.client,
++                "role": {"key": "worker", "title": "worker"}, "cwd": {"kind": "project"},
++                "control": {"set": "worker"}});
++            return by.mutation("agent.start", args, Uuid::now_v7()).await;
++        }
++        Road::Resumed | Road::TakenElsewhere => "resume",
++        Road::NewThere | Road::NewElsewhere => "new",
++    };
++    role.relaunch(by, 1, json!({"session": session})).await
++}
++
++fn asked_who(account: &Account) -> usize {
++    fs::read(account.home.join(ASKED_WHO)).map_or(0, |asked| asked.len())
++}
++
++/// Each start that an agent asks for on the person's choice, by what the client names there now.
++async fn an_agent_asks_on_the_persons_choice(client: AccountClient, roads: &[Road]) {
++    for &road in roads {
++        for now_stands in [Now::Key, Now::Silent, Now::Plan] {
++            let (case, mut lead, role) = chosen(client, road, now_stands).await;
++            let account = road.account(&case);
++            let before = asked_who(account);
++            let answer = asks_for(&case, &mut lead, &role, road).await;
++            let asked = asked_who(account) - before;
++            println!("{client:?}, {road:?}, {now_stands:?}: asked {asked} times, {answer}");
++            if client == AccountClient::ClaudeCode {
++                assert_eq!(
++                    asked, 1,
++                    "{road:?}, {now_stands:?}: one question for one start"
++                );
++            }
++            let (by_plan, keys) = methods(client);
++            let named = match now_stands {
++                Now::Plan => {
++                    assert_account(ok(&answer), account);
++                    let same = case.launched().session == role.launch.session;
++                    assert_eq!(same, road == Road::Resumed, "{road:?}");
++                    by_plan
++                }
++                Now::Key => {
++                    assert_eq!(reasons(&answer), json!(["api_account"]), "{answer}");
++                    case.nobody_launched();
++                    keys[0]
++                }
++                _ => {
++                    let reason = &answer["error"]["details"]["reason"];
++                    assert_eq!(reason, "sign_in_unanswered", "{answer}");
++                    case.nobody_launched();
++                    by_plan
++                }
++            };
++            // The account's page and the next start go by what the client has just said.
++            assert_said(&case.core, account, ("subscription", "none", Some(named)));
++        }
++    }
++}
++
++/// Event: a person has chosen the account for the agent, and since adehq last heard of it the account
++/// was signed in with a key outside adehq, or its client says nothing. Another agent asks for the
++/// start. With a key the person is asked, and a silent client starts nobody.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_start_of_an_agent_on_the_persons_choice_asks_who_pays_there_now() {
++    let roads = [
++        Road::Resumed,
++        Road::NewThere,
++        Road::NewElsewhere,
++        Road::StartedAgain,
++    ];
++    an_agent_asks_on_the_persons_choice(AccountClient::ClaudeCode, &roads).await;
++}
++
++/// Event: the same with Codex, which is asked for its account.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_codex_start_of_an_agent_on_the_persons_choice_asks_who_pays_there_now() {
++    let roads = [Road::Resumed, Road::NewThere, Road::NewElsewhere];
++    an_agent_asks_on_the_persons_choice(AccountClient::Codex, &roads).await;
++}
++
++/// Event: the same, and the session would go to the chosen account from another one. A key takes no
++/// session there, and the agent stays where it is.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn no_session_of_an_agent_goes_to_the_persons_choice_where_a_key_pays_by_now() {
++    let road = Road::TakenElsewhere;
++    for now_stands in [Now::Key, Now::Silent] {
++        let (case, mut lead, role) = chosen(AccountClient::ClaudeCode, road, now_stands).await;
++        let answer = asks_for(&case, &mut lead, &role, road).await;
++        println!("{now_stands:?}: {answer}");
++        let reason = &answer["error"]["details"]["reason"];
++        let expected = match now_stands {
++            Now::Key => "billing_unverified",
++            _ => "sign_in_unanswered",
++        };
++        assert_eq!(reason, expected, "{answer}");
++        case.nobody_launched();
++        assert!(terminal_generation(&case.core, role.terminal(), 1).is_some());
++    }
++}
++
++/// Event: the same key, and the person presses. They chose the account, so nobody is asked anything
++/// and the agent starts.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn the_persons_own_start_on_their_choice_asks_nobody_who_pays() {
++    for road in [
++        Road::Resumed,
++        Road::NewThere,
++        Road::NewElsewhere,
++        Road::StartedAgain,
++    ] {
++        let (case, _lead, role) = chosen(AccountClient::ClaudeCode, road, Now::Key).await;
++        let account = road.account(&case);
++        let before = asked_who(account);
++        let mut person = case.core.owner().await;
++        let answer = asks_for(&case, &mut person, &role, road).await;
++        println!("{road:?}: {answer}");
++        assert_account(ok(&answer), account);
++        case.launched();
++        assert_eq!(asked_who(account), before, "{road:?}");
++        assert_said(
++            &case.core,
++            account,
++            ("subscription", "none", Some("claude.ai")),
++        );
+     }
+ }
+ 
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/asked_once.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/asked_once.rs
+index ac7c49e0a..21a22e534 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/asked_once.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/asked_once.rs
+@@ -156,8 +156,19 @@ async fn a_core_that_stops_within_the_one_look_asks_no_third_time() {
+     let (mut team, role, work) = stopped_beside_a_silent_client(false).await;
+     client_says(&team.pair.second, "open");
+     within_the_hour("the one look", || asked(&team) > 1).await;
+-    client_says(&team.pair.second, "claude.ai");
++    // The client leaves once the stopping core can save nothing more. Until then it says nothing, and
++    // a client that stayed would hold the stop until the hour is over.
++    let (trace, home) = (team.core.trace.clone(), team.pair.second.home.clone());
++    let leaves = thread::spawn(move || {
++        let closed = |event: &TraceEvent| event.stage == Stage::Core("store.closed");
++        let until = Instant::now() + BOUND;
++        while !trace.0.lock().unwrap().iter().any(closed) && Instant::now() < until {
++            thread::sleep(Duration::from_millis(5));
++        }
++        fs::write(home.join("auth-method"), "claude.ai").unwrap();
++    });
+     team.restarts().await;
++    leaves.join().unwrap();
+     within_the_hour("the end of the wait, or a third question", || {
+         traced(&team.core, ASKED_LAST) > 0 || asked(&team) > 2
+     })
+diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan/route.rs b/crates/ade-core/src/pty/lifecycle/managed_plan/route.rs
+index 13a94d6f6..071a80ccb 100644
+--- a/crates/ade-core/src/pty/lifecycle/managed_plan/route.rs
++++ b/crates/ade-core/src/pty/lifecycle/managed_plan/route.rs
+@@ -15,6 +15,7 @@ use crate::{
+         gate::{self, Gates},
+         moves::TargetRequest,
+     },
++    pty::standing::by_core,
+     store::Change,
+     wire::{
+         accounts::{AccountBinding, Payer, ResolvedBy, parse_limit_timestamp},
+@@ -106,6 +107,8 @@ pub(in crate::pty::lifecycle) struct Press {
+     stays: bool,
+     /// A person made this press.
+     by_person: bool,
++    /// Absent for a preview, which asks nobody.
++    asks: Option<Principal>,
+     /// The account on which the role's agent stands at a usage limit whose reset lies ahead.
+     full: Option<String>,
+     /// Absent for a preview, which writes nothing.
+@@ -285,6 +288,51 @@ pub(in crate::pty::lifecycle) fn check_choice(
+     })
+ }
+ 
++/// Whether somebody other than the person and adehq itself asked for this start.
++fn asked_by_an_agent(principal: &Principal) -> bool {
++    !is_person(principal) && !by_core(principal)
++}
++
++/// The one question before every start on the account the person chose that an agent asks for
++/// (accounts.md 5.3): who is signed in there now. A key can have been signed in outside adehq since the
++/// last answer. The approval then asks the person, and a client that says nothing starts nobody.
++/// Called last and with no store lock held.
++pub(in crate::pty::lifecycle) fn check_choice_payer(
++    service: &Service,
++    db: &SharedStore,
++    asks: &Principal,
++    (role, account): (&str, &str),
++    cwd: &Path,
++) -> Result<()> {
++    if !asked_by_an_agent(asks) {
++        return Ok(());
++    }
++    let row = {
++        let store = db.lock().expect("store poisoned");
++        store.account(account).map_err(store_failure)?
++    };
++    let row = row.ok_or_else(changed)?;
++    let env = moves::billing_environment(service, row.account.client)?;
++    service
++        .ask_choice_payer(&row, cwd, &env)
++        .map_err(|cause| choice_refusal(cause, role, account))
++}
++
++/// Why nobody starts on the person's choice. A silent client can answer the next time.
++fn choice_refusal(
++    cause: super::super::Failure,
++    role: &str,
++    account: &str,
++) -> super::super::Failure {
++    if accounts::moves::no_answer(&cause) {
++        payer_unanswered(account)
++    } else if stands_in_the_way(&cause) {
++        refused_choice(cause, role, account)
++    } else {
++        cause
++    }
++}
++
+ impl Press {
+     /// `None`: the account is the request's own, or the project has no plan, and the launch goes
+     /// as it does there. The caller has checked the request's authority.
+@@ -320,6 +368,7 @@ impl Press {
+         let mut press = Self::of(service, store, role, plan)?;
+         press.asked = Some(asked);
+         press.by_person = super::is_person(&request.principal);
++        press.asks = Some(request.principal.clone());
+         press.gates = gates;
+         press.asker = match gates {
+             // A press that passes as a move takes no account without a number.
+@@ -392,6 +441,7 @@ impl Press {
+             managed: false,
+             stays: false,
+             by_person: false,
++            asks: None,
+             asked: None,
+             gates: Gates::Pressed,
+             asker: Asker::Person,
+@@ -449,15 +499,27 @@ impl Press {
+         if let Some(chosen) = self.chosen(service, db, false)?
+             && chosen.applies
+         {
+-            return match chosen.refusal {
+-                Some(cause) => Err(refused_choice(cause, &self.role.id, &chosen.account_id)),
+-                None => Ok(Route {
+-                    account_id: chosen.account_id,
+-                    client: chosen.client,
+-                    pick: None,
+-                    non_metered: false,
+-                }),
+-            };
++            if let Some(cause) = chosen.refusal {
++                let (role, account) = (&self.role.id, &chosen.account_id);
++                return Err(match &self.asks {
++                    Some(asks) if asked_by_an_agent(asks) => choice_refusal(cause, role, account),
++                    _ => refused_choice(cause, role, account),
++                });
++            }
++            // A session that goes to another account has just been admitted there by the same question.
++            let moves =
++                (self.source.as_ref()).is_some_and(|source| source.account_id != chosen.account_id);
++            if let Some(asks) = self.asks.as_ref().filter(|_| !moves) {
++                let on = (self.role.id.as_str(), chosen.account_id.as_str());
++                // Last, so that nothing waits between the answer and the start.
++                check_choice_payer(service, db, asks, on, &self.cwd)?;
++            }
++            return Ok(Route {
++                account_id: chosen.account_id,
++                client: chosen.client,
++                pick: None,
++                non_metered: false,
++            });
+         }
+         self.by_plan(service, db, false)
+     }
+diff --git a/crates/ade-core/src/pty/lifecycle/roles.rs b/crates/ade-core/src/pty/lifecycle/roles.rs
+index 4737042f7..2f7dd4783 100644
+--- a/crates/ade-core/src/pty/lifecycle/roles.rs
++++ b/crates/ade-core/src/pty/lifecycle/roles.rs
+@@ -1852,6 +1852,9 @@ impl Manager {
+         if let Some((client, account)) = &chosen {
+             let role = (project.id.as_str(), role.id.as_str());
+             route::check_choice(service, store, role, (*client, account), gates)?;
++            let asks = &receipt.request.principal;
++            let cwd = location.cwd.as_path();
++            route::check_choice_payer(service, store, asks, (role.1, account), cwd)?;
+         }
+         // Check an agent's authority before contacting the chosen server or reading its key.
+         if role.local.is_some() && !is_person(&receipt.request.principal) {
