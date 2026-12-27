@@ -709,7 +709,7 @@
 
 .usage-summary-title {
   margin-block-start: var(--space-2);
-  font-size: var(--text-base);
+  font-size: var(--text-md);
 }
 
 .usage-account-summary {

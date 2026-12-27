@@ -25,8 +25,11 @@ import type {
   Common_usage_spend_result,
   Common_UsageLimitWindow,
   Common_UsageLimitsProject,
+  Common_UsageMatrixAmount,
+  Common_UsageMatrixColumn,
   Common_UsageNoneWhy,
 } from "../src/ipc/wire.generated";
+import { calendarMonths } from "../src/usage/address";
 
 const sizes = [
   { width: 390, height: 844 },
@@ -1056,6 +1059,7 @@ type Setup = {
   spendError: string | null;
   /** What `usage.spend` answers for 24 hours instead. */
   day: Partial<typeof spend>;
+  month?: typeof spend;
   epoch: string;
   now: string;
 } & FixtureBuild;
@@ -1355,6 +1359,7 @@ function coreBridge(setup: Setup) {
           : reply(id, {
               ...setup.spend,
               ...(args.period === "24h" ? setup.day : {}),
+              ...(args.period === "30d" ? setup.month : {}),
               by: args.by,
               period: args.period,
             });
@@ -2834,7 +2839,7 @@ async function openParity(
       is_default: item.is_default,
     })),
     limits: { ...limits, as_of: parityShotTime, accounts },
-    spend: { ...spend, matrix: { columns: [], rows: [] } },
+    spend: limitsLedger([], 0, { asOf: parityShotTime }),
   });
 }
 
@@ -5225,44 +5230,87 @@ test.describe("ADE-938 review plan and limits timing", () => {
   );
 });
 
-function limitsLedger(accounts: readonly LimitsRow[], countedTokens: number) {
-  const total = { ...measures, counted_tokens: countedTokens };
+function limitsLedger(
+  accounts: readonly LimitsRow[],
+  countedTokens: number,
+  { asOf = now, hours = 168 }: { asOf?: string; hours?: number } = {},
+): Omit<Common_usage_spend_result, "by" | "period"> {
+  const amount = (tokens: number): Common_UsageMatrixAmount => ({
+    counted_tokens: tokens,
+    equivalent: { ...measures.equivalent, unpriced_tokens: tokens },
+  });
+  const tokens = accounts.length * countedTokens;
+  const total = {
+    ...amount(tokens),
+    tokens: { ...measures.tokens, input_tokens: tokens, output_tokens: 0 },
+    sessions: accounts.length,
+  };
+  const at = new Date(asOf);
+  const hour = 3_600_000;
+  const to = (Math.floor(at.getTime() / hour) + 1) * hour;
+  const nextMonth = Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 1);
+  const launches = new Map<LimitsRow["client"], number>();
+  for (const { client } of accounts) {
+    launches.set(client, (launches.get(client) ?? 0) + 1);
+  }
   return {
-    ...spend,
-    total,
-    rows: [
-      {
-        ...total,
-        key: {
-          kind: "project" as const,
-          id: projectId,
-          label: project.name,
-          removed: false,
-        },
-        rate_ids: [],
-      },
-    ],
-    matrix: {
-      columns: accounts.map(({ account_id, client, label, kind }) => ({
-        ...total,
-        key: {
-          kind: "account" as const,
-          id: account_id,
-          label,
-          client,
-          removed: false,
-        },
-        account_kind: kind,
+    as_of: asOf,
+    from: new Date(to - hours * hour).toISOString(),
+    to: new Date(to).toISOString(),
+    unallocated: [],
+    coverage: {
+      model_filter_ignored: false,
+      clients: Array.from(launches, ([client, count]) => ({
+        client,
+        intake: "supported",
+        launches: count,
+        with_usage: count,
       })),
-      rows: [
-        {
-          cells: accounts.map((_, column) => ({
-            column,
-            counted_tokens: countedTokens,
-            equivalent: total.equivalent,
-          })),
-        },
-      ],
+    },
+    rates: [],
+    calendar: {
+      months: calendarMonths(at.getTime()),
+      refresh_at: new Date(nextMonth).toISOString(),
+    },
+    total,
+    rows: accounts.length
+      ? [
+          {
+            ...total,
+            key: {
+              kind: "project",
+              id: projectId,
+              label: project.name,
+              removed: false,
+            },
+            rate_ids: [],
+          },
+        ]
+      : [],
+    matrix: {
+      columns: accounts.map<Common_UsageMatrixColumn>(
+        ({ account_id, client, label, kind }) => ({
+          ...amount(countedTokens),
+          key: {
+            kind: "account",
+            id: account_id,
+            label,
+            client,
+            removed: false,
+          },
+          account_kind: kind,
+        }),
+      ),
+      rows: accounts.length
+        ? [
+            {
+              cells: accounts.map((_, column) => ({
+                column,
+                ...amount(countedTokens),
+              })),
+            },
+          ]
+        : [],
     },
   };
 }
@@ -5313,7 +5361,8 @@ test("ADE-947 applies the selected period to both tables without rereading limit
   await openCore(page, "section=limits", {
     ...fixture,
     spend: ledger,
-    day: limitsLedger(fixture.limits.accounts, 56),
+    day: limitsLedger(fixture.limits.accounts, 56, { hours: 24 }),
+    month: limitsLedger(fixture.limits.accounts, 987, { hours: 720 }),
   });
   await expect
     .poll(() => asked(page, "usage.spend"))
@@ -5326,7 +5375,7 @@ test("ADE-947 applies the selected period to both tables without rereading limit
     '.usage-summary-windows [data-window="seven_day"]',
   );
   await expect(amount).toHaveText(/1,2\sтыс\. токенов/);
-  await expect(matrix.locator("tfoot")).toContainText(/1,2\sтыс\./);
+  await expect(matrix.locator("tfoot")).toContainText(/2,5\sтыс\./);
   await expect(window).toBeVisible();
   const original = await window.elementHandle();
   const originalReads = await asked(page, "usage.limits");
@@ -5355,7 +5404,7 @@ test("ADE-947 applies the selected period to both tables without rereading limit
   await expect(
     matrix.locator("tfoot"),
     "late spend cannot replace the matrix total",
-  ).toContainText("56");
+  ).toContainText("112");
   await expect(window).toHaveText(/75\s%/);
   expect(
     await window.evaluate((shown, previous) => shown === previous, original),
@@ -5370,9 +5419,23 @@ test("ADE-947 applies the selected period to both tables without rereading limit
 test("ADE-947 keeps the project and the month of an old Matrix address @chromium", async ({
   page,
 }) => {
+  const from = "2026-11-01T00:00:00.000Z";
+  const recorded = "2026-11-15T10:00:00.000Z";
   await openCore(
     page,
     `section=resources&by=matrix&scope=${projectId}&period=2026-11`,
+    {
+      spend: {
+        ...limitsLedger(limits.accounts, 1234, { asOf: parityShotTime }),
+        from,
+        to: "2026-12-01T00:00:00.000Z",
+        month_coverage: {
+          retained_from: from,
+          first_recorded_hour: recorded,
+          last_recorded_hour: recorded,
+        },
+      },
+    },
   );
   await expect(page).toHaveURL(/[?&]section=limits(&|$)/);
   await expect(page).toHaveURL(new RegExp(`[?&]scope=${projectId}(&|$)`));
@@ -5386,7 +5449,51 @@ test("ADE-947 keeps the project and the month of an old Matrix address @chromium
       { exact: true },
     ),
   ).toBeVisible();
+  await expect(page.locator(".usage-matrix tbody")).toContainText(project.name);
+  await expect(page.locator(".usage-month-coverage")).toContainText(
+    "Первая и последняя запись",
+  );
   await expectLimitsCoreReady(page);
+});
+
+test("ADE-947 the Limits rail returns from the unscoped breakdown @webkit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "section=limits");
+  await page
+    .getByRole("link", { name: "Расход по моделям, ролям и видам задач" })
+    .click();
+  await expect(page).toHaveURL(/[?&]section=limits&by=project$/);
+  await page
+    .getByRole("navigation", { name: "Разделы" })
+    .getByRole("link", { name: "Лимиты", exact: true })
+    .click();
+  await expect(page, "the Limits rail leaves the unscoped breakdown").toHaveURL(
+    /[?&]section=limits$/,
+  );
+  await expect(
+    page.locator('[data-usage="limits"] .usage-matrix'),
+  ).toBeVisible();
+});
+
+test("ADE-947 a legacy Spend link keeps the scope, calendar month and breakdown @webkit", async ({
+  page,
+}) => {
+  await open(page, "section=spend&scope=demo-lotos&period=2026-11&by=role");
+  await expect(
+    page,
+    "the legacy Spend section opens its Limits breakdown",
+  ).toHaveURL(/[?&]section=limits&scope=demo-lotos&period=2026-11&by=role$/);
+  await expect(page.locator(".usage-scope")).toContainText("Лотос");
+  await expect(page.getByRole("combobox", { name: "Месяц" })).toContainText(
+    "ноябрь",
+  );
+  await expect(
+    page.getByRole("group", { name: "Разбивка" }).getByRole("button", {
+      name: "По ролям",
+    }),
+  ).toHaveAttribute("aria-pressed", "true");
 });
 
 test.describe("ADE-947 account summary at 390", () => {

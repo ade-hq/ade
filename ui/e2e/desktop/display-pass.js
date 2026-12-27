@@ -28,6 +28,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
           team: "Агенты",
           terminals: "Терминалы",
           modelRanking: "Рейтинг моделей",
+          emptySpend: "Расхода нет",
           settings: "Настройки",
           pm: "PM",
           holder: "Сейчас у",
@@ -40,6 +41,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
           team: "Agents",
           terminals: "Terminals",
           modelRanking: "Model ranking",
+          emptySpend: "No usage",
           settings: "Settings",
           pm: "PM",
           holder: "Currently with",
@@ -573,6 +575,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
   await capture("worst-spend", ".usage-period-ledger");
   usageScope(fixture.emptyId);
   await requireText(".usage-scope", fixture.empty);
+  await requireText(".usage-period-ledger .usage-answer p", labels.emptySpend);
   await capture("empty-spend", ".usage-period-ledger .usage-answer", {
     scroll: true,
   });

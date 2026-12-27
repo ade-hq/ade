@@ -969,8 +969,15 @@ function groupsOf(
   order: AccountOrder,
 ): Group[] {
   const groups = new Map<string, Group>();
-  for (const account of accounts) {
-    const rank = accountOrderRank(order, account.kind);
+  const ordered =
+    scoped && order === "api"
+      ? [...accounts].sort(
+          (a, b) =>
+            accountOrderRank(order, a.kind) - accountOrderRank(order, b.kind),
+        )
+      : accounts;
+  for (const account of ordered) {
+    const rank = scoped ? 0 : accountOrderRank(order, account.kind);
     const place = scoped
       ? account.place === "other"
         ? "others"

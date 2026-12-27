@@ -8,6 +8,7 @@ import type { strings } from "../strings";
 import {
   dropUsageParams,
   moveLegacySpend,
+  readUsagePlace,
   setUsageLanding,
 } from "../usage/address";
 import { keepRow } from "./list-place";
@@ -193,8 +194,13 @@ export function createSections(): Sections {
     open(next) {
       if (!entries.some((entry) => entry.id === next)) return;
       if (next === readSection()) {
-        // «Лимиты» from a project's limits leads to everyone's.
-        if (new URLSearchParams(location.search).has("scope")) {
+        const search = location.search;
+        const by = next === "limits" ? readUsagePlace(search).by : null;
+        // The Limits rail returns from a project or a breakdown to all limits.
+        if (
+          new URLSearchParams(search).has("scope") ||
+          (by !== null && by !== "matrix")
+        ) {
           history.pushState(null, "", sectionUrl(next));
           window.dispatchEvent(new PopStateEvent("popstate"));
         }

@@ -38,9 +38,10 @@ const params = { part: "view", scope: "scope", period: "period", by: "by" };
 /** A legacy Spend link keeps its question when the section moves. */
 export function moveLegacySpend(url: URL): boolean {
   const query = url.searchParams;
+  const section = query.get("section");
   const part = query.get(params.part);
   if (
-    query.get("section") !== "resources" ||
+    (section !== "resources" && section !== "spend") ||
     (part !== null && part !== "spend")
   )
     return false;
