@@ -1,0 +1,49 @@
+{
+  "cursor_back_at_pending_wrap": [
+    {
+      "output": "abcdefgh\u001b[DX",
+      "cursor": [0, 7],
+      "rows": [["a", "b", "c", "d", "e", "f", "X", "h"]]
+    }
+  ],
+  "backspace_at_pending_wrap": [
+    {
+      "output": "abcdefgh\bX",
+      "cursor": [0, 7],
+      "rows": [["a", "b", "c", "d", "e", "f", "X", "h"]]
+    }
+  ],
+  "erase_preserves_pending_wrap": [
+    {
+      "output": "ABCDEFGHIJKLMNOP\u001b[2KXY",
+      "cursor": [2, 2],
+      "rows": [["A", "B", "C", "D", "E", "F", "G", "H"], [], ["X", "Y"]]
+    }
+  ],
+  "variation_selector_keeps_the_base_width": [
+    {
+      "output": "A⚠️BC\u001b[2DX\u001b[CY",
+      "cursor": [0, 5],
+      "rows": [["A", "⚠️", "X", "C", "Y"]]
+    }
+  ],
+  "linked_variation_selector_keeps_the_base_width": [
+    {
+      "output": "\u001b]8;;https://example.com/report\u001b\\A✔️BC\u001b[2DX\u001b[CY\u001b]8;;\u001b\\",
+      "cursor": [0, 5],
+      "rows": [["A", "✔️", "X", "C", "Y"]]
+    }
+  ],
+  "disabled_autowrap_overwrites_the_edge": [
+    {
+      "output": "\u001b[?7labcdefghij",
+      "cursor": [0, 8],
+      "rows": [["a", "b", "c", "d", "e", "f", "g", "j"]]
+    },
+    {
+      "output": "\u001b[?7hK",
+      "cursor": [1, 1],
+      "rows": [["a", "b", "c", "d", "e", "f", "g", "j"], ["K"]]
+    }
+  ]
+}
