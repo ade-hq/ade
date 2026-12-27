@@ -1,0 +1,91 @@
+name: ADE-1072 charge question after a status report
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1072-status-reading"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  BASE: 0b9abe8f88abf50f311af73ec5aaa28d62972f97
+  CASES: ipc::control::tests::account_plan::standing::charge_recovery::review
+defaults:
+  run:
+    shell: bash
+jobs:
+  cases:
+    if: github.repository == 'ade-hq/ade'
+    name: Charge recovery (${{ matrix.lane }})
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [review-fixes, before-review]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore the reviewed core
+        if: matrix.lane == 'before-review'
+        run: |
+          git fetch --depth=1 origin "$BASE"
+          git restore --source "$BASE" --worktree -- \
+            crates/ade-core/src/accounts/{claude_question,extra_usage,limits}.rs \
+            crates/ade-core/src/pty/lifecycle/roles/recovery.rs \
+            crates/ade-core/src/store/recovery.rs crates/ade-core/src/supervisor/duty.rs
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - id: assets
+        run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Run the three corrected scenes
+        env:
+          LANE: ${{ matrix.lane }}
+        run: |
+          cases=(
+            the_first_repeat_reaches_the_program_after_the_default_reader_interval
+            one_episode_gets_a_new_charge_schedule_after_its_limit_wait
+            an_unknown_charge_answer_does_not_replace_a_reached_limit_reason
+          )
+          markers=(
+            'the first scheduled repeat reaches the stand-in program'
+            'a limit ends the earlier charge wait|charge_recovery/review.rs:205:'
+            'the reached limit names its own reason'
+          )
+          mismatch=0
+          for index in "${!cases[@]}"; do
+            case_name="$CASES::${cases[index]}"
+            log=$(mktemp)
+            result=0
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" -- --exact --nocapture 2>&1 | tee "$log" || result=${PIPESTATUS[0]}
+            if [[ "$LANE" == review-fixes ]]; then
+              if (( result != 0 )) || ! grep -qF "test $case_name ... ok" "$log"; then
+                mismatch=1
+              fi
+            elif (( result == 0 )) || ! grep -qF "test $case_name ... FAILED" "$log" || ! grep -Eq "${markers[index]}" "$log"; then
+              mismatch=1
+            fi
+          done
+          if (( mismatch )); then exit 2; fi
+          if [[ "$LANE" == before-review ]]; then exit 1; fi
+      - name: Reproduce the skipped charge question
+        if: always() && !cancelled() && steps.assets.outcome == 'success' && matrix.lane == 'review-fixes'
+        run: |
+          case_name="$CASES::a_newer_status_line_does_not_skip_the_waiting_roles_charge_question"
+          log=$(mktemp)
+          if cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" -- --exact --nocapture 2>&1 | tee "$log"; then
+            echo '::error::The current product did not reproduce the skipped question.'
+            exit 2
+          fi
+          if ! grep -qF "test $case_name ... FAILED" "$log" ||
+            ! grep -qF "a real status report cannot answer the waiting roles' charge question" "$log"; then
+            echo '::error::The case did not reach the missing question assertion.'
+            exit 2
+          fi
+          exit 1
