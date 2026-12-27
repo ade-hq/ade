@@ -189,6 +189,66 @@ async fn a_codex_that_does_not_say_its_rights_leaves_the_agent_running() {
     assert_eq!(rights(&resumed), NOTHING_SET);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_agent_in_the_project_can_stop_while_codex_reads_its_rights() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let (asked, question) = mpsc::channel();
+    let (release, kept) = mpsc::channel();
+    let kept = Mutex::new(Some(kept));
+    let (launches, count) = counted(&core, move |_| {
+        if let Some(kept) = kept.lock().unwrap().take() {
+            asked.send(()).unwrap();
+            kept.recv_timeout(BOUND).unwrap();
+        }
+    });
+    let mut owner = core.owner().await;
+    let mut stopper = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "codex-one").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    let worker = begins(&mut owner, &project, &account, None).await;
+    let first = launches.recv_timeout(BOUND).unwrap();
+    proven(&core, &account, &worker, &first, false).await;
+    let neighbor = start_codex(&mut owner, &project, &account, "neighbor").await;
+    let neighbor_launch = launches.recv_timeout(BOUND).unwrap();
+    assert!(core.machine.identity_of(neighbor_launch.pid).is_some());
+    assert_eq!(count.load(Ordering::Acquire), 0);
+
+    let mut args = stop(&worker);
+    args["session"] = json!("resume");
+    let relaunch =
+        tokio::spawn(async move { owner.mutation("agent.relaunch", args, Uuid::now_v7()).await });
+    question
+        .recv_timeout(BOUND)
+        .expect("Codex did not receive config/read");
+    let stopped = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut args = stop(&neighbor);
+        args["stop_now"] = json!(true);
+        let reply = stopper.mutation("agent.stop", args, Uuid::now_v7()).await;
+        assert_eq!(ok(&reply)["terminal"]["state"], "exited");
+        while core.machine.identity_of(neighbor_launch.pid).is_some() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    let still_reading = !relaunch.is_finished();
+    release.send(()).unwrap();
+    stopped.expect(
+        "another agent in the project could not stop while Codex was reading its permissions",
+    );
+    assert!(
+        still_reading,
+        "the permissions question was no longer parked"
+    );
+
+    let reply = relaunch.await.unwrap();
+    assert_eq!(ok(&reply)["terminal"]["generation"], 2);
+    let resumed = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(resumed.session, first.session);
+    assert_eq!(rights(&resumed), NOTHING_SET);
+    assert_eq!(count.load(Ordering::Acquire), 1);
+}
+
 /// Event: the computer starts again, nobody is there, and Codex does not answer the first time. The
 /// agent waits as for anything else that passes, on its own account and on the next one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
