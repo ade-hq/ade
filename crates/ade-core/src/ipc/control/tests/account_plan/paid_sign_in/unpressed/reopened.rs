@@ -275,9 +275,6 @@ async fn a_key_in_one_project_holds_only_the_agents_of_that_project() {
 /// Event: the computer has no network yet when adehq opens, so the client says nothing. The window
 /// opens all the same, the agents are not given up, and what the client says later decides.
 async fn wait_for_a_silent_client(client: AccountClient) {
-    if !events(client).contains(&Now::Silent) {
-        return;
-    }
     for later in [Now::Plan, Now::Key] {
         let mut case = Case::of_a_window(client).await;
         let first = Resting::new(&case, "first", &case.own).await;
@@ -334,9 +331,6 @@ async fn the_agents_wait_for_a_client_that_gives_no_answer_yet_codex() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_that_the_person_starts_meanwhile_is_not_started_again() {
     let client = AccountClient::ClaudeCode;
-    if !events(client).contains(&Now::Silent) {
-        return;
-    }
     let mut case = Case::of_a_window(client).await;
     let pressed = Resting::new(&case, "pressed", &case.own).await;
     let waits = Resting::new(&case, "waits", &case.own).await;
@@ -365,9 +359,6 @@ async fn an_agent_that_the_person_starts_meanwhile_is_not_started_again() {
 /// Event: the client is still silent, and the person closes adehq again. The agents come back at the
 /// opening after that.
 async fn are_closed_again_while_they_wait(client: AccountClient) {
-    if !events(client).contains(&Now::Silent) {
-        return;
-    }
     let mut case = Case::of_a_window(client).await;
     let first = Resting::new(&case, "first", &case.own).await;
     let second = Resting::new(&case, "second", &case.own).await;
@@ -414,9 +405,6 @@ const WAITED_MS: i64 = 5_000;
 /// window is open meanwhile and says that adehq checks who pays. Then the agent on the plan comes
 /// back by itself, and the one whose account pays by a key by now does not.
 async fn two_clients_hang(client: AccountClient) {
-    if !events(client).contains(&Now::Silent) {
-        return;
-    }
     let mut case = Case::of_a_window(client).await;
     let keyed = Resting::new(&case, "keyed", &case.own).await;
     let free = Resting::new(&case, "free", &case.other).await;
@@ -512,9 +500,6 @@ async fn the_window_waits_for_nothing_where_nobody_is_asked_codex() {
 /// Event: the client says nothing for more than two minutes. The person reads that it is silent, and
 /// adehq asks on: the network comes back later, and so does the agent.
 async fn is_silent_for_long(client: AccountClient) {
-    if !events(client).contains(&Now::Silent) {
-        return;
-    }
     let mut case = Case::of_a_window(client).await;
     let agent = Resting::new(&case, "worker", &case.own).await;
     let _window = case.closes().await;
@@ -555,9 +540,6 @@ async fn a_client_that_is_silent_for_long_is_named_and_asked_on_codex() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dismissed_row_comes_back_once_when_its_client_stays_silent() {
     let client = AccountClient::ClaudeCode;
-    if !events(client).contains(&Now::Silent) {
-        return;
-    }
     let mut case = Case::of_a_window(client).await;
     let agent = Resting::new(&case, "worker", &case.own).await;
     let _window = case.closes().await;
@@ -588,9 +570,6 @@ async fn a_dismissed_row_comes_back_once_when_its_client_stays_silent() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_outcome_after_a_dismissal_loses_no_agent_that_still_waits() {
     let client = AccountClient::ClaudeCode;
-    if !events(client).contains(&Now::Silent) {
-        return;
-    }
     let mut case = Case::of_a_window(client).await;
     let held = Resting::new(&case, "held", &case.own).await;
     let free = Resting::new(&case, "free", &case.other).await;
@@ -619,9 +598,6 @@ async fn an_outcome_after_a_dismissal_loses_no_agent_that_still_waits() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_notice_tells_of_all_the_agents_once_each_is_settled() {
     let client = AccountClient::ClaudeCode;
-    if !events(client).contains(&Now::Silent) {
-        return;
-    }
     let mut case = Case::of_a_window(client).await;
     let held = Resting::new(&case, "held", &case.own).await;
     let free = Resting::new(&case, "free", &case.other).await;
@@ -653,9 +629,6 @@ async fn one_notice_tells_of_all_the_agents_once_each_is_settled() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_press_and_a_late_answer_start_one_agent() {
     let client = AccountClient::ClaudeCode;
-    if !events(client).contains(&Now::Silent) {
-        return;
-    }
     let mut case = Case::of_a_window(client).await;
     let agent = Resting::new(&case, "pressed", &case.own).await;
     let _window = case.closes().await;
@@ -739,7 +712,9 @@ async fn an_agent_on_an_account_that_the_person_pays_for_goes_on_codex() {
 /// of two hang at the question who pays, and opens it again at once. The stop waits for none of them,
 /// and the agents come back at that opening.
 async fn closes_while_clients_hang(client: AccountClient) {
-    if !events(client).contains(&Now::Silent) {
+    // Claude Code is only asked beside an introduced client there, and nobody cuts that question off.
+    let windows = ade_platform::host_os() == ade_platform::HostOs::Windows;
+    if windows && client == AccountClient::ClaudeCode {
         return;
     }
     for hanging in [1, 2] {
@@ -800,35 +775,26 @@ async fn a_close_waits_for_no_client_that_hangs_codex() {
     closes_while_clients_hang(AccountClient::Codex).await;
 }
 
-/// Event: the same after a night, and Claude Code hangs at the question about its limits, where it can
-/// be renewing the sign-in. Nobody cuts it off, and the core has nothing left but that one process: its
-/// agents are stopped, its windows are let go and its store is closed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_close_waits_only_for_the_process_of_a_client_that_can_renew() {
-    let client = AccountClient::ClaudeCode;
-    if !events(client).contains(&Now::Silent) {
-        return;
-    }
-    let mut case = Case::of_a_window(client).await;
-    let _agent = Resting::new(&case, "worker", &case.own).await;
-    let _window = case.closes().await;
-    case.since_the_reading(&case.own, Now::Plan);
-    (case.own).reading_at(&case.core, 20, now() - 6 * HOUR, now() - 10 * HOUR);
+/// Claude Code hangs with `mark` while it can be renewing the sign-in. Nobody cuts it off, and the core
+/// has nothing left but that one process: its agents are stopped, its windows are let go and its store
+/// is closed.
+async fn a_close_waits_only_for_the_process(mut case: Case, mark: &str, stands: &str) {
     let home = case.own.home.clone();
-    fs::write(home.join(HANGS_AT_LIMITS), "").unwrap();
+    fs::write(home.join(mark), "").unwrap();
+    let _ = fs::remove_file(home.join(stands));
     case.core.restart();
     drop(case.core.owner().await);
     wait("the client that hangs", || {
-        (home.join(STANDS_AT_LIMITS).exists()).then_some(())
+        (home.join(stands).exists()).then_some(())
     })
     .await;
+    let trace = case.core.trace.clone();
+    let before = trace.0.lock().unwrap().len();
     let _again = case.closes().await;
     let asked = Instant::now();
     let lifetime = case.core.lifetime.clone();
     let stop = thread::spawn(move || lifetime.stop(ade_platform::SHUTDOWN_BUDGET));
-    let trace = case.core.trace.clone();
     let closed = Stage::Core("store.closed");
-    let before = trace.0.lock().unwrap().len();
     wait("the closed store", || {
         let trace = trace.0.lock().unwrap();
         trace[before..]
@@ -838,19 +804,58 @@ async fn a_close_waits_only_for_the_process_of_a_client_that_can_renew() {
     })
     .await;
     println!(
-        "the store is closed after {} ms",
+        "{mark}: the store is closed after {} ms",
         asked.elapsed().as_millis()
     );
     assert!(!stop.is_finished(), "it left the client behind");
-    assert!(!home.join(CUT_AT_LIMITS).exists(), "it can be renewing");
-    fs::remove_file(home.join(HANGS_AT_LIMITS)).unwrap();
+    assert!(!home.join(CUT_OFF).exists(), "it can be renewing");
+    fs::remove_file(home.join(mark)).unwrap();
     assert_eq!(stop.join().unwrap().unwrap(), Stopped::Graceful);
     println!(
-        "the core has ended after {} ms",
+        "{mark}: the core has ended after {} ms",
         asked.elapsed().as_millis()
     );
-    assert!(!home.join(CUT_AT_LIMITS).exists(), "it can be renewing");
+    assert!(!home.join(CUT_OFF).exists(), "it can be renewing");
     case.nobody_launched();
+}
+
+/// Event: the same after a night, and Claude Code hangs at the question about its limits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_close_waits_only_for_the_process_of_a_client_that_can_renew() {
+    // Nobody asks there for the limits.
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        return;
+    }
+    let case = Case::of_a_window(AccountClient::ClaudeCode).await;
+    let _agent = Resting::new(&case, "worker", &case.own).await;
+    let _window = case.closes().await;
+    case.since_the_reading(&case.own, Now::Plan);
+    (case.own).reading_at(&case.core, 20, now() - 6 * HOUR, now() - 10 * HOUR);
+    a_close_waits_only_for_the_process(case, HANGS_AT_LIMITS, STANDS_AT_LIMITS).await;
+}
+
+/// Event: the same with a Claude Code of before 2.1.334, whose answer to who is signed in renews a
+/// sign-in that has run out in every folder, also right after numbers that proved it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_close_cuts_off_no_status_of_a_version_that_renews() {
+    let case = Case::of_a_window(AccountClient::ClaudeCode).await;
+    let _agent = Resting::new(&case, "worker", &case.own).await;
+    let _window = case.closes().await;
+    fs::write(case.core.root.path().join(CLAUDE_VERSION), "2.1.330").unwrap();
+    case.since_the_reading(&case.own, Now::Plan);
+    a_close_waits_only_for_the_process(case, HANGS, ASKED_WHO).await;
+}
+
+/// Event: the same with an account of an organisation, whose client is only asked who is signed in,
+/// beside one that is introduced first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_close_waits_only_for_the_process_beside_an_introduced_client() {
+    let case = Case::of_a_window(AccountClient::ClaudeCode).await;
+    let _agent = Resting::new(&case, "worker", &case.own).await;
+    let _window = case.closes().await;
+    case.since_the_reading(&case.own, Now::Plan);
+    on_a_plan_without_numbers(&case.core, &case.own, false);
+    a_close_waits_only_for_the_process(case, HANGS, ASKED_WHO).await;
 }
 
 /// Waits until adehq has an outcome in its hand that is not stored yet.
@@ -974,9 +979,6 @@ async fn a_key_in_hand_at_the_persons_press_puts_no_row_back() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_look_at_the_rows_takes_no_agent_away_that_adehq_brings_back() {
     let client = AccountClient::ClaudeCode;
-    if !events(client).contains(&Now::Silent) {
-        return;
-    }
     let mut case = Case::of_a_window(client).await;
     let agent = Resting::new(&case, "worker", &case.own).await;
     let _window = case.closes().await;

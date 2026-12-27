@@ -228,6 +228,9 @@ impl Manager {
                     role_id: Some(role.id.clone()),
                     project_id: Some(role.project_id.clone()),
                 }),
+                session: src.binding.id.clone(),
+                // `ask_target` puts the question of a move.
+                payer: managed_plan::route::PayerAsked::ELSEWHERE,
                 unnamed: false,
                 new_role: false,
                 managed: crate::pty::managed::writes_in_dialogue(&adapter),
@@ -455,6 +458,7 @@ impl Pending<'_> {
             permission: role.permission(),
             by_hand: launch.pick.is_none()
                 && managed_plan::is_person(&launch.receipt.request.principal),
+            by_agent: managed_plan::route::asked_by_an_agent(&launch.receipt.request.principal),
         })
     }
 
@@ -462,12 +466,14 @@ impl Pending<'_> {
     /// this is called with no lock held.
     fn ask_target(&self, launch: &Launch) -> Result<()> {
         let request = self.target_request(launch)?;
-        if launch.pick.is_some() {
-            self.service.admit_managed_move_target(&request)?;
+        let admitted = if launch.pick.is_some() {
+            self.service.admit_managed_move_target(&request)
         } else {
-            self.service.admit_move_target(&request)?;
-        }
-        Ok(())
+            self.service.admit_move_target(&request)
+        };
+        admitted
+            .map(|_| ())
+            .map_err(|cause| managed_plan::route::unanswered(cause, self.target))
     }
 
     /// Called with the project and lifecycle locks, a target that passed `ask_target` and, for a

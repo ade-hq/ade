@@ -69,7 +69,8 @@ function runDispatchCodex(scenario) {
   }
   if (resumed && args.includes("--")) {
     fs.appendFileSync(rollout, row("task_started"));
-    fs.writeFileSync(join(dirname(scenario), "dispatch-codex.brief"), args[args.indexOf("--") + 1]);
+    fs.writeFileSync(join(dirname(scenario), "dispatch-codex.brief.tmp"), args[args.indexOf("--") + 1]);
+    fs.renameSync(join(dirname(scenario), "dispatch-codex.brief.tmp"), join(dirname(scenario), "dispatch-codex.brief"));
   }
 }
 
@@ -140,7 +141,8 @@ function runClaude() {
       if (name === "dispatch-queued") report("Notification", { notification_type: "idle_prompt" });
     }
     if (args.includes("--")) {
-      fs.writeFileSync(join(dir, name + ".brief"), option("--"));
+      fs.writeFileSync(join(dir, name + ".brief.tmp"), option("--"));
+      fs.renameSync(join(dir, name + ".brief.tmp"), join(dir, name + ".brief"));
       report("UserPromptSubmit", { prompt: option("--"), permission_mode: "default" });
       finishTurn();
       report("Notification", { notification_type: "idle_prompt" });

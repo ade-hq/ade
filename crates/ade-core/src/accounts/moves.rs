@@ -13,7 +13,7 @@ use super::{
     Result,
     billing_route::NoPlan,
     claude_question::{Live, Start},
-    claude_usage,
+    claude_usage::gets_no_numbers,
     departure::By,
     gate::Gates,
     get, invalid,
@@ -74,6 +74,8 @@ pub(crate) struct TargetRequest<'a> {
     /// The person chose this account in this action, so an account the role left on a limit opens
     /// on a reading of it taken now (check 2).
     pub(crate) by_hand: bool,
+    /// An agent asked for this start.
+    pub(crate) by_agent: bool,
 }
 
 /// What a check of the target asks of its client.
@@ -104,10 +106,10 @@ fn plain_refusal() -> crate::wire::common::Error<ErrorCode> {
     )
 }
 
+/// Why a route is given up for an account whose client gives no numbers.
+const NO_NUMBERS: &str = "reading_unknown";
 /// In the details of a skip: the client on the account did not answer in time.
 const UNANSWERED: &str = "unanswered";
-/// The client itself has named a key in place of the plan.
-const NAMES_KEY: &str = "names_key";
 /// The client was asked for its status alone, and no later step for the account asks at all: whether
 /// it said nothing.
 const ASKED_ALONE: &str = "asked_alone";
@@ -133,23 +135,6 @@ fn left_out(row: &AccountRecord, cause: RouteFailure) -> crate::wire::common::Er
 /// Whether this refusal says only that the client did not answer.
 pub(crate) fn no_answer(refusal: &crate::wire::common::Error<ErrorCode>) -> bool {
     refusal.details.contains_key(UNANSWERED)
-}
-
-/// Whether the client has answered, and named a key in place of the plan.
-pub(crate) fn names_key(refusal: &crate::wire::common::Error<ErrorCode>) -> bool {
-    refusal.details.contains_key(NAMES_KEY)
-}
-
-/// The refusal of an account whose client is signed in otherwise than with the plan.
-fn left_out_by_key(row: &AccountRecord) -> crate::wire::common::Error<ErrorCode> {
-    let mut refusal = left_out(row, RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
-    refusal.details.insert(NAMES_KEY.into(), json!(true));
-    refusal
-}
-
-/// Whether `check_own_payer` goes by what is stored of this account, since nobody can ask its client.
-pub(crate) fn judged_as_stored(row: &AccountRecord) -> bool {
-    crate::supervisor::duty::cannot_be_asked(row) && !claude_usage::told_since_refused(row)
 }
 
 /// Where the next step for this account would ask nobody and go by what is stored, although its
@@ -194,9 +179,34 @@ pub(crate) fn skipped(
     )
 }
 
+/// In the details of a metered target: no plan pays there at all.
+const NO_PLAN: &str = "no_plan";
+
+/// Whether the target was refused since a key pays there, and not for a plan's extra charges.
+pub(crate) fn no_plan_pays(refusal: &crate::wire::common::Error<ErrorCode>) -> bool {
+    refusal.code == ErrorCode::MeteredTarget && refusal.details.contains_key(NO_PLAN)
+}
+
+/// The refusal of a target by what is stored of it.
+fn metered(row: &AccountRecord, confirm_spend: bool) -> crate::wire::common::Error<ErrorCode> {
+    let refusal = may_spend(&row.account.id, confirm_spend);
+    if row.account.has_no_plan() {
+        by_key(refusal)
+    } else {
+        refusal
+    }
+}
+
+fn by_key(
+    mut refusal: crate::wire::common::Error<ErrorCode>,
+) -> crate::wire::common::Error<ErrorCode> {
+    refusal.details.insert(NO_PLAN.into(), json!(true));
+    refusal
+}
+
 /// Before S4 enforces a project cap, no cap exists and none is enforced
 /// (accounts.md 5.1), so `enforced_cap` is always missing.
-fn metered(account: &str, confirm_spend: bool) -> crate::wire::common::Error<ErrorCode> {
+fn may_spend(account: &str, confirm_spend: bool) -> crate::wire::common::Error<ErrorCode> {
     let mut missing = vec!["enforced_cap"];
     if !confirm_spend {
         missing.push("confirm_spend");
@@ -236,7 +246,7 @@ fn non_metered(row: &AccountRecord) -> bool {
 pub(crate) fn metered_refusal(
     row: &AccountRecord,
 ) -> Option<crate::wire::common::Error<ErrorCode>> {
-    (!non_metered(row)).then(|| metered(&row.account.id, false))
+    (!non_metered(row)).then(|| metered(row, false))
 }
 
 /// A subscription of which nobody can say yet whether it charges extra. One that is known to is
@@ -541,24 +551,36 @@ impl Service {
         // 4. Non-metered is a positive finding: a subscription whose owner
         // said it has no overage, and the sign-in the client reports now.
         if !non_metered(&row) {
-            return Err(metered(id, request.confirm_spend));
+            return Err(metered(&row, request.confirm_spend));
         }
         if let Some(billing) = request.billing
             && !self.move_billing_verified(&row, request.cwd, billing)
         {
             return Err(skipped(id, MoveSkipReason::BillingRouteUnknown));
         }
+        // Nobody is asked between the stop and the start, so what the client named last counts.
+        if asks == Asks::Nothing && self.accounts.proofs.names_a_key(&row) {
+            return Err(by_key(may_spend(id, request.confirm_spend)));
+        }
         // Qwen Code has no status command to ask (accounts.md 5.3): check 1 has read its stored
         // sign-in, and no program of it runs here.
         if asks != Asks::Nothing && request.client == AccountClient::ClaudeCode {
+            // Nobody can renew the numbers there, and without room in them no move goes on.
+            if !request.by_hand && gets_no_numbers(&row) {
+                match self.target_verdict(&row) {
+                    LimitVerdict::Room => {}
+                    LimitVerdict::Full => return Err(skipped(id, MoveSkipReason::ReadingFull)),
+                    LimitVerdict::Unknown => {
+                        return Err(skipped(id, MoveSkipReason::ReadingUnknown));
+                    }
+                }
+            }
             let start = if request.billing.is_some() {
                 Start::Automatic
             } else {
                 Start::ByHand
             };
-            let alone = asks == Asks::SignIn
-                && start == Start::ByHand
-                && super::claude_usage::goes_by_stored(&row);
+            let alone = asks == Asks::SignIn && start == Start::ByHand && gets_no_numbers(&row);
             let said = |mut refusal: crate::wire::common::Error<ErrorCode>| {
                 if alone {
                     refusal.details.insert(ASKED_ALONE.into(), json!(false));
@@ -573,40 +595,41 @@ impl Service {
                 Live::SignIn(live) if live.method.as_deref() == Some("oauth_token") => {
                     return said(skipped(id, MoveSkipReason::BillingRouteUnknown));
                 }
-                Live::SignIn(_) => return said(metered(id, request.confirm_spend)),
+                Live::SignIn(live) if live.state != SignInState::SignedIn => {
+                    return said(skipped(id, MoveSkipReason::SignedOut));
+                }
+                Live::SignIn(_) => return said(by_key(may_spend(id, request.confirm_spend))),
                 Live::Nobody => return said(skipped(id, MoveSkipReason::SignedOut)),
+                Live::NoNumbers => return Err(skipped(id, MoveSkipReason::ReadingUnknown)),
                 live @ (Live::NoAnswer | Live::Silent) => {
                     let row = get(&handle.lock().expect("store poisoned"), id)?;
-                    let reason = match self.target_verdict(&row) {
-                        LimitVerdict::Full => MoveSkipReason::ReadingFull,
-                        _ => MoveSkipReason::ReadingUnknown,
-                    };
-                    let mut refusal = skipped(id, reason);
-                    // Only the core itself reads this, to ask such an account again (5.3).
-                    if reason == MoveSkipReason::ReadingUnknown {
-                        if start == Start::Automatic {
-                            refusal.details.insert(UNANSWERED.into(), json!(true));
-                        } else if asks == Asks::SignIn && matches!(live, Live::Silent) {
-                            refusal.details.insert(ASKED_ALONE.into(), json!(true));
-                        }
+                    let marked = start == Start::Automatic || request.by_agent;
+                    let (mut refusal, unread) = self.silent_target(&row, marked);
+                    let alone = asks == Asks::SignIn && matches!(live, Live::Silent);
+                    if unread && !marked && alone {
+                        refusal.details.insert(ASKED_ALONE.into(), json!(true));
                     }
                     return Err(refusal);
                 }
             }
         }
         if asks != Asks::Nothing && request.client == AccountClient::Codex {
-            let live = super::codex::sign_in_at(
-                &self.platform,
-                &row,
-                request.cwd,
-                self.accounts.vendor_timeout,
-                now(),
-                &|| self.accounts.folders.stops(),
-            );
-            if !live.is_some_and(|live| {
-                live.state == SignInState::SignedIn && live.method.as_deref() == Some("chatgpt")
-            }) {
-                return Err(metered(id, request.confirm_spend));
+            let refusal = may_spend(id, request.confirm_spend);
+            match self.live_codex_sign_in(&row, request.cwd) {
+                Some(live) if live.state == SignInState::SignedIn => match live.method.as_deref() {
+                    Some("chatgpt") => {}
+                    Some(_) => return Err(by_key(refusal)),
+                    None => return Err(refusal),
+                },
+                // Another provider works there, so no plan of OpenAI pays.
+                Some(live) if live.state == SignInState::Unknown => return Err(refusal),
+                Some(_) => return Err(skipped(id, MoveSkipReason::SignedOut)),
+                // A person's own press keeps its word.
+                None if request.by_hand => return Err(refusal),
+                None => {
+                    let row = get(&handle.lock().expect("store poisoned"), id)?;
+                    return Err(self.silent_target(&row, true).0);
+                }
             }
         }
         // 3. A reading taken now, fresh for a move (accounts.md 4.2, 4.3).
@@ -619,7 +642,7 @@ impl Service {
         // The owner can edit the account while its limits are read, and the
         // row after the reading is the one the move goes by.
         if !non_metered(&row) {
-            return Err(metered(id, request.confirm_spend));
+            return Err(metered(&row, request.confirm_spend));
         }
         let verdict = if request.billing.is_some()
             && request.client == AccountClient::QwenCode
@@ -747,10 +770,8 @@ impl Service {
     }
 
     /// The same where the room is judged elsewhere, and only who pays is asked. The question about the
-    /// limits goes first here too: the status alone can lose a sign-in that has to be renewed
-    /// (accounts.md 1.5, rule 3). So a folder that gets no such question is not asked here yet, and
-    /// goes by what is stored and by the settings. On a plan without such numbers the status alone is
-    /// asked once a session has told them, since the client has run there (4.1).
+    /// limits goes first here too; a folder that gets none is asked who is signed in beside a client
+    /// that is only introduced (accounts.md 1.5, rule 3).
     pub(crate) fn check_payer(
         &self,
         row: &AccountRecord,
@@ -778,31 +799,8 @@ impl Service {
         billing: BillingCheck<'_>,
         whose: Whose,
     ) -> Result<()> {
-        if judged_as_stored(row) {
-            self.route_stands(row, cwd, billing, whose)
-                .map_err(|cause| left_out(row, cause))?;
-            // Another road can have asked, and reading its answer asks nobody.
-            return match self.accounts.proofs.denied(row) {
-                None => Ok(()),
-                Some(live) if whose == Whose::AgentsOwn && names_a_token(row, &live) => Ok(()),
-                Some(live) if live.state == SignInState::SignedIn => Err(left_out_by_key(row)),
-                Some(_) => Err(left_out(
-                    row,
-                    RouteFailure::GiveUp(RecoveryEndReason::SignIn),
-                )),
-            };
-        }
         self.route(row, cwd, billing, Start::Unpressed, whose)
-            .map_err(|cause| match cause {
-                // The settings are in order, so it was the client that named another payer.
-                RouteFailure::GiveUp(RecoveryEndReason::BillingRoute)
-                    if whose == Whose::AgentsOwn
-                        && self.route_stands(row, cwd, billing, whose).is_ok() =>
-                {
-                    left_out_by_key(row)
-                }
-                cause => left_out(row, cause),
-            })
+            .map_err(|cause| left_out(row, cause))
     }
 
     /// `check_new_session` with the answers of `recovery_route`.
@@ -862,39 +860,7 @@ impl Service {
         whose: Whose,
     ) -> std::result::Result<(), RouteFailure> {
         self.route_stands(row, cwd, billing, whose)?;
-        let live = match row.account.client {
-            AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
-                Ok(Live::SignIn(live)) => Some((live, "claude.ai")),
-                Ok(Live::Nobody) => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
-                Ok(Live::NoAnswer | Live::Silent) | Err(_) => {
-                    // A program that is not there gives no answer either, and no later check
-                    // brings one: a launch would be refused for good, and so is this.
-                    return Err(if self.claude_missing() {
-                        RouteFailure::GiveUp(RecoveryEndReason::ClientNotInstalled)
-                    } else {
-                        // No answer from the client: ask again at the next check.
-                        RouteFailure::Wait("sign_in_check")
-                    });
-                }
-            },
-            AccountClient::Codex => Some((
-                super::codex::sign_in_at(
-                    &self.platform,
-                    row,
-                    cwd,
-                    self.accounts.vendor_timeout,
-                    now(),
-                    &|| self.accounts.folders.stops(),
-                )
-                .unwrap_or_else(|| AccountSignIn {
-                    state: SignInState::Unknown,
-                    ..row.account.sign_in.clone()
-                }),
-                "chatgpt",
-            )),
-            _ => None,
-        };
-        if let Some((live, method)) = live {
+        if let Some((live, method)) = self.live_sign_in(row, cwd, start)? {
             match live.state {
                 SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
                 _ if whose == Whose::AgentsOwn && names_a_token(row, &live) => {}
@@ -907,6 +873,136 @@ impl Service {
             }
         }
         Ok(())
+    }
+
+    /// Who is signed in now, before a start that an agent asked for (accounts.md 4.4). Nothing is refused
+    /// for what the account costs: the start goes on to the approval, which goes by what is known of the
+    /// account. A key is remembered for that (`Proofs`). One of Claude Code is not stored, so that the
+    /// next question can take it back.
+    pub(crate) fn ask_agents_payer(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+    ) -> Result<()> {
+        // The approval knows of these without the client.
+        if row.account.has_no_plan() {
+            return Ok(());
+        }
+        let shown = self.route_shown(row, cwd, &mut env.clone(), true, Whose::AgentsOwn);
+        if matches!(shown, Err(NoPlan::Named(_))) {
+            return Ok(());
+        }
+        let live = match self.live_sign_in(row, cwd, Start::Unpressed) {
+            Ok(Some((live, _))) => live,
+            // The launch says itself that there is no program, and a client that gives no numbers has
+            // named a plan.
+            Ok(None)
+            | Err(RouteFailure::GiveUp(
+                RecoveryEndReason::ClientNotInstalled | RecoveryEndReason::Forwarded(_),
+            )) => return Ok(()),
+            Err(cause) => return Err(left_out(row, cause)),
+        };
+        match live.state {
+            SignInState::SignedIn if row.account.client == AccountClient::Codex => {
+                self.store_live_sign_in(row, live)
+            }
+            SignInState::SignedIn => Ok(()),
+            SignInState::Unknown => Err(left_out(row, RouteFailure::Wait("sign_in_check"))),
+            _ => {
+                let cause = RouteFailure::GiveUp(RecoveryEndReason::SignIn);
+                Err(left_out(row, cause))
+            }
+        }
+    }
+
+    /// Only over the sign-in that the client was asked about. The launch of Codex stores its answer too,
+    /// and would ask once more without the time of this one.
+    fn store_live_sign_in(&self, row: &AccountRecord, live: AccountSignIn) -> Result<()> {
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let mut store = handle.lock().expect("store poisoned");
+        let mut current = get(&store, &row.account.id)?;
+        if current.file_id == row.file_id
+            && current.account.sign_in == row.account.sign_in
+            && store
+                .save_account_sign_in(&mut current, live, now())
+                .map_err(super::store_error)?
+        {
+            self.publish_account(current, false);
+        }
+        Ok(())
+    }
+
+    /// The refusal of a target whose client did not say who is signed in, and whether its limits are
+    /// unread too. `marked` by the core itself, to ask such an account again (5.3), and for an agent's
+    /// press, whose refusal then says that the client did not answer.
+    fn silent_target(
+        &self,
+        row: &AccountRecord,
+        marked: bool,
+    ) -> (crate::wire::common::Error<ErrorCode>, bool) {
+        let full = self.target_verdict(row) == LimitVerdict::Full;
+        let reason = if full {
+            MoveSkipReason::ReadingFull
+        } else {
+            MoveSkipReason::ReadingUnknown
+        };
+        let mut refusal = skipped(&row.account.id, reason);
+        if marked && !full {
+            refusal.details.insert(UNANSWERED.into(), json!(true));
+        }
+        (refusal, !full)
+    }
+
+    /// What Codex names now. A key is remembered as one of Claude Code is.
+    fn live_codex_sign_in(&self, row: &AccountRecord, cwd: &Path) -> Option<AccountSignIn> {
+        let timeout = self.accounts.vendor_timeout;
+        let stops = || self.accounts.folders.stops();
+        let live = super::codex::sign_in_at(&self.platform, row, cwd, timeout, now(), &stops)?;
+        if live.state != SignInState::Unknown {
+            self.client_told(row, &live);
+        }
+        Some(live)
+    }
+
+    /// The sign-in that the client names now, and the one of a plan. `None`: this client has no report
+    /// of it.
+    fn live_sign_in(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        start: Start,
+    ) -> std::result::Result<Option<(AccountSignIn, &'static str)>, RouteFailure> {
+        Ok(match row.account.client {
+            AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
+                Ok(Live::SignIn(live)) => Some((live, "claude.ai")),
+                Ok(Live::Nobody) => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
+                // The client has answered, so nobody waits for it.
+                Ok(Live::NoNumbers) => {
+                    let why = RecoveryEndReason::Forwarded(NO_NUMBERS.into());
+                    return Err(RouteFailure::GiveUp(why));
+                }
+                Ok(Live::NoAnswer | Live::Silent) | Err(_) => {
+                    // A program that is not there gives no answer either, and no later check
+                    // brings one: a launch would be refused for good, and so is this.
+                    return Err(if self.claude_missing() {
+                        RouteFailure::GiveUp(RecoveryEndReason::ClientNotInstalled)
+                    } else {
+                        // No answer from the client: ask again at the next check.
+                        RouteFailure::Wait("sign_in_check")
+                    });
+                }
+            },
+            AccountClient::Codex => Some((
+                self.live_codex_sign_in(row, cwd)
+                    .unwrap_or_else(|| AccountSignIn {
+                        state: SignInState::Unknown,
+                        ..row.account.sign_in.clone()
+                    }),
+                "chatgpt",
+            )),
+            _ => None,
+        })
     }
 
     /// The part of `own_recovery_route` that asks no client.

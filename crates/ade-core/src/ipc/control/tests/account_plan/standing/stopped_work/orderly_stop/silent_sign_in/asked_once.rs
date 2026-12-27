@@ -84,6 +84,32 @@ async fn stays_down_for_good(team: &Team, role: &Role, work: &Work, questions: u
     assert_eq!(person_reads(team, ASKS_AGAIN), 1);
 }
 
+/// The look has heard of a key. The person has read that once, by the name of the account, and
+/// nothing of a silence that is over. Whoever gave out the work is told a second time and no more.
+async fn told_of_the_key(team: &Team, role: &Role, work: &Work) {
+    within_the_hour("the look, or a start", || {
+        work.told(&team.core).len() > 1 || asked(team) > 2
+    })
+    .await;
+    tokio::time::sleep(PAST_THE_LOOK).await;
+    println!("{} questions, {:?}", asked(team), work.told(&team.core));
+    assert_no_launch(&team.core);
+    assert_eq!(asked(team), 2, "questions to the client");
+    assert_eq!(person_reads(team, by_name::BY_KEY), 1);
+    assert_eq!(person_reads(team, STAYS), 0);
+    assert_eq!(person_reads(team, ASKS_AGAIN), 1);
+    assert_eq!(traced(&team.core, ASKED_LAST), 0);
+    let told = work.told(&team.core);
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(!told[1].1.contains("did not say"), "{told:?}");
+    let second = json!(team.pair.second.id);
+    let skipped = skipped(&team.core, &role.terminal);
+    let second = (skipped.iter()).find(|skip| skip["account_id"] == second);
+    let second = second.expect("the block names the account");
+    assert_eq!(second["reason"], "billing_route_unknown", "{second}");
+    assert_eq!(second["unanswered"], Value::Null, "{second}");
+}
+
 /// Event: the client is as silent a minute later.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_client_with_the_bare_status_alone_is_asked_once_more_and_no_further() {
@@ -97,7 +123,7 @@ async fn a_client_with_the_bare_status_alone_is_asked_once_more_and_no_further()
 async fn a_key_behind_a_silent_client_starts_nobody_after_a_stop() {
     let (team, role, work) = stopped_beside_a_silent_client(true).await;
     client_says(&team.pair.second, "api_key");
-    stays_down_for_good(&team, &role, &work, 2).await;
+    told_of_the_key(&team, &role, &work).await;
 }
 
 /// Event: the client names the plan a minute later, also where adehq was started again in between.
@@ -121,6 +147,36 @@ async fn a_client_that_answers_at_the_one_look_takes_the_agent() {
         assert_eq!(work.told(&team.core).len(), 1);
         assert_eq!(traced(&team.core, ASKED_LAST), 0);
     }
+}
+
+/// Event: adehq is closed while the client is asked for the second time and has not answered. It
+/// starts again within the hour, when the client would name the plan. The one more look is used up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_core_that_stops_within_the_one_look_asks_no_third_time() {
+    let (mut team, role, work) = stopped_beside_a_silent_client(false).await;
+    client_says(&team.pair.second, "open");
+    within_the_hour("the one look", || asked(&team) > 1).await;
+    // The client leaves once the stopping core can save nothing more. Until then it says nothing, and
+    // a client that stayed would hold the stop until the hour is over.
+    let (trace, home) = (team.core.trace.clone(), team.pair.second.home.clone());
+    let leaves = thread::spawn(move || {
+        let closed = |event: &TraceEvent| event.stage == Stage::Core("store.closed");
+        let until = Instant::now() + BOUND;
+        while !trace.0.lock().unwrap().iter().any(closed) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+        fs::write(home.join("auth-method"), "claude.ai").unwrap();
+    });
+    team.restarts().await;
+    leaves.join().unwrap();
+    within_the_hour("the end of the wait, or a third question", || {
+        traced(&team.core, ASKED_LAST) > 0 || asked(&team) > 2
+    })
+    .await;
+    tokio::time::sleep(PAST_THE_LOOK).await;
+    println!("{} questions, {:?}", asked(&team), work.told(&team.core));
+    assert_eq!(asked(&team), 2, "questions to the client");
+    stays_down(&team, &role, &work);
 }
 
 /// Event: by the time of the look the reading is too old for a move, as one that was 4.5 minutes old

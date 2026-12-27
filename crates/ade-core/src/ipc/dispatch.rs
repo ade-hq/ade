@@ -1411,11 +1411,11 @@ impl Service {
             }
             Request::AccountCheckSignIn(call) => {
                 let id = &call.args.account_id;
-                object(if call.args.same_account == Some(true) {
-                    self.same_account(id, Some(principal))?
+                if call.args.same_account == Some(true) {
+                    object(self.same_account(id, Some(principal))?)
                 } else {
-                    self.check_sign_in(id, Some(principal))?
-                })
+                    object(self.check_sign_in(id, Some(principal))?)
+                }
             }
             Request::AccountReadLimits(call) => {
                 let result = self.read_account_limits(&call.args.account_id)?;
