@@ -1580,7 +1580,7 @@ impl Manager {
         stop_receipt: Option<(&Receipt, &OperationProgress)>,
     ) -> Result<Option<JsonObject>> {
         let (reason, status, grace) = exit;
-        let mut end = if let Some(status) = status
+        let end = if let Some(status) = status
             && session.ring.is_closed()
             && process.tree.unit().is_ok_and(|unit| unit.proves_empty())
         {
@@ -1597,6 +1597,34 @@ impl Manager {
         } else {
             stop_generation(&process, grace)
         };
+        self.finalize_stopped(
+            service,
+            store,
+            session,
+            process,
+            StoppedGeneration {
+                end,
+                reason,
+                record_drain: false,
+            },
+            stop_receipt,
+        )
+    }
+
+    fn finalize_stopped(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        process: Arc<Running>,
+        stopped: StoppedGeneration,
+        stop_receipt: Option<(&Receipt, &OperationProgress)>,
+    ) -> Result<Option<JsonObject>> {
+        let StoppedGeneration {
+            mut end,
+            reason,
+            record_drain,
+        } = stopped;
         // The right goes with the tab. The processes stay the role's until the server too has ended.
         service
             .control_roles
@@ -1641,6 +1669,7 @@ impl Manager {
         }
         let at = now();
         let mut captured = None;
+        let mut drain_at_limit = false;
         // recovery.md: the generation's own verified limit decides reset
         // recovery; the adapter's end below clears it.
         let mut limited = None;
@@ -1648,6 +1677,7 @@ impl Manager {
             .claude_generation(&row.id, process.generation)
             .map_err(store_failure)?
         {
+            drain_at_limit = crate::store::held_limit(&adapter).is_some();
             let before_drain = adapter.clone();
             if let Some(input_at) = process.writer.last_write() {
                 adapter.input(input_at);
@@ -1713,10 +1743,22 @@ impl Manager {
             State::Exited
         };
         row.updated_at = at;
-        let mut changes = vec![
+        let record_drain = record_drain && store.role_id(&row.id).map_err(store_failure)?.is_some();
+        let mut changes = Vec::new();
+        if record_drain {
+            // Save the drain and the end together. If either write fails, the next
+            // core reconciles the generation that is still recorded as running.
+            changes.push(Change::RecoveryDrain {
+                terminal: &row.id,
+                generation: process.generation,
+                at,
+                at_limit: drain_at_limit,
+            });
+        }
+        changes.extend([
             Change::EndGeneration(&generation, after),
             Change::PutTerminal(&row),
-        ];
+        ]);
         if let Some(handover) = &captured {
             changes.push(Change::PutHandover(handover));
         }
@@ -1766,7 +1808,14 @@ impl Manager {
             )?;
             Some(result)
         } else {
-            store.apply(&changes).map_err(store_failure)?;
+            store
+                .apply(&changes)
+                .inspect_err(|_| {
+                    if record_drain {
+                        service.trace("recovery.drain_commit_failed");
+                    }
+                })
+                .map_err(store_failure)?;
             None
         };
         crate::tasks::publish(service, &store, since);
@@ -1834,38 +1883,21 @@ impl Manager {
                 let stopped = &stopped;
                 scope.spawn(move || {
                     let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-                    // recovery.md: the orderly drain's intent, saved before
-                    // the process ends, for the next start to consume once. A
-                    // window close is the owner's stop: its restore plan decides.
-                    if !service.window_close_pending()
-                        && let Some(process) = session.running()
-                    {
-                        let store = store.lock().expect("store poisoned");
-                        let at_limit = store
-                            .claude_generation(&session.id, process.generation)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|adapter| {
-                                adapter.binding.state == crate::wire::agents::AdapterState::AtLimit
-                                    || adapter.binding.limit.is_some()
-                            });
-                        if store.role_id(&session.id).ok().flatten().is_some()
-                            && store
-                                .record_drain(&session.id, process.generation, now(), at_limit)
-                                .is_err()
-                        {
-                            service.trace("recovery.drain_failed");
-                        }
-                    }
                     if let Some(process) = session.running() {
                         let generation = process.generation;
+                        // Give each process its native close before taking the store lock.
+                        let end = stop_generation(&process, self.grace);
                         if self
-                            .finalize(
+                            .finalize_stopped(
                                 service,
                                 store,
                                 &session,
                                 process,
-                                (EndReason::CoreStop, None, self.grace),
+                                StoppedGeneration {
+                                    end,
+                                    reason: EndReason::CoreStop,
+                                    record_drain: !service.window_close_pending(),
+                                },
                                 None,
                             )
                             .is_err()
@@ -2754,6 +2786,12 @@ fn refresh_record(store: &Mutex<Store>, session: &Session, process: &Running) {
 struct End {
     stop: StopReport,
     tree: Option<ade_platform::RecordedTree>,
+}
+
+struct StoppedGeneration {
+    end: End,
+    reason: EndReason,
+    record_drain: bool,
 }
 
 fn stop_generation(process: &Running, grace: Duration) -> End {

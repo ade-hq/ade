@@ -568,6 +568,13 @@ pub enum Change<'a> {
     PutProjectRun(&'a crate::project_run::Run),
     /// A recovery policy, episode, history rows and notice written together (recovery.md).
     PutRecovery(RecoveryWrite<'a>),
+    /// A running role generation ended during an orderly core drain (recovery.md).
+    RecoveryDrain {
+        terminal: &'a str,
+        generation: u64,
+        at: Millis,
+        at_limit: bool,
+    },
     /// A generation ended while its adapter held a verified limit (recovery.md).
     RecoveryLimit {
         terminal: &'a str,
