@@ -774,12 +774,12 @@ async fn at_its_own_reset_an_agent_starts_only_with_a_recovery_and_then_has_no_h
         if on_reset == Some(true) {
             recovery_waits(&core).await;
             ends(&core, agent.terminal(), || {});
-            let tab = shows(&mut owner, &agent.pair.project, agent.terminal(), |skip| {
-                skip["account_id"] == second.id && skip["until"].is_null()
-            })
-            .await;
             looks(&core).await;
-            assert!(!tab.to_string().contains("unread_since"), "{tab}");
+            looks(&core).await;
+            let left = kept(&core, agent.terminal());
+            let hour = left.iter().any(|skip| skip["unread_since"].is_string());
+            assert!(!hour, "an hour beside a recovery that is open: {left:?}");
+            assert!(left.iter().all(|skip| skip["until"].is_null()), "{left:?}");
             assert_eq!(traced(&core, &[TRIED, UNKNOWN]), 0);
             assert_no_launch(&core);
 
