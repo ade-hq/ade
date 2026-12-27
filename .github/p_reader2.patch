@@ -2433,10 +2433,10 @@ index a86cdcead..ba0cc0099 100644
  pub(crate) mod search;
 diff --git a/crates/ade-core/src/store/reader.rs b/crates/ade-core/src/store/reader.rs
 new file mode 100644
-index 000000000..9fbca9690
+index 000000000..8d481e779
 --- /dev/null
 +++ b/crates/ade-core/src/store/reader.rs
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,97 @@
 +//! The same file over a connection that only reads. In WAL mode such a connection waits for no commit
 +//! of the store's own one, so what only shows stored rows does not wait for a slow disk.
 +use std::{path::Path, time::Duration};
@@ -2466,6 +2466,9 @@ index 000000000..9fbca9690
 +    pub(crate) fn reader(&self) -> Result<Self, StoreError> {
 +        Ok(Self {
 +            connection: connect(&self.path)?,
++            // Watches nothing. A read holds up no write, and on the store's own clock it would
++            // stand as the statement that had the lock.
++            slow: Default::default(),
 +            installation_id: self.installation_id,
 +            path: self.path.clone(),
 +            unconfirmed_backups: Vec::new(),
@@ -3198,6 +3201,19 @@ index c59a53238..09bf0bfea 100644
  4. The cursor a client keeps is, per subscription, `{epoch, ev}` of the last event it applied. Once it has applied everything received before a `res`, it may raise the cursor of each subscription that is still active to that `res.ev` (rule 3), and never the cursor of a subscription it has received `events.lagged` for.
  5. Within one attachment, OUTPUT arrives in `seq` order without gaps; a gap comes only after `stream.resync` and a snapshot; marks arrive at their positions (5.3).
  6. `terminal.exited` carries `final_seq`: on each attachment the output up to it has arrived, is still queued, or is covered by the next snapshot.
+diff --git a/docs/contracts/logging.md b/docs/contracts/logging.md
+index fba9486a6..cf89bb56d 100644
+--- a/docs/contracts/logging.md
++++ b/docs/contracts/logging.md
+@@ -57,7 +57,7 @@ The number follows from what the file is read for: what a client was refused ove
+ 
+ 3.2 Never in an event: file contents, terminal output, command lines and arguments, environment names and values, paths of the owner's files, tokens, request bodies and URLs. A field that could hold one of them is left out rather than cut short.
+ 
+-3.3 `store write slow` is a statement or a transaction that kept the core's one connection to the store for a second or longer, from its beginning to the end of its commit; every commit waits for the disk. `store wait slow` is a wait of a second or longer for the store's lock, whatever was done under it, measured by the core's look at the mail twice a second, so a lock held for less than a second and a half can pass unseen. `op` names what was written, by kind and table, for example `insert account_moves, insert pick_history`, at most six; for a wait it is the statement that ran before it. It never holds a value: a word that is no table of the store is written as `?`. The line begins with the ready store, so the schema steps and the clean-up of its opening are not covered, and a transaction that is rolled back is no write. Of both together there is at most one line a minute, and `unsaid` counts the slow ones since the last line that got none.
++3.3 `store write slow` is a statement or a transaction that kept the core's writing connection to the store for a second or longer, from its beginning to the end of its commit; every commit waits for the disk. `store wait slow` is a wait of a second or longer for the store's lock, whatever was done under it, measured by the core's look at the mail twice a second, so a lock held for less than a second and a half can pass unseen. `op` names what was written, by kind and table, for example `insert account_moves, insert pick_history`, at most six; for a wait it is the statement that ran before it. It never holds a value: a word that is no table of the store is written as `?`. The line begins with the ready store, so the schema steps and the clean-up of its opening are not covered, and a transaction that is rolled back is no write. Of both together there is at most one line a minute, and `unsaid` counts the slow ones since the last line that got none.
+ 
+ ## 4. Cards
+ 
 diff --git a/docs/contracts/past-sessions.md b/docs/contracts/past-sessions.md
 index 56fa28fbf..3ee4dd978 100644
 --- a/docs/contracts/past-sessions.md
