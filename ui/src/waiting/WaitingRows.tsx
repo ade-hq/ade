@@ -40,11 +40,7 @@ import { AnswerForm } from "../team/TaskParts";
 import { ProposalCard } from "../team/ProposalCard";
 import { KeyText } from "../team/parts";
 import "../team/owner-pages.css";
-import {
-  blockedByOverload,
-  blockedByReserve,
-  moveBlockedText,
-} from "../core/moves";
+import { moveBlockedText, waitsForTry } from "../core/moves";
 import { restartObstacle, waitTitle } from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
 import type { LostProvider } from "./project-reads";
@@ -447,10 +443,7 @@ export function MoveRow(props: AgentRowProps) {
       icon={<UnplugIcon />}
       title={moveBlockedText(props.terminal)}
       // The time of the next try is its last word.
-      whole={
-        (blockedByOverload(props.terminal) ??
-          blockedByReserve(props.terminal)) !== undefined
-      }
+      whole={waitsForTry(props.terminal)}
       where={[props.project]}
       at={waitsSince.moves(props.terminal)}
       action={strings.overview.waiting.openTerminal}

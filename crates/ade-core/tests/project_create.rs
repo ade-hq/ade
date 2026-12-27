@@ -2698,6 +2698,21 @@ fn the_wizards_first_agent_starts_by_a_template_of_all_accounts() {
     );
 }
 
+/// What is stored of the account: extra charges, the way of signing in, and how many accounts have
+/// given a number.
+fn stands(core: &Core, account: &str) -> (String, String, i64) {
+    let row = "SELECT overage, json_extract(sign_in, '$.method'),
+                      (SELECT count(*) FROM account_readings
+                       WHERE json_extract(reading, '$.numbered') = 1
+                          OR json_array_length(reading, '$.windows') > 0)
+               FROM accounts WHERE id = ?1";
+    (core.database())
+        .query_row(row, [account], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap()
+}
+
 /// Event: a new person connects one subscription on its plan's own sign-in and says that it has no
 /// extra charges, and the service has given no number of its limits yet. Nothing stands in the way of
 /// their first project: its plan names the account by itself, and the PM starts there.
@@ -2718,20 +2733,8 @@ fn the_wizards_first_agent_starts_on_the_only_subscription_without_a_number() {
     let forget = "DELETE FROM account_readings WHERE account_id = ?1";
     writer.execute(forget, [&account]).unwrap();
     drop(writer);
-    let stands = |core: &Core| -> (String, String, i64) {
-        let row = "SELECT overage, json_extract(sign_in, '$.method'),
-                          (SELECT count(*) FROM account_readings
-                           WHERE json_extract(reading, '$.numbered') = 1
-                              OR json_array_length(reading, '$.windows') > 0)
-                   FROM accounts WHERE id = ?1";
-        (core.database())
-            .query_row(row, [&account], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })
-            .unwrap()
-    };
     let unread = ("none".to_owned(), "claude.ai".to_owned(), 0);
-    assert_eq!(stands(&core), unread);
+    assert_eq!(stands(&core, &account), unread);
 
     let first = team("unread", None);
     let (plan, _) = core.plan(&first);
@@ -2752,7 +2755,7 @@ fn the_wizards_first_agent_starts_on_the_only_subscription_without_a_number() {
         core.role_account(pm["id"].as_str().unwrap()).as_deref(),
         Some(account.as_str())
     );
-    assert_eq!(stands(&core), unread);
+    assert_eq!(stands(&core, &account), unread);
 }
 
 /// Event: the only subscription is signed in with a token, which adehq takes only when the person
@@ -2770,7 +2773,12 @@ fn the_wizard_names_the_account_that_only_the_person_starts() {
     let token = "UPDATE accounts SET overage = 'none', sign_in = json_patch(sign_in,
                  json_object('state', 'signed_in', 'method', 'oauth_token')) WHERE id = ?1";
     assert_eq!(writer.execute(token, [&account]).unwrap(), 1);
+    // The check of the account got the numbers that the fixture gives to the first question.
+    let forget = "DELETE FROM account_readings WHERE account_id = ?1";
+    writer.execute(forget, [&account]).unwrap();
     drop(writer);
+    let unread = ("none".to_owned(), "oauth_token".to_owned(), 0);
+    assert_eq!(stands(&core, &account), unread);
 
     let (plan, _) = core.plan(&team("token", None));
     let problems = plan["problems"].as_array().unwrap();
@@ -2780,4 +2788,5 @@ fn the_wizard_names_the_account_that_only_the_person_starts() {
 
     let (named, _) = core.plan(&team("token", Some(&account)));
     assert_eq!(named["problems"], json!([]), "{named}");
+    assert_eq!(stands(&core, &account), unread);
 }

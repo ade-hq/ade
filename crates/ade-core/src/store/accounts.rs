@@ -253,9 +253,9 @@ impl Store {
         )
     }
 
-    /// Whether an agent on the account came to its usage limit and that limit still stands. An ended
-    /// agent keeps no more than the reset, and one without a reset counts for the longest window of
-    /// a subscription.
+    /// Whether an agent on the account came to its usage limit and that limit still stands. The reset
+    /// that was told decides, however long ago the agent ended: a window can be a month. An ended
+    /// agent without one counts for a week.
     pub(crate) fn limit_told_by_an_agent(&self, id: &str, at: Millis) -> Result<bool, StoreError> {
         const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
         let stands = read_many(
@@ -267,8 +267,8 @@ impl Store {
              FROM generations g
              LEFT JOIN recovery_marks m ON m.terminal_id = g.terminal_id AND m.generation = g.n
              WHERE json_extract(g.launch, '$.account_id') = ?1
-               AND (g.ended_at IS NULL OR g.ended_at > ?2)",
-            params![id, at.saturating_sub(WEEK_MS)],
+               AND (g.ended_at IS NULL OR g.ended_at > ?2 OR m.resets_at > ?3)",
+            params![id, at.saturating_sub(WEEK_MS), at],
             |row| {
                 let ended: Option<Millis> = row.get("ended_at")?;
                 let reset = if ended.is_some() {

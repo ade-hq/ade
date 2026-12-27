@@ -111,6 +111,8 @@ struct Stop {
     wait_over: bool,
     /// `stopped_by_person`: it stood at its limit then.
     at_limit: bool,
+    /// `no_account`: the client of another account that did not say who is signed in.
+    unanswered: Option<AccountClient>,
 }
 
 impl Stop {
@@ -133,6 +135,7 @@ impl Stop {
             overloaded: false,
             wait_over: false,
             at_limit: false,
+            unanswered: None,
         }
     }
 
@@ -150,6 +153,7 @@ impl Stop {
             try_failed: None,
             at_limit: self.at_limit.then_some(true),
             error: self.error.clone(),
+            unanswered: self.unanswered,
         }
     }
 }
@@ -272,6 +276,7 @@ impl Look<'_> {
             until: way.until,
             goes_on: way.goes_on,
             overloaded: way.overloaded,
+            unanswered: way.unanswered,
             wait_over: way.wait_over,
             ..Stop::new(reason, TaskWorkerEndedEvidence::AdapterState, since, began)
         }))
@@ -670,6 +675,7 @@ fn follow(
         until: stop.until.clone().or(known),
         goes_on: stop.goes_on.then_some(true),
         wait_over: stop.wait_over.then_some(true),
+        unanswered: stop.unanswered,
         ..previous.clone()
     };
     if now == *previous {
@@ -831,6 +837,7 @@ pub(crate) fn no_account(
             until: way.until,
             goes_on: way.goes_on,
             overloaded: way.overloaded,
+            unanswered: way.unanswered,
             ..Stop::new(
                 TaskWorkerEndedReason::NoAccount,
                 TaskWorkerEndedEvidence::AdapterState,
@@ -839,7 +846,13 @@ pub(crate) fn no_account(
             )
         };
         match &assignment.worker_ended {
-            Some(previous) if previous.reason == TaskWorkerEndedReason::NoAccount => {
+            // Only the end of the questions to a silent client is told once more.
+            Some(previous)
+                if previous.reason == TaskWorkerEndedReason::NoAccount
+                    && !(stop.unanswered.is_some()
+                        && !stop.goes_on
+                        && previous.wait != stop.wait) =>
+            {
                 let now = TaskWorkerEnded {
                     at: previous.at.clone(),
                     try_failed: previous.try_failed,

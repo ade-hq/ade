@@ -7256,6 +7256,10 @@ export type Common_AccountMoveSkip = {
     | "model_overloaded"
     | "unavailable";
   until?: Common_Timestamp;
+  unanswered?: {
+    client: Common_AccountClient;
+    since: Common_Timestamp;
+  };
 };
 
 export type Common_RestartObstacle =
@@ -8445,6 +8449,7 @@ export type Common_TaskWorkerEnded = {
   try_failed?: boolean;
   at_limit?: boolean;
   error?: string;
+  unanswered?: Common_AccountClient;
 };
 
 export type Common_TaskWorkerWarning = {

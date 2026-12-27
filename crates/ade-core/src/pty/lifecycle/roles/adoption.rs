@@ -364,7 +364,7 @@ impl Manager {
                 .prepare_claude_launch(&launch.row.id, &launch.plan)
                 .map_err(store_failure)?;
             let approval = launch.approval.as_ref().ok_or_else(internal)?;
-            let terms = approval.terms(&store, &launch.role, &launch.row)?;
+            let terms = approval.terms(service, &store, &launch.role, &launch.row)?;
             launch.preflight_replacement(
                 service,
                 &store,

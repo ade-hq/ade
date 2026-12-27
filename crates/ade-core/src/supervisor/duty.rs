@@ -26,7 +26,7 @@ use crate::{
     ipc::{control::grants::check_role_mutation, receipts::Receipt},
     notifications::{Language, recovery_words},
     pick::CAPACITY_BLOCK_MS,
-    pty::{RecoveryAttempt as Attempt, SESSION_OPEN},
+    pty::{RecoveryAttempt as Attempt, SESSION_OPEN, SIGN_IN_CHECK},
     store::{
         AccountRecord, AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord,
         HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
@@ -1144,7 +1144,16 @@ fn schedule_wait(
 ) -> Result<()> {
     // A wait for a sign-in shows no time. It keeps the known end of another account all the same:
     // until then the day is not counted, and the next look comes by it.
-    let shown = |until: Option<i64>| until.filter(|_| reason != "sign_in");
+    let shown = |until: Option<i64>| until.filter(|_| !matches!(reason, "sign_in" | SIGN_IN_CHECK));
+    // The next step of the looks for which no time is known: 1, 5, then 15 minutes.
+    let next_step = |episode: &mut Episode| {
+        let step = (episode.probe as usize).min(PROBE_DELAYS_MS.len() - 1);
+        episode.probe = episode
+            .probe
+            .saturating_add(1)
+            .min(PROBE_DELAYS_MS.len() as u32);
+        PROBE_DELAYS_MS[step].max(service.accounts.limits.min_interval_ms)
+    };
     // The end of a hold has no time of its own, and the tab has other words after it.
     let was_held = episode.wait_reason.as_deref() == Some("account_held");
     let changed =
@@ -1156,10 +1165,16 @@ fn schedule_wait(
     let due = if evidence && let Some(until) = until {
         // A known future reset: wait for it, looking again now and then.
         episode.wait_started_at = None;
-        episode.probe = 0;
-        until.min(at.saturating_add(DATED_RECHECK_MS))
+        // A client that said nothing can answer in a minute, whatever is known of another account.
+        let next = if reason == SIGN_IN_CHECK {
+            next_step(&mut episode)
+        } else {
+            episode.probe = 0;
+            DATED_RECHECK_MS
+        };
+        until.min(at.saturating_add(next))
     } else {
-        // No usable evidence: probe at 1, 5, then 15 minutes for a day at most.
+        // No usable evidence: such looks go on for a day at most.
         let started = *episode.wait_started_at.get_or_insert(at);
         if at.saturating_sub(started) >= DAY_MS {
             // A day on pause, with an invalid policy or beside an open terminal says nothing about
@@ -1173,12 +1188,7 @@ fn schedule_wait(
             };
             return finish_failed(service, store, &mut episode, &why, Vec::new(), at);
         }
-        let step = (episode.probe as usize).min(PROBE_DELAYS_MS.len() - 1);
-        episode.probe = episode
-            .probe
-            .saturating_add(1)
-            .min(PROBE_DELAYS_MS.len() as u32);
-        at.saturating_add(PROBE_DELAYS_MS[step].max(service.accounts.limits.min_interval_ms))
+        at.saturating_add(next_step(&mut episode))
     };
     episode.wait_reason = Some(reason.into());
     episode.wait_due_at = shown(until).or(behind);
@@ -1258,7 +1268,7 @@ fn tell_try_failed(
     }
     let work = open_work(store, &episode.role_id)?;
     let mut history = Vec::new();
-    let (mail, given) = failure_mails(service, store, episode, work, at, &mut history)?;
+    let (mail, given) = failure_mails(store, episode, work, at, &mut history)?;
     // The person is no reader of this letter: an agent is.
     let to_agent = |mail: &Option<RecoveryMail>| {
         matches!(
@@ -1322,34 +1332,19 @@ fn publish_tab(service: &Service, store: &Store, terminal: &str) {
 
 /// What the PM hears of a role that was not brought back, and once more whoever gave out its work.
 fn failure_mails(
-    service: &Service,
     store: &Store,
     episode: &mut Episode,
     work: Option<(String, Option<TaskHolder>)>,
     at: i64,
     history: &mut Vec<HistoryRow>,
 ) -> Result<(Option<RecoveryMail>, Option<RecoveryMail>)> {
-    let language = Language::chosen(service);
-    let mail = pm_notice(
-        store,
-        episode,
-        TaskNoticeEvent::RecoveryFailed,
-        at,
-        history,
-        language,
-    )?;
+    let mail = pm_notice(store, episode, TaskNoticeEvent::RecoveryFailed, at, history)?;
     // Once, when the PM gave out the work itself.
     let given = work
         .and_then(|(_, dispatcher)| dispatcher)
         .filter(|to| mail.as_ref().is_none_or(|mail| &mail.to != to))
         .map(|to| -> Result<_> {
-            let text = outcome_text(
-                store,
-                episode,
-                TaskNoticeEvent::RecoveryFailed,
-                &to,
-                language,
-            )?;
+            let text = outcome_text(store, episode, TaskNoticeEvent::RecoveryFailed, &to)?;
             Ok(RecoveryMail {
                 id: Uuid::now_v7().to_string(),
                 project_id: episode.project_id.clone(),
@@ -2200,14 +2195,7 @@ fn write_recovered(
     episode.closed_at = Some(at);
     episode.due_at = None;
     let mut history = vec![HistoryRow::of(episode, RecoveryHistoryKind::Recovered, at)];
-    let mail = pm_notice(
-        store,
-        episode,
-        TaskNoticeEvent::Recovered,
-        at,
-        &mut history,
-        Language::English,
-    )?;
+    let mail = pm_notice(store, episode, TaskNoticeEvent::Recovered, at, &mut history)?;
     service.trace("recovery.recovered");
     store.apply(&[Change::PutRecovery(RecoveryWrite {
         policy: None,
@@ -2256,7 +2244,7 @@ fn write_failed(
     failed.reason = Some(reason.into());
     history.push(failed);
     let work = open_work(store, &episode.role_id)?;
-    let (mail, given) = failure_mails(service, store, episode, work.clone(), at, &mut history)?;
+    let (mail, given) = failure_mails(store, episode, work.clone(), at, &mut history)?;
     let notice = Uuid::now_v7().to_string();
     episode.notice_id = Some(notice.clone());
     let mut owner = HistoryRow::of(episode, RecoveryHistoryKind::OwnerNotice, at);
@@ -2364,7 +2352,6 @@ fn pm_notice(
     event: TaskNoticeEvent,
     at: i64,
     history: &mut Vec<HistoryRow>,
-    language: Language,
 ) -> Result<Option<RecoveryMail>> {
     let pm = pm_of(store, &episode.project_id, Some(&episode.role_id))?;
     let mut row = HistoryRow::of(episode, RecoveryHistoryKind::PmNotice, at);
@@ -2374,7 +2361,7 @@ fn pm_notice(
         return Ok(None);
     };
     let to = TaskHolder::Role { role_id: pm };
-    let text = outcome_text(store, episode, event, &to, language)?;
+    let text = outcome_text(store, episode, event, &to)?;
     let id = Uuid::now_v7().to_string();
     episode.mail_id = Some(id.clone());
     row.op_id = Some(id.clone());
@@ -2447,7 +2434,6 @@ fn outcome_text(
     episode: &Episode,
     event: TaskNoticeEvent,
     to: &TaskHolder,
-    language: Language,
 ) -> Result<String> {
     let role = store.role(&episode.role_id)?;
     let title = role.as_ref().map_or("A role", |role| role.shown_title());
@@ -2466,7 +2452,6 @@ fn outcome_text(
             episode.cause,
             episode.reason.as_deref().unwrap_or("unknown"),
             recovery_client(episode, role.as_ref()),
-            language,
         ),
     })
 }
@@ -2479,23 +2464,14 @@ fn english_recovery_cause(cause: RecoveryCause) -> &'static str {
     }
 }
 
-/// Both the PM and the dispatcher receive these words for a final failure.
+/// The PM and dispatcher receive this English letter for a final failure.
 pub(crate) fn failed_recovery_letter(
     title: &str,
     cause: RecoveryCause,
     code: &str,
     client: Option<AccountClient>,
-    language: Language,
 ) -> String {
-    let why = recovery_words(code, language, client);
-    if let (Language::Russian, Some(why)) = (language, why.as_deref()) {
-        let cause = match cause {
-            RecoveryCause::Reboot => "после перезагрузки",
-            RecoveryCause::Reset => "после сброса лимита",
-            RecoveryCause::Crash => "после сбоя",
-        };
-        return format!("{title}: восстановление {cause} не удалось. Причина: {why}.");
-    }
+    let why = recovery_words(code, Language::English, client);
     let cause = english_recovery_cause(cause);
     let why = why.as_deref().unwrap_or(code);
     format!("{title} was not recovered after {cause}: {why}.")
