@@ -2261,6 +2261,9 @@ export const en = {
     create: "New terminal",
     withClient: "Terminal with an agent",
     separateAgents: "Start as a separate agent",
+    separateTeamAgents: "Start a separate agent",
+    separateTeamAgentQuestion: (name: string) =>
+      `Start ${name} as a separate agent?`,
     launchQwen: "Start Qwen Code",
     launchAntigravity: "Start Antigravity",
     launchOpenCode: "Start OpenCode 2",
@@ -2268,6 +2271,12 @@ export const en = {
     addAgentAccount: "No account in adehq. Add one",
     checkingAgentPrograms: "Checking installed programs…",
     agentProgramsFailed: "Could not check installed programs.",
+    agentTermsChanged: "Payment terms changed. Check who pays before starting.",
+    checkingOpenCodeVersion: "Checking the installed OpenCode version…",
+    unsupportedOpenCodeVersion: (version: string, required: string) =>
+      `OpenCode ${version} is installed. Requires ${required}.`,
+    unknownOpenCodeVersion: (required: string) =>
+      `OpenCode did not report its version. Requires ${required}.`,
     /** ADE-73, an empty Terminals tab: what opens one. */
     empty: (agentTab: string) =>
       `No terminals yet. Open “New terminal” or start the agent on the “${agentTab}” tab.`,

@@ -1,4 +1,10 @@
-import { Show, createSignal, createUniqueId, onSettled } from "solid-js";
+import {
+  Show,
+  createEffect,
+  createSignal,
+  createUniqueId,
+  onSettled,
+} from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { ModelPicker, createModelOptions } from "../clients/ModelPicker";
 import { strings } from "../strings";
@@ -41,15 +47,25 @@ export function TerminalAgentPrompt(props: {
     restore?.();
   };
   let dialog: HTMLDialogElement | undefined;
+  let cancelButton: HTMLButtonElement | undefined;
   onSettled(() => {
     if (dialog?.isConnected) dialog.showModal();
   });
+  createEffect(
+    () => props.choices.terms,
+    () => {
+      if (props.choices.changed) onSettled(() => cancelButton?.focus());
+    },
+  );
   return (
     <dialog
       class="core-dialog terminal-session-dialog"
       aria-labelledby={heading}
       ref={(element) => (dialog = element)}
-      onCancel={cancel}
+      onCancel={(event) => {
+        event.preventDefault();
+        cancel();
+      }}
     >
       <form
         class="core-form"
@@ -62,6 +78,9 @@ export function TerminalAgentPrompt(props: {
         }}
       >
         <h2 id={heading}>{props.title}</h2>
+        <Show when={props.choices.changed}>
+          <p>{strings.terminal.agentTermsChanged}</p>
+        </Show>
         <p>{props.choices.hint}</p>
         <Show when={props.choices.cost}>{(cost) => <p>{cost()}</p>}</Show>
         <Show when={props.needsModel}>
@@ -80,7 +99,10 @@ export function TerminalAgentPrompt(props: {
           <button
             type="button"
             class="quiet"
-            autofocus={Boolean(props.choices.confirmKey)}
+            ref={(element) => (cancelButton = element)}
+            autofocus={Boolean(
+              props.choices.confirmKey || props.choices.changed,
+            )}
             onClick={cancel}
           >
             {strings.terminal.role.cancel}

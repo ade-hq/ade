@@ -10,6 +10,7 @@ import type {
   Common_Account,
   Common_AccountClientInfo,
   Common_AccountMove,
+  Common_AgentLaunchTerms,
   Common_AdapterHandoverFile,
   Common_AdapterRole,
   Common_ControlApproval,
@@ -991,6 +992,19 @@ function controlBridge(setup: BridgeSetup) {
   };
   const reply = (id: number, result: object) =>
     send({ t: "res", id, ev, ok: true, result });
+  const terminalTerms = (account: Common_Account): Common_AgentLaunchTerms => {
+    if (
+      account.kind === "api_key" ||
+      account.sign_in.method === "apiKey" ||
+      (account.client === "codex" && "ADE_TERMINAL_AGENT_TERMS_KEY" in window)
+    )
+      return { payer: "key", overage: "none" };
+    const payer =
+      account.sign_in.method || account.client === "qwen_code"
+        ? "subscription"
+        : "unknown";
+    return { payer, overage: account.overage };
+  };
   const refuse = (
     id: number,
     code: string,
@@ -1708,6 +1722,21 @@ function controlBridge(setup: BridgeSetup) {
         if (!setup.terminalAgentLaunch) break;
         requests.push({ op, args });
         const create = args as Args<"terminal.create">;
+        const account = setup.accounts.find(
+          (account) => account.id === create.agent?.account_id,
+        );
+        if (account) {
+          const terms = terminalTerms(account);
+          if (
+            create.agent?.terms?.payer !== terms.payer ||
+            create.agent.terms.overage !== terms.overage
+          )
+            return refuse(id, "conflict", {
+              reason: "agent_launch_terms_changed",
+              account_id: account.id,
+              terms,
+            });
+        }
         const name = create.agent?.client;
         const program =
           create.shell?.program ??
@@ -1815,6 +1844,9 @@ function controlBridge(setup: BridgeSetup) {
           });
         return reply(id, {
           account: selected,
+          ...(args.terminal_cwd
+            ? { terminal_terms: terminalTerms(selected) }
+            : {}),
           binding: {
             account_id: selected.id,
             client: selected.client,
@@ -1923,24 +1955,18 @@ function controlBridge(setup: BridgeSetup) {
           requests.push({ op, args });
           return reply(id, {
             default_model: null,
-            models: [
-              {
-                id: "fixture/model",
-                output_micros_per_mtok: null,
-                efforts: null,
-              },
-            ],
+            models: [],
             efforts: [],
             catalog: {
               account_id: args.account_id,
               account_kind: "subscription",
-              source: "configured",
+              source: null,
               fetched_at: null,
               stale_at: null,
               published_on: null,
               refreshable: false,
-              status: "ready",
-              error: null,
+              status: "unavailable",
+              error: "unsupported",
             },
           });
         }

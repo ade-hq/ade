@@ -386,10 +386,10 @@ export function TerminalSessionDialog(props: {
     };
     disabled?: boolean;
     launch: () => Promise<boolean> | undefined;
-    restoreFocus: () => void;
   };
   operationError: () => JSX.Element;
   close: () => void;
+  restoreFocus: () => void;
 }) {
   const heading = createUniqueId();
   const client = () => agents[props.program].client;
@@ -464,9 +464,8 @@ export function TerminalSessionDialog(props: {
       if (dialog?.isConnected && !dialog.open) dialog.showModal();
     });
   const cancel = () => {
-    const restore = confirmation() && props.fresh?.restoreFocus;
     props.close();
-    restore?.();
+    props.restoreFocus();
   };
   const submit = async () => {
     if (blocked()) return;

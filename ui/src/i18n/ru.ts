@@ -2262,6 +2262,9 @@ export const ru: typeof en = {
     create: "Новый терминал",
     withClient: "Терминал с агентом",
     separateAgents: "Запустить отдельно от агента проекта",
+    separateTeamAgents: "Запустить отдельного агента",
+    separateTeamAgentQuestion: (name: string) =>
+      `Запустить ${name} отдельным агентом?`,
     launchQwen: "Запустить Qwen Code",
     launchAntigravity: "Запустить Antigravity",
     launchOpenCode: "Запустить OpenCode 2",
@@ -2269,6 +2272,13 @@ export const ru: typeof en = {
     addAgentAccount: "Нет аккаунта в adehq. Добавить",
     checkingAgentPrograms: "Проверяем установленные программы…",
     agentProgramsFailed: "Не удалось проверить установленные программы.",
+    agentTermsChanged:
+      "Условия оплаты изменились. Проверьте, кто платит, перед запуском.",
+    checkingOpenCodeVersion: "Проверяем версию установленного OpenCode…",
+    unsupportedOpenCodeVersion: (version: string, required: string) =>
+      `Установлен OpenCode ${version}. Нужна версия ${required}.`,
+    unknownOpenCodeVersion: (required: string) =>
+      `OpenCode не сообщил свою версию. Нужна версия ${required}.`,
     /** ADE-73, an empty «Терминалы»: what opens one. */
     empty: (agentTab: string) =>
       `Терминалов пока нет. Откройте «Новый терминал» или запустите агента на вкладке «${agentTab}».`,

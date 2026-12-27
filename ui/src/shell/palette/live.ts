@@ -185,6 +185,10 @@ export function createPaletteContext(deps: {
     // A mounted tab that is not shown has not read its start list.
     const host = terminalsHosts.get(projectId);
     if (host?.visible()) return host.launchState(program);
+    if (
+      core?.terminalClient()?.welcome.features.includes("terminal_agent_launch")
+    )
+      return { kind: "ready" };
     const accounts = core?.accounts();
     if (!accounts) return { kind: "ready" };
     // The tab's answer from an earlier visit counts while the accounts hold.
