@@ -144,7 +144,11 @@ function bridge(setup: Setup) {
   const previews: ((limits: Read["limits"]) => void)[] = [];
   const questions: (() => void)[] = [];
   let failSave = () => {};
-  const seen = { previews, planReads: 0 };
+  const seen = {
+    previews,
+    planReads: 0,
+    ...(setup.holdQuestions ? { roleQuestions: 0 } : {}),
+  };
   Object.assign(window, { ADE_SAVED_CHOICES: saves, ADE_CHOICE_SEEN: seen });
   document.addEventListener("preview-answers", (event) =>
     previews.shift()?.((event as CustomEvent<Read["limits"]>).detail),
@@ -423,8 +427,10 @@ function bridge(setup: Setup) {
             skipped: [],
           });
         if (plan && setup.holdPreviews) return void previews.push(reply);
-        if (!plan && setup.holdQuestions)
+        if (!plan && seen.roleQuestions !== undefined) {
+          seen.roleQuestions++;
           return void questions.push(() => reply([]));
+        }
         return reply([]);
       }
       case "account.plan.set": {
@@ -1368,6 +1374,12 @@ test("@chromium who leaves is not said in part while the core is asked", async (
     working: [key, other],
     holdQuestions: true,
   });
+  const questionsBeforeEdit = await page.evaluate(
+    () =>
+      (window as unknown as { ADE_CHOICE_SEEN: { roleQuestions?: number } })
+        .ADE_CHOICE_SEEN.roleQuestions,
+  );
+  expect(questionsBeforeEdit).toBe(0);
   await mode(block, words.all).check();
   await block.getByRole("switch").check();
   await expect(save(block)).toBeVisible();

@@ -265,7 +265,7 @@ export function AccountPlanEditor(props: {
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
   const moveRole = () =>
-    !legacy() && choice().autoMove
+    saved() && !legacy() && choice().autoMove
       ? agents().find(({ roleId }) => roleId)?.roleId
       : undefined;
   const preview = usePlanPreview({
