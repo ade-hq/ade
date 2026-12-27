@@ -1445,7 +1445,7 @@ pub(crate) fn give_back_charge_look(
         return Ok(());
     };
     // Without an earlier look there is no wait yet.
-    let wait = (wait.started_at < wait.asked_at).then(|| RecoveryWait {
+    let wait = (wait.started_at < wait.asked_at).then_some(RecoveryWait {
         next_at: wait.asked_at,
         ..wait
     });
