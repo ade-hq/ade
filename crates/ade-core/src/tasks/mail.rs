@@ -4,7 +4,7 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use tokio::sync::watch;
@@ -549,7 +549,9 @@ impl Service {
         let Some(store) = self.store_handle() else {
             return;
         };
+        let asked = Instant::now();
         let mut store = store.lock().expect("store poisoned");
+        store.waited(asked.elapsed());
         if !tick(self, &mut store, now()) {
             self.approvals.retry(self, &store);
         }
