@@ -1,4 +1,4 @@
-name: probe ADE-1024 the slow line and the copy outside the lock
+name: probe ADE-1024 the numbers
 on:
   push:
     branches: ["DXVSI/probe-ade-1024"]
@@ -9,133 +9,6 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
 jobs:
-  slowclippy:
-    name: the slow store line, format and Clippy
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 75
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_1024slow.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 684e51bc7e6b0245ca805a175c4c63badaae5283
-          git apply "$RUNNER_TEMP/f_1024slow.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = daa6829dd5009689ff87b131d976c446923595ee ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - run: rustup component add clippy rustfmt
-      - run: cargo fmt --all --check
-      - run: cargo clippy --locked -p ade-core --all-targets -- -D warnings
-      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
-  slowlin:
-    name: the slow store line, Linux
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 75
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_1024slow.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 684e51bc7e6b0245ca805a175c4c63badaae5283
-          git apply "$RUNNER_TEMP/f_1024slow.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = daa6829dd5009689ff87b131d976c446923595ee ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: The slow line and what stands on the store, two rounds
-        run: |
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --test logging --no-run > build.log 2>&1 || { grep -aA9 '^error' build.log | head -80; exit 1; }
-          red=0
-          for i in 1 2; do
-            echo "##### round $i"
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- store:: tasks:: hook_status_is_quiet > r.log 2>&1 || red=1
-            grep -aE '^test store::slow|^test result|FAILED|panicked at' r.log | head -60
-            [ "$(grep -acE '^test store::slow.* ok$' r.log)" = 4 ] || { red=1; tail -60 r.log; }
-          done
-          cargo test --locked -p ade-core --features test-loopback,sandbox --test logging 2>&1 | grep -aE '^test |panicked at' || red=1
-          [ "$red" = 0 ]
-  slowwin:
-    name: the slow store line, Windows
-    if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
-    timeout-minutes: 75
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/f_1024slow.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 684e51bc7e6b0245ca805a175c4c63badaae5283
-          git apply "$RUNNER_TEMP/f_1024slow.patch"
-          git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = daa6829dd5009689ff87b131d976c446923595ee ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: The slow line and what stands on the store, two rounds
-        run: |
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --test logging --no-run > build.log 2>&1 || { grep -aA9 '^error' build.log | head -80; exit 1; }
-          red=0
-          for i in 1 2; do
-            echo "##### round $i"
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- store:: tasks:: hook_status_is_quiet > r.log 2>&1 || red=1
-            grep -aE '^test store::slow|^test result|FAILED|panicked at' r.log | head -60
-            [ "$(grep -acE '^test store::slow.* ok$' r.log)" = 4 ] || { red=1; tail -60 r.log; }
-          done
-          cargo test --locked -p ade-core --features test-loopback,sandbox --test logging 2>&1 | grep -aE '^test |panicked at' || red=1
-          [ "$red" = 0 ]
   copyclippy:
     name: the copy outside the lock, format and Clippy
     if: github.repository == 'ade-hq/ade'
@@ -156,7 +29,7 @@ jobs:
           git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
           git apply "$RUNNER_TEMP/f_1024c.patch"
           git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = ba1fcabcf12c4b1feb4d0d16fc5f1491999ce9b9 ]
+          [ "$(git write-tree)" = f72fc8862fd4811a9d8013e75fcbb18ca7b9c1dc ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -173,11 +46,11 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked -p ade-core --all-targets -- -D warnings
       - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
-  copylin:
-    name: the copy outside the lock, Linux
+  numlin:
+    name: the numbers of a start, Linux
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
@@ -189,11 +62,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/f_1024c.patch "$RUNNER_TEMP/"
+          cp .github/f_1024n.patch .github/f_1024c.patch .github/f_1024w.patch .github/tell.mjs .github/long_copy.rs "$RUNNER_TEMP/"
           git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_1024c.patch"
+          git apply "$RUNNER_TEMP/f_1024n.patch"
           git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = ba1fcabcf12c4b1feb4d0d16fc5f1491999ce9b9 ]
+          [ "$(git write-tree)" = b304d6a3a374ba5b0535f7e41ec7c56f0dcbd67a ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -206,45 +79,47 @@ jobs:
       - run: bun run build
       - if: runner.os == 'Linux'
         run: bash scripts/ci/tests-in-memory.sh
-      - name: The past sessions, the copy and the moves that carry one
+      - name: The writes, the flushes and the waits of others around a start, three rounds
         run: |
+          echo "processors $(nproc)"
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
           red=0
-          for i in 1 2; do
+          for i in 1 2 3; do
+            ADE_MEASURE=1 cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::an_answer_within_the_hour_starts_the_stopped_agent_once" --nocapture > r.log 2>&1 || red=1
             echo "##### round $i"
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::past_sessions::" claude::carry:: > r.log 2>&1 || red=1
-            { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^ +(left|right):|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -120
-            [ "$(grep -acE '^test .*changed_meanwhile.* ok$' r.log)" = 2 ] || red=1
-            [ "$(grep -acE '^test .*carry::.* ok$' r.log)" = 5 ] || red=1
+            grep -aE '^test result|panicked at|^MOVE|^STALL' r.log | cut -c1-1500 || true
+            node "$RUNNER_TEMP/tell.mjs" r.log "$([ $i = 1 ] && echo every)" | cut -c1-300 | head -500
           done
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- ipc::control::tests::account_plan:: --skip standing:: > r.log 2>&1 || red=1
-          { grep -aE '^test .*FAILED$|^test result|panicked at' r.log || true; } | cut -c1-600 | head -80
           [ "$red" = 0 ]
-      - name: Red half, the copy is made under the lock of the store
+      - name: The store beside a long copy, before
         if: always()
         run: |
-          sed -i 's/^        let staged = (past.as_ref())$/        let busy = store.lock().unwrap();\n&/; s/^            selection.pass_copied(service);$/&\n        }\n        drop(busy);\n        {/' crates/ade-core/src/pty/lifecycle/roles.rs
-          sed -i 's/^        let staged = self.stage_history(&home);$/        let _busy = store.lock().unwrap();\n&/' crates/ade-core/src/pty/lifecycle/past.rs
-          git diff | grep '^[-+] '
-          [ "$(git diff | grep -c '^+ .*busy = store.lock')" = 2 ]
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::past_sessions::changed_meanwhile::" > r.log 2>&1 || true
-          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^ +(left|right):|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -60
-          grep -aq 'another window waits for the copy' r.log
-          git checkout -- crates
-      - name: Red half, nobody looks whether the conversation went on
+          git reset -q --hard 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca && git clean -fdq crates docs ui
+          git apply "$RUNNER_TEMP/f_1024w.patch"
+          git add -A crates docs && [ "$(git write-tree)" = 7c5cad9f950dd36bb43e7355c4dad56e378d2bfa ]
+          cp "$RUNNER_TEMP/long_copy.rs" crates/ade-core/src/ipc/control/tests/account_plan/past_sessions/long_copy.rs
+          sed -i 's/^mod one_process;$/mod long_copy;\nmod one_process;/' crates/ade-core/src/ipc/control/tests/account_plan/past_sessions.rs
+          grep -q '^mod long_copy;' crates/ade-core/src/ipc/control/tests/account_plan/past_sessions.rs
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- past_sessions::long_copy:: --nocapture > l.log 2>&1 || { tail -40 l.log; exit 1; }
+          grep -a 'LOCK round' l.log
+      - name: The store beside a long copy, after
         if: always()
         run: |
-          sed -i '/^    staged.check().map_err(moves::carry_failure)?;$/d' crates/ade-core/src/pty/lifecycle/past.rs
-          [ "$(git diff | grep -c '^- .*staged.check')" = 1 ]
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::past_sessions::changed_meanwhile::" > r.log 2>&1 || true
-          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^ +(left|right):|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -60
-          grep -aqE '^test result: FAILED. 0 passed; 2 failed' r.log
-          git checkout -- crates
-  copywin:
-    name: the copy outside the lock, Windows
+          git reset -q --hard 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca && git clean -fdq crates docs ui
+          git apply "$RUNNER_TEMP/f_1024c.patch"
+          git add -A crates docs && [ "$(git write-tree)" = f72fc8862fd4811a9d8013e75fcbb18ca7b9c1dc ]
+          cp "$RUNNER_TEMP/long_copy.rs" crates/ade-core/src/ipc/control/tests/account_plan/past_sessions/long_copy.rs
+          sed -i 's/^mod one_process;$/mod long_copy;\nmod one_process;/' crates/ade-core/src/ipc/control/tests/account_plan/past_sessions.rs
+          grep -q '^mod long_copy;' crates/ade-core/src/ipc/control/tests/account_plan/past_sessions.rs
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- past_sessions::long_copy:: --nocapture > l.log 2>&1 || { tail -40 l.log; exit 1; }
+          grep -a 'LOCK round' l.log
+  numwin:
+    name: the numbers of a start, Windows
     if: github.repository == 'ade-hq/ade'
     runs-on: windows-2025
-    timeout-minutes: 75
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
@@ -256,11 +131,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/f_1024c.patch "$RUNNER_TEMP/"
+          cp .github/f_1024n.patch .github/f_1024c.patch .github/f_1024w.patch .github/tell.mjs .github/long_copy.rs "$RUNNER_TEMP/"
           git checkout -q --detach 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
-          git apply "$RUNNER_TEMP/f_1024c.patch"
+          git apply "$RUNNER_TEMP/f_1024n.patch"
           git add -A crates docs && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = ba1fcabcf12c4b1feb4d0d16fc5f1491999ce9b9 ]
+          [ "$(git write-tree)" = b304d6a3a374ba5b0535f7e41ec7c56f0dcbd67a ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -273,37 +148,56 @@ jobs:
       - run: bun run build
       - if: runner.os == 'Linux'
         run: bash scripts/ci/tests-in-memory.sh
-      - name: The past sessions, the copy and the moves that carry one
+      - name: The writes, the flushes and the waits of others around a start, three rounds
         run: |
+          echo "processors $(nproc)"
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
           red=0
-          for i in 1 2; do
+          for i in 1 2 3; do
+            ADE_MEASURE=1 cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::an_answer_within_the_hour_starts_the_stopped_agent_once" --nocapture > r.log 2>&1 || red=1
             echo "##### round $i"
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::past_sessions::" claude::carry:: > r.log 2>&1 || red=1
-            { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^ +(left|right):|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -120
-            [ "$(grep -acE '^test .*changed_meanwhile.* ok$' r.log)" = 2 ] || red=1
-            [ "$(grep -acE '^test .*carry::.* ok$' r.log)" = 5 ] || red=1
+            grep -aE '^test result|panicked at|^MOVE|^STALL' r.log | cut -c1-1500 || true
+            node "$RUNNER_TEMP/tell.mjs" r.log "$([ $i = 1 ] && echo every)" | cut -c1-300 | head -500
           done
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- ipc::control::tests::account_plan:: --skip standing:: > r.log 2>&1 || red=1
-          { grep -aE '^test .*FAILED$|^test result|panicked at' r.log || true; } | cut -c1-600 | head -80
           [ "$red" = 0 ]
-      - name: Red half, the copy is made under the lock of the store
+      - name: The case alone and the whole group in turn, three times each
+        run: |
+          red=0
+          for i in 1 2 3; do
+            for what in alone group; do
+              began=$(date +%s%3N)
+              if [ $what = alone ]; then cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::an_answer_within_the_hour_starts_the_stopped_agent_once" --nocapture > c.log 2>&1 || red=1
+              else cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::" --nocapture > c.log 2>&1 || red=1; fi
+              took=$(( $(date +%s%3N) - began ))
+              echo "##### $what $i took $took ms"
+              for kind in timer "flush of a kept file" "new file with a flush"; do
+                grep -a "BEAT $kind late" c.log | sed -E 's/.* late ([0-9]+) ms.*/\1/' | awk -v k="$kind" -v t=$took '{n++; s+=$1; if ($1>m) m=$1} END {printf "LATE %s: %d, sum %d ms, longest %d ms, %.1f a minute\n", k, n, s, m, n*60000/t}'
+              done
+              grep -aE '^test result|panicked at|FAILED$|^STALL' c.log | cut -c1-400 | head -40 || true
+            done
+          done
+          [ "$red" = 0 ]
+      - name: The store beside a long copy, before
         if: always()
         run: |
-          sed -i 's/^        let staged = (past.as_ref())$/        let busy = store.lock().unwrap();\n&/; s/^            selection.pass_copied(service);$/&\n        }\n        drop(busy);\n        {/' crates/ade-core/src/pty/lifecycle/roles.rs
-          sed -i 's/^        let staged = self.stage_history(&home);$/        let _busy = store.lock().unwrap();\n&/' crates/ade-core/src/pty/lifecycle/past.rs
-          git diff | grep '^[-+] '
-          [ "$(git diff | grep -c '^+ .*busy = store.lock')" = 2 ]
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::past_sessions::changed_meanwhile::" > r.log 2>&1 || true
-          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^ +(left|right):|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -60
-          grep -aq 'another window waits for the copy' r.log
-          git checkout -- crates
-      - name: Red half, nobody looks whether the conversation went on
+          git reset -q --hard 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca && git clean -fdq crates docs ui
+          git apply "$RUNNER_TEMP/f_1024w.patch"
+          git add -A crates docs && [ "$(git write-tree)" = 7c5cad9f950dd36bb43e7355c4dad56e378d2bfa ]
+          cp "$RUNNER_TEMP/long_copy.rs" crates/ade-core/src/ipc/control/tests/account_plan/past_sessions/long_copy.rs
+          sed -i 's/^mod one_process;$/mod long_copy;\nmod one_process;/' crates/ade-core/src/ipc/control/tests/account_plan/past_sessions.rs
+          grep -q '^mod long_copy;' crates/ade-core/src/ipc/control/tests/account_plan/past_sessions.rs
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- past_sessions::long_copy:: --nocapture > l.log 2>&1 || { tail -40 l.log; exit 1; }
+          grep -a 'LOCK round' l.log
+      - name: The store beside a long copy, after
         if: always()
         run: |
-          sed -i '/^    staged.check().map_err(moves::carry_failure)?;$/d' crates/ade-core/src/pty/lifecycle/past.rs
-          [ "$(git diff | grep -c '^- .*staged.check')" = 1 ]
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::past_sessions::changed_meanwhile::" > r.log 2>&1 || true
-          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^ +(left|right):|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -60
-          grep -aqE '^test result: FAILED. 0 passed; 2 failed' r.log
-          git checkout -- crates
+          git reset -q --hard 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca && git clean -fdq crates docs ui
+          git apply "$RUNNER_TEMP/f_1024c.patch"
+          git add -A crates docs && [ "$(git write-tree)" = f72fc8862fd4811a9d8013e75fcbb18ca7b9c1dc ]
+          cp "$RUNNER_TEMP/long_copy.rs" crates/ade-core/src/ipc/control/tests/account_plan/past_sessions/long_copy.rs
+          sed -i 's/^mod one_process;$/mod long_copy;\nmod one_process;/' crates/ade-core/src/ipc/control/tests/account_plan/past_sessions.rs
+          grep -q '^mod long_copy;' crates/ade-core/src/ipc/control/tests/account_plan/past_sessions.rs
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- past_sessions::long_copy:: --nocapture > l.log 2>&1 || { tail -40 l.log; exit 1; }
+          grep -a 'LOCK round' l.log

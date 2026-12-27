@@ -1,5 +1,5 @@
 diff --git a/crates/ade-core/src/agents/claude/carry.rs b/crates/ade-core/src/agents/claude/carry.rs
-index 17b84cc2f..9c033a304 100644
+index 17b84cc2f..0a8f7ef73 100644
 --- a/crates/ade-core/src/agents/claude/carry.rs
 +++ b/crates/ade-core/src/agents/claude/carry.rs
 @@ -9,6 +9,7 @@ use std::{
@@ -236,7 +236,7 @@ index 17b84cc2f..9c033a304 100644
 +        first.place().unwrap();
 +        assert!(matches!(second.check(), Err(CarryError::Changed)));
 +        drop(second);
-+        assert_eq!(files(&to), [route.target.clone()]);
++        assert_eq!(files(&to), std::slice::from_ref(&route.target));
 +        assert_eq!(fs::read(&route.target).unwrap(), b"one\ntwo\n");
 +
 +        fs::remove_dir_all(to.join("projects/work")).unwrap();
@@ -496,10 +496,10 @@ index 10ce0a751..be9eb8e7d 100644
  use super::*;
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/past_sessions/changed_meanwhile.rs b/crates/ade-core/src/ipc/control/tests/account_plan/past_sessions/changed_meanwhile.rs
 new file mode 100644
-index 000000000..2c601b77d
+index 000000000..c3ae269fc
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/past_sessions/changed_meanwhile.rs
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,137 @@
 +//! A conversation goes on under another account, and copying it takes its time
 +//! (docs/contracts/past-sessions.md). The rest of adehq goes on meanwhile, and a conversation that
 +//! somebody continues in that time is not started from half of it.
@@ -603,7 +603,7 @@ index 000000000..2c601b77d
 +        let launch = last_launch(&scene.core);
 +        assert_home(&launch, &scene.pair.second);
 +        assert_eq!(scene.source["session_id"], launch.session);
-+        assert_eq!(scene.leftovers(), [scene.target.clone()]);
++        assert_eq!(scene.leftovers(), std::slice::from_ref(&scene.target));
 +        let whole = fs::read(&scene.file).unwrap();
 +        assert_eq!(fs::read(&scene.target).unwrap(), whole);
 +        assert_eq!(whole.iter().filter(|byte| **byte == b'\n').count(), 2);
@@ -628,7 +628,11 @@ index 000000000..2c601b77d
 +            "{refused}"
 +        );
 +        assert_no_launch(&scene.core);
-+        assert_eq!(scene.leftovers(), [scene.target.clone()], "agent {agent}");
++        assert_eq!(
++            scene.leftovers(),
++            std::slice::from_ref(&scene.target),
++            "agent {agent}"
++        );
 +        let kept = fs::read_to_string(&scene.target).unwrap();
 +        assert_eq!(kept.matches("one more line").count(), 1);
 +    }
