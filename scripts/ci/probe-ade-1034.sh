@@ -53,7 +53,7 @@ case $PART in
 compile)
   cargo clippy --locked --workspace --all-targets -- -D warnings && cargo clippy --locked -p ade-core --all-targets $F -- -D warnings && echo "CLIPPY clean" || failed=1
   bun run types || failed=1
-  CI=1 bunx vitest run ui/src/accounts || failed=1 ;;
+  CI=1 bun run test:ui src/accounts || failed=1 ;;
 cases)
   for round in 1 2 3; do echo "=== ROUND $round"; run --no-fail-fast --lib -- last_look; done ;;
 native) run --no-fail-fast --lib -- last_look ;;
@@ -99,7 +99,9 @@ words)
   change $C/accounts/moves.rs "let Some(live) = (row.filter(|row| can_name_a_payer(&row.account)))" "let Some(live) = (row.filter(|_| true))"
   half "an account that the person pays for is held" "the_last_look_holds_no_agent_where_the_person_pays_claude=these agents stay down" "the_last_look_holds_no_agent_where_the_person_pays_codex=these agents stay down"
   change $C/accounts/mod.rs "if time(stored) < time(&again) {" "if time(stored) < time(&again) && false {"
-  half "the newer check is not shown" "an_account_shows_when_its_client_named_the_plan_again_claude=does not show the newer check" ;;
+  half "the newer check is not shown" "an_account_shows_when_its_client_named_the_plan_again_claude=does not show the newer check" "a_check_beside_unreadable_settings_says_so_after_the_plan_was_named_again=assertion failed: parse_time"
+  change $C/accounts/sign_in.rs "self.shows_a_key(&mut before);" "let _ = &mut before;"
+  half "the check compares what is shown with what is stored" "a_check_beside_unreadable_settings_says_so_after_the_plan_was_named_again=the reason is lost" ;;
 *) echo "no such part: $PART"; failed=1 ;;
 esac
 exit "$failed"

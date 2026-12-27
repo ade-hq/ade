@@ -3,7 +3,7 @@ name: ADE-1034 the last look at a named key
 # On the probe branch only, never merged.
 on:
   push:
-    branches: ["DXVSI/probe-ade-1034-core"]
+    branches: ["DXVSI/probe-ade-1034-core-2"]
 
 permissions:
   contents: read
