@@ -120,3 +120,130 @@ test(
     expect(await requests()).toHaveLength(1);
   },
 );
+
+async function startWaitingRoleAtLimit(
+  page: Parameters<typeof addControlCore>[0],
+  kind: "worker" | "pm",
+  limit: "unknown" | "full" = "unknown",
+) {
+  const account = { ...accounts[0]!, overage: "none" as const };
+  const offerId = "01a254bc-f780-7777-8000-5eed00000000";
+  const readAt = new Date().toISOString();
+  const resetAt =
+    limit === "full" ? new Date(Date.now() + 60 * 60_000).toISOString() : null;
+  const reason = resetAt ? "vendor_limit_reached" : "vendor_limit_unknown";
+  const seed = kind === "pm" ? roles[0]! : roles[1]!;
+  const role = {
+    ...seed,
+    key: kind,
+    title: kind === "pm" ? "PM" : "Worker",
+    state: "never_started" as const,
+    terminal_id: null,
+    control: {
+      ...seed.control!,
+      set: kind,
+      started_by: { kind: "owner" as const },
+      launch: null,
+    },
+  };
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.addInitScript(() => {
+    localStorage.setItem("ade.ui.language.v1", "en");
+  });
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts: [account],
+    roles: kind === "pm" ? [role, roles[1]!] : [roles[0]!, role],
+    terminals: kind === "pm" ? [terminals[0]!] : [],
+    launches: ["started"],
+    ...(resetAt
+      ? { fullLimit: { account: account.id, readAt, resetsAt: resetAt } }
+      : {
+          unknownLimit: {
+            account: account.id,
+            name: account.label,
+            offerId,
+            mayChargeExtra: false,
+          },
+        }),
+    planPreviews: {
+      [role.id]: {
+        active: null,
+        next: null,
+        outcome: null,
+        retry_at: resetAt,
+        reason,
+        limits: [],
+        auto_move: false,
+        skipped: [{ account_id: account.id, reason }],
+        choice: null,
+      },
+    },
+  });
+  await page.goto(`/?project=${role.project_id}&tab=agents`);
+  const place =
+    kind === "pm"
+      ? page.locator(".saved-role-start")
+      : page.locator('.agent-row-waiting[data-role-key="worker"]');
+  const press = place.getByRole("button", {
+    name: en.team.roster.live.start(role.title),
+    exact: true,
+  });
+  if (resetAt)
+    await expect(
+      place.getByText(en.team.roster.live.full(role.title, resetAt), {
+        exact: true,
+      }),
+    ).toBeVisible();
+  await expect(press).toBeEnabled();
+  await press.click();
+
+  const text = en.core.launchAccount.fullLimit;
+  const dialog = page.getByRole("dialog", {
+    name: text.unknown(account.label),
+  });
+  await expect(dialog.getByText(text.startQuestion)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: text.cancel })).toBeFocused();
+  const starts = async () =>
+    (await controlRequests(page)).filter(({ op }) => op === "agent.start");
+  await expect.poll(starts).toHaveLength(1);
+  const first = (await starts())[0]?.args;
+  expect(first).toMatchObject({ role: { key: kind } });
+  expect(first).not.toHaveProperty("account_id");
+  expect(first).not.toHaveProperty("confirm_unknown_limit");
+  expect(first).not.toHaveProperty("confirm_full_limit");
+
+  await dialog.getByRole("button", { name: text.start, exact: true }).click();
+  await expect.poll(starts).toHaveLength(2);
+  expect((await starts())[1]?.args).toMatchObject({
+    expect_account_id: account.id,
+    ...(resetAt
+      ? { confirm_full_limit: { read_at: readAt } }
+      : { confirm_unknown_limit: { offer_id: offerId } }),
+  });
+}
+
+// why-engines: Each engine must open the native dialog and put focus on Cancel.
+test("a waiting worker can ask about unknown limits from the project list", async ({
+  page,
+}) => {
+  await startWaitingRoleAtLimit(page, "worker");
+});
+
+// why-engines: Each engine must open the native dialog and put focus on Cancel.
+test("a saved waiting PM can ask about unknown limits without picking an account", async ({
+  page,
+}) => {
+  await startWaitingRoleAtLimit(page, "pm");
+  await test.step("the saved role keeps the reset line beside Start", async () => {
+    const next = await page.context().newPage();
+    try {
+      await startWaitingRoleAtLimit(next, "pm", "full");
+    } finally {
+      await next.close();
+    }
+  });
+});

@@ -620,9 +620,10 @@ export function SavedRoleStart(props: {
                 ref={actionRef}
                 type="button"
                 class="ov-button"
-                // Nobody has room, so a press would start nobody: the card asks again by itself.
-                // Without a time to ask at, the press asks.
-                disabled={!!shown().until || controls.busy()}
+                disabled={
+                  (!!shown().until && !launch.canCheckPlanLimit()) ||
+                  controls.busy()
+                }
                 aria-label={strings.team.roster.live.start(props.role.title)}
                 aria-describedby={fullId}
                 onClick={() => launch.start()}
@@ -651,7 +652,13 @@ export function SavedRoleStart(props: {
             </>
           )}
         </Match>
-        <Match when={ready() || chargeHint()}>
+        <Match
+          when={
+            ready() ||
+            chargeHint() ||
+            (!accountChoice() && launch.canCheckPlanLimit())
+          }
+        >
           <>
             <Show
               when={legacy()}
