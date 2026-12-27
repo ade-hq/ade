@@ -187,6 +187,7 @@ async fn a_key_break_survives_restart_in_both_plan_reads_and_accepts_a_new_answe
 
     drop((owner, picker));
     core.restart();
+    let mut owner = core.owner().await;
     let mut picker = directory_test_picker(&core).await;
     let editor = picker
         .req("account.plan.get", json!({"project_id":project}))
@@ -214,7 +215,6 @@ async fn a_key_break_survives_restart_in_both_plan_reads_and_accepts_a_new_answe
     );
     assert_eq!(raw_charge_answer(&core, &target), "none");
 
-    let mut owner = core.owner().await;
     // New quota numbers still cannot give back the answer of the old sign-in.
     read(&mut owner, &target).await;
     assert_eq!(listed(&mut owner, &target).await["overage"], "unknown");
@@ -309,6 +309,32 @@ recovery_tick_ms = 600000
     })
     .await;
     crate::supervisor::duty::tick(&core.service());
+
+    // A manual move of the other role needs that generation's own limit completion.
+    let other_rollout = spare.home.join("sessions/2026/12/18").join(format!(
+        "rollout-2026-12-18T00-00-00-{}.jsonl",
+        other_launch.session
+    ));
+    let mut rollout = fs::OpenOptions::new()
+        .append(true)
+        .open(other_rollout)
+        .unwrap();
+    let limit = json!({"message":"Fixture limit", "codex_error_info":"usage_limit_exceeded"});
+    for (event, error, state) in [
+        ("task_started", Value::Null, "running"),
+        ("task_complete", limit, "at_limit"),
+    ] {
+        let line = json!({"type":"event_msg", "timestamp":timestamp(now()), "payload":{
+            "type":event, "turn_id":"limit-turn", "error":error
+        }});
+        std::io::Write::write_all(&mut rollout, format!("{line}\n").as_bytes()).unwrap();
+        wait("the other role's rollout state", || {
+            (adapter(&core, other_terminal)?["binding"]["state"] == state).then_some(())
+        })
+        .await;
+    }
+    drop(rollout);
+    spare.reading(&core, 100, reset);
 
     let route = core
         .service()
