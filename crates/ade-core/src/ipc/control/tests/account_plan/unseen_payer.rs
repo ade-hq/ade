@@ -588,6 +588,48 @@ async fn a_new_session_that_adehq_opens_after_a_restart_asks_nobody() {
     assert_nobody_is_asked(&mut owner, &project).await;
 }
 
+async fn reopen_antigravity_without_subscription_proof(kind: crate::wire::accounts::AccountKind) {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (account, replies, launches) =
+        super::failed_answers::agy_with_kind(&core, &mut owner, kind).await;
+    let started = the_person_starts(&mut owner, &project, &launches, (&account, true)).await;
+    waits_on_an_old_client(&core, &started["terminal"]);
+    let closed = owner
+        .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
+        .await;
+    assert_eq!(ok(&closed)["failures"], json!([]), "{closed}");
+    replies.store(1, Ordering::Release);
+
+    core.restart();
+    let mut owner = core.owner().await;
+    let status = owner.req("core.status", json!({})).await;
+    let back = &ok(&status)["restore_summary"];
+    assert_eq!(
+        back[0]["state"], "started_new",
+        "reopening the window must bring the agent back on {kind:?}: {back}"
+    );
+    launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(began(&core, &started, 2).0, "new");
+    assert_eq!(
+        replies.load(Ordering::Acquire),
+        1,
+        "reopening the window must not ask for subscription proof"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reopening_the_window_brings_back_antigravity_on_a_key() {
+    reopen_antigravity_without_subscription_proof(crate::wire::accounts::AccountKind::ApiKey).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reopening_the_window_brings_back_antigravity_without_a_quota_reply() {
+    reopen_antigravity_without_subscription_proof(crate::wire::accounts::AccountKind::Subscription)
+        .await;
+}
+
 /// Event: the computer restarts while a worker works on Antigravity and is to come back by itself.
 /// A recovery takes no account there, whatever was said of it. It asks nobody and starts nothing, and
 /// the person sees at the role that it was not brought back and why, and is told.
@@ -714,21 +756,33 @@ async fn recovery_retries_after_antigravity_does_not_confirm_the_subscription() 
     );
     assert!(launches.try_recv().is_err());
 
+    let due: i64 = core
+        .db()
+        .query_row(
+            "SELECT due_at FROM recovery_episodes WHERE role_id = ?1 AND state = 'waiting'",
+            [started["role"]["id"].as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        due > now() + BOUND.as_millis() as i64,
+        "the next scheduled try must be later"
+    );
+
     replies.store(0, Ordering::Release);
-    let service = core.service();
+    let checked = owner
+        .req("account.check_sign_in", json!({"account_id": account.id}))
+        .await;
+    assert_eq!(ok(&checked)["account"]["sign_in"]["state"], "signed_in");
+    let deadline = Instant::now() + BOUND;
+    while terminal_generation(&core, &started["terminal"], 2).is_none() && Instant::now() < deadline
     {
-        let shared = service.store_handle().unwrap();
-        let _store = shared.lock().unwrap();
-        let due =
-            "UPDATE recovery_episodes SET due_at = 0 WHERE role_id = ?1 AND state = 'waiting'";
-        let role = started["role"]["id"].as_str().unwrap();
-        assert_eq!(core.db().execute(due, [role]).unwrap(), 1);
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    crate::supervisor::duty::tick(&service);
-    wait("another look at the Antigravity subscription", || {
-        terminal_generation(&core, &started["terminal"], 2)
-    })
-    .await;
+    assert!(
+        terminal_generation(&core, &started["terminal"], 2).is_some(),
+        "the successful sign-in check should wake recovery before the next scheduled try"
+    );
     launches.recv_timeout(BOUND).unwrap();
     assert_eq!(began(&core, &started, 2), (json!("resume"), json!(session)));
     assert_nobody_is_asked(&mut owner, &project).await;

@@ -479,23 +479,6 @@ impl Manager {
                 codex_rights: None,
             },
         )?;
-        if entry.client == AccountClient::Antigravity {
-            use crate::accounts::billing_route::pin_antigravity_subscription;
-
-            let Some(id) = entry.account_id.as_deref() else {
-                return Ok(Some(RestoreOutcome::Unavailable));
-            };
-            let account = store
-                .lock()
-                .expect("store poisoned")
-                .account(id)
-                .map_err(store_failure)?;
-            let Some(account) = account else {
-                return Ok(Some(RestoreOutcome::Unavailable));
-            };
-            pin_antigravity_subscription(service, &account, &mut launch.plan, None)
-                .map_err(|cause| cause.error(id))?;
-        }
         // Reusing the actual account need not change the role's saved preference.
         launch.saves_account = false;
         // The person closed the window with this agent in it and has opened it again.

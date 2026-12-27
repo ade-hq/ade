@@ -1818,10 +1818,9 @@ test("@chromium @nightly-webkit a stopped tab names the charge check only when t
     await opener(page, tab).click();
     const stoppedTab = page.locator(".stopped-role");
     const button = stoppedTab.locator(".role-tab-action > button");
-    const hint = page.getByText(
-      "По плану проекта: доплату проверим при запуске",
-      { exact: true },
-    );
+    const hint = page.getByText("Автоматически: доплату проверим при запуске", {
+      exact: true,
+    });
     await expect(button).toBeEnabled();
     if (!chargeOnly) {
       await expect(hint).toHaveCount(0);

@@ -1147,8 +1147,7 @@ export const en = {
       checkingCharges: "Checking extra charges…",
       byPlan: (account: string) => `Automatic: “${account}”`,
       byPlanNone: "Automatic: no account has room now",
-      byPlanChargeCheck:
-        "By the project plan: extra charges are checked at the start",
+      byPlanChargeCheck: "Automatic: extra charges are checked at the start",
       byPlanNoneUntil: (until: string) =>
         `No account of the project has room now.${startable(until)}`,
       byPlanNoAccountOf: (client: string) => `Automatic: no ${client} account`,

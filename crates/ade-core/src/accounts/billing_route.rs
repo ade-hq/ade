@@ -343,16 +343,17 @@ fn antigravity_windows(
             .map(|period| {
                 windows
                     .iter()
-                    .find(|window| {
-                        window.name.split_once('.') == Some((group, period))
-                            && window.used_percent.is_some()
-                            && window
-                                .resets_at
-                                .as_deref()
-                                .and_then(parse_limit_timestamp)
-                                .is_some_and(|reset| reset > at)
+                    .find(|window| window.name.split_once('.') == Some((group, period)))
+                    .and_then(|window| {
+                        let used = window.used_percent.as_ref()?.as_f64()?;
+                        let current = match window.resets_at.as_deref() {
+                            Some(reset) => {
+                                parse_limit_timestamp(reset).is_some_and(|reset| reset > at)
+                            }
+                            None => used == 0.0 && !window.reached,
+                        };
+                        current.then_some(window.reached)
                     })
-                    .map(|window| window.reached)
             })
             .try_fold(false, |reached, window| Some(window? || reached))
             .ok_or(SubscriptionUnverified)

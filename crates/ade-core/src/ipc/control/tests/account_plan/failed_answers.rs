@@ -100,6 +100,19 @@ pub(super) async fn agy(
     core: &Core,
     owner: &mut Client,
 ) -> (Account, Arc<AtomicUsize>, mpsc::Receiver<u32>) {
+    agy_with_kind(
+        core,
+        owner,
+        crate::wire::accounts::AccountKind::Subscription,
+    )
+    .await
+}
+
+pub(super) async fn agy_with_kind(
+    core: &Core,
+    owner: &mut Client,
+    kind: crate::wire::accounts::AccountKind,
+) -> (Account, Arc<AtomicUsize>, mpsc::Receiver<u32>) {
     let program = core.root.path().join("bin/agy");
     fs::write(&program, "").unwrap();
     let failed = Arc::new(AtomicUsize::new(0));
@@ -135,7 +148,7 @@ pub(super) async fn agy(
         .join(".gemini/antigravity-cli");
     fs::create_dir_all(&home).unwrap();
     let registration = owner.mutation("account.register", json!({
-        "client":"antigravity", "kind":"subscription", "path":home, "label":"agy-one", "overage":"none"
+        "client":"antigravity", "kind":kind, "path":home, "label":"agy-one", "overage":"none"
     }), Uuid::now_v7()).await;
     let account = Account::from_response(&registration, AccountClient::Antigravity);
     (account, failed, receive)

@@ -26,7 +26,7 @@ use crate::{
     ipc::{control::grants::check_role_mutation, receipts::Receipt},
     notifications::{Language, recovery_words},
     pick::CAPACITY_BLOCK_MS,
-    pty::{RecoveryAttempt as Attempt, SESSION_OPEN, SIGN_IN_CHECK},
+    pty::{ANTIGRAVITY_PROOF, RecoveryAttempt as Attempt, SESSION_OPEN, SIGN_IN_CHECK},
     store::{
         AccountRecord, AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord,
         HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
@@ -307,7 +307,15 @@ fn newer_evidence(service: &Service, store: &Store, episode: &Episode) -> bool {
         }
     } else if matches!(
         reason,
-        Some("limit" | "reading" | "gate" | "sign_in" | "sign_in_check" | "model_overloaded")
+        Some(
+            "limit"
+                | "reading"
+                | "gate"
+                | "sign_in"
+                | SIGN_IN_CHECK
+                | ANTIGRAVITY_PROOF
+                | "model_overloaded"
+        )
     ) {
         if matches!(store.account(account), Ok(Some(record)) if record.changed_at() > checked) {
             return true;
@@ -1200,7 +1208,7 @@ fn schedule_wait(
             && left_bound(store, &episode)?
                 .is_some_and(|left| account.as_deref() == Some(left.account.as_str()));
         // A client that said nothing can answer in a minute, whatever is known of another account.
-        let next = if reason == SIGN_IN_CHECK {
+        let next = if matches!(reason, SIGN_IN_CHECK | ANTIGRAVITY_PROOF) {
             next_step(&mut episode)
         } else {
             episode.probe = 0;

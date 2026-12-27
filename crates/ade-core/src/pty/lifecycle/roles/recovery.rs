@@ -75,7 +75,7 @@ pub(crate) enum Attempt {
 
 /// The client of an account did not say who is signed in: it is asked again.
 pub(crate) const SIGN_IN_CHECK: &str = "sign_in_check";
-const ANTIGRAVITY_PROOF: &str = "antigravity_subscription_unverified";
+pub(crate) const ANTIGRAVITY_PROOF: &str = "antigravity_subscription_unverified";
 
 impl Attempt {
     /// Something was slow or busy and passes.
@@ -1445,6 +1445,9 @@ impl Manager {
                 }
                 Err(AntigravityRefusal::Limit | AntigravityRefusal::Ceiling) => {
                     return Ok(wait("limit", None, false));
+                }
+                Err(AntigravityRefusal::ExtraCharges) => {
+                    return Ok(Attempt::GiveUp(RecoveryEndReason::Metered));
                 }
                 Err(_) => return Ok(Attempt::GiveUp(RecoveryEndReason::BillingRoute)),
             }
