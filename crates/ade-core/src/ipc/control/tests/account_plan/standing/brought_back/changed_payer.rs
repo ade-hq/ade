@@ -213,6 +213,7 @@ async fn an_agent_that_was_started_on_another_payer_gets_its_letters() {
         let check = json!({"account_id": pair.first.id});
         let checked = owner.req("account.check_sign_in", check).await;
         assert_eq!(ok(&checked)["account"]["sign_in"]["method"], "api_key");
+        core.service().pty.reads_the_payer_again();
         letter(&core, &pair, &role);
         is_told(&dialogue, 2).await;
     }
