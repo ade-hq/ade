@@ -888,7 +888,14 @@ test(
 
 test(
   "a subscription that became an API key says that work can cost money",
-  { tag: "@nightly-webkit" },
+  {
+    tag: "@nightly-webkit",
+    annotation: {
+      type: "why-engines",
+      description:
+        "The visible consent wording runs in Chromium in quick and in WebKit at night.",
+    },
+  },
   async ({ page }) => {
     const { overage_account, api_account } = eachReason();
     const request = {
