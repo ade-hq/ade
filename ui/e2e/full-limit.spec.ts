@@ -17,7 +17,7 @@ import {
   singleProject,
   terminals,
 } from "./support/control-core";
-import { openFullLimit } from "./support/full-limit";
+import { openFullAccountChoice, openFullLimit } from "./support/full-limit";
 
 test(
   "a full reading just received uses the fresh warning and the same buttons",
@@ -611,45 +611,35 @@ test(
   },
 );
 
-test(
-  "ADE-1010 two full accounts offer the account picker instead of confirmation",
-  { tag: "@webkit" },
-  async ({ page }) => {
-    const tab = terminals[0]!;
-    const role = roles[1]!;
-    const reset = "2027-01-01T08:30:00.000Z";
-    await page.addInitScript(() =>
-      localStorage.setItem("ade.ui.language.v1", "en"),
-    );
-    await addControlCore(page, {
-      available: true,
-      approvals: [],
-      sessions: [],
-      consents: [],
-      roles: [role],
-      terminals: [{ ...tab, state: "exited" }],
-      accounts: accounts.slice(0, 2),
-      launches: [{ chooseFullAccountAt: reset }],
-    });
-    await page.goto(
-      `/?project=${role.project_id}&tab=terminals&terminal=${tab.id}`,
-    );
-    const panel = page.locator(".project-terminals");
-    await panel
-      .getByRole("button", { name: en.terminal.role.start, exact: true })
-      .click();
-    const hint = panel.getByRole("button", {
-      name: en.core.launchAccount.chooseFullAccount,
-    });
-    await expect(hint).toBeVisible();
-    await expect(page.locator(".full-limit-dialog[open]")).toHaveCount(0);
-    await hint.click();
-    await expect(panel.locator(".handover-account")).toBeFocused();
-    expect(
-      (await controlRequests(page)).filter(({ op }) => op === "agent.relaunch"),
-    ).toHaveLength(1);
-  },
-);
+for (const planned of [true, false]) {
+  test(
+    planned
+      ? "ADE-1010 two full accounts offer the account picker instead of confirmation"
+      : "ADE-1010 two full accounts without a plan explain the limit and offer the picker",
+    { tag: "@webkit" },
+    async ({ page }) => {
+      const { panel, refusal, hint, reset } = await openFullAccountChoice(
+        page,
+        1200,
+        "en",
+        planned,
+      );
+      await expect(refusal).toContainText(
+        planned
+          ? en.core.planRefused.limits(false, reset)
+          : en.core.launchAccount.noPlanLimits(reset),
+      );
+      await expect(page.locator(".full-limit-dialog[open]")).toHaveCount(0);
+      await hint.click();
+      await expect(panel.locator(".handover-account")).toBeFocused();
+      expect(
+        (await controlRequests(page)).filter(
+          ({ op }) => op === "agent.relaunch",
+        ),
+      ).toHaveLength(1);
+    },
+  );
+}
 
 test(
   "ADE-1010 switching terminal tabs cancels the full account question",

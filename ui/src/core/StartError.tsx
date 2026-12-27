@@ -311,7 +311,9 @@ export function StartError(props: {
     if (refusal.choose_full_account === true) {
       const retryAt =
         typeof refusal.retry_at === "string" ? refusal.retry_at : undefined;
-      return strings.core.planRefused.limits(running(), retryAt, replacing());
+      return refusal.reason === "no_default"
+        ? text.noPlanLimits(retryAt)
+        : strings.core.planRefused.limits(running(), retryAt, replacing());
     }
     const words = launchErrorText(
       props.error,

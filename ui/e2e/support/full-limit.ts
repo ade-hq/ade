@@ -165,3 +165,62 @@ export async function openFullLimit(
     snapshot: { account: account.id, readAt },
   };
 }
+
+/** The core could not choose between two accounts, and the person opens its picker. */
+export async function openFullAccountChoice(
+  page: Page,
+  width: number,
+  language: keyof typeof catalog,
+  planned: boolean,
+) {
+  const tab = terminals[0]!;
+  const role = roles[1]!;
+  const reset = "2027-01-01T08:30:00.000Z";
+  const words = catalog[language];
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 800 });
+  await page.addInitScript((language) => {
+    localStorage.setItem("ade.ui.language.v1", language);
+  }, language);
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    roles: [role],
+    terminals: [{ ...tab, state: "exited" }],
+    accounts: accounts.slice(0, 2),
+    launches: [
+      { chooseFullAccountAt: reset, ...(planned ? {} : { withoutPlan: true }) },
+    ],
+    ...(planned
+      ? {
+          planPreviews: {
+            [role.id]: {
+              next: null,
+              active: null,
+              outcome: null,
+              limits: [],
+              skipped: [],
+              reason: "vendor_limit_reached",
+              retry_at: reset,
+              auto_move: false,
+              choice: null,
+            },
+          },
+        }
+      : {}),
+  });
+  await page.goto(
+    `/?project=${role.project_id}&tab=terminals&terminal=${tab.id}`,
+  );
+  const panel = page.locator(".project-terminals");
+  await panel
+    .getByRole("button", { name: words.terminal.role.start, exact: true })
+    .click();
+  const hint = panel.getByRole("button", {
+    name: words.core.launchAccount.chooseFullAccount,
+  });
+  await expect(hint).toBeVisible();
+  const refusal = panel.getByRole("alert");
+  return { panel, refusal, hint, reset, words };
+}

@@ -1127,6 +1127,8 @@ export const en = {
       paidStart: "This account is paid: work costs money.",
       maybePaidStart: "This account may cost money.",
       overageStart: "Use beyond the plan may cost extra.",
+      noPlanLimits: (until?: string) =>
+        `No suitable account has enough limit left for a start right now.${startable(until)}`,
       chooseFullAccount: "To start anyway, choose an account yourself.",
       fullLimit: {
         full: (name?: string) =>

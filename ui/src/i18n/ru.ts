@@ -1130,6 +1130,8 @@ export const ru: typeof en = {
       paidStart: "Аккаунт платный: работа тратит деньги.",
       maybePaidStart: "Аккаунт может быть платным.",
       overageStart: "Сверх подписки возможна доплата.",
+      noPlanLimits: (until?: string) =>
+        `Сейчас ни на одном подходящем аккаунте не хватает лимита для запуска.${startable(until)}`,
       chooseFullAccount: "Выберите аккаунт сами, чтобы всё равно запустить.",
       fullLimit: {
         full: (name?: string) =>

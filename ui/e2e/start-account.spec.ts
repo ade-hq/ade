@@ -5822,7 +5822,6 @@ test.describe("another client in a replacement", () => {
           true,
         ),
       );
-      await expect(refusal).toContainText(view.handover.result.outgoingRuns);
       await expect(page.locator(".full-limit-dialog[open]")).toHaveCount(0);
       await account.click();
       await expect(

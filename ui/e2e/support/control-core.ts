@@ -700,7 +700,7 @@ export type ControlSetup = {
     | "local_server"
     | "no_account"
     | { held: string; account: string }
-    | { chooseFullAccountAt: string }
+    | { chooseFullAccountAt: string; withoutPlan?: true }
   )[];
   /** Hold relaunch requests until the case lets the core answer. */
   holdRelaunch?: true;
@@ -1896,7 +1896,7 @@ function controlBridge(setup: BridgeSetup) {
           return refuse(id, "no_account", { client: args.client });
         if (typeof launch === "object" && "chooseFullAccountAt" in launch)
           return refuse(id, "no_account", {
-            reason: "vendor_limit_reached",
+            reason: launch.withoutPlan ? "no_default" : "vendor_limit_reached",
             retry_at: launch.chooseFullAccountAt,
             choose_full_account: true,
           });
