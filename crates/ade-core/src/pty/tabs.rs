@@ -2,6 +2,22 @@ use std::{collections::BTreeSet, fmt::Write as _};
 
 const TAB_WIDTH: u16 = 8;
 
+/// The span vt100 can consume with its own default tabs. Stop before a tab
+/// in the pending wrap position, where xterm leaves the cursor in place.
+pub(super) fn default_tab_chunk(bytes: &[u8], col: u16, cols: u16) -> usize {
+    let mut col = usize::from(col);
+    let cols = usize::from(cols);
+    let width = usize::from(TAB_WIDTH);
+    for (index, byte) in bytes.iter().enumerate() {
+        match byte {
+            b'\t' if col < cols => col = ((col / width + 1) * width).min(cols - 1),
+            b' '..=b'~' => col = if col == cols { 1 } else { col + 1 },
+            _ => return index,
+        }
+    }
+    bytes.len()
+}
+
 /// One buffer's tab stops. The default stops need no allocation.
 pub(super) struct TabStops {
     widest: u16,

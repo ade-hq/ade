@@ -11,7 +11,7 @@ use unicode_width::UnicodeWidthChar as _;
 
 use super::{
     links::{self, Links},
-    tabs::TabStops,
+    tabs::{TabStops, default_tab_chunk},
 };
 use crate::wire::common::Size;
 
@@ -22,6 +22,8 @@ pub(crate) const DEFAULT_HISTORY: usize = 1_000;
 /// The most lines of terminal history a project can set: every terminal's
 /// history stays in the core's memory (core-ipc 24.1, ADE-193).
 pub(crate) const MAX_HISTORY: usize = 10_000;
+
+const MAX_UNKNOWN_COMMANDS: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum UnknownCommand {
@@ -73,6 +75,7 @@ struct Callbacks {
     tabs: [TabStops; 2],
     tab_target: Option<u16>,
     unknown: HashSet<UnknownCommand>,
+    unknown_limit_reported: bool,
 }
 
 impl Callbacks {
@@ -86,10 +89,18 @@ impl Callbacks {
             tabs: [TabStops::new(cols), TabStops::new(cols)],
             tab_target: None,
             unknown: HashSet::new(),
+            unknown_limit_reported: false,
         }
     }
 
     fn warn_once(&mut self, command: UnknownCommand) {
+        if self.unknown.len() == MAX_UNKNOWN_COMMANDS {
+            if !self.unknown_limit_reported && !self.unknown.contains(&command) {
+                self.unknown_limit_reported = true;
+                tracing::warn!("too many unhandled terminal commands");
+            }
+            return;
+        }
         if self.unknown.insert(command) {
             tracing::warn!(%command, "unhandled terminal command");
         }
@@ -290,8 +301,10 @@ impl Screen {
 
     pub fn new_generation(&mut self, seq: u64, size: Size) {
         let unknown = std::mem::take(&mut self.parser.callbacks_mut().unknown);
+        let unknown_limit_reported = self.parser.callbacks().unknown_limit_reported;
         *self = Self::new(size, self.history);
         self.parser.callbacks_mut().unknown = unknown;
+        self.parser.callbacks_mut().unknown_limit_reported = unknown_limit_reported;
         self.scan = seq;
         self.cut = seq;
     }
@@ -323,7 +336,8 @@ impl Screen {
         // `seen`: no character takes more cells than bytes. Only a wide
         // character asks for it, so that other output pays nothing.
         let (mut near, mut seen) = (0, 0);
-        for (index, &byte) in bytes.iter().enumerate() {
+        let mut input = bytes.iter().enumerate();
+        while let Some((index, &byte)) = input.next() {
             // Most of the output is text without a link, which changes nothing
             // here.
             if self.boundary == Boundary::Ground
@@ -416,7 +430,16 @@ impl Screen {
                     let col = screen.cursor_position().1;
                     let cols = screen.size().1.get();
                     if !tabs.is_custom() && col < cols {
-                        self.parser.process(b"\t");
+                        if self.links.mark().is_empty() {
+                            let count = default_tab_chunk(&bytes[index..], col, cols);
+                            debug_assert!(count > 0);
+                            end = index + count;
+                            done = end;
+                            if count > 1 {
+                                let _ = input.nth(count - 2);
+                            }
+                        }
+                        self.parser.process(&bytes[index..end]);
                     } else if let Some(target) = tabs.destination(col, cols, 1, true) {
                         self.move_to_tab(target);
                     }
@@ -523,8 +546,10 @@ impl Screen {
     }
 
     fn feed(&mut self, bytes: &[u8]) {
-        self.parser.process(&self.pending);
-        self.pending.clear();
+        if !self.pending.is_empty() {
+            self.parser.process(&self.pending);
+            self.pending.clear();
+        }
         self.parser.process(bytes);
     }
 
@@ -1230,6 +1255,64 @@ mod tests {
     }
 
     #[test]
+    fn tab_stops_match_xterm_fixture() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            name: String,
+            size: Size,
+            steps: Vec<Step>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct Step {
+            output: Option<String>,
+            size: Option<Size>,
+            snapshot: Option<String>,
+            shows: Expected,
+        }
+
+        #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+        struct Expected {
+            screen: Vec<String>,
+            cursor: (u16, u16),
+            alternate: bool,
+        }
+
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../../tests/fixtures/terminal/tabs.json")).unwrap();
+        for case in cases {
+            let mut size = case.size;
+            let mut screen = Screen::new(size, MAX_HISTORY);
+            for (index, step) in case.steps.into_iter().enumerate() {
+                let context = format!("{} step {index}", case.name);
+                if let Some(next_size) = step.size {
+                    size = next_size;
+                    screen.resize(size);
+                }
+                if let Some(output) = step.output {
+                    replies(&mut screen, output.as_bytes());
+                }
+                if let Some(snapshot) = step.snapshot {
+                    let actual = screen.snapshot(MAX_HISTORY, LIMIT);
+                    assert_eq!(actual, snapshot.as_bytes(), "{context} snapshot");
+                    screen = Screen::new(size, MAX_HISTORY);
+                    replies(&mut screen, &actual);
+                }
+                let native = screen.parser.screen();
+                assert_eq!(
+                    Expected {
+                        screen: native.rows(0, size.cols).collect(),
+                        cursor: native.cursor_position(),
+                        alternate: native.alternate_screen(),
+                    },
+                    step.shows,
+                    "{context}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn custom_tabs_work_for_split_sequences_and_ordinary_tab_characters() {
         let mut screen = Screen::new(NARROW, 0);
         let output = b"\x1b[3g\x1b[5G\x1bH\x1b[13G\x1bH\r\tA\r\x1b[2IB\x1b[ZC";
@@ -1255,8 +1338,12 @@ mod tests {
         replies(&mut screen, b"\x1b[2I");
         assert_eq!(screen.parser.screen().cursor_position(), (0, 21));
 
-        replies(&mut screen, b"\x1bc\x1b[2I");
-        assert_eq!(screen.parser.screen().cursor_position(), (0, 16));
+        screen.resize(Size { cols: 36, rows: 4 });
+        replies(&mut screen, b"\x1b[I");
+        assert_eq!(screen.parser.screen().cursor_position(), (0, 29));
+
+        replies(&mut screen, b"\x1bc\x1b[I");
+        assert_eq!(screen.parser.screen().cursor_position(), (0, 8));
     }
 
     #[test]
@@ -1319,6 +1406,39 @@ mod tests {
             commands,
             ["CSI 4h", "CSI ?1004h", "CSI ?1004l", "CSI ?2031h"]
         );
+    }
+
+    #[test]
+    fn unknown_terminal_commands_stop_logging_at_the_limit() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let writer = file.reopen().unwrap();
+        let subscriber =
+            crate::log::subscriber(tracing::level_filters::LevelFilter::WARN, move || {
+                writer.try_clone().unwrap()
+            });
+        tracing::subscriber::with_default(subscriber, || {
+            let mut screen = Screen::new(NARROW, 0);
+            for number in 3000..3064 {
+                replies(&mut screen, format!("\x1b[?{number}h").as_bytes());
+            }
+            replies(&mut screen, b"\x1b[?3000h");
+            assert!(!screen.parser.callbacks().unknown_limit_reported);
+            for number in 3064..3100 {
+                replies(&mut screen, format!("\x1b[?{number}h").as_bytes());
+            }
+            screen.new_generation(screen.scan(), NARROW);
+            replies(&mut screen, b"\x1b[?3100h");
+            assert_eq!(screen.parser.callbacks().unknown.len(), 64);
+        });
+
+        let log = std::fs::read_to_string(file.path()).unwrap();
+        assert_eq!(log.lines().count(), 65);
+        assert_eq!(
+            log.matches("too many unhandled terminal commands").count(),
+            1
+        );
+        assert!(log.contains("CSI ?3063h"));
+        assert!(!log.contains("CSI ?3064h"));
     }
 
     #[test]
