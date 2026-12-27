@@ -1083,6 +1083,55 @@ async fn a_reset_sends_no_agent_on_where_a_key_pays() {
     }
 }
 
+/// Event: the same, and the key becomes known only after the core had its answer for that restart. The
+/// agent has stopped by then. Nobody is started, and the recovery ends as it does for a key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_before_the_last_look_holds_the_start_after_a_reset() {
+    if !has_a_probe() {
+        return;
+    }
+    for beside_the_process in [false, true] {
+        let (core, vendor, mut owner, pair) =
+            with_pair(looks_often("reading_min_interval_ms = 1000\n")).await;
+        let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+        allow(&mut owner, &role, "ade", &["reset"], 0).await;
+        has_room(&core, &pair, &role, now() - 30 * MINUTE).await;
+        let service = core.service();
+        let gate = service.pty.park_look_at(&pair.first.id, beside_the_process);
+        vendor.says(2, now() + 300 * MINUTE);
+        room(&core, &pair, 0);
+        assert!(gate.parks_within(BOUND), "no start has come to its look");
+
+        *vendor.method.lock().unwrap() = Some("api_key");
+        let row = {
+            let handle = store(&core);
+            let store = handle.lock().unwrap();
+            store.account(&pair.first.id).unwrap().unwrap()
+        };
+        let cwd = core.root.path().join("team");
+        let asking = core.service();
+        let heard = tokio::task::spawn_blocking(move || {
+            let env = asking.platform.shells.base_environment(false).unwrap().env;
+            let billing = crate::accounts::moves::BillingCheck {
+                env: &env,
+                codex_openai_thread: false,
+            };
+            let refused = asking.check_payer(&row, &cwd, billing).is_err();
+            (refused, asking.accounts.proofs.names_a_key(&row))
+        })
+        .await;
+        gate.open();
+        assert_eq!(heard.unwrap(), (true, true), "the client names a key");
+
+        let started = json!({"role": {"id": role.id}});
+        let last = wait_recovery(&mut owner, &pair.project, &started, "failed").await;
+        println!("beside the process {beside_the_process}: {last}");
+        assert_eq!(last["reason"], "billing_route", "{last}");
+        two_looks(&core).await;
+        assert_no_launch(&core);
+    }
+}
+
 /// The same in adehq's dialogue, where the agent gets a line and no restart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reset_writes_no_line_to_a_dialogue_where_a_key_pays() {

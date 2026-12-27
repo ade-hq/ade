@@ -222,7 +222,10 @@ impl Service {
         }
         let AccountResult { account } =
             self.probe_sign_in(row.clone(), principal, After::Request)?;
-        let settings = self.settings_in_the_way(&row, &account.sign_in);
+        // The answer has the times that are shown, which can be newer than the stored ones.
+        let mut before = row;
+        self.shows_a_key(&mut before);
+        let settings = self.settings_in_the_way(&before, &account.sign_in);
         Ok(CheckSignInResult { account, settings })
     }
 
