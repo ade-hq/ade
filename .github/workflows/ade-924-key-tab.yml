@@ -1,0 +1,96 @@
+name: ADE-924 key hand-out and tab
+on:
+  push:
+    branches: [DXVSI/probe-ade-924-key-tab]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  core:
+    if: github.repository == 'ade-hq/ade'
+    name: Clippy and named core cases (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - name: Keep LF endings on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: &checkout actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: &node actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: &node-inputs
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux core dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - &bun
+        name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &install
+        name: Install locked web dependencies
+        run: bun install --frozen-lockfile
+      - &build
+        name: Build web assets
+        run: bun run build
+      - name: Clippy with all core test targets
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Key hand-out module
+        run: |
+          set -euo pipefail
+          output=$(mktemp)
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
+            'pty::account_key::tests::' | tee "$output"
+          grep -F 'test result: ok. 7 passed; 0 failed' "$output"
+      - name: Database copy retention names schema 43
+        run: |
+          set -euo pipefail
+          output=$(mktemp)
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- \
+            'store::database::tests::an_update_of_one_step_keeps_its_copy_behind_five_newer_files' --exact | tee "$output"
+          grep -F 'test result: ok. 1 passed; 0 failed' "$output"
+
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    name: Whole roster and new-account specs (${{ matrix.engine }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ADE_BROWSER_NIGHT: "true"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: *checkout
+        with:
+          persist-credentials: false
+      - uses: *node
+        with: *node-inputs
+      - *bun
+      - *install
+      - *build
+      - name: Pull pinned Playwright image
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run both complete browser specs
+        run: bash scripts/browser-e2e.sh roster-start.spec.ts new-project-account.spec.ts --project "$ENGINE" --workers 2
+      - name: Upload the Russian key-route refusal frame at 390 px
+        if: always() && matrix.engine == 'webkit'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-924-key-route-refusal-ru-390
+          path: artifacts/browser/**/24-key-route-refusal.ru.390.png
+          if-no-files-found: error
+          retention-days: 7
