@@ -510,6 +510,32 @@ async fn an_agent_goes_on_with_a_session_unasked_and_asks_for_a_new_one() {
     assert!(launches.try_recv().is_err(), "it started unasked");
 }
 
+/// Event: the PM brings an agent back, and once more before it has said a word there. The client has
+/// not named the session yet, and the agent still goes on where it worked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_has_said_nothing_since_its_return_goes_on_unasked() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (project, only, launches, mut pm) = a_team(&core, &mut owner, "none", false).await;
+    let started = the_person_starts(&mut owner, &project, &launches, (&only, false)).await;
+    let session = has_a_session(&core, &only, &started["terminal"]).await;
+    let same = (json!("resume"), json!(session));
+    for generation in [1, 2] {
+        let resumed = restarts(&mut pm, &started, generation, "resume").await;
+        assert_eq!(
+            resumed["ok"], true,
+            "generation {generation} was asked about"
+        );
+        assert_account(ok(&resumed), &only);
+        launches.recv_timeout(BOUND).unwrap();
+        assert_eq!(began(&core, &started, generation + 1), same);
+        let terminal = json!({"id":started["terminal"]["id"], "generation":generation + 1});
+        let binding = &adapter(&core, &terminal).unwrap()["binding"];
+        assert_eq!(binding["session"]["verification"], "pending", "it spoke");
+    }
+    assert_nobody_is_asked(&mut owner, &project).await;
+}
+
 /// Event: the person closes adehq with a stop of all agents and opens it again, as after an update.
 /// The worker had said nothing yet, so there is no session to go on with, and adehq itself opens a
 /// new one on the same account. No agent asked for that start: it asks nobody and leaves nobody out.
@@ -533,8 +559,8 @@ async fn a_new_session_that_adehq_opens_after_a_restart_asks_nobody() {
 }
 
 /// Event: the computer restarts while a worker works on Antigravity and is to come back by itself.
-/// A recovery takes no account there, whatever was said of it, so it ends with that reason: it asks
-/// nobody and starts nothing.
+/// A recovery takes no account there, whatever was said of it. It asks nobody and starts nothing, and
+/// the person sees at the role that it was not brought back and why, and is told.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recovery_on_antigravity_asks_nobody() {
     let mut core = Core::start_fixture(
@@ -550,7 +576,15 @@ async fn a_recovery_on_antigravity_asks_nobody() {
     core.restart();
     let mut owner = core.owner().await;
     let last = wait_recovery(&mut owner, &project, &started, "failed").await;
-    assert_eq!(last["reason"], "billing_route", "{last}");
+    let shown = (&last["cause"], &last["reason"]);
+    assert_eq!(shown, (&json!("reboot"), &json!("billing_route")), "{last}");
+    let args = json!({"role_id":started["role"]["id"]});
+    let history = owner.req("role.recovery.history", args).await;
+    let told = (ok(&history)["entries"].as_array().unwrap().iter())
+        .filter(|entry| entry["kind"] == "owner_notice" && entry["reason"] == "billing_route")
+        .count();
+    assert_eq!(told, 1, "{history}");
     assert_nobody_is_asked(&mut owner, &project).await;
     assert!(launches.try_recv().is_err());
+    assert!(terminal_generation(&core, &started["terminal"], 2).is_none());
 }
