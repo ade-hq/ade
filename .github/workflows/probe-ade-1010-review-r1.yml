@@ -1,0 +1,105 @@
+name: ADE-1010 remaining held-Enter actions
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-1010-review-r1"]
+permissions:
+  contents: read
+jobs:
+  held-enter:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    name: Held Enter and tab consent (${{ matrix.engine }})
+    env:
+      ENGINE: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Prepare the exact review source
+        run: |
+          test "$(git rev-parse HEAD^)" = 47a4135f528825261f68cf372cd3f0ec8e8e3755
+          git diff --exit-code HEAD^ HEAD -- crates ui contracts
+          bash scripts/ci/hosted-setup.sh bun
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Key behavior and editable fields
+        if: matrix.engine == 'chromium'
+        run: |
+          bun run test:ui press.test.ts
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("ui/src/shell/press.ts")
+          source = path.read_text()
+          start = source.index("      const target = event.target;")
+          end = source.index("      event.preventDefault();", start)
+          path.write_text(source[:start] + source[end:])
+          PY
+          if bun run test:ui press.test.ts > "$RUNNER_TEMP/press-negative.log" 2>&1; then
+            cat "$RUNNER_TEMP/press-negative.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/press-negative.log"
+          grep -F 'a textarea and an editable field keep repeated Enter' "$RUNNER_TEMP/press-negative.log"
+          grep -F 'expected false to be true' "$RUNNER_TEMP/press-negative.log"
+          git restore ui/src/shell/press.ts
+      - name: Paid actions only send on a new Enter
+        run: |
+          bun run e2e:browser --project="$ENGINE" --reporter=line --retries=0 \
+            ui/e2e/{terminal-focus,past-sessions,limit-reset,managed-dialogue,start-account}.spec.ts \
+            --grep 'ADE-1010 (?!a (paid|stop-only) interruption)' | tee "$RUNNER_TEMP/press-positive.log"
+          grep -F '9 passed' "$RUNNER_TEMP/press-positive.log"
+      - name: Each previously uncovered action sends on the held Enter
+        run: |
+          files=(ui/src/core/{PastSessions,ProjectTerminals,RoleTabHeader}.tsx ui/src/dialogue/ManagedApproval.tsx)
+          git diff HEAD^^ HEAD^ -- "${files[@]}" | git apply -R
+          bun run build
+          log="$RUNNER_TEMP/launch-negative.log"
+          if bun run e2e:browser --project="$ENGINE" --reporter=line --retries=0 \
+            ui/e2e/{terminal-focus,past-sessions,limit-reset,managed-dialogue}.spec.ts \
+            --grep 'ADE-1010' > "$log" 2>&1; then
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+          grep -F '7 failed' "$log"
+          grep -F 'a repeated Enter submitted the past session form' "$log"
+          grep -F 'a repeated Enter sent Restart and go on' "$log"
+          grep -F 'a repeated Enter sent a permission reply' "$log"
+          test "$(grep -Fc 'Error: a repeated Enter retried the launch' "$log")" -eq 2
+          test "$(grep -Fc 'Error: a repeated Enter sent a terminal launch' "$log")" -eq 2
+          git restore "${files[@]}"
+      - name: Changing the selected terminal cancels the question
+        if: matrix.engine == 'webkit' && !cancelled()
+        run: |
+          git restore ui/src
+          bun run build
+          bun run e2e:browser --project="$ENGINE" --reporter=line --retries=0 \
+            ui/e2e/full-limit.spec.ts --grep 'ADE-1010 switching terminal tabs'
+          files=(ui/src/actions/consent-route.tsx ui/src/core/ProjectTerminals.tsx)
+          git diff 3efcf22c9^ 3efcf22c9 -- "${files[@]}" | git apply -R
+          bun run build
+          log="$RUNNER_TEMP/tab-negative.log"
+          if bun run e2e:browser --project="$ENGINE" --reporter=line --retries=0 \
+            ui/e2e/full-limit.spec.ts --grep 'ADE-1010 switching terminal tabs' > "$log" 2>&1; then
+            cat "$log"
+            exit 1
+          fi
+          cat "$log"
+          grep -F '1 failed' "$log"
+          grep -F 'toHaveCount(0)' "$log"
