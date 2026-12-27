@@ -3,6 +3,7 @@
 // always stood at 1440.
 import { describe, expect, test } from "vitest";
 import { blockIds, type BlockId } from "./blocks";
+import { besideLimits } from "./layout";
 import { defaultLayout, normalizeLayout, placeBlocks } from "./layout";
 
 const all = () => true;
@@ -100,5 +101,83 @@ describe("placeBlocks", () => {
       row: 2,
       column: 0,
     });
+  });
+});
+
+describe("besideLimits", () => {
+  test("Models can follow Deploy in the narrow column without changing reading order", () => {
+    const original = placeBlocks(defaultLayout, all);
+    const below = besideLimits(original, "below");
+    const beside = besideLimits(original, "beside");
+    const at = (result: typeof original, id: BlockId) =>
+      result.blocks.find((block) => block.id === id);
+
+    expect(at(below, "limits")).toMatchObject({ rows: 4 });
+    expect(at(below, "deploy")).toMatchObject({ columns: 7, fillTrack: true });
+    expect(at(below, "models")).toMatchObject({ columns: 12 });
+    expect(below.rows[5]).toBe("minmax(max-content, 1fr)");
+
+    expect(at(beside, "limits")).toMatchObject({ rows: 5 });
+    expect(at(beside, "deploy")).toMatchObject({
+      columns: 7,
+      fillTrack: false,
+    });
+    expect(at(beside, "models")).toMatchObject({
+      row: 6,
+      columns: 7,
+      fillTrack: false,
+    });
+    expect(beside.rows[6]).toBe("minmax(max-content, 1fr)");
+    expect(beside.blocks.map(({ id }) => id)).toEqual(
+      original.blocks.map(({ id }) => id),
+    );
+  });
+
+  test("a project without Deploy or Models keeps its three compact rows", () => {
+    for (const absent of ["deploy", "models"] as const) {
+      const original = placeBlocks(defaultLayout, (id) => id !== absent);
+      const below = besideLimits(original, "below");
+      const beside = besideLimits(original, "beside");
+      expect(beside).toEqual(below);
+      const last = absent === "deploy" ? "models" : "deploy";
+      expect(beside.blocks.find(({ id }) => id === last)).toMatchObject({
+        columns: 7,
+        fillTrack: true,
+      });
+    }
+  });
+
+  test("Expense can share the column only when it follows Models there", () => {
+    const original = placeBlocks(defaultLayout, all);
+    expect(besideLimits(original, "below").spendColumn).toBeUndefined();
+
+    const beside = besideLimits(original, "beside");
+    expect(beside.spendColumn).toEqual({
+      columns: 7,
+      limitRows: 6,
+      rows: original.rows.map((track, index) =>
+        index === 7 ? "minmax(max-content, 1fr)" : track,
+      ),
+    });
+    expect(beside.blocks.at(-1)).toMatchObject({ id: "spend", columns: 12 });
+
+    const noDeploy = placeBlocks(defaultLayout, (id) => id !== "deploy");
+    expect(besideLimits(noDeploy, "below").spendColumn).toMatchObject({
+      columns: 7,
+      limitRows: 5,
+    });
+    const customExpense = placeBlocks(
+      { ...defaultLayout, span: { spend: { columns: 8, rows: 1 } } },
+      all,
+    );
+    expect(besideLimits(customExpense, "beside").spendColumn).toBeUndefined();
+  });
+
+  test("a compact row with a custom span keeps the saved placement", () => {
+    const original = placeBlocks(
+      { ...defaultLayout, span: { deploy: { columns: 7, rows: 1 } } },
+      all,
+    );
+    expect(besideLimits(original, "beside")).toBe(original);
   });
 });

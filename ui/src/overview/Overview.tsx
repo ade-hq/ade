@@ -351,9 +351,30 @@ function Blocks(props: {
   };
   // A block that spans rows runs down to the last of them (overview.css).
   const tall = (id: BlockId) => (placement(id)?.rows ?? 1) > 1;
+  const packedLimitRow = () => {
+    const packed = placed().spendColumn;
+    const limits = placement("limits");
+    return packed && limits
+      ? `${String(limits.row + 1)} / span ${String(packed.limitRows)}`
+      : undefined;
+  };
 
   return (
-    <div class="ov-grid" style={{ "--ov-rows": placed().rows.join(" ") }}>
+    <div
+      class="ov-grid"
+      data-pack-spend={placed().spendColumn ? "" : undefined}
+      data-spend-default-split={
+        placed().spendColumn?.columns === blockSpec("ci").span.columns
+          ? ""
+          : undefined
+      }
+      style={{
+        "--ov-rows": placed().rows.join(" "),
+        "--ov-packed-rows": placed().spendColumn?.rows.join(" "),
+        "--ov-packed-limit-row": packedLimitRow(),
+        "--ov-packed-spend-span": placed().spendColumn?.columns,
+      }}
+    >
       {/* Keyed by id, so a block keeps its state when the layout moves it. */}
       <For each={placed().blocks.map((block) => block.id)}>
         {(id) => (

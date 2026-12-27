@@ -1581,3 +1581,119 @@ test.describe("Overview with a full project limits preview", () => {
     },
   );
 });
+
+test(
+  "the Models link stays on one line and inside its narrow card at 1200px",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await openPage(page, "/?project=demo-lotos");
+    const limits = summaryCard(page, "Лимиты проекта");
+    const models = summaryCard(page, "Модели");
+    const deploy = overview(page).locator('[data-block="deploy"]');
+    const link = models.getByRole("link", { name: "Все модели", exact: true });
+    await expect(limits.locator(".ov-limit-windows:visible")).toHaveCount(3);
+    await expect(link).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await expect
+      .poll(async () => (await models.boundingBox())?.width)
+      .toBe((await deploy.boundingBox())?.width);
+    expect(
+      await link.evaluate((anchor) => {
+        const label = Array.from(anchor.childNodes).find(
+          (node) =>
+            node.nodeType === Node.TEXT_NODE && node.textContent?.trim(),
+        );
+        if (!label) return false;
+        const text = document.createRange();
+        text.selectNodeContents(label);
+        const bounds = anchor.closest(".ov-card")!.getBoundingClientRect();
+        const lines = text.getClientRects();
+        const [line] = Array.from(lines);
+        return (
+          lines.length === 1 &&
+          line != null &&
+          line.left >= bounds.left &&
+          line.right <= bounds.right
+        );
+      }),
+    ).toBe(true);
+  },
+);
+
+test(
+  "Expense follows Models in the narrow Overview column",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await openPage(page, "/?project=demo-lotos");
+    const limits = summaryCard(page, "Лимиты проекта");
+    const models = summaryCard(page, "Модели");
+    const expense = summaryCard(page, "Расход");
+    await expect(limits.locator(".ov-limit-windows:visible")).toHaveCount(3);
+    await expect(expense).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await expect
+      .poll(async () => {
+        const [spend, model] = await Promise.all([
+          expense.boundingBox(),
+          models.boundingBox(),
+        ]);
+        return spend && model
+          ? { left: spend.x - model.x, width: spend.width - model.width }
+          : null;
+      })
+      .toEqual({ left: 0, width: 0 });
+    const spend = (await expense.boundingBox())!;
+    const model = (await models.boundingBox())!;
+    expect(spend.y - (model.y + model.height)).toBeCloseTo(12, 0);
+    await models.getByRole("link", { name: "Все модели" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(
+      expense.getByRole("button", { name: "Расход", exact: true }),
+    ).toBeFocused();
+  },
+);
+
+test(
+  "open Expense fits the narrow Overview column at 1200px",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "Chromium and WebKit wrap and measure the Expense text inside their own card containers.",
+    },
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await openPage(page, "/?project=demo-lotos");
+    const expense = summaryCard(page, "Расход");
+    const toggle = expense.getByRole("button", { name: "Расход", exact: true });
+    await toggle.press("Enter");
+    const panel = expense.locator(".ov-row-panel");
+    await expect(panel).toBeVisible();
+    await expect(panel.locator(".ov-model")).toHaveCount(3);
+    await page.evaluate(() => document.fonts.ready);
+
+    const content = await expense.evaluate((card) => {
+      const area = card.getBoundingClientRect();
+      const list = card.querySelector(".ov-model-list");
+      const selectors =
+        ".ov-spend-summary, .usage-kinds dt, .usage-kinds dd, .ov-model-name, .ov-model-count";
+      const clipped = Array.from(card.querySelectorAll<HTMLElement>(selectors))
+        .filter((element) => {
+          if (!element.getClientRects().length) return false;
+          const bounds = element.getBoundingClientRect();
+          if (element.scrollWidth > element.clientWidth + 1) return true;
+          return bounds.left < area.left - 1 || bounds.right > area.right + 1;
+        })
+        .map((element) => element.textContent?.trim());
+      return {
+        columns:
+          list && getComputedStyle(list).gridTemplateColumns.split(" ").length,
+        clipped,
+      };
+    });
+    expect(content).toEqual({ columns: 1, clipped: [] });
+  },
+);

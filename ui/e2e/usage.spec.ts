@@ -4149,6 +4149,107 @@ test.describe("ADE-938 limits card", () => {
     );
 
     test(
+      "two working quota rows and more idle accounts leave Models at its content height",
+      layoutTags,
+      async ({ page }) => {
+        await openCard(page, (fixture) => {
+          quotaRows(fixture);
+          for (const row of fixture.limits.accounts.slice(0, 2)) {
+            row.place = "bound";
+            row.projects = [
+              {
+                project_id: projectId,
+                name: fixture.project.name,
+                relations: ["bound"],
+              },
+            ];
+          }
+        });
+        await expect(rows(page)).toHaveCount(2);
+        await expect(rows(page).locator(".ov-limit-windows")).toHaveCount(2);
+        await expect(section(page).getByText("Работают сейчас")).toBeVisible();
+        await expect(
+          section(page).getByRole("button", { name: "Показать все (8)" }),
+        ).toBeVisible();
+        await expect(section(page)).not.toHaveAttribute("data-short-preview");
+        const size = await modelsSize(page);
+        expect(Math.abs(size.height - size.natural)).toBeLessThanOrEqual(1);
+      },
+    );
+
+    test(
+      "the short preview returns when an expanded list shrinks to two accounts",
+      layoutTags,
+      async ({ page }) => {
+        const accounts = await openCard(page, statusRows);
+        await section(page)
+          .getByRole("button", { name: "Показать все (8)" })
+          .click();
+        await expect(rows(page)).toHaveCount(8);
+        await replaceLimits(page, accounts.slice(0, 2));
+        await expect(rows(page)).toHaveCount(2);
+        await expect(
+          section(page).getByRole("button", { name: "Свернуть", exact: true }),
+        ).toHaveCount(0);
+        await expect(section(page)).toHaveAttribute("data-short-preview", "");
+      },
+    );
+
+    test(
+      "one and two idle quota rows keep the short preview at 1200px",
+      layoutTags,
+      async ({ page }) => {
+        const accounts = await openCard(page, (fixture) => {
+          quotaRows(fixture);
+          fixture.limits.accounts = fixture.limits.accounts.slice(0, 2);
+        });
+        await expect(rows(page)).toHaveCount(2);
+        await expect(section(page)).toHaveAttribute("data-short-preview", "");
+        await replaceLimits(page, accounts.slice(0, 1));
+        await expect(rows(page)).toHaveCount(1);
+        await expect(section(page)).toHaveAttribute("data-short-preview", "");
+      },
+    );
+
+    test(
+      "pressing Show all moves Expense while the reopened limits reply is held",
+      { tag: "@webkit" },
+      async ({ page }) => {
+        await openCard(page, quotaRows);
+        const models = page.locator('[data-block="models"] > .ov-card');
+        const spend = page.locator('[data-block="spend"] > .ov-card');
+        const expenseBeside = async () => {
+          const [expense, model] = await Promise.all([
+            spend.boundingBox(),
+            models.boundingBox(),
+          ]);
+          return expense && model
+            ? Math.abs(expense.width - model.width) < 1
+            : null;
+        };
+
+        await expect(rows(page)).toHaveCount(3);
+        await expect.poll(expenseBeside).toBe(false);
+        await page.getByRole("tab", { name: "CI", exact: true }).click();
+        await setHeld(page, true);
+        const before = (await asked(page, "usage.limits")).length;
+        await page.getByRole("tab", { name: "Обзор", exact: true }).click();
+        await expect
+          .poll(async () => (await asked(page, "usage.limits")).length)
+          .toBeGreaterThan(before);
+        await expect(rows(page)).toHaveCount(3);
+        await section(page)
+          .getByRole("button", { name: "Показать все (8)" })
+          .click();
+        await expect(rows(page)).toHaveCount(8);
+        await expect.poll(expenseBeside).toBe(true);
+
+        await setHeld(page, false);
+        await expect.poll(expenseBeside).toBe(true);
+      },
+    );
+
+    test(
       "the first quota reading in three status rows ends the Models stretch",
       layoutTags,
       async ({ page }) => {
