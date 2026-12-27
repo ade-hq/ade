@@ -1014,6 +1014,7 @@ impl ClaudeCode {
                                             "configDirectory": home.map(PathBuf::from)});
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
                     }
+                    ["mcp", "serve"] => claude_answers::answer(&ctx),
                     ["--safe-mode", ..] => {
                         while double.silent.load(Ordering::Acquire) {
                             if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {
@@ -1363,6 +1364,7 @@ fn target_status(
                     let status = json!({"authMethod":method, "configDirectory":Path::new(home)});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }
+                ["mcp", "serve"] => claude_answers::answer(&ctx),
                 ["--safe-mode", ..] => claude_answers::numbers(&ctx),
                 _ => {
                     let session =

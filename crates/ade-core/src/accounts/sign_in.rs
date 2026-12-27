@@ -22,8 +22,8 @@ use crate::{
     wire::{
         accounts::{
             Account, AccountClient, AccountKind, AccountLimitWindow, AccountOverage, AccountResult,
-            AccountSignIn, LimitSource, ProbeHomeArgs, ProbeHomeResult, SignInSource, SignInState,
-            parse_limit_timestamp,
+            AccountSignIn, CheckSignInResult, LimitSource, ProbeHomeArgs, ProbeHomeResult,
+            SignInSource, SignInState, parse_limit_timestamp,
         },
         common::{ErrorCode, Principal},
         usage::UsageNoneWhy,
@@ -209,7 +209,7 @@ impl Service {
         &self,
         id: &str,
         principal: Option<&Principal>,
-    ) -> Result<AccountResult> {
+    ) -> Result<CheckSignInResult> {
         let store = self.store_handle().ok_or_else(internal)?;
         let row = get(&store.lock().expect("store poisoned"), id)?;
         if !checks_sign_in(row.account.client) {
@@ -220,7 +220,10 @@ impl Service {
                 serde_json::json!({"what": "account.check_sign_in"}),
             ));
         }
-        self.probe_sign_in(row, principal, After::Request)
+        let AccountResult { account } =
+            self.probe_sign_in(row.clone(), principal, After::Request)?;
+        let settings = self.settings_in_the_way(&row, &account.sign_in);
+        Ok(CheckSignInResult { account, settings })
     }
 
     /// Take the folder now at the account's path as the account's own. The client's ordinary check
@@ -562,10 +565,12 @@ impl Service {
             .map(|(program, _)| program)
     }
 
-    /// The sign-in that `claude auth status` reports for the home of `row`, in `cwd` or in the
-    /// home itself. Nothing is stored. The client is never cut off, since it can be renewing the
-    /// sign-in: `None` when it goes on after the time a check may take.
-    pub(super) fn claude_status(
+    /// The answer of `claude auth status` in `cwd` or in the home of `row`, asked at once: beside an
+    /// introduced client, and where the client has just proved the sign-in, lost it or made it.
+    /// Everybody else goes by `claude_status`. Nothing is stored. The client is never cut off, since
+    /// it can be renewing the sign-in: `None` when it goes on after the time a check may take, and
+    /// when the client that it ran beside has left before the answer.
+    pub(super) fn claude_status_now(
         &self,
         row: &AccountRecord,
         show_who: bool,
@@ -587,7 +592,8 @@ impl Service {
                     |_| {},
                 );
                 match run {
-                    Run::Ended(output, _, _) => output,
+                    Run::Ended(output, _, turn) if turn.kept() => output,
+                    Run::Ended(..) => return None,
                     Run::Held(..) | Run::GoesOn => return None,
                 }
             }

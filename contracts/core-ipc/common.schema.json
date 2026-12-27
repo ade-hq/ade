@@ -4898,7 +4898,18 @@
     "account_check_sign_in_result": {
       "type": "object",
       "required": ["account"],
-      "properties": { "account": { "$ref": "#/$defs/Account" } }
+      "properties": {
+        "account": { "$ref": "#/$defs/Account" },
+        "settings": {
+          "description": "Present when no client was asked because of this settings file of Claude Code: it cannot be read, or it names a key that pays, or a command that prints one (accounts.md 1.5, rule 11).",
+          "type": "object",
+          "required": ["path", "reason"],
+          "properties": {
+            "path": { "type": "string", "minLength": 1 },
+            "reason": { "enum": ["unreadable", "names_key", "names_key_command"] }
+          }
+        }
+      }
     },
     "account_sign_in_args": {
       "description": "Open a terminal tab that runs the client's own subscription sign-in in the account's home (op_id, accounts.md 1.8). Refused for api_key and prepaid accounts, which the owner sets up with the vendor's own steps.",
