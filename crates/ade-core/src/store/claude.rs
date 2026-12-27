@@ -80,6 +80,10 @@ impl PreparedLaunch {
         self.state.carried_limit.as_ref()
     }
 
+    pub(crate) fn session(&self) -> Option<&str> {
+        self.state.binding.session.id.as_deref()
+    }
+
     /// Adds a note found after the launch was prepared and before it is written.
     pub(crate) fn add_note(&mut self, note: AdapterNote) -> Result<(), StoreError> {
         self.state.binding.notes.push(note);
