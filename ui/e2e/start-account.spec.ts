@@ -6907,10 +6907,12 @@ async function openSavedAccountCheck(
   options: { language?: Language; width?: number; refuse?: boolean } = {},
 ) {
   const { language = "en", width = 390, refuse = false } = options;
-  const now = Date.now();
-  await page.clock.install({ time: now });
-  await page.clock.pauseAt(now + 1_000);
-  await addLateAnswers(page, savedAccountCheck);
+  const savedRole = {
+    ...legacySavedPm,
+    title: language === "ru" ? "Руководитель проекта" : legacySavedPm.title,
+  };
+  await page.clock.install();
+  await addLateAnswers(page);
   if (refuse) await refuseFromLoad(page, [savedAccountCheck]);
   await open(
     page,
@@ -6920,15 +6922,30 @@ async function openSavedAccountCheck(
       previews: byPlan,
       unplanned: true,
       accounts: [legacyIncluded],
-      roles: [legacySavedPm],
-      resolves: true,
+      roles: [savedRole],
     },
     "agents",
     false,
   );
-  await answerIsLate(page);
-  const card = legacySavedCard(page, legacySavedPm.title);
+  const card = legacySavedCard(page, savedRole.title);
   const words = catalogs[language];
+  const start = card.getByRole("button", {
+    name: words.team.roster.live.start(savedRole.title),
+  });
+  // Let startup settle before freezing time and asking for a fresh check.
+  await expect
+    .poll(() => receivedTimes(page, savedAccountCheck))
+    .toBeGreaterThan(0);
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  if (!refuse)
+    await answerWith(
+      page,
+      savedAccountCheck,
+      resolvedLaunch(legacyIncluded, "client_default"),
+    );
+  await holdAnswers(page, savedAccountCheck);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await answerIsLate(page);
   const status = card.getByRole("status");
   await expect(status).toHaveText(words.accounts.plan.checking);
   return {
@@ -6938,9 +6955,7 @@ async function openSavedAccountCheck(
       name: words.wizard.agents.retry,
       exact: true,
     }),
-    start: card.getByRole("button", {
-      name: words.team.roster.live.start(legacySavedPm.title),
-    }),
+    start,
   };
 }
 
@@ -7020,13 +7035,16 @@ test(
   async ({ page }) => {
     const { status, retry, start } = await openSavedAccountCheck(page);
     const requests = await sentTimes(page, savedAccountCheck);
+    const answers = await receivedTimes(page, savedAccountCheck);
     await page.clock.runFor(savedSlowCheckMs / 2);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect
       .poll(() => sentTimes(page, savedAccountCheck))
       .toBe(requests + 1);
     await releaseNextAnswer(page);
-    await expect.poll(() => receivedTimes(page, savedAccountCheck)).toBe(1);
+    await expect
+      .poll(() => receivedTimes(page, savedAccountCheck))
+      .toBe(answers + 1);
     await expect(status).toHaveText(en.accounts.plan.checking);
     await expect(start).toHaveCount(0);
     await page.clock.runFor(savedSlowCheckMs - 1);
