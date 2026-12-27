@@ -1,9 +1,10 @@
 //! Durable handovers share role admission, tab stop and process spawn with relaunch.
 
-use std::io::Write;
+use std::{collections::BTreeSet, io::Write};
 
 use crate::{
     accounts::{
+        billing_route::AntigravityPin,
         gate::{self, Gates},
         moves::{BillingCheck, skipped},
     },
@@ -25,6 +26,7 @@ use crate::{
 use super::{roles::*, *};
 use crate::pty::input::handover_conflict;
 use crate::pty::standing::by_core;
+use crate::supervisor::recovery_reason::FreshAfterBilling;
 
 const GENERATION_NOTE: &str = "handover-note.md";
 const STATE_NOTE: &str = "note.md";
@@ -309,6 +311,7 @@ struct Flow<'a> {
     recovery_receipt: Option<Receipt>,
     project: String,
     pick: Option<Arc<managed_plan::Pick>>,
+    antigravity_pin: Option<AntigravityPin>,
     recovery: Option<roles::recovery::Admission>,
     source_stop: Option<crate::wire::accounts::AccountGateStop>,
     _replacing: Option<crate::pty::Replacing>,
@@ -441,9 +444,14 @@ impl Manager {
         let project = role_project(store, args.role_id)?;
         let operations = self.project_role_operations(&project);
         let id = Uuid::now_v7();
-        if args.source.stands() || matches!(args.source, ManagedSource::Gate) {
-            self.check_successor(service, store, &args, (&project, id))?;
-        }
+        let antigravity_pin = if args.source.stands()
+            || matches!(args.source, ManagedSource::Gate)
+            || args.pick.selected.tuple.client == crate::wire::agents::AccountClient::Antigravity
+        {
+            self.check_successor(service, store, &args, (&project, id))?
+        } else {
+            None
+        };
         let mut flow = {
             let _order = operations.lock().expect("role operations poisoned");
             let _turn = repository_turn(service, store, &project)?;
@@ -452,7 +460,9 @@ impl Manager {
                 outgoing(service, &db, &project, &args)?
             };
             let deadline = Instant::now() + service.handover_build;
-            if !has_conversation(&snapshot.pack(service, id, None, None, false, deadline)) {
+            if fresh_after_billing(args.recovery.as_ref()).is_none()
+                && !has_conversation(&snapshot.pack(service, id, None, None, false, deadline))
+            {
                 return Err(missing_conversation());
             }
             let pack_paths = PackPaths::prepare(
@@ -540,6 +550,7 @@ impl Manager {
                         &db,
                         (&project, args.role_id),
                         account,
+                        (&terminal.id, args.generation),
                     )? {
                         return Err(stale());
                     }
@@ -566,6 +577,7 @@ impl Manager {
                 }),
                 project,
                 pick: Some(args.pick),
+                antigravity_pin,
                 recovery: args.recovery,
                 source_stop,
                 _replacing: None,
@@ -618,7 +630,7 @@ impl Manager {
         store: &SharedStore,
         args: &ManagedHandover<'_>,
         (project, id): (&str, Uuid),
-    ) -> Result<()> {
+    ) -> Result<Option<AntigravityPin>> {
         let (role, terminal, location, record, row) = {
             let operations = self.project_role_operations(project);
             let _order = operations.lock().expect("role operations poisoned");
@@ -673,8 +685,8 @@ impl Manager {
                 account()?;
             }
         }
-        if !args.source.stands() {
-            return Ok(());
+        if !args.source.stands() && client != crate::wire::agents::AccountClient::Antigravity {
+            return Ok(None);
         }
         let judged = by_time(args.recovery.as_ref());
         let mut launch = plan_successor(
@@ -684,7 +696,7 @@ impl Manager {
             location,
             &record,
             &row,
-            (judged, None),
+            (Gates::Strict, judged, None, None),
         )?;
         pick.pin(service, &account()?, &mut launch.plan)?;
         if matches!(args.source, ManagedSource::Prompt(key) if key.may_wait)
@@ -698,7 +710,7 @@ impl Manager {
                 &launch.plan.spec.cwd,
             )?;
         }
-        Ok(())
+        Ok(launch.plan.antigravity_pin.take())
     }
 
     pub(super) fn relaunch_handover(
@@ -744,7 +756,10 @@ impl Manager {
                     None
                 }
             };
-            let route = press.map(|press| press.route(service, store)).transpose()?;
+            let mut pressed = managed_plan::PressedCharges::default();
+            let route = press
+                .map(|press| press.route(service, store, &BTreeSet::new(), &mut pressed))
+                .transpose()?;
             let picked = route.as_ref().and_then(|route| route.pick.clone());
             let target = AdapterHandoverTarget {
                 local: args.local.clone(),
@@ -872,30 +887,27 @@ impl Manager {
             let generation = terminal.generation;
             #[cfg(test)]
             self.pass_gate(&row.terminal_id);
-            let mut limit_check =
-                route
-                    .as_ref()
-                    .map_or_else(gate::StartLimitCheck::default, |route| {
-                        gate::StartLimitCheck {
-                            account: route.charge_read.then_some(route.account_id.as_str()),
-                            fresh: None,
-                            until: route.charge_until,
-                        }
-                    });
-            if let Some(id) = row.request.to.account_id.as_deref()
-                && service.check_full_limit_without_confirmation(id, limit_check)?
-            {
-                limit_check.account = Some(id);
-            }
-            plan_successor(
+            let limit_check = match route.as_ref().filter(|route| route.charge_read) {
+                Some(route) => pressed.gate_read(&route.account_id),
+                None => pressed.check(None),
+            };
+            let mut checked = plan_successor(
                 service,
                 role,
                 terminal,
                 location,
                 &project_record,
                 &row,
-                (false, Some(limit_check)),
+                (pressed_handover_gates(&row), false, Some(limit_check), None),
             )?;
+            if let Some(pick) = picked.as_ref().filter(|pick| {
+                pick.selected.tuple.client == crate::wire::agents::AccountClient::Antigravity
+            }) {
+                let account =
+                    pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
+                pick.pin(service, &account, &mut checked.plan)?;
+            }
+            let antigravity_pin = checked.plan.antigravity_pin.take();
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             phase(
                 &mut row,
@@ -918,6 +930,7 @@ impl Manager {
                 recovery_receipt: None,
                 project,
                 pick: picked,
+                antigravity_pin,
                 recovery: None,
                 source_stop: None,
                 _replacing: None,
@@ -1029,6 +1042,7 @@ impl Manager {
                 recovery_receipt: None,
                 project,
                 pick: None,
+                antigravity_pin: None,
                 recovery: None,
                 source_stop: None,
                 _replacing: None,
@@ -1343,6 +1357,25 @@ impl Flow<'_> {
                     }
                     _ => Ok(()),
                 })
+                .and_then(|()| {
+                    if self.receipt.is_some()
+                        && let Some(id) = &self.row.request.to.account_id
+                    {
+                        let account = db
+                            .account(id)
+                            .map_err(store_failure)?
+                            .ok_or_else(|| not_found("account", id))?;
+                        gate::check_person_start(
+                            self.service,
+                            &db,
+                            &account,
+                            Some(&self.project),
+                            pressed_handover_gates(&self.row),
+                            false,
+                        )?;
+                    }
+                    Ok(())
+                })
             {
                 if let Some(process) = &process {
                     process.writer.release_handover_hold();
@@ -1421,6 +1454,10 @@ impl Flow<'_> {
             u64::try_from(now().saturating_sub(self.row.phase_started_at)).unwrap_or_default(),
         );
         let deadline = Instant::now() + limit.saturating_sub(elapsed);
+        #[cfg(test)]
+        self.service
+            .pty
+            .pass_gate(&format!("{}/handover-pack", self.row.terminal_id));
         crate::projects::create::fault::point("handover_building");
         if Instant::now() >= deadline {
             return Err(timeout("build", limit));
@@ -1470,8 +1507,15 @@ impl Flow<'_> {
             interrupted,
             deadline,
         );
-        if self.unattended() && !has_conversation(&pack) {
+        let has_context = has_conversation(&pack);
+        if self.unattended()
+            && !has_context
+            && fresh_after_billing(self.recovery.as_ref()).is_none()
+        {
             return Err(missing_conversation());
+        }
+        if let Some(admission) = &mut self.recovery {
+            admission.set_handover_context(has_context);
         }
         if Instant::now() >= deadline {
             return Err(timeout("build", limit));
@@ -1607,6 +1651,11 @@ impl Flow<'_> {
             &project_record,
             &self.row,
             (
+                if self.receipt.is_some() {
+                    pressed_handover_gates(&self.row)
+                } else {
+                    Gates::Strict
+                },
                 by_time(self.recovery.as_ref()),
                 self.pick
                     .as_ref()
@@ -1615,6 +1664,7 @@ impl Flow<'_> {
                         account: Some(pick.selected.account_id.as_str()),
                         ..gate::StartLimitCheck::default()
                     }),
+                fresh_after_billing(self.recovery.as_ref()),
             ),
         );
         if let Ok(launch) = &planned {
@@ -1670,7 +1720,13 @@ impl Flow<'_> {
                 &self.store.lock().expect("store poisoned"),
                 None,
             )?;
-            pick.pin(self.service, &account, &mut launch.plan)?;
+            if let Some(proof) = self.antigravity_pin.take() {
+                proof
+                    .carry(self.service, &account, &mut launch.plan)
+                    .map_err(|cause| cause.error(&account.account.id))?;
+            } else {
+                pick.pin(self.service, &account, &mut launch.plan)?;
+            }
             launch.saves_account = false;
             launch.non_metered = true;
             launch.account_pick = Some(pick.clone());
@@ -1734,6 +1790,10 @@ fn by_time(recovery: Option<&roles::recovery::Admission>) -> bool {
     recovery.is_some_and(roles::recovery::Admission::by_time)
 }
 
+fn fresh_after_billing(recovery: Option<&roles::recovery::Admission>) -> Option<FreshAfterBilling> {
+    recovery.and_then(roles::recovery::Admission::fresh_after_billing)
+}
+
 /// The launch of the agent that takes the role over. It is planned before the agent stops, so that
 /// whatever refuses the start leaves it working, and again for the start itself.
 fn plan_successor(
@@ -1743,7 +1803,12 @@ fn plan_successor(
     location: Location,
     project: &ProjectRecord,
     row: &HandoverRecord,
-    (gates_judged, limit_check): (bool, Option<gate::StartLimitCheck<'_>>),
+    (gates, gates_judged, limit_check, replacement): (
+        Gates,
+        bool,
+        Option<gate::StartLimitCheck<'_>>,
+        Option<FreshAfterBilling>,
+    ),
 ) -> Result<RoleLaunch> {
     let request = &row.request;
     let to = &request.to;
@@ -1752,22 +1817,17 @@ fn plan_successor(
     role.model.clone_from(&to.model);
     role.effort.clone_from(&to.effort);
     role.patch_profile(request.profile);
-    let prompt = handover::first_prompt(
+    let prompt = handover::successor_prompt(
         role.shown_title(),
         &request.from,
         Uuid::parse_str(&row.id).map_err(|_| internal())?,
         row.note.state == NoteState::Received,
+        replacement,
     );
     let account_id = to
         .account_id
         .as_deref()
         .filter(|_| request.explicit_account);
-    // A person's press is a start somebody asked for (accounts.md 4.4): the account that it names,
-    // or the plan's for a press by the plan. What adehq chooses by itself is recorded as the plan's.
-    let asked = match request.account_from {
-        Some(from) => matches!(from, HandoverAccount::BackToPlan),
-        None => request.explicit_account,
-    };
     let launch = plan_role(
         service,
         role,
@@ -1783,11 +1843,7 @@ fn plan_successor(
             gated: true,
             gates_judged,
             limit_check,
-            gates: if asked {
-                Gates::PressedWithoutFull
-            } else {
-                Gates::Strict
-            },
+            gates,
             codex_rights: None,
         },
     )?;
@@ -1800,6 +1856,19 @@ fn plan_successor(
         crate::agents::opencode::server::finds_a_model(&launch.plan).map_err(opencode_refused)?;
     }
     Ok(launch)
+}
+
+/// A named handover or a press by the plan uses the person's gates, without an offer.
+fn pressed_handover_gates(row: &HandoverRecord) -> Gates {
+    let asked = match row.request.account_from {
+        Some(from) => matches!(from, HandoverAccount::BackToPlan),
+        None => row.request.explicit_account,
+    };
+    if asked {
+        Gates::PressedWithoutFull
+    } else {
+        Gates::StrictHandover
+    }
 }
 
 fn refuse_held(store: &Store, account: Option<&str>) -> Result<()> {

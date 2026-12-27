@@ -1918,12 +1918,14 @@ export type Common_Terminal = {
   position: number;
   created_at: Common_Timestamp;
   return_stop_pending?: boolean;
+  dialogue_downloading?: boolean;
   unsent_line?: boolean;
   unread_mail?: boolean;
   unread_mail_count?: number;
   deaf?: true;
   gate_waits_until?: Common_Timestamp;
   limit_goes_on?: boolean;
+  limit_room?: true;
   background?: Common_Background;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
@@ -2351,6 +2353,7 @@ export type Common_adapter_start_args = {
   by_plan?: boolean;
   expect_account_id?: Common_Uuid7;
   confirm_full_limit?: Common_ConfirmFullLimit;
+  confirm_unknown_limit?: Common_ConfirmUnknownLimit;
   model?: Common_AdapterModel;
   effort?: Common_AdapterEffort;
   prompt?: Common_AdapterPrompt;
@@ -2376,6 +2379,7 @@ export type Common_adapter_relaunch_args = {
   by_plan?: boolean;
   expect_account_id?: Common_Uuid7;
   confirm_full_limit?: Common_ConfirmFullLimit;
+  confirm_unknown_limit?: Common_ConfirmUnknownLimit;
   model?: Common_AdapterModel | null;
   effort?: Common_AdapterEffort | null;
   prompt?: Common_AdapterPrompt;
@@ -2682,12 +2686,14 @@ export type Common_account_plan_preview_result = {
   skipped: {
     account_id: Common_Uuid7;
     reason: string;
+    remaining_percent?: number;
   }[];
   automatic_accounts?: Common_AccountPlanAutomaticAccount[];
   slowed_from?: Common_AccountPlanSlowedFrom;
   choice?: Common_AccountPlanRoleChoice | null;
   charge_check?: {
     account_id: Common_Uuid7;
+    remaining_percent?: number;
   };
 };
 
@@ -4427,6 +4433,7 @@ export type Common_Account = {
   limit_ceiling_percent?: number;
   overage: Common_AccountOverage;
   extra_charges?: Common_ExtraCharges;
+  antigravity_google_cloud?: boolean;
   home: Common_AccountHome;
   is_default: boolean;
   sign_in: Common_AccountSignIn;
@@ -4849,6 +4856,11 @@ export type Common_AdapterCwd =
 
 export type Common_ConfirmFullLimit = {
   read_at: Common_Timestamp;
+  confirm_extra_charge?: boolean;
+};
+
+export type Common_ConfirmUnknownLimit = {
+  offer_id: Common_Uuid7;
   confirm_extra_charge?: boolean;
 };
 
@@ -7337,6 +7349,7 @@ export type Common_RestartObstacle =
   | "unsupported"
   | "unverified"
   | "metered"
+  | "extra_charges_unchecked"
   | "account_held"
   | "home"
   | "already_restarted"
@@ -7494,6 +7507,11 @@ export type Common_RoleRecovery = {
     outcome: "recovered" | "failed" | "cancelled";
     cause: Common_RecoveryCause;
     reason: string | null;
+    replacement_generation?: number;
+    successor_charges?: {
+      possible: Common_RecoveryChargeGroup;
+      unchecked: Common_RecoveryChargeGroup;
+    };
     at: Common_Timestamp;
   } | null;
   restarted_at?: Common_Timestamp;
@@ -8907,6 +8925,11 @@ export type Common_CompactionEvidence = {
   context_used_percent?: number;
   observed_at?: Common_Timestamp;
   reread?: "prepared" | "partial" | "unavailable" | "missed";
+};
+
+export type Common_RecoveryChargeGroup = {
+  names: string[];
+  more: number;
 };
 
 export type Common_AdapterHandoverNoteState =

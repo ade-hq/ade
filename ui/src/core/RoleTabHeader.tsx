@@ -27,6 +27,7 @@ import {
 } from "../accounts/AccountPlanStatus";
 import {
   commandWaitLine,
+  limitOverLine,
   nextGateReset,
   roleGateLine,
   type RoleGate,
@@ -36,6 +37,14 @@ import { unmeasured } from "../accounts/unmeasured";
 import { effortLabel } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { CoreError } from "../ipc/client";
+import { ExtraChargesDialog } from "../accounts/ExtraCharges";
+import {
+  canCheckUnknownCharges,
+  formatMoveQuota,
+  moveChargeCheck,
+} from "../accounts/extra-charges";
+import { useChargeNotice } from "../accounts/ChargeNoticeScope";
+import { accountRemainingPercent } from "../accounts/limit-left";
 import { modelIdAttributes, modelName } from "../clients/model-name";
 import { clientNames } from "../terminal/agents";
 import type { Args } from "../ipc/wire";
@@ -124,10 +133,12 @@ import {
   unfinished,
 } from "./handover";
 import {
+  accountCostHint,
+  antigravityCloudWarning,
   accountName,
   changedAccount,
   createLaunchPreview,
-  launchCostHint,
+  launchCostAccount,
   launchLine,
   newSessionPair,
   refusedBeforePress,
@@ -139,6 +150,11 @@ import {
 import {
   createLegacyResolution,
   describeResolution,
+  hasBinding,
+  liveResolution,
+  resolutionCostAccount,
+  resolutionLine,
+  type ResolveLaunch,
   type ShownResolution,
 } from "./legacy-launch";
 import {
@@ -174,7 +190,12 @@ import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
 import { RolePlaceGroup, type RolePlaces } from "./RolePlace";
 import { createAnswerView, LiftHoldLink, type AnswerView } from "./parts";
-import { comesBack, comesBackLabel, comesBackNote } from "./comes-back";
+import {
+  comesBack,
+  comesBackLabel,
+  comesBackNote,
+  freshRecoveryNote,
+} from "./comes-back";
 import type { RoleTask } from "./CoreRoster";
 import { onlyPm } from "./sent-role";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -328,14 +349,30 @@ export function ManagedLaunchNotice(props: {
           const current = launch();
           return current.state === "preparing" ? undefined : current;
         };
+        const instead = () => {
+          const current = launch();
+          return current.state === "preparing" ? current.instead : undefined;
+        };
         return (
           <Show
             when={refusal()}
             fallback={
               <Show when={!props.controls.checkingCharges()}>
                 <p class="core-progress" role="status">
-                  {composer.preparing}
+                  {instead() ? composer.downloading : composer.preparing}
+                  <Show when={!instead() && props.controls.startLate()}>
+                    {(late) => <span class="core-progress-late">{late()}</span>}
+                  </Show>
                 </p>
+                <Show when={instead()}>
+                  {(start) => (
+                    <div class="managed-notice-actions">
+                      <button type="button" onClick={() => start()()}>
+                        {composer.runInTerminal}
+                      </button>
+                    </div>
+                  )}
+                </Show>
               </Show>
             }
           >
@@ -563,13 +600,14 @@ export function RoleTabHeader(props: {
   const [moveTo, setMoveTo] = createSignal("");
   const moveToId = createUniqueId();
   const confirmNoteId = createUniqueId();
+  const confirmCloudId = createUniqueId();
   // ADE-58 N2: an action that stops a working agent asks first. The question
   // stays bound to the role and generation it was asked about: if another
   // connection restarted the agent meanwhile, «Да» sends nothing (B1).
   const [pending, setPending] = createSignal<{
     label: string;
     target: RoleTarget;
-    run: (target: RoleTarget) => void;
+    run: (target: RoleTarget, named?: ShownResolution) => void;
     /** What is lost, where the usual warning does not say it. */
     warning?: string;
     /** The account it starts on, in a project with a plan. */
@@ -577,10 +615,12 @@ export function RoleTabHeader(props: {
     cost?: string;
     here?: () => boolean;
     checksCharges?: () => boolean;
+    accountId?: string;
+    resolve?: Pick<ShownResolution, "request" | "session">;
   }>();
   const [confirmedCharge, setConfirmedCharge] = createSignal(false);
   const chargeProgress = createChargeProgress(
-    props.controls.busy,
+    props.controls.awaitsCore,
     props.controls.trackChargeCheck,
     props.controls.accounts,
   );
@@ -601,15 +641,17 @@ export function RoleTabHeader(props: {
   );
   const [restarted, setRestarted] = createSignal(false);
   let confirmButton: HTMLButtonElement | undefined;
-  let cancelButton: HTMLButtonElement | undefined;
+  let confirmCancel: HTMLButtonElement | undefined;
   const guarded =
     (
       label: string,
-      run: (target: RoleTarget) => void,
+      run: (target: RoleTarget, named?: ShownResolution) => void,
       warning?: string,
       account?: string,
       cost?: string,
       checksCharges?: () => boolean,
+      accountId?: string,
+      resolve?: Pick<ShownResolution, "request" | "session">,
     ) =>
     () => {
       setRestarted(false);
@@ -628,10 +670,16 @@ export function RoleTabHeader(props: {
         cost,
         here,
         checksCharges,
+        accountId,
+        resolve,
       });
       onSettled(() => {
         if (here?.() !== false)
-          focusQuietly(cost ? cancelButton : confirmButton);
+          focusQuietly(
+            cost || resolve || readConfirmCloudWarning()
+              ? confirmCancel
+              : confirmButton,
+          );
       });
     };
   const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
@@ -649,9 +697,11 @@ export function RoleTabHeader(props: {
       setRestarted(true);
       return;
     }
+    const named = confirmationAccount();
+    if (action.resolve && !named) return;
     if (action.checksCharges?.()) setConfirmedCharge(true);
     else setPending(undefined);
-    action.run(action.target);
+    action.run(action.target, named);
   };
   const agent = () => props.terminal.agent!;
   const tabModel = () =>
@@ -725,6 +775,61 @@ export function RoleTabHeader(props: {
   };
   // The move form's notices, over its button.
   const press = createPress();
+  const [confirmLookup, setConfirmLookup] = createSignal<{
+    ask: NonNullable<NonNullable<ReturnType<typeof pending>>["resolve"]>;
+    named?: ShownResolution;
+  }>();
+  createEffect(
+    () => ({ ask: pending()?.resolve, actions: props.controls.accounts() }),
+    ({ ask, actions }) => {
+      setConfirmLookup(undefined);
+      if (!ask || !actions) return;
+      let active = true;
+      void actions.resolve(ask.request).then(
+        (resolution) => {
+          if (!active) return;
+          if (
+            hasBinding(resolution) &&
+            resolution.binding.client === ask.request.client
+          )
+            setConfirmLookup({ ask, named: { ...ask, resolution } });
+          else setConfirmLookup({ ask });
+        },
+        () => {
+          if (active) setConfirmLookup({ ask });
+        },
+      );
+      return () => {
+        active = false;
+      };
+    },
+  );
+  const readConfirmationAccount = () => {
+    const result = confirmLookup();
+    return result?.ask === pending()?.resolve ? result?.named : undefined;
+  };
+  const confirmationAccount = press.hold(readConfirmationAccount);
+  const readConfirmCloudWarning = () => {
+    const actions = props.controls.accounts();
+    const named = readConfirmationAccount();
+    return antigravityCloudWarning(
+      named
+        ? liveResolution(named.resolution, actions).account
+        : actions
+            ?.list()
+            .find((account) => account.id === pending()?.accountId),
+    );
+  };
+  const confirmCloudWarning = press.hold(readConfirmCloudWarning);
+  const confirmAccountLine = press.hold(() => {
+    const action = pending();
+    const named = confirmationAccount();
+    if (named) return resolutionLine(named.resolution, named.session);
+    if (!action?.resolve) return action?.account;
+    return confirmLookup()?.ask === action.resolve
+      ? strings.terminal.single.limitsNoAnswer
+      : strings.terminal.single.limitsLoading;
+  });
   const losesLine = press.hold(() => props.terminal.unsent_line);
   const moveUnverified = () => !moveBilling()?.verified;
   const billingUnverified = press.hold(moveUnverified);
@@ -858,15 +963,27 @@ export function RoleTabHeader(props: {
       { kind: "share", limit: share?.limit, gate: share?.gate },
     ];
   };
+  // The limit that stopped the role is over and only the person starts it. An account
+  // that has reached its next limit since still refuses the start, and its line says so.
+  const limitOver = () =>
+    reachedLimit()
+      ? null
+      : limitOverLine(
+          agent().gate_stop,
+          clock(),
+          props.terminal.limit_goes_on,
+          props.terminal.limit_room,
+        );
   // Why the role stopped, stops at the end of its turn or cannot start.
   const gateReason = () =>
     commandWaitLine(
-      roleGateLine(
-        agent().gate_stop,
-        gates(),
-        clock(),
-        props.terminal.limit_goes_on,
-      ),
+      limitOver() ??
+        roleGateLine(
+          agent().gate_stop,
+          gates(),
+          clock(),
+          props.terminal.limit_goes_on,
+        ),
       props.terminal.gate_waits_until,
       clock(),
     );
@@ -974,6 +1091,65 @@ export function RoleTabHeader(props: {
       ? liveAccount()
       : accounts().find((account) => account.id === currentAccount())
     )?.label ?? null;
+  const [checkedMove, setCheckedMove] = createSignal<{
+    accountId: string;
+    generation: number;
+  }>();
+  const moveNotice = () => {
+    if (props.sandbox || !accountPlan.enabled()) return undefined;
+    const current = readingAccount();
+    if (!current) return undefined;
+    const remaining = limitUnread()
+      ? undefined
+      : accountRemainingPercent(current, tabModel() ?? "", clock());
+    if (!reachedLimit() && (remaining === undefined || remaining > 10))
+      return undefined;
+
+    const preview = accountPlan.preview.result();
+    const words = strings.core.launchAccount;
+    const near = words.currentLimitNearlyUsed(current.label);
+    const listed = accountPlan.preview.accounts();
+    if (preview?.next) {
+      const target = checkedMove();
+      const { account_id, transition } = preview.next;
+      const account = listed.find(({ id }) => id === account_id);
+      if (
+        transition === "resume" &&
+        preview.auto_move &&
+        target?.generation === props.terminal.generation &&
+        target.accountId === account_id &&
+        account?.overage === "none"
+      )
+        return { line: words.same(account.label), continues: true };
+      return undefined;
+    }
+
+    const block = props.terminal.account_move_blocked;
+    const check = moveChargeCheck(
+      preview ?? (block?.from_account_id === current.id ? block : undefined),
+      listed.length ? listed : accounts(),
+    );
+    if (check)
+      return { checkAccountId: check.accountId, line: `${near} ${check.line}` };
+
+    for (const { account_id, remaining_percent } of preview?.skipped ?? []) {
+      if (remaining_percent === undefined) continue;
+      const account = listed.find(({ id }) => id === account_id);
+      if (
+        !account ||
+        account.overage !== "possible" ||
+        (!account.extra_charges?.checked_at &&
+          account.extra_charges?.source !== "person")
+      )
+        continue;
+      return {
+        line: `${near} ${words.moveChargesPossible(
+          account.label,
+          formatMoveQuota(remaining_percent),
+        )}`,
+      };
+    }
+  };
   const restoreLimitReason = () => {
     const reset = restoreLimit()?.resets_at;
     if (!reset && (restoreResumeAt() ?? 0) > clock())
@@ -1346,6 +1522,28 @@ export function RoleTabHeader(props: {
           account_id: restoreLimit() ? currentAccount() : undefined,
           expect_account_id: resolution?.resolution.binding.account_id,
         };
+  const confirmationLookup = (
+    session: LaunchSession,
+    client: ResolveLaunch["client"],
+    accountId?: string,
+  ) =>
+    accountPlan.mode() === "none" &&
+    !local() &&
+    !props.sandbox &&
+    client === "antigravity" &&
+    !accountId &&
+    // A plain resume can have no registered source. Resolving a default could
+    // name an account the core cannot use for that session.
+    (session !== "resume" || Boolean(resumeAccount()))
+      ? {
+          session,
+          request: {
+            client,
+            project_id: props.controls.projectId(),
+            role_id: agent().role_id,
+          },
+        }
+      : undefined;
   /** Restart the role on the account shown at the press, whatever a confirmation takes. */
   const relaunches =
     (
@@ -1359,7 +1557,7 @@ export function RoleTabHeader(props: {
       const resolution = legacyVisible()
         ? resolutions[session].shown()
         : undefined;
-      const request = (at: RoleTarget) => ({
+      const request = (at: RoleTarget): Args<"agent.relaunch"> => ({
         ...at,
         session,
         ...shownNow(session, resolution),
@@ -1386,6 +1584,15 @@ export function RoleTabHeader(props: {
         return;
       }
       const shown = request(target());
+      const accountId = shown.account_id ?? shown.expect_account_id;
+      const lookup = confirmationLookup(
+        session,
+        session === "resume"
+          ? agent().session.client
+          : (props.controls.savedModel(agent().role_id).client ??
+              agent().client),
+        accountId,
+      );
       const chargeAccount = () =>
         pressChargeAccount(
           launchPreviews[session].preview(),
@@ -1399,20 +1606,28 @@ export function RoleTabHeader(props: {
       then(
         guarded(
           label,
-          (at) => {
+          (at, named) => {
             const checking = chargeAccount();
             chargeProgress.begin(Boolean(checking), checking);
             props.controls.relaunch(
-              { ...shown, ...at },
+              {
+                ...shown,
+                ...at,
+                ...(named && {
+                  expect_account_id: named.resolution.binding.account_id,
+                }),
+              },
               props.rosterStart ? true : undefined,
               undefined,
-              resolution,
+              named ?? resolution,
             );
           },
           undefined,
           account,
           sessionCost(session),
           () => Boolean(chargeAccount()),
+          accountId,
+          lookup,
         ),
       );
     };
@@ -1652,31 +1867,29 @@ export function RoleTabHeader(props: {
           }),
         },
       };
-    const send = (at: RoleTarget) => {
+    const send = (at: RoleTarget, named?: ShownResolution) => {
+      const args = { ...request.args, ...at };
+      if (named) args.expect_account_id = named.resolution.binding.account_id;
+      const resolution = named ?? request.resolution;
       if (request.pack) {
         setReplaced(at.expect_generation);
         const pack =
-          request.resolution || request.args.account_id
+          resolution || args.account_id
             ? { previous: roleHandover()?.id }
             : undefined;
-        props.controls.runHandover(
-          agent().role_id,
-          "agent.relaunch",
-          { ...request.args, ...at },
-          {
-            resolution: request.resolution,
-            onDone: () => {
-              if (pack && pressedPack() === pack && replacing()) closeOptions();
-            },
+        props.controls.runHandover(agent().role_id, "agent.relaunch", args, {
+          resolution,
+          onDone: () => {
+            if (pack && pressedPack() === pack && replacing()) closeOptions();
           },
-        );
+        });
         if (pack) {
           props.controls.setPressedForm(agent().role_id);
           setPressedPack(pack);
         } else if (replacing()) closeOptions();
         return;
       }
-      goOnInForm({ ...request.args, ...at }, request.resolution);
+      goOnInForm(args, resolution);
     };
     setRestarted(false);
     const mayConfirmFull =
@@ -1693,15 +1906,27 @@ export function RoleTabHeader(props: {
       );
       return;
     }
-    if (request.interrupts)
+    if (request.interrupts) {
+      const accountId =
+        request.args.account_id ?? request.args.expect_account_id;
+      const session = request.args.session;
+      const client =
+        request.args.client ??
+        (session === "resume" ? agent().session.client : agent().client);
+      const lookup = request.args.local
+        ? undefined
+        : confirmationLookup(session, client, accountId);
       guarded(
         strings.handover.submit,
         send,
         undefined,
         request.accountLine,
         request.accountCost,
+        undefined,
+        accountId,
+        lookup,
       )();
-    else send(target());
+    } else send(target());
   };
   const openMenu = () => {
     // A role that starts gets the actions of a running one. For a stopped
@@ -1855,11 +2080,14 @@ export function RoleTabHeader(props: {
       ),
     );
   };
-  const managedFallback = () =>
-    props.controls.managedLaunchFor(
+  /** After the Dialogue has refused, «Запустить» starts the agent in its terminal. */
+  const managedFallback = () => {
+    const launch = props.controls.managedLaunchFor(
       props.terminal,
       props.rosterStart ? true : undefined,
-    )?.run;
+    );
+    return launch?.state === "preparing" ? undefined : launch?.run;
+  };
   const managedNoteId = createUniqueId();
   /** The account «Запустить» of a stopped agent starts on. */
   const startAccount = () =>
@@ -1905,35 +2133,100 @@ export function RoleTabHeader(props: {
       launch.args.role_id === agent().role_id
     );
   };
+  /** In the list of all projects too, where the row's button is this header's only part. */
+  const startChecksCharges = () =>
+    chargeProgress.active() &&
+    (startProgress() || Boolean(props.startOnly && !props.rosterStart));
   const startHint = () =>
     startProgress() ||
+    startChecksCharges() ||
     (props.startRefused && !resolutions[startSession()].retrying())
       ? undefined
       : startAccount();
   const shownForResume = () =>
     startSession() === "resume" && Boolean(startHint());
   const shownForNew = () => startSession() === "new" && Boolean(startHint());
-  const sessionCost = (session: LaunchSession) => {
-    if (accountPlan.mode() === "none") return legacyAccount(session)?.cost;
+  const sessionCostAccount = (session: LaunchSession) => {
     const role = props.controls.savedModel(agent().role_id);
-    return launchCostHint(
+    if (accountPlan.mode() === "none") {
+      return resolutionCostAccount(
+        resolutions[session].shown()?.resolution,
+        role.model,
+      );
+    }
+    return launchCostAccount(
       launchPreviews[session].preview(),
       { client: role.client ?? agent().client, model: role.model },
       props.controls.accounts()?.list(),
     );
   };
-  const startCost = () =>
-    startHint() ? sessionCost(startSession()) : undefined;
+  const sessionCost = (session: LaunchSession) =>
+    accountCostHint(sessionCostAccount(session));
+  const startCostId = createUniqueId();
+  const cost = useChargeNotice(
+    startCostId,
+    () => sessionCostAccount(startSession()),
+    () =>
+      startHint() && !(props.startOnly && !managedFallback() && startReason())
+        ? sessionCost(startSession())
+        : undefined,
+  );
+  const startCost = cost.visible;
   const menuCost = (session: LaunchSession) =>
     !naming(session) && launchAccount(session)
       ? sessionCost(session)
       : undefined;
   const startAccountId = createUniqueId();
-  const startCostId = createUniqueId();
+  const checkStartCharges = () => {
+    if (!startCost() || !props.controls.accounts()) return undefined;
+    const account = sessionCostAccount(startSession());
+    return account && canCheckUnknownCharges(account) ? account.id : undefined;
+  };
+  const [checkingCharges, setCheckingCharges] = createSignal<string>();
+  let chargesOpener: HTMLButtonElement | undefined;
+  const openCharges = (button: HTMLButtonElement, accountId: string) => {
+    chargesOpener = button;
+    setCheckingCharges(accountId);
+  };
+  const checkChargesAction = () => (
+    <>
+      <Show when={!moveNotice() ? checkStartCharges() : undefined}>
+        {(id) => (
+          <button
+            type="button"
+            class={[
+              "ov-button",
+              { "roster-charge-check": Boolean(props.rosterStart) },
+            ]}
+            aria-haspopup="dialog"
+            onClick={({ currentTarget }) => openCharges(currentTarget, id())}
+          >
+            {strings.accounts.extraCharges.check}
+          </button>
+        )}
+      </Show>
+      <Show when={checkingCharges() ? props.controls.accounts() : undefined}>
+        {(actions) => (
+          <ExtraChargesDialog
+            actions={actions()}
+            accountId={checkingCharges()}
+            onClose={() => {
+              setCheckingCharges(undefined);
+              onSettled(() =>
+                (chargesOpener?.isConnected ? chargesOpener : section)?.focus({
+                  preventScroll: true,
+                }),
+              );
+            }}
+          />
+        )}
+      </Show>
+    </>
+  );
   const startAction = () => (
     <RoleAction
       label={
-        startProgress() && chargeProgress.active()
+        startChecksCharges()
           ? strings.core.launchAccount.checkingCharges
           : props.startOnly && !props.rosterStart
             ? startsResume()
@@ -1946,17 +2239,22 @@ export function RoleTabHeader(props: {
       icon={<PlayIcon />}
       hint={props.startOnly ? startHint() : undefined}
       hintNote={props.startOnly ? startCost() : undefined}
+      hintNoteId={props.startOnly ? startCostId : undefined}
       reason={managedFallback() ? undefined : startReason()}
-      hideReason={Boolean(startProgress() && startReason() === text.busy)}
+      hideReason={
+        (startProgress() || startChecksCharges()) && startReason() === text.busy
+      }
       keepFocus={Boolean(props.rosterStart) && busyWith() === "busy"}
       describedBy={
         props.startOnly
-          ? undefined
+          ? startCost()
+            ? undefined
+            : cost.descriptionId()
           : [
               limitNote()?.describes ? limitNoteId : undefined,
               managedFallback() ? managedNoteId : undefined,
               startHint() ? startAccountId : undefined,
-              startCost() ? startCostId : undefined,
+              cost.descriptionId(),
             ]
               .filter(Boolean)
               .join(" ") || undefined
@@ -1981,7 +2279,13 @@ export function RoleTabHeader(props: {
       compact
     />
   );
-  if (props.startOnly) return startAction();
+  if (props.startOnly)
+    return (
+      <>
+        {startAction()}
+        {checkChargesAction()}
+      </>
+    );
   // «Выбрать другой аккаунт» of a refused start opens the list of accounts.
   createEffect(
     () => props.controls.accountAsked() === agent().role_id,
@@ -2022,9 +2326,26 @@ export function RoleTabHeader(props: {
     />
   );
 
+  const freshNote = () => {
+    const last = recovery()?.last;
+    return last?.replacement_generation === props.terminal.generation
+      ? freshRecoveryNote(last)
+      : undefined;
+  };
   const restoreNote = () => (
-    <Show when={restored()}>
-      {(entry) => <RestoreTabNote entry={entry()} />}
+    <Show
+      when={freshNote()}
+      fallback={
+        <Show when={restored()}>
+          {(entry) => <RestoreTabNote entry={entry()} />}
+        </Show>
+      }
+    >
+      {(note) => (
+        <p class="role-tab-notice" role="status">
+          {note()}
+        </p>
+      )}
     </Show>
   );
   /** A letter that lies unread is no state that the header names. */
@@ -2265,7 +2586,7 @@ export function RoleTabHeader(props: {
           class="core-confirm"
           role="group"
           aria-label={text.confirmRunning}
-          // ADE-621: its answer can take focus with the key still down.
+          onPointerDown={press.begin}
           ref={requireFreshEnter}
           onKeyDown={(event) => {
             if (event.key !== "Escape") return;
@@ -2279,14 +2600,26 @@ export function RoleTabHeader(props: {
                 ? text.returnStopWarning
                 : text.confirmDetail(action().label))}
           </p>
-          <Show when={action().account}>{(line) => <p>{line()}</p>}</Show>
-          <Show when={action().cost}>{(line) => <p>{line()}</p>}</Show>
+          <Show when={confirmAccountLine()}>{(line) => <p>{line()}</p>}</Show>
+          <Show when={confirmCloudWarning() ?? action().cost}>
+            {(line) => (
+              <p id={confirmCloudId} class="role-launch-cost">
+                {line()}
+              </p>
+            )}
+          </Show>
           <button
             type="button"
             class="danger"
             ref={(element) => (confirmButton = element)}
-            aria-describedby={confirmNoteId}
-            disabled={Boolean(busyReason())}
+            aria-describedby={
+              confirmCloudWarning() || action().cost
+                ? `${confirmNoteId} ${confirmCloudId}`
+                : confirmNoteId
+            }
+            disabled={Boolean(
+              busyReason() || (action().resolve && !confirmationAccount()),
+            )}
             onClick={() => confirm(action())}
           >
             {confirmedCharge() && chargeProgress.active()
@@ -2296,7 +2629,7 @@ export function RoleTabHeader(props: {
           <button
             type="button"
             class="quiet"
-            ref={(element) => (cancelButton = element)}
+            ref={(element) => (confirmCancel = element)}
             onClick={() => setPending(undefined)}
           >
             {text.cancel}
@@ -2345,8 +2678,8 @@ export function RoleTabHeader(props: {
               kind: "unavailable",
               reason: strings.actions.reasons.running,
             };
-          // While the managed copy is fetched, «Запустить» starts the role
-          // in its terminal (ADE-266 B11), as the button does.
+          // After the Dialogue has refused, it starts the role in its
+          // terminal (ADE-266), as the button does.
           if (managedFallback()) return answer(undefined);
           return answer(startReason());
         case "role.stop":
@@ -2641,6 +2974,7 @@ export function RoleTabHeader(props: {
   return (
     <section
       class="role-tab-header"
+      tabindex={-1}
       ref={(element) => (section = element)}
       aria-labelledby={heading}
       data-single={props.single ? "" : undefined}
@@ -2971,6 +3305,7 @@ export function RoleTabHeader(props: {
           </p>
         )}
       </Show>
+      {checkChargesAction()}
       <Show when={limitNote()}>
         {(note) => (
           <div class="role-tab-limit">
@@ -3333,13 +3668,39 @@ export function RoleTabHeader(props: {
           {text.returnStopPending}
         </p>
       </Show>
+      <Show when={moveNotice()}>
+        {(notice) => (
+          <div class="role-tab-limit">
+            <p role="status">{notice().line}</p>
+            <Show when={notice().checkAccountId}>
+              {(id) => (
+                <button
+                  type="button"
+                  class="ov-button"
+                  aria-haspopup="dialog"
+                  onClick={({ currentTarget }) => {
+                    setCheckedMove({
+                      accountId: id(),
+                      generation: props.terminal.generation,
+                    });
+                    openCharges(currentTarget, id());
+                  }}
+                >
+                  {strings.accounts.extraCharges.check}
+                </button>
+              )}
+            </Show>
+          </div>
+        )}
+      </Show>
       <Show when={accountPlan.enabled()}>
         <AccountPlanStatus
           preview={accountPlan.preview}
           role={roleTitle(title())}
           name={accountPlan.name}
           editHref={planHref()}
-          nextSaid={nextSaid()}
+          nextSaid={nextSaid() || moveNotice()?.continues}
+          chargeBlockSaid={Boolean(moveNotice())}
           showBlocked={
             !noRoomSaid() &&
             ((props.terminal.state !== "running" &&
@@ -3380,14 +3741,14 @@ export function RoleTabHeader(props: {
           </p>
         )}
       </Show>
-      <Show when={props.terminal.account_move_blocked}>
+      <Show when={props.terminal.account_move_blocked && !moveNotice()}>
         <div class="role-tab-notice">
           <p>
             {moveNoticeText(
               props.terminal,
               accountLabel,
               clock(),
-              limitNote()?.limit,
+              limitNote()?.limit || limitOver() !== null,
             )}
             <Show when={blockedByHold(props.terminal)}>
               {" "}
@@ -3502,6 +3863,8 @@ export function RoleAction(props: {
   hint?: string;
   /** Additional information about the enabled action. */
   hintNote?: string;
+  /** Other starts on the same account can refer to this note. */
+  hintNoteId?: string;
   /** A reason on its own line above an enabled action's hint. */
   hintLead?: string;
   /** The longest hint that may still come while the menu is open. */
@@ -3512,7 +3875,8 @@ export function RoleAction(props: {
   hideReason?: boolean;
 }) {
   const reason = createUniqueId();
-  const hintNoteId = createUniqueId();
+  const ownHintNoteId = createUniqueId();
+  const hintNoteId = () => props.hintNoteId ?? ownHintNoteId;
   const disabled = () => Boolean(props.reason) || props.unavailable;
   const hintNote = () => (!disabled() ? props.hintNote : undefined);
   const detail = () => props.reason ?? props.hint;
@@ -3538,7 +3902,7 @@ export function RoleAction(props: {
   const description = () =>
     [
       line() ? reason : undefined,
-      hintNote() ? hintNoteId : undefined,
+      hintNote() ? hintNoteId() : undefined,
       props.describedBy,
     ]
       .filter(Boolean)
@@ -3591,7 +3955,7 @@ export function RoleAction(props: {
       </Show>
       <Show when={hintNote()}>
         {(note) => (
-          <small id={hintNoteId} class="role-action-reason role-launch-cost">
+          <small id={hintNoteId()} class="role-action-reason role-launch-cost">
             {note()}
           </small>
         )}

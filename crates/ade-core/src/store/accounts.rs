@@ -45,6 +45,16 @@ pub struct AccountRecord {
 }
 
 impl AccountRecord {
+    pub(crate) fn extra_charge_recovery_wait(
+        &self,
+    ) -> Option<&crate::accounts::extra_usage::RecoveryWait> {
+        self.charges
+            .evidence
+            .recovery_wait
+            .as_ref()
+            .filter(|wait| wait.home == self.canonical && wait.file_id.same_object(&self.file_id))
+    }
+
     pub(crate) fn set_person_overage(&mut self, overage: AccountOverage) {
         self.charges.set_person(&mut self.account, overage);
         self.account.overage = overage;
@@ -341,6 +351,21 @@ impl Store {
             |row| Ok(row.get(0)?),
         )?
         .flatten())
+    }
+
+    /// Change the recovery schedule without publishing an account edit or touching its evidence.
+    pub(crate) fn save_extra_charge_recovery_wait(
+        &self,
+        row: &AccountRecord,
+        wait: Option<crate::accounts::extra_usage::RecoveryWait>,
+    ) -> Result<(), StoreError> {
+        let mut evidence = row.charges.evidence.clone();
+        evidence.recovery_wait = wait;
+        self.connection.execute(
+            "UPDATE accounts SET extra_charge_evidence = ?2 WHERE id = ?1",
+            params![row.account.id, to_json(&evidence)?],
+        )?;
+        Ok(())
     }
 
     /// A status line or quota error is an observation by the session. A reply to a question
@@ -1040,6 +1065,7 @@ fn account(row: &Row<'_>, fresh_ms: i64) -> Result<AccountRecord, StoreError> {
             limit_ceiling_percent: row.get("limit_ceiling_percent")?,
             overage: person,
             extra_charges: None,
+            antigravity_google_cloud: false,
             home: AccountHome {
                 path: row.get("home_path")?,
                 canonical_path: Some(canonical.as_str().into()),

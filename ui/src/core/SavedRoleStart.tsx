@@ -11,11 +11,14 @@ import {
 } from "solid-js";
 import { SLOW_CHECK_MS } from "../accounts/AccountPlanStatus";
 import {
+  canCheckUnknownCharges,
   labelsOf,
   leftAccounts,
   leftToPerson,
   leftWithStart,
+  needsAntigravityChargeAnswer,
 } from "../accounts/extra-charges";
+import { useChargeNotice } from "../accounts/ChargeNoticeScope";
 import { ExtraChargesDialog } from "../accounts/ExtraCharges";
 import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
 import { CoreError } from "../ipc/client";
@@ -33,12 +36,18 @@ import {
 } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
 import { canAskAboutFullLimit } from "./FullLimitConfirmation";
-import { accountName, chargeCheckHint, isSlowed } from "./launch-account";
+import {
+  accountName,
+  antigravityCloudWarning,
+  chargeCheckHint,
+  isSlowed,
+} from "./launch-account";
 import {
   describeResolution,
   hasBinding,
   liveResolution,
   matchingResolutionRetry,
+  resolutionCostAccount,
   resolutionLine,
   sameResolutionRequest,
   type ShownResolution,
@@ -85,10 +94,11 @@ export function SavedRoleStart(props: {
   >(null);
   const [setup, setSetup] = createSignal(false);
   const [checking, setChecking] = createSignal(false);
+  const [checkingAccount, setCheckingAccount] = createSignal<string>();
   const [defaultOffer, setDefaultOffer] = createSignal(false);
   const [accountChoice, chooseAccount] = createSignal("");
   const chargeProgress = createChargeProgress(
-    controls.busy,
+    controls.awaitsCore,
     controls.trackChargeCheck,
   );
   createEarlyChargeCheck(controls.accounts, () => {
@@ -143,7 +153,7 @@ export function SavedRoleStart(props: {
     setSlowCheck(false);
   };
   createEffect(
-    () => setup() || checking() || !!accountChoice(),
+    () => setup() || checking() || !!checkingAccount() || !!accountChoice(),
     (inUse) => props.onInUse?.(inUse),
   );
   const review = () => recheck((count) => count + 1);
@@ -225,7 +235,9 @@ export function SavedRoleStart(props: {
         if (
           canAskAboutFullLimit(input.connected, error) &&
           typeof id === "string" &&
-          (request.account_id === id || error === input.plannedRefusal)
+          (!input.planned ||
+            request.account_id === id ||
+            error === input.plannedRefusal)
         ) {
           setResult({ id, label: accountName(accounts, id), atFull: true });
         } else {
@@ -378,11 +390,15 @@ export function SavedRoleStart(props: {
   const charged = props.hold(() => {
     if (chargeHint()) return;
     const preview = launch.refusal();
-    const left = leftToPerson(
-      preview?.skipped ?? [],
-      props.role.client,
-      controls.accounts()?.list() ?? [],
-    );
+    const skipped = preview?.skipped ?? [];
+    const accounts = controls.accounts()?.list() ?? [];
+    if (needsAntigravityChargeAnswer(skipped, props.role.client, accounts))
+      return {
+        line: strings.accounts.extraCharges.unchecked,
+        check: true,
+        start: undefined,
+      };
+    const left = leftToPerson(skipped, props.role.client, accounts);
     if (!left) return;
     const found = leftAccounts(left);
     const picked = accountChoice();
@@ -465,6 +481,34 @@ export function SavedRoleStart(props: {
       model().trim() || props.role.model,
     ),
   );
+  const legacyCostAccount = () =>
+    resolutionCostAccount(
+      legacy()?.resolution,
+      model().trim() || props.role.model,
+    );
+  const costId = createUniqueId();
+  const cost = useChargeNotice(
+    costId,
+    legacyCostAccount,
+    () => legacyWords()?.cost,
+  );
+  const legacyCost = cost.visible;
+  const legacyCheck = () => {
+    if (!legacyCost()) return undefined;
+    const account = legacyCostAccount();
+    return account && canCheckUnknownCharges(account) ? account.id : undefined;
+  };
+  const cloudWarning = props.hold(() => {
+    if (legacyWords()?.cost) return;
+    const id = charged()?.start?.id ?? ready()?.id ?? launch.account();
+    return antigravityCloudWarning(
+      controls
+        .accounts()
+        ?.list()
+        .find((account) => account.id === id),
+    );
+  });
+  const cloudWarningId = createUniqueId();
   const accountHintId = createUniqueId();
   function openSetup() {
     setSetup(true);
@@ -574,6 +618,13 @@ export function SavedRoleStart(props: {
               <p class="muted" id={chargedId}>
                 {found().line}
               </p>
+              <Show when={cloudWarning()}>
+                {(line) => (
+                  <p id={cloudWarningId} class="role-launch-cost">
+                    {line()}
+                  </p>
+                )}
+              </Show>
               <div class="wizard-problem-actions">
                 <Show when={found().start}>
                   {(account) => (
@@ -582,7 +633,11 @@ export function SavedRoleStart(props: {
                       type="button"
                       class="ov-button"
                       disabled={controls.busy() || unchosen()}
-                      aria-describedby={chargedId}
+                      aria-describedby={
+                        cloudWarning()
+                          ? `${chargedId} ${cloudWarningId}`
+                          : chargedId
+                      }
                       onClick={() =>
                         launch.start(
                           account().id,
@@ -620,9 +675,10 @@ export function SavedRoleStart(props: {
                 ref={actionRef}
                 type="button"
                 class="ov-button"
-                // Nobody has room, so a press would start nobody: the card asks again by itself.
-                // Without a time to ask at, the press asks.
-                disabled={!!shown().until || controls.busy()}
+                disabled={
+                  (!!shown().until && !launch.canCheckPlanLimit()) ||
+                  controls.busy()
+                }
                 aria-label={strings.team.roster.live.start(props.role.title)}
                 aria-describedby={fullId}
                 onClick={() => launch.start()}
@@ -651,7 +707,13 @@ export function SavedRoleStart(props: {
             </>
           )}
         </Match>
-        <Match when={ready() || chargeHint()}>
+        <Match
+          when={
+            ready() ||
+            chargeHint() ||
+            (!accountChoice() && launch.canCheckPlanLimit())
+          }
+        >
           <>
             <Show
               when={legacy()}
@@ -679,12 +741,36 @@ export function SavedRoleStart(props: {
                       </span>
                       {parts()[1]}
                     </p>
-                    <Show when={legacyWords()?.cost}>
-                      {(cost) => <p class="role-launch-cost">{cost()}</p>}
+                    <Show when={legacyCost()}>
+                      {(cost) => (
+                        <p id={costId} class="role-launch-cost">
+                          {cost()}
+                        </p>
+                      )}
+                    </Show>
+                    <Show when={legacyCheck()}>
+                      {(account) => (
+                        <button
+                          ref={(element) => (checkButton = element)}
+                          type="button"
+                          class="ov-button"
+                          aria-haspopup="dialog"
+                          onClick={() => setCheckingAccount(account())}
+                        >
+                          {strings.accounts.extraCharges.check}
+                        </button>
+                      )}
                     </Show>
                   </div>
                 );
               }}
+            </Show>
+            <Show when={cloudWarning()}>
+              {(line) => (
+                <p id={cloudWarningId} class="role-launch-cost">
+                  {line()}
+                </p>
+              )}
             </Show>
             <button
               ref={actionRef}
@@ -701,8 +787,12 @@ export function SavedRoleStart(props: {
               aria-describedby={
                 [
                   legacyWords() ? accountHintId : undefined,
-                  chargeHint() && !chargeProgress.active()
+                  cloudWarning() ? cloudWarningId : undefined,
+                  chargeHint() && !chargeProgress.active() && !legacyWords()
                     ? accountHintId
+                    : undefined,
+                  cost.descriptionId() !== costId
+                    ? cost.descriptionId()
                     : undefined,
                   empty() ? whyId : undefined,
                 ]
@@ -714,9 +804,14 @@ export function SavedRoleStart(props: {
                 const resolved = ready();
                 chargeProgress.begin(checksCharges());
                 launch.start(
-                  resolved?.atFull ? resolved.id : accountChoice(),
+                  launch.planned() && resolved?.atFull
+                    ? resolved.id
+                    : accountChoice(),
                   needsModel() ? model().trim() : undefined,
                   legacy(),
+                  !launch.planned() && !accountChoice() && resolved?.atFull
+                    ? resolved.id
+                    : undefined,
                 );
               }}
             >
@@ -762,12 +857,16 @@ export function SavedRoleStart(props: {
           </p>
         </Match>
       </Switch>
-      <Show when={checking() && controls.accounts()}>
+      <Show
+        when={checking() || checkingAccount() ? controls.accounts() : undefined}
+      >
         {(actions) => (
           <ExtraChargesDialog
             actions={actions()}
+            accountId={checkingAccount()}
             onClose={() => {
               setChecking(false);
+              setCheckingAccount(undefined);
               onSettled(() =>
                 (checkButton?.isConnected ? checkButton : card)?.focus({
                   preventScroll: true,

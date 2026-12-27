@@ -186,7 +186,7 @@ async fn unknown_charges_keep_recovery_from_starting_after_a_reboot() {
     println!("Reboot decision: {decided}");
     assert_eq!(
         (last["outcome"].as_str(), last["reason"].as_str()),
-        (Some("failed"), Some("metered")),
+        (Some("failed"), Some("extra_charges_unchecked")),
         "the reboot recovery lost its extra-charge refusal: {decided}"
     );
     case.nobody_launched();

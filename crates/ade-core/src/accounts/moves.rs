@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::{
     Result,
-    billing_route::{CodexBilling, CodexResumeStore, NoPlan},
+    billing_route::{self, AntigravityRefusal, CodexBilling, CodexResumeStore, NoPlan},
     claude_question::{Live, Start},
     claude_usage::gets_no_numbers,
     departure::By,
@@ -299,13 +299,10 @@ impl Service {
     /// payer. A launch takes it out of the environment, so the client has it from nowhere else. Only
     /// that it is named is read, never its value.
     fn token_in_settings(&self, row: &AccountRecord, cwd: &Path, env: &Environment) -> bool {
-        let shown = |whose| {
-            let env = &mut env.clone();
-            self.route_shown(row, cwd, env, CodexBilling::New, whose)
-        };
         row.account.client == AccountClient::ClaudeCode
-            && shown(Whose::AgentsOwn).is_ok()
-            && shown(Whose::Any).is_err()
+            && self.account_home(row).is_some_and(|home| {
+                super::billing_route::claude_names_only_a_token(self, &home, cwd, env)
+            })
     }
 
     /// Whether Claude Code signs in with a token there, by what it said last or by what is stored.
@@ -316,6 +313,19 @@ impl Service {
                 row.account.payer() == Payer::Token && !self.accounts.proofs.names_the_plan(row)
             }
         }
+    }
+
+    /// Whether the plan pays for no work there whatever the client says: by the kind of the account, or
+    /// by its settings, those of the project or the environment.
+    pub(crate) fn has_another_payer(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+    ) -> bool {
+        let env = &mut env.clone();
+        let shown = self.route_shown(row, cwd, env, CodexBilling::New, Whose::AgentsOwn);
+        row.account.has_no_plan() || matches!(shown, Err(NoPlan::Named(_)))
     }
 
     /// What the account, its settings, those of the project and the environment name in place of the
@@ -376,6 +386,18 @@ impl Service {
         Ok(CodexBilling::Resume { id, store })
     }
 
+    pub(crate) fn codex_recovery_billing<'a>(
+        &self,
+        row: &AccountRecord,
+        id: &'a str,
+    ) -> Result<CodexBilling<'a>> {
+        let store = match self.codex_resume_store(row, true)? {
+            CodexResumeStore::Plain => CodexResumeStore::Adopted,
+            store => store,
+        };
+        Ok(CodexBilling::Resume { id, store })
+    }
+
     fn codex_resume_store(&self, row: &AccountRecord, own: bool) -> Result<CodexResumeStore> {
         let store = if self.codex_store_assigned(row)? {
             CodexResumeStore::Assigned
@@ -406,6 +428,11 @@ impl Service {
         codex: CodexBilling<'_>,
         whose: Whose,
     ) -> std::result::Result<(), NoPlan> {
+        if row.account.client == AccountClient::Antigravity {
+            return super::billing_route::antigravity_can_prove_at_start(self, row, env)
+                .then_some(())
+                .ok_or(NoPlan::Unproven);
+        }
         let home = self.account_home(row).ok_or(NoPlan::Unproven)?;
         super::billing_route::prepare(self, row.account.client, &home, cwd, env, codex, whose)
     }
@@ -581,10 +608,14 @@ impl Service {
         if !non_metered(&row) {
             return Err(metered(&row, request.confirm_spend));
         }
-        if let Some(billing) = request.billing
-            && !self.move_billing_verified(&row, request.cwd, billing)
-        {
-            return Err(skipped(id, MoveSkipReason::BillingRouteUnknown));
+        if let Some(billing) = request.billing {
+            if row.account.client == AccountClient::Antigravity {
+                let budget = (asks != Asks::Nothing).then_some(self.accounts.vendor_timeout);
+                self.antigravity_move_route(&row, billing.env, budget)
+                    .map_err(|cause| left_out(&row, cause))?;
+            } else if !self.move_billing_verified(&row, request.cwd, billing) {
+                return Err(skipped(id, MoveSkipReason::BillingRouteUnknown));
+            }
         }
         // Nobody is asked between the stop and the start, so what the client named last counts.
         if asks == Asks::Nothing && self.accounts.proofs.names_a_key(&row) {
@@ -920,7 +951,7 @@ impl Service {
         env: &Environment,
         codex: CodexBilling<'_>,
         route: OwnRecoveryRoute,
-    ) -> std::result::Result<(), RouteFailure> {
+    ) -> std::result::Result<bool, RouteFailure> {
         let start = match route {
             OwnRecoveryRoute::Again => Start::Again,
             OwnRecoveryRoute::AfterOtherReset => Start::Unpressed {
@@ -928,7 +959,7 @@ impl Service {
             },
             OwnRecoveryRoute::ByTime => Start::ByTime,
         };
-        self.route_for(row, cwd, env, start, Whose::AgentsOwn, codex)
+        self.route_answer(row, cwd, env, start, Whose::AgentsOwn, codex)
     }
 
     fn route(
@@ -951,6 +982,37 @@ impl Service {
         )
     }
 
+    pub(crate) fn antigravity_move_route(
+        &self,
+        row: &AccountRecord,
+        env: &Environment,
+        budget: Option<Duration>,
+    ) -> std::result::Result<(), RouteFailure> {
+        self.require_account_home(row)
+            .map_err(|_| RouteFailure::GiveUp(RecoveryEndReason::Home))?;
+        if matches!(
+            row.account.sign_in.state,
+            SignInState::SignedOut | SignInState::Expired
+        ) {
+            return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn));
+        }
+        if row.account.has_no_plan() {
+            return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
+        }
+        if !non_metered(row) {
+            return Err(RouteFailure::GiveUp(RecoveryEndReason::Metered));
+        }
+        billing_route::antigravity_settings(self, row)
+            .and_then(|()| billing_route::antigravity_version(self, env, budget))
+            .map_err(|cause| match cause {
+                AntigravityRefusal::ExtraCharges => {
+                    RouteFailure::GiveUp(RecoveryEndReason::Metered)
+                }
+                AntigravityRefusal::SubscriptionUnverified => RouteFailure::Wait(cause.reason()),
+                _ => RouteFailure::GiveUp(RecoveryEndReason::BillingRoute),
+            })
+    }
+
     fn route_for(
         &self,
         row: &AccountRecord,
@@ -960,10 +1022,29 @@ impl Service {
         whose: Whose,
         codex: CodexBilling<'_>,
     ) -> std::result::Result<(), RouteFailure> {
+        self.route_answer(row, cwd, env, start, whose, codex)
+            .map(drop)
+    }
+
+    /// Whether the client named its subscription, after passing the billing-route checks.
+    fn route_answer(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+        start: Start,
+        whose: Whose,
+        codex: CodexBilling<'_>,
+    ) -> std::result::Result<bool, RouteFailure> {
+        if row.account.client == AccountClient::Antigravity {
+            return self
+                .antigravity_move_route(row, env, Some(self.accounts.vendor_timeout))
+                .map(|()| false);
+        }
         self.route_stands(row, cwd, env, whose, codex)?;
         if let Some((live, method)) = self.live_sign_in(row, cwd, start)? {
             match live.state {
-                SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
+                SignInState::SignedIn if live.method.as_deref() == Some(method) => return Ok(true),
                 _ if whose == Whose::AgentsOwn
                     && names_a_token(row, &live)
                     && self.token_in_settings(row, cwd, env) => {}
@@ -975,7 +1056,7 @@ impl Service {
                 _ => return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn)),
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Who is signed in now, before a start that an agent asked for (accounts.md 4.4). Nothing is refused
@@ -1072,7 +1153,7 @@ impl Service {
         let timeout = self.accounts.vendor_timeout;
         let live = super::codex::sign_in_at(&self.platform, row, cwd, timeout, now())?;
         if live.state != SignInState::Unknown {
-            self.client_told(row, &live);
+            self.client_told(row, &live, None);
         }
         Some(live)
     }
@@ -1125,6 +1206,9 @@ impl Service {
         env: &Environment,
         codex: CodexBilling<'_>,
     ) -> std::result::Result<(), RouteFailure> {
+        if row.account.client == AccountClient::Antigravity {
+            return self.antigravity_move_route(row, env, None);
+        }
         self.route_stands(row, cwd, env, Whose::AgentsOwn, codex)
     }
 

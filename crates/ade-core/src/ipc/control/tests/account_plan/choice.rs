@@ -1643,6 +1643,30 @@ async fn a_full_handover_target_without_a_plan_is_refused_before_the_stop() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relaunch_naming_another_full_account_leaves_the_agent_running() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    remove_plan(&core, &pair.project);
+    let read = now();
+    pair.second.reading_at(&core, 100, read + HOUR, read);
+
+    let refused = role
+        .relaunch(
+            &mut owner,
+            1,
+            json!({"account_id":pair.second.id, "wait_ms":0}),
+        )
+        .await;
+    let details = &refused["error"]["details"];
+    assert_eq!(details["reason"], "vendor_limit_reached", "{refused}");
+    assert_eq!(details["account_id"], pair.second.id, "{refused}");
+    assert_eq!(refused["error"]["admitted"], false, "{refused}");
+    role.assert_untouched(&core, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_implicit_move_cannot_use_full_consent_from_a_resume() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
@@ -1686,4 +1710,191 @@ async fn an_implicit_move_cannot_use_full_consent_from_a_resume() {
         "{refused}"
     );
     role.assert_untouched(&core, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_by_the_plan_refuses_a_stale_full_unchecked_account() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::register(
+        &core,
+        &mut owner,
+        "subscription",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    super::all_accounts::works_on_all(&core, &project);
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":account.id, "overage":"unknown"}),
+        )
+        .await);
+    account.reading_at(&core, 100, now() + HOUR, now() - HOUR / 10);
+
+    let refused = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":project, "role":{"key":"worker","title":"Worker"},
+                "client":"claude_code","cwd":{"kind":"project"},"control":{"set":"worker"},
+                "by_plan":true
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let details = &refused["error"]["details"];
+    assert_eq!(
+        details["reason"], "vendor_limit_reached",
+        "a stale full account still blocks the plan: {refused}"
+    );
+    assert!(details["confirm_full_limit"].is_null(), "{refused}");
+    assert!(details["confirm_unknown_limit"].is_null(), "{refused}");
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_rechecks_a_named_or_default_account_after_confirmation() {
+    for named in [true, false] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        pack_git(&core, true);
+        let mut owner = core.owner().await;
+        let pair = Pair::claude(&core, &mut owner, false).await;
+        let worker = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+        remove_plan(&core, &pair.project);
+        let target = if named { &pair.second } else { &pair.first };
+        target.reading(&core, 90, now() + HOUR);
+        let mut args = json!({"handover":{"note":"skip","confirm":true}});
+        if named {
+            args["account_id"] = json!(target.id);
+        }
+        let admitted = worker.relaunch(&mut owner, 1, args).await;
+        let pack = &ok(&admitted)["handover"];
+        assert_eq!(pack["phase"], "confirming", "{admitted}");
+        let terminal = worker.terminal()["id"].as_str().unwrap();
+        let saved = || {
+            let handle = core.service().store_handle().unwrap();
+            let store = handle.lock().unwrap();
+            let tab = store.terminal(terminal).unwrap().unwrap();
+            let binding = store.claude_account(terminal, 1).unwrap().unwrap();
+            (tab.generation, tab.state, binding.account_id)
+        };
+        let before = saved();
+        assert_eq!(before.0, 1);
+        assert_eq!(before.2, pair.first.id);
+        target.reading(&core, 100, now() + HOUR);
+
+        let args = json!({
+            "role_id":worker.started["role"]["id"], "handover_id":pack["id"],
+            "action":"start", "pack_sha256":pack["pack_sha256"]
+        });
+        let refused = owner
+            .mutation("agent.handover_confirm", args, Uuid::now_v7())
+            .await;
+        let details = &refused["error"]["details"];
+        assert_eq!(
+            details["reason"], "vendor_limit_reached",
+            "a full account must refuse after reading the pack (named={named}): {refused}"
+        );
+        assert_eq!(details["account_id"], target.id, "{refused}");
+        assert!(details["confirm_full_limit"].is_null(), "{refused}");
+        assert_eq!(
+            saved(),
+            before,
+            "the outgoing tab keeps its generation and account"
+        );
+        assert_no_launch(&core);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_names_the_ceiling_before_the_full_window() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    pack_git(&core, true);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    remove_plan(&core, &pair.project);
+    pair.second.reading(&core, 100, now() + HOUR);
+    ok(&owner
+        .req(
+            "account.update",
+            json!({
+                "account_id":pair.second.id, "limit_ceiling_percent":90
+            }),
+        )
+        .await);
+
+    let refused = worker
+        .relaunch(
+            &mut owner,
+            1,
+            json!({
+                "account_id":pair.second.id,
+                "handover":{"note":"skip","confirm":true}
+            }),
+        )
+        .await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "ceiling_reached",
+        "the account's ceiling must take precedence over the full window: {refused}"
+    );
+    assert!(refused["error"]["details"]["confirm_full_limit"].is_null());
+    worker.assert_untouched(&core, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn confirming_resume_keeps_the_saved_choice_outside_the_plan() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    // Removing the account from the plan clears earlier choices. Name it after that edit.
+    plan(&core, &pair.project, &[(&pair.second, None)], &[], false);
+    let worker = Working::start(
+        &core,
+        &mut owner,
+        &pair.project,
+        Some(&pair.first),
+        &pair.first,
+    )
+    .await;
+    assert_eq!(
+        person_choice(&core, &worker.started).as_deref(),
+        Some(pair.first.id.as_str())
+    );
+    let at = now();
+    pair.first.reading_at(&core, 100, at + HOUR, at);
+
+    let offered = worker
+        .relaunch(&mut owner, 1, json!({"session":"resume"}))
+        .await;
+    let details = &offered["error"]["details"];
+    assert_eq!(details["account_id"], pair.first.id, "{offered}");
+    assert_eq!(
+        details["confirm_full_limit"]["read_at"],
+        timestamp(at),
+        "{offered}"
+    );
+    worker.assert_untouched(&core, 1);
+
+    let started = worker
+        .relaunch(
+            &mut owner,
+            1,
+            json!({
+                "session":"resume", "expect_account_id":pair.first.id,
+                "confirm_full_limit":{"read_at":timestamp(at)}
+            }),
+        )
+        .await;
+    assert_eq!(
+        started["ok"], true,
+        "confirmation must use the role's saved choice: {started}"
+    );
+    assert_account(ok(&started), &pair.first);
+    assert_home(&last_launch(&core), &pair.first);
+    assert_eq!(person_choice(&core, &worker.started), Some(pair.first.id));
+    assert_no_launch(&core);
 }

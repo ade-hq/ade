@@ -25,7 +25,10 @@ import { ExtraChargesDialog } from "../accounts/ExtraCharges";
 import { leftAccounts } from "../accounts/extra-charges";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { RoleFieldRow } from "../core/RoleFieldRow";
-import { usesAccountLaunchOrder } from "../core/launch-account";
+import {
+  antigravityCloudWarning,
+  usesAccountLaunchOrder,
+} from "../core/launch-account";
 import { LocalServerField } from "../core/LocalServerField";
 import { createClientChoice, type ClientChoice } from "../clients/ClientChoice";
 import { ClientName } from "../clients/ClientMark";
@@ -79,6 +82,7 @@ import {
   planChanges,
   isSetUp,
   leftProblem,
+  uncheckedChargeProblem,
   repositoryChanges,
   plannedSteps,
   problemActions,
@@ -398,6 +402,13 @@ function AgentRow(props: {
                 ]}
                 onChange={(account) => props.onPick({ account })}
               />
+              <Show
+                when={antigravityCloudWarning(
+                  own().find((account) => account.id === props.pick.account),
+                )}
+              >
+                {(line) => <p class="role-launch-cost">{line()}</p>}
+              </Show>
               <Show when={own().length === 0}>
                 <p id={ids.accountHint} class="role-hint">
                   {text.problem.noAccount(
@@ -992,8 +1003,12 @@ function Problems(props: {
   };
   const charged = (problem: Problem) => {
     const role = problemRole(problem, props.plan.roles);
-    const left = role && leftProblem(problem, role.client, props.accounts);
-    if (!role || !left) return null;
+    if (!role) return null;
+    const left = leftProblem(problem, role.client, props.accounts);
+    if (!left)
+      return uncheckedChargeProblem(problem, role.client, props.accounts)
+        ? { role, only: undefined, check: true }
+        : null;
     const found = leftAccounts(left);
     const only = props.editable && found.length === 1 ? found[0] : undefined;
     /** An answer about extra charges changes nothing for a token. */
@@ -1197,6 +1212,7 @@ export function CorePlanStep(props: {
     problem: createUniqueId(),
     blocked: createUniqueId(),
     account: createUniqueId(),
+    cloudWarning: createUniqueId(),
     setup: createUniqueId(),
     solved: createUniqueId(),
   };
@@ -1721,6 +1737,22 @@ export function CorePlanStep(props: {
     if (shown.kind !== "choose") return null;
     return planned()?.plan.roles.find((role) => role.key === shown.key) ?? null;
   };
+  const cloudWarning = props.hold(() => {
+    const shown = review();
+    const ids =
+      shown.kind === "choose"
+        ? [shown.accountId]
+        : planned()
+            ?.plan.roles.filter((role) => role.start === "now")
+            .map((role) => role.account_id);
+    return accounts()
+      .map((account) =>
+        ids?.includes(account.id)
+          ? antigravityCloudWarning(account)
+          : undefined,
+      )
+      .find(Boolean);
+  });
   const approveLabel = () => {
     const shown = review();
     if (shown.kind === "continue") return text.continue;
@@ -1965,6 +1997,13 @@ export function CorePlanStep(props: {
         </Show>
       </Show>
 
+      <Show when={showPlan() && cloudWarning()}>
+        {(line) => (
+          <p class="role-launch-cost" id={ids.cloudWarning}>
+            {line()}
+          </p>
+        )}
+      </Show>
       <div class="wizard-actions">
         <Show when={showPlan() && blocked()}>
           {(why) => (
@@ -2016,11 +2055,13 @@ export function CorePlanStep(props: {
             class="team-confirm"
             disabled={!approvable()}
             aria-describedby={
-              planned()?.plan.problems.length
-                ? `${ids.problem} ${ids.blocked}`
-                : blocked()
-                  ? ids.blocked
-                  : undefined
+              [
+                planned()?.plan.problems.length ? ids.problem : undefined,
+                blocked() ? ids.blocked : undefined,
+                cloudWarning() ? ids.cloudWarning : undefined,
+              ]
+                .filter(Boolean)
+                .join(" ") || undefined
             }
             ref={requireFreshEnter}
             onClick={() => void approve()}

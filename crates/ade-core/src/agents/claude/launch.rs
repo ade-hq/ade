@@ -31,6 +31,7 @@ use crate::{
 };
 
 pub const MIN_VERSION: (u32, u32, u32) = (2, 1, 234);
+
 const SETTINGS_FILE: &str = "claude-settings.json";
 const EVENTS: &[&str] = &[
     "SessionStart",
@@ -105,6 +106,14 @@ impl LaunchAccount {
             let scoped = crate::agents::opencode::isolated_environment(env.clone(), home);
             let (program, version) = Self::qualified_opencode(platform, cwd, &scoped)?;
             (program, Some(version))
+        } else if let Some(version) = prior_read
+            .filter(|read| read.account == Some(account.id.as_str()))
+            .and_then(|read| read.antigravity_version)
+        {
+            let program = crate::clients::start::find(platform, args.client, env)
+                .map_err(|_| client_not_installed(args.client))?;
+            let version = version.and_then(|read| read.for_program(platform, &program));
+            (program, version)
         } else {
             Self::program(service, args.client, cwd, env, client.launch_version_probe)?
         };
@@ -278,6 +287,7 @@ pub struct LaunchPlan {
     pub texts: Vec<(PathBuf, String)>,
     pub recorded: Value,
     pub(crate) managed_prompt: Option<String>,
+    pub(crate) antigravity_pin: Option<crate::accounts::billing_route::AntigravityPin>,
 }
 
 impl LaunchPlan {
@@ -597,6 +607,7 @@ impl LaunchPlan {
             texts: Vec::new(),
             recorded,
             managed_prompt: None,
+            antigravity_pin: None,
         })
     }
 

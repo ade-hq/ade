@@ -5,7 +5,7 @@
 //! to the project's PM and, on a give-up, to the owner.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -19,14 +19,17 @@ use super::{
     Service,
     continuation::{self, GoingOn},
     now,
-    recovery_reason::RecoveryEndReason,
+    recovery_reason::{FreshAfterBilling, RecoveryEndReason},
 };
 use crate::{
-    accounts::{claude_usage, departure, gate, limits},
+    accounts::{claude_usage, departure, extra_usage::RecoveryWait, gate, limits},
     ipc::{control::grants::check_role_mutation, receipts::Receipt},
-    notifications::{Language, recovery_words},
+    notifications::{Language, recovery_words, successor_charge_words},
     pick::CAPACITY_BLOCK_MS,
-    pty::{RecoveryAttempt as Attempt, SESSION_OPEN, SIGN_IN_CHECK},
+    pty::{
+        ANTIGRAVITY_PROOF, EXTRA_CHARGES_UNANSWERED, RecoveryAttempt as Attempt, SESSION_OPEN,
+        SIGN_IN_CHECK,
+    },
     store::{
         AccountRecord, AfterExit, Change, EndReason, Episode, EpisodeState, GenerationRecord,
         HistoryRow, RecoveryMail, RecoveryPolicy, RecoveryWrite, Store, StoreError,
@@ -34,7 +37,9 @@ use crate::{
     tasks::ended::{account_follows, failed_try, failed_try_waits, one_try_failed, reset_follows},
     wire::{
         JsonObject,
-        accounts::{AccountLimitWindow, LimitVerdict, SignInState, parse_limit_timestamp},
+        accounts::{
+            AccountLimitWindow, AccountOverage, LimitVerdict, SignInState, parse_limit_timestamp,
+        },
         agents::{
             AccountClient, AdapterRole, AdapterVerification, RecoveryAuthority, RecoveryCause,
             RecoveryHistoryArgs, RecoveryHistoryKind, RecoveryHistoryResult, RelaunchArgs,
@@ -55,6 +60,9 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const DEADLINE_MS: i64 = 8 * DAY_MS;
 /// Probe delays while room stays unknown, each subject to the reader's interval.
 const PROBE_DELAYS_MS: [i64; 3] = [60_000, 300_000, 900_000];
+const FIRST_CHARGE_RECHECK_MS: i64 = 60_000;
+const CHARGE_RECHECK_MS: i64 = 300_000;
+const CHARGE_WAIT_NOTICE_MS: i64 = 30 * 60_000;
 /// A dated wait still looks at the account this often, so a reading that shows
 /// room early can wake recovery sooner.
 pub(crate) const DATED_RECHECK_MS: i64 = 900_000;
@@ -77,6 +85,8 @@ pub(crate) struct Duty {
     closed: Mutex<HashSet<Option<String>>>,
     /// The accounts that a start was admitted on in the running pass.
     taken: Mutex<HashSet<String>>,
+    /// Reservations only live for the current attempt and never survive a core restart.
+    charge_looks: Mutex<HashSet<String>>,
     ready: AtomicBool,
     running: Mutex<()>,
     #[cfg(test)]
@@ -99,6 +109,7 @@ impl Default for Duty {
             scan: AtomicBool::new(false),
             closed: Mutex::default(),
             taken: Mutex::default(),
+            charge_looks: Mutex::default(),
             ready: AtomicBool::new(false),
             running: Mutex::new(()),
             #[cfg(test)]
@@ -144,7 +155,7 @@ impl Duty {
         taken.insert(account.to_owned());
     }
 
-    /// Whether a start was admitted on the account in this pass. Starts on one account go one
+    /// Whether a recovery started on the account in this pass. Starts on one account go one
     /// pass apart (recovery.md, account eligibility).
     pub(crate) fn taken(&self, account: &str) -> bool {
         let taken = self.taken.lock().expect("recovery starts poisoned");
@@ -258,10 +269,12 @@ pub(crate) fn tick(service: &Arc<Service>) {
         }
     };
     let mut stepped = false;
+    let mut charge_waiters = false;
     for episode in episodes {
+        charge_waiters |= episode.wait_reason.as_deref() == Some(EXTRA_CHARGES_UNANSWERED);
         let due = match episode.state {
             EpisodeState::Waiting if duty_roles.contains(&episode.role_id) => {
-                at >= episode.deadline_at
+                deadline_reached(&episode, at)
             }
             EpisodeState::Waiting => {
                 episode.due_at.is_none_or(|due| due <= at)
@@ -277,12 +290,79 @@ pub(crate) fn tick(service: &Arc<Service>) {
             }
         }
     }
+    if charge_waiters {
+        notify_charge_waiters(service, &store, at);
+    }
     continuation::tick(service, &store);
     if stepped {
         // Publish the PM notices the steps committed.
         crate::tasks::mail::flush(service, &store.lock().expect("store poisoned"));
     }
     deliver_owner_notices(service, &store);
+}
+
+fn notify_charge_waiters(service: &Arc<Service>, store: &Mutex<Store>, at: i64) {
+    let pending = {
+        let db = store.lock().expect("store poisoned");
+        let Ok(episodes) = db.extra_charge_waiters(None) else {
+            service.trace("recovery.read_failed");
+            return;
+        };
+        // The store returns the oldest open episode first, including across projects.
+        let mut waiting = BTreeMap::new();
+        for episode in episodes {
+            if let Some(id) = &episode.account_id {
+                let (_, count) = waiting.entry(id.clone()).or_insert_with(|| (episode, 0));
+                *count += 1;
+            }
+        }
+        let mut pending = Vec::new();
+        for (id, (first, count)) in waiting {
+            let notice = (|| -> Result<_> {
+                let Some(row) = db
+                    .account(&id)?
+                    .filter(|row| row.account.overage == AccountOverage::Unknown)
+                else {
+                    return Ok(None);
+                };
+                let Some(mut wait) = row.extra_charge_recovery_wait().cloned().filter(|wait| {
+                    !wait.notified && at.saturating_sub(wait.started_at) >= CHARGE_WAIT_NOTICE_MS
+                }) else {
+                    return Ok(None);
+                };
+                let single = if count == 1 {
+                    let (Some(role), Some(project)) =
+                        (db.role(&first.role_id)?, db.project(&first.project_id)?)
+                    else {
+                        return Ok(None);
+                    };
+                    Some((role.shown_title().to_owned(), project.name))
+                } else {
+                    None
+                };
+                wait.notified = true;
+                db.save_extra_charge_recovery_wait(&row, Some(wait))?;
+                Ok(Some((first, count, row.account, single)))
+            })();
+            match notice {
+                Ok(Some(notice)) => pending.push(notice),
+                Ok(None) => {}
+                Err(_) => service.trace("recovery.notify_mark_failed"),
+            }
+        }
+        pending
+    };
+    for (first, count, account, single) in pending {
+        service.notifications.recovery_waiting_for_charges(
+            service,
+            &account,
+            count,
+            single
+                .as_ref()
+                .map(|(agent, project)| (agent.as_str(), project.as_str())),
+            (&first.terminal_id, &first.project_id),
+        );
+    }
 }
 
 /// A wait wakes before its due time when an account of its plan has a reading or
@@ -300,6 +380,15 @@ fn newer_evidence(service: &Service, store: &Store, episode: &Episode) -> bool {
         return false;
     };
     let reason = episode.wait_reason.as_deref();
+    if reason == Some(EXTRA_CHARGES_UNANSWERED)
+        && match store.account(account) {
+            Ok(Some(row)) => row.changed_at() > checked,
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    {
+        return true;
+    }
     let held = reason == Some("account_held");
     if held {
         if matches!(crate::pick::Hold::on(store, account, now()), Ok(None)) {
@@ -307,12 +396,20 @@ fn newer_evidence(service: &Service, store: &Store, episode: &Episode) -> bool {
         }
     } else if matches!(
         reason,
-        Some("limit" | "reading" | "gate" | "sign_in" | "sign_in_check" | "model_overloaded")
+        Some(
+            "limit"
+                | "reading"
+                | "gate"
+                | "sign_in"
+                | SIGN_IN_CHECK
+                | ANTIGRAVITY_PROOF
+                | "model_overloaded"
+        )
     ) {
         if matches!(store.account(account), Ok(Some(record)) if record.changed_at() > checked) {
             return true;
         }
-    } else if reason != Some("busy") {
+    } else if !matches!(reason, Some("busy" | EXTRA_CHARGES_UNANSWERED)) {
         // A busy wait hears the other accounts only: its own is looked at by its probe time.
         return false;
     }
@@ -358,6 +455,9 @@ pub(crate) fn can_look_for_limit_successor(store: &Store, project: &str, own: &s
 }
 
 pub(crate) fn limit_successor_eligible(row: &AccountRecord) -> bool {
+    if row.account.client == AccountClient::Antigravity {
+        return crate::accounts::billing_route::antigravity_candidate(row).is_ok();
+    }
     row.account.client.definition().capabilities.payer_shown
         && crate::accounts::moves::metered_refusal(row).is_none()
         && !matches!(
@@ -873,9 +973,12 @@ pub(crate) enum By<'a> {
     Duty { role: &'a str, receipt: &'a Receipt },
 }
 
-/// A due waiting episode of the writer's tick. An integrated duty's episode
-/// waits for the duty's request: the writer enforces only its deadline and
-/// leaves the due time, the duty's not-before time, as the last wait set it.
+fn deadline_reached(episode: &Episode, at: i64) -> bool {
+    at >= episode.deadline_at && episode.wait_reason.as_deref() != Some(EXTRA_CHARGES_UNANSWERED)
+}
+
+/// An integrated duty's episode waits for its request. The core enforces its deadline
+/// while the ordinary recovery clock is running.
 fn attempt(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) -> Result<()> {
     let authority = store
         .lock()
@@ -883,7 +986,7 @@ fn attempt(service: &Arc<Service>, store: &Arc<Mutex<Store>>, episode: Episode) 
         .recovery_policy(&episode.role_id)?
         .map(|policy| policy.authority);
     if authority == Some(RecoveryAuthority::Duty) {
-        if now() >= episode.deadline_at {
+        if deadline_reached(&episode, now()) {
             return fail(service, store, &episode.id, &RecoveryEndReason::Deadline);
         }
         return Ok(());
@@ -899,7 +1002,7 @@ fn advance(
     by: &By<'_>,
 ) -> Result<Attempt> {
     let began = now();
-    let exhausted = if began >= episode.deadline_at {
+    let exhausted = if deadline_reached(&episode, began) {
         Some(RecoveryEndReason::Deadline)
     } else if episode.attempts >= MAX_ATTEMPTS {
         Some(RecoveryEndReason::Attempts)
@@ -918,7 +1021,7 @@ fn advance(
         By::Core => (Uuid::now_v7().to_string(), None),
         By::Duty { role, receipt } => (receipt.request.op_id.to_string(), Some((*role, *receipt))),
     };
-    let (result, seen) = service
+    let (result, seen, charge_look) = service
         .pty
         .recover_role(service, store, &episode, &op_id, duty);
     if matches!(result, Attempt::Later) {
@@ -943,9 +1046,10 @@ fn advance(
     else {
         return Ok(result);
     };
+    // A core that is closing writes no end and no wait of a recovery: the next one works it out anew.
     if matches!(
         result,
-        Attempt::GiveUp(_) | Attempt::Cancel(_) | Attempt::Failed(_)
+        Attempt::GiveUp(_) | Attempt::Cancel(_) | Attempt::Failed(_) | Attempt::Wait { .. }
     ) && service.pty.check_stopping().is_err()
     {
         return Ok(Attempt::Later);
@@ -976,6 +1080,7 @@ fn advance(
                 (*reason, *until, *evidence, account.clone()),
                 (began, seen, episode.due_at),
                 at,
+                charge_look.as_deref(),
             )?;
             drop(guard);
             publish_role(service, store, &episode);
@@ -1166,10 +1271,13 @@ fn schedule_wait(
     (reason, until, evidence, account): (&'static str, Option<i64>, bool, Option<String>),
     (began, seen, read): (i64, Option<i64>, Option<i64>),
     at: i64,
+    charge_look: Option<&ChargeLook>,
 ) -> Result<()> {
     // A wait for a sign-in shows no time. It keeps the known end of another account all the same:
     // until then the day is not counted, and the next look comes by it.
-    let shown = |until: Option<i64>| until.filter(|_| !matches!(reason, "sign_in" | SIGN_IN_CHECK));
+    let shown = |until: Option<i64>| {
+        until.filter(|_| !matches!(reason, "sign_in" | SIGN_IN_CHECK | EXTRA_CHARGES_UNANSWERED))
+    };
     // The next step of the looks for which no time is known: 1, 5, then 15 minutes.
     let next_step = |episode: &mut Episode| {
         let step = (episode.probe as usize).min(PROBE_DELAYS_MS.len() - 1);
@@ -1183,11 +1291,57 @@ fn schedule_wait(
     let was_held = episode.wait_reason.as_deref() == Some("account_held");
     let changed =
         episode.wait_reason.as_deref() != Some(reason) || episode.wait_due_at != shown(until);
+    if reason != EXTRA_CHARGES_UNANSWERED {
+        episode.finish_charge_wait(at);
+    }
     // The reset that a kept try waits behind stays while the reading after it is still to come.
     let behind = until.filter(|until| reason == "reading" && *until <= began);
     // One that has come since the attempt began is due now.
     let until = until.filter(|until| *until > began);
-    let due = if evidence && let Some(until) = until {
+    let due = if reason == EXTRA_CHARGES_UNANSWERED {
+        let same_charge_wait =
+            episode.wait_reason.as_deref() == Some(reason) && episode.account_id == account;
+        if !same_charge_wait {
+            episode.finish_charge_wait(at);
+            episode.wait_started_at = Some(at);
+        }
+        let row = account
+            .as_deref()
+            .map(|id| store.account(id))
+            .transpose()?
+            .flatten();
+        let shared = if let Some(row) = row.as_ref() {
+            let shared = match charge_look.filter(|look| look.matches(row)) {
+                Some(look) => look.finish(store, row)?,
+                None => live_charge_wait(store, row)?.cloned(),
+            };
+            if shared.is_none() && row.account.overage == AccountOverage::Unknown {
+                let wait = RecoveryWait {
+                    home: row.canonical.clone(),
+                    file_id: row.file_id.clone(),
+                    started_at: at,
+                    asked_at: 0,
+                    next_at: at.saturating_add(FIRST_CHARGE_RECHECK_MS),
+                    floor_until: None,
+                    notified: false,
+                };
+                store.save_extra_charge_recovery_wait(row, Some(wait.clone()))?;
+                Some(wait)
+            } else {
+                shared
+            }
+        } else {
+            None
+        };
+        let next = shared.as_ref().map_or_else(
+            || at.saturating_add(FIRST_CHARGE_RECHECK_MS),
+            |wait| wait.next_at.max(at),
+        );
+        let next = until
+            .filter(|reset| *reset > at)
+            .map_or(next, |reset| next.min(reset));
+        next.max(shared.and_then(|wait| wait.floor_until).unwrap_or(at))
+    } else if evidence && let Some(until) = until {
         // A known future reset: wait for it, looking again now and then.
         episode.wait_started_at = None;
         // The row of a kept try names the reset of the account that was left: nothing is made
@@ -1197,7 +1351,7 @@ fn schedule_wait(
             && left_bound(store, &episode)?
                 .is_some_and(|left| account.as_deref() == Some(left.account.as_str()));
         // A client that said nothing can answer in a minute, whatever is known of another account.
-        let next = if reason == SIGN_IN_CHECK {
+        let next = if matches!(reason, SIGN_IN_CHECK | ANTIGRAVITY_PROOF) {
             next_step(&mut episode)
         } else {
             episode.probe = 0;
@@ -1238,7 +1392,11 @@ fn schedule_wait(
         Some(asked) if Some(asked) != read => due.min(asked),
         _ => due,
     };
-    episode.due_at = Some(due.min(episode.deadline_at));
+    episode.due_at = Some(if reason == EXTRA_CHARGES_UNANSWERED {
+        due
+    } else {
+        due.min(episode.deadline_at)
+    });
     let history = if changed {
         let mut row = HistoryRow::of(&episode, RecoveryHistoryKind::Waiting, at);
         row.reason = Some(reason.into());
@@ -1264,6 +1422,111 @@ fn schedule_wait(
         tell_try_failed(service, store, &mut episode, at)?;
     }
     Ok(())
+}
+
+fn live_charge_wait<'a>(store: &Store, row: &'a AccountRecord) -> Result<Option<&'a RecoveryWait>> {
+    let Some(wait) = row.extra_charge_recovery_wait() else {
+        return Ok(None);
+    };
+    Ok((!store
+        .extra_charge_waiters(Some(&row.account.id))?
+        .is_empty())
+    .then_some(wait))
+}
+
+/// One due account question, reserved before the store lock is released. Its new schedule is
+/// saved only after the reader ends and the attempt is still waiting for that same answer.
+pub(crate) struct ChargeLook {
+    service: Arc<Service>,
+    account: AccountRecord,
+    began: i64,
+    finished: Option<(i64, bool, Option<i64>)>,
+}
+
+impl ChargeLook {
+    pub(crate) fn ask(&mut self) {
+        let (sent, floor) = self
+            .service
+            .read_recovery_charge_limits(&self.account.account.id);
+        self.finished = Some((now(), sent, floor));
+    }
+
+    fn matches(&self, row: &AccountRecord) -> bool {
+        row.account.id == self.account.account.id
+            && row.account.overage == AccountOverage::Unknown
+            && row.account.sign_in == self.account.account.sign_in
+            && row.canonical == self.account.canonical
+            && row.file_id.same_object(&self.account.file_id)
+    }
+
+    fn finish(&self, store: &Store, row: &AccountRecord) -> Result<Option<RecoveryWait>> {
+        let previous = live_charge_wait(store, row)?;
+        let Some((finished, sent, floor)) = self.finished else {
+            return Ok(previous.cloned());
+        };
+        if self.service.pty.check_stopping().is_err() {
+            return Ok(previous.cloned());
+        }
+        let asked = previous.map_or(0, |wait| wait.asked_at);
+        let delay = if !sent || asked == 0 {
+            FIRST_CHARGE_RECHECK_MS
+        } else {
+            CHARGE_RECHECK_MS
+        };
+        let next_at = floor.unwrap_or_else(|| {
+            finished.saturating_add(delay.max(self.service.accounts.limits.min_interval_ms))
+        });
+        let wait = RecoveryWait {
+            home: row.canonical.clone(),
+            file_id: row.file_id.clone(),
+            started_at: previous.map_or(self.began, |wait| wait.started_at),
+            asked_at: if sent { finished } else { asked },
+            next_at,
+            // A reset that brought this look forward must not bypass its short retry too.
+            floor_until: (!sent).then_some(next_at),
+            notified: previous.is_some_and(|wait| wait.notified),
+        };
+        store.save_extra_charge_recovery_wait(row, Some(wait.clone()))?;
+        Ok(Some(wait))
+    }
+}
+
+impl Drop for ChargeLook {
+    fn drop(&mut self) {
+        self.service
+            .recovery
+            .charge_looks
+            .lock()
+            .expect("recovery charge looks poisoned")
+            .remove(&self.account.account.id);
+    }
+}
+
+pub(crate) fn claim_charge_look(
+    service: &Arc<Service>,
+    store: &Store,
+    row: &AccountRecord,
+    reset: Option<i64>,
+    at: i64,
+) -> Result<Option<ChargeLook>> {
+    if live_charge_wait(store, row)?.is_some_and(|wait| {
+        wait.floor_until.is_some_and(|floor| floor > at)
+            || wait.next_at > at && !reset.is_some_and(|reset| wait.asked_at < reset && reset <= at)
+    }) {
+        return Ok(None);
+    }
+    let claimed = service
+        .recovery
+        .charge_looks
+        .lock()
+        .expect("recovery charge looks poisoned")
+        .insert(row.account.id.clone());
+    Ok(claimed.then(|| ChargeLook {
+        service: Arc::clone(service),
+        account: row.clone(),
+        began: at,
+        finished: None,
+    }))
 }
 
 /// Whether the account that this wait is for has had the one try that its announced time allowed.
@@ -2266,7 +2529,7 @@ fn finish_episode(
             if restore_stop {
                 failed_try(service, store, episode);
             }
-            write_failed(service, store, episode, reason.code(), history, at)?;
+            write_failed(service, store, episode, reason, history, at)?;
         }
         Finish::Cancelled(reason) => {
             write_cancelled(service, store, episode, reason.code(), at)?;
@@ -2292,6 +2555,9 @@ fn write_recovered(
     episode.closed_at = Some(at);
     episode.due_at = None;
     let mut history = vec![HistoryRow::of(episode, RecoveryHistoryKind::Recovered, at)];
+    if FreshAfterBilling::from_reason(episode.reason.as_deref()).is_some() {
+        owner_notice(episode, at, &mut history);
+    }
     let mail = pm_notice(store, episode, TaskNoticeEvent::Recovered, at, &mut history)?;
     service.trace("recovery.recovered");
     store.apply(&[Change::PutRecovery(RecoveryWrite {
@@ -2329,25 +2595,24 @@ fn write_failed(
     service: &Service,
     store: &mut Store,
     episode: &mut Episode,
-    reason: &str,
+    reason: &RecoveryEndReason,
     mut history: Vec<HistoryRow>,
     at: i64,
 ) -> Result<()> {
     episode.state = EpisodeState::Failed;
-    episode.reason = Some(reason.into());
+    let code = reason.code();
+    episode.reason = Some(match reason {
+        RecoveryEndReason::SuccessorCharges(charges) => charges.stored_reason(),
+        _ => code.into(),
+    });
     episode.closed_at = Some(at);
     episode.due_at = None;
     let mut failed = HistoryRow::of(episode, RecoveryHistoryKind::Failed, at);
-    failed.reason = Some(reason.into());
+    failed.reason = Some(code.into());
     history.push(failed);
     let work = open_work(store, &episode.role_id)?;
     let (mail, given) = failure_mails(store, episode, work.clone(), at, &mut history)?;
-    let notice = Uuid::now_v7().to_string();
-    episode.notice_id = Some(notice.clone());
-    let mut owner = HistoryRow::of(episode, RecoveryHistoryKind::OwnerNotice, at);
-    owner.reason = Some(reason.into());
-    owner.op_id = Some(notice);
-    history.push(owner);
+    owner_notice(episode, at, &mut history);
     service.trace("recovery.failed");
     let mut changes = vec![Change::PutRecovery(RecoveryWrite {
         policy: None,
@@ -2534,8 +2799,19 @@ fn outcome_text(
 ) -> Result<String> {
     let role = store.role(&episode.role_id)?;
     let title = role.as_ref().map_or("A role", |role| role.shown_title());
+    if let Some(charges) =
+        crate::wire::agents::RecoverySuccessorCharges::from_stored_reason(episode.reason.as_deref())
+    {
+        return Ok(format!(
+            "{title}: {}",
+            successor_charge_words(&charges, Language::English)
+        ));
+    }
     Ok(match event {
         TaskNoticeEvent::Recovered => {
+            if let Some(replacement) = FreshAfterBilling::from_reason(episode.reason.as_deref()) {
+                return Ok(format!("{title}: {}", replacement.english()));
+            }
             let cause = english_recovery_cause(episode.cause);
             format!("{title} was recovered after {cause} and resumed its session.")
         }
@@ -2618,6 +2894,23 @@ pub(crate) fn project_pm(
     })
 }
 
+fn owner_notice(episode: &mut Episode, at: i64, history: &mut Vec<HistoryRow>) {
+    let notice = Uuid::now_v7().to_string();
+    episode.notice_id = Some(notice.clone());
+    let mut owner = HistoryRow::of(episode, RecoveryHistoryKind::OwnerNotice, at);
+    owner.reason = if crate::wire::agents::RecoverySuccessorCharges::from_stored_reason(
+        episode.reason.as_deref(),
+    )
+    .is_some()
+    {
+        Some(crate::wire::agents::RecoverySuccessorCharges::display_reason().into())
+    } else {
+        episode.reason.clone()
+    };
+    owner.op_id = Some(notice);
+    history.push(owner);
+}
+
 /// Deliver the owner notifications whose outcome is committed and whose
 /// delivery is not; a restart after the commit delivers them once.
 fn deliver_owner_notices(service: &Arc<Service>, store: &Arc<Mutex<Store>>) {
@@ -2646,13 +2939,22 @@ fn deliver_owner_notices(service: &Arc<Service>, store: &Arc<Mutex<Store>>) {
         let link = service
             .remote
             .terminal_link(&episode.terminal_id, &episode.project_id);
-        service.notifications.recovery_failed(
-            service,
-            names,
-            episode.reason.as_deref(),
-            client,
-            link,
-        );
+        let reason = episode.reason.as_deref();
+        if let Some(outcome) = FreshAfterBilling::from_reason(reason) {
+            service
+                .notifications
+                .recovery_replaced(service, names, outcome, link);
+        } else if let Some(charges) =
+            crate::wire::agents::RecoverySuccessorCharges::from_stored_reason(reason)
+        {
+            service
+                .notifications
+                .recovery_successor_charges(service, names, &charges, link);
+        } else {
+            service
+                .notifications
+                .recovery_failed(service, names, reason, client, link);
+        }
         let marked = store
             .lock()
             .expect("store poisoned")

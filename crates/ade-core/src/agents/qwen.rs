@@ -244,6 +244,7 @@ pub(crate) fn launch(
     let reports_enabled = settings.is_some();
     Ok(LaunchPlan {
         managed_prompt: None,
+        antigravity_pin: None,
         spec: LaunchSpec {
             program: account.program.clone(),
             args: args.into_iter().map(Into::into).collect(),

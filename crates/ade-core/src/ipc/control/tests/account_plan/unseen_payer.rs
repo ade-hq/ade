@@ -209,6 +209,93 @@ async fn a_consent_to_extra_charges_ends_no_question_of_an_unnamed_start_on_anti
     launches.recv_timeout(BOUND).unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_antigravity_account_that_can_charge_starts_after_approval() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (project, account, launches, mut pm) = a_team(&core, &mut owner, "possible", true).await;
+    let mut args = unnamed(&project, "named", "antigravity");
+    args["account_id"] = json!(account.id);
+
+    let asked = pm
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(asked["error"]["code"], "approval_required", "{asked}");
+    assert!(
+        asked["error"]["details"]["reasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.contains(&json!("overage_account"))),
+        "{asked}"
+    );
+    assert!(launches.try_recv().is_err(), "started before approval");
+
+    let started = after_a_yes(&mut owner, &mut pm, (&asked, &args)).await;
+    assert_account(ok(&started), &account);
+    launches.recv_timeout(BOUND).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_antigravity_account_that_can_now_charge_needs_a_new_approval() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (project, account, launches, mut pm) = beside_a_pm(&core, &mut owner).await;
+    let mut args = unnamed(&project, "named", "antigravity");
+    args["account_id"] = json!(account.id);
+
+    let asked = pm
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(asked["error"]["code"], "approval_required", "{asked}");
+    assert_eq!(
+        asked["error"]["details"]["reasons"],
+        json!(["overage_account"])
+    );
+    let approval = &asked["error"]["details"]["approval_id"];
+    let yes = json!({"approval_id": approval, "decision": "approve"});
+    ok(&owner.req("control.approval.decide", yes).await);
+    says(&mut owner, &account, "possible").await;
+
+    pm.id += 1;
+    pm.send(
+        &json!({"t":"req", "id":pm.id, "op":"agent.start", "op_id":Uuid::now_v7(),
+            "approval":{"approval_id":approval}, "args":args}),
+    )
+    .await;
+    let refused = pm.read().await;
+    assert_eq!(refused["error"]["code"], "approval_invalid", "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["reason"], "terms_changed",
+        "{refused}"
+    );
+    assert!(
+        refused["error"]["details"]["changed"]
+            .as_array()
+            .is_some_and(|fields| fields.contains(&json!("overage"))),
+        "{refused}"
+    );
+    assert!(launches.try_recv().is_err(), "started on the old approval");
+
+    let asked_again = pm.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_eq!(
+        asked_again["error"]["code"], "approval_required",
+        "{asked_again}"
+    );
+    assert_ne!(
+        asked_again["error"]["details"]["approval_id"], *approval,
+        "{asked_again}"
+    );
+    assert!(
+        asked_again["error"]["details"]["reasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.contains(&json!("overage_account"))),
+        "{asked_again}"
+    );
+    assert!(
+        launches.try_recv().is_err(),
+        "started before the new approval"
+    );
+}
+
 /// Event: while such a request waits, the person allows paid work after the limit for the account at
 /// another request of the project, and then says yes to this one. Who pays was asked from the start,
 /// so the consent brings no new question and the yes still holds.
@@ -404,7 +491,7 @@ async fn no_extra_charges_end_no_question_in_a_project_that_never_chose_its_acco
 }
 
 /// The person starts a worker on Antigravity, by the account's name or without it, and is not asked.
-async fn the_person_starts(
+pub(super) async fn the_person_starts(
     owner: &mut Client,
     project: &str,
     launches: &mpsc::Receiver<u32>,
@@ -430,7 +517,7 @@ async fn restarts(agent: &mut Client, started: &Value, generation: u64, session:
 }
 
 /// The agent's session is proven and has its record, so it can go on.
-async fn has_a_session(core: &Core, account: &Account, terminal: &Value) -> String {
+pub(super) async fn has_a_session(core: &Core, account: &Account, terminal: &Value) -> String {
     let session = Uuid::now_v7().to_string();
     let logs = (account.home.join("brain").join(&session)).join(".system_generated/logs");
     fs::create_dir_all(&logs).unwrap();
@@ -536,6 +623,155 @@ async fn an_agent_that_has_said_nothing_since_its_return_goes_on_unasked() {
     assert_nobody_is_asked(&mut owner, &project).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pristine_antigravity_resume_checks_credits_again() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (project, account, launches, mut pm) = a_team(&core, &mut owner, "none", false).await;
+    let started = the_person_starts(&mut owner, &project, &launches, (&account, false)).await;
+    has_a_session(&core, &account, &started["terminal"]).await;
+    let resumed = restarts(&mut pm, &started, 1, "resume").await;
+    let idle = ok(&resumed);
+    launches.recv_timeout(BOUND).unwrap();
+    let binding = adapter(&core, &idle["terminal"]).unwrap();
+    assert_eq!(binding["binding"]["session"]["verification"], "pending");
+
+    fs::write(
+        account.home.join("settings.json"),
+        r#"{"useG1Credits":true}"#,
+    )
+    .unwrap();
+    let asked = restarts(&mut pm, &started, 2, "resume").await;
+
+    assert_asking_about_antigravity(&mut owner, &project, &account, &asked).await;
+    assert!(launches.try_recv().is_err());
+    assert!(terminal_generation(&core, &started["terminal"], 3).is_none());
+}
+
+async fn assert_asking_about_antigravity(
+    owner: &mut Client,
+    project: &str,
+    account: &Account,
+    reply: &Value,
+) -> Value {
+    let error = &reply["error"];
+    assert_eq!(error["code"], "approval_required", "{reply}");
+    assert!(
+        error["details"]["reasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.contains(&json!("payer_unknown"))),
+        "{reply}"
+    );
+    let cards = owner
+        .req("control.approval.list", json!({"project_id":project}))
+        .await;
+    let card = ok(&cards)["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["id"] == error["details"]["approval_id"] && card["state"] == "pending")
+        .unwrap_or_else(|| panic!("the request is missing from Waiting for you: {cards}"));
+    assert_eq!(card["subject"]["terms"]["account_id"], account.id);
+    card.clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_antigravity_account_needs_current_proof_for_a_start_and_a_new_session() {
+    for google_cloud in [false, true] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let (project, account, launches, mut pm) = a_team(&core, &mut owner, "none", false).await;
+        let first = the_person_starts(&mut owner, &project, &launches, (&account, true)).await;
+        says(&mut owner, &account, "possible").await;
+        consents(&mut owner, &project, &account).await;
+        if google_cloud {
+            let directory = core.service().platform.paths.home().join(".gemini/config");
+            fs::create_dir_all(&directory).unwrap();
+            fs::write(
+                directory.join("config.json"),
+                r#"{"userSettings":{"enableAdc":true}}"#,
+            )
+            .unwrap();
+        } else {
+            fs::write(
+                account.home.join("settings.json"),
+                r#"{"useG1Credits":true}"#,
+            )
+            .unwrap();
+        }
+
+        let asked = restarts(&mut pm, &first, 1, "new").await;
+        let card = assert_asking_about_antigravity(&mut owner, &project, &account, &asked).await;
+        if google_cloud {
+            assert_eq!(
+                card["subject"]["terms"]["paid_elsewhere"]["path"],
+                "~/.gemini/config/config.json"
+            );
+        }
+        assert!(terminal_generation(&core, &first["terminal"], 1).is_some());
+        assert!(launches.try_recv().is_err());
+
+        let stopped = owner
+            .mutation("agent.stop", stop(&first), Uuid::now_v7())
+            .await;
+        ok(&stopped);
+        let r = pm
+            .mutation(
+                "agent.start",
+                unnamed(&project, "worker", "antigravity"),
+                Uuid::now_v7(),
+            )
+            .await;
+        assert_asking_about_antigravity(&mut owner, &project, &account, &r).await;
+        assert!(launches.try_recv().is_err());
+        assert!(terminal_generation(&core, &first["terminal"], 2).is_none());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_saved_antigravity_account_starts_unasked_with_credits_pinned_off() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (project, account, launches, mut pm) = a_team(&core, &mut owner, "none", false).await;
+    let first = the_person_starts(&mut owner, &project, &launches, (&account, true)).await;
+    let stopped = owner
+        .mutation("agent.stop", stop(&first), Uuid::now_v7())
+        .await;
+    ok(&stopped);
+    let (sent, settings) = mpsc::channel();
+    core.machine.register_program(
+        core.root.path().join("bin/agy"),
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"1.5.32\n").unwrap();
+            } else if args == ["usage", "--json"] {
+                ctx.write_out(&super::failed_answers::agy_usage()).unwrap();
+            } else {
+                let path = &args
+                    .windows(2)
+                    .find(|pair| pair[0] == "--settings")
+                    .unwrap()[1];
+                let config: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+                sent.send(config).unwrap();
+                while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                    ctx.next_event(true, BOUND)
+                {}
+            }
+        }),
+    );
+
+    let started = pm
+        .mutation(
+            "agent.start",
+            unnamed(&project, "worker", "antigravity"),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_account(ok(&started), &account);
+    assert_eq!(settings.recv_timeout(BOUND).unwrap()["useG1Credits"], false);
+    assert_nobody_is_asked(&mut owner, &project).await;
+}
+
 /// The worker waits for its person, on a client that was too old for adehq when it started.
 fn waits_on_an_old_client(core: &Core, terminal: &Value) {
     let shared = core.service().store_handle().unwrap();
@@ -588,6 +824,48 @@ async fn a_new_session_that_adehq_opens_after_a_restart_asks_nobody() {
     assert_nobody_is_asked(&mut owner, &project).await;
 }
 
+async fn reopen_antigravity_without_subscription_proof(kind: crate::wire::accounts::AccountKind) {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (account, replies, launches) =
+        super::failed_answers::agy_with_kind(&core, &mut owner, kind).await;
+    let started = the_person_starts(&mut owner, &project, &launches, (&account, true)).await;
+    waits_on_an_old_client(&core, &started["terminal"]);
+    let closed = owner
+        .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
+        .await;
+    assert_eq!(ok(&closed)["failures"], json!([]), "{closed}");
+    replies.store(1, Ordering::Release);
+
+    core.restart();
+    let mut owner = core.owner().await;
+    let status = owner.req("core.status", json!({})).await;
+    let back = &ok(&status)["restore_summary"];
+    assert_eq!(
+        back[0]["state"], "started_new",
+        "reopening the window must bring the agent back on {kind:?}: {back}"
+    );
+    launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(began(&core, &started, 2).0, "new");
+    assert_eq!(
+        replies.load(Ordering::Acquire),
+        1,
+        "reopening the window must not ask for subscription proof"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reopening_the_window_brings_back_antigravity_on_a_key() {
+    reopen_antigravity_without_subscription_proof(crate::wire::accounts::AccountKind::ApiKey).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reopening_the_window_brings_back_antigravity_without_a_quota_reply() {
+    reopen_antigravity_without_subscription_proof(crate::wire::accounts::AccountKind::Subscription)
+        .await;
+}
+
 /// Event: the computer restarts while a worker works on Antigravity and is to come back by itself.
 /// A recovery takes no account there, whatever was said of it. It asks nobody and starts nothing, and
 /// the person sees at the role that it was not brought back and why, and is told.
@@ -602,6 +880,14 @@ async fn a_recovery_on_antigravity_asks_nobody() {
     let (project, only, launches, _pm) = a_team(&core, &mut owner, "none", false).await;
     let started = the_person_starts(&mut owner, &project, &launches, (&only, false)).await;
     has_a_session(&core, &only, &started["terminal"]).await;
+    // The person enables Google Cloud after starting the conversation.
+    let home = core.service().platform.paths.home().join(".gemini/config");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(
+        home.join("config.json"),
+        r#"{"userSettings":{"enableAdc":true}}"#,
+    )
+    .unwrap();
     reboot_policy(&mut owner, &started).await;
     core.restart();
     let mut owner = core.owner().await;
@@ -617,4 +903,236 @@ async fn a_recovery_on_antigravity_asks_nobody() {
     assert_nobody_is_asked(&mut owner, &project).await;
     assert!(launches.try_recv().is_err());
     assert!(terminal_generation(&core, &started["terminal"], 2).is_none());
+}
+
+/// A reboot can restore a verified Antigravity conversation on its original subscription.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reboot_recovers_antigravity_when_the_subscription_is_proved() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let (project, account, launches, _pm) = a_team(&core, &mut owner, "none", false).await;
+    fs::write(
+        account.home.join("settings.json"),
+        r#"{"useG1Credits":false}"#,
+    )
+    .unwrap();
+    let started = the_person_starts(&mut owner, &project, &launches, (&account, true)).await;
+    let session = has_a_session(&core, &account, &started["terminal"]).await;
+    reboot_policy(&mut owner, &started).await;
+
+    core.restart();
+    let mut owner = core.owner().await;
+    let deadline = Instant::now() + BOUND;
+    let launched = loop {
+        let response = owner.req("role.list", json!({"project_id":project})).await;
+        let roles = ok(&response)["roles"].as_array().unwrap();
+        let role = roles
+            .iter()
+            .find(|role| role["id"] == started["role"]["id"])
+            .unwrap();
+        let last = &role["recovery"]["last"];
+        let resumed = terminal_generation(&core, &started["terminal"], 2).is_some();
+        if resumed || last["outcome"] == "failed" || Instant::now() >= deadline {
+            break (resumed, last["reason"].clone());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(
+        launched,
+        (true, Value::Null),
+        "the proved subscription should resume"
+    );
+    launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(began(&core, &started, 2), (json!("resume"), json!(session)));
+    assert_nobody_is_asked(&mut owner, &project).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reboot_does_not_start_an_antigravity_account_with_an_open_charge_answer() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let (project, account, launches, _pm) = a_team(&core, &mut owner, "unknown", false).await;
+    let started = the_person_starts(&mut owner, &project, &launches, (&account, true)).await;
+    has_a_session(&core, &account, &started["terminal"]).await;
+    reboot_policy(&mut owner, &started).await;
+
+    core.restart();
+    let mut owner = core.owner().await;
+    let last = wait_recovery(&mut owner, &project, &started, "failed").await;
+    assert_eq!(last["reason"], "extra_charges_unchecked", "{last}");
+    assert!(launches.try_recv().is_err());
+    assert!(terminal_generation(&core, &started["terminal"], 2).is_none());
+    assert_nobody_is_asked(&mut owner, &project).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recovery_retries_after_antigravity_does_not_confirm_the_subscription() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (account, replies, launches) = agy(&core, &mut owner).await;
+    let started = the_person_starts(&mut owner, &project, &launches, (&account, true)).await;
+    let session = has_a_session(&core, &account, &started["terminal"]).await;
+    reboot_policy(&mut owner, &started).await;
+    replies.store(1, Ordering::Release);
+    core.restart();
+
+    let mut owner = core.owner().await;
+    let deadline = Instant::now() + BOUND;
+    let waiting = loop {
+        let response = owner.req("role.list", json!({"project_id":project})).await;
+        let roles = ok(&response)["roles"].as_array().unwrap();
+        let role = roles
+            .iter()
+            .find(|role| role["id"] == started["role"]["id"])
+            .unwrap();
+        let recovery = &role["recovery"];
+        let reason = &recovery["waiting"];
+        if !reason.is_null()
+            || recovery["last"]["outcome"] == "failed"
+            || Instant::now() >= deadline
+        {
+            break recovery.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(
+        waiting["waiting"], "antigravity_subscription_unverified",
+        "the stopped tab needs the wait reason that promises a retry: {waiting}"
+    );
+    assert!(launches.try_recv().is_err());
+
+    let due: i64 = core
+        .db()
+        .query_row(
+            "SELECT due_at FROM recovery_episodes WHERE role_id = ?1 AND state = 'waiting'",
+            [started["role"]["id"].as_str().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        due > now() + BOUND.as_millis() as i64,
+        "the next scheduled try must be later"
+    );
+
+    replies.store(0, Ordering::Release);
+    let checked = owner
+        .req("account.check_sign_in", json!({"account_id": account.id}))
+        .await;
+    assert_eq!(ok(&checked)["account"]["sign_in"]["state"], "signed_in");
+    let deadline = Instant::now() + BOUND;
+    while terminal_generation(&core, &started["terminal"], 2).is_none() && Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        terminal_generation(&core, &started["terminal"], 2).is_some(),
+        "the successful sign-in check should wake recovery before the next scheduled try"
+    );
+    launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(began(&core, &started, 2), (json!("resume"), json!(session)));
+    assert_nobody_is_asked(&mut owner, &project).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approving_a_promotion_does_not_approve_new_antigravity_charges() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (project, account, launches, mut pm) = a_team(&core, &mut owner, "none", false).await;
+    let started = the_person_starts(&mut owner, &project, &launches, (&account, true)).await;
+    has_a_session(&core, &account, &started["terminal"]).await;
+    ok(&owner
+        .mutation("agent.stop", stop(&started), Uuid::now_v7())
+        .await);
+
+    let args = json!({
+        "project_id":project,"role":{"key":started["role"]["key"]},"control":{"set":"lead"}
+    });
+    let first = pm
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(first["error"]["code"], "approval_required", "{first}");
+    assert_eq!(
+        first["error"]["details"]["reasons"],
+        json!(["standing_role"]),
+        "{first}"
+    );
+    fs::write(
+        account.home.join("settings.json"),
+        r#"{"useG1Credits":true}"#,
+    )
+    .unwrap();
+    let refused = after_a_yes(&mut owner, &mut pm, (&first, &args)).await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "terms_changed",
+        "{refused}"
+    );
+
+    let asked = pm.mutation("agent.start", args, Uuid::now_v7()).await;
+    let card = assert_asking_about_antigravity(&mut owner, &project, &account, &asked).await;
+    assert!(
+        card["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("standing_role")),
+        "{card}"
+    );
+    assert!(launches.try_recv().is_err());
+    assert!(terminal_generation(&core, &started["terminal"], 2).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_antigravity_request_discloses_google_cloud_and_cannot_reuse_the_yes_for_credits() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let (project, account, launches, mut pm) = a_team(&core, &mut owner, "none", false).await;
+    let directory = core.service().platform.paths.home().join(".gemini/config");
+    fs::create_dir_all(&directory).unwrap();
+    let config = directory.join("config.json");
+    fs::write(&config, r#"{"userSettings":{"enableAdc":true}}"#).unwrap();
+    let mut args = unnamed(&project, "cloud", "antigravity");
+    args["account_id"] = json!(account.id);
+    let asked = pm
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    let card = assert_asking_about_antigravity(&mut owner, &project, &account, &asked).await;
+    assert_eq!(
+        card["subject"]["terms"]["paid_elsewhere"]["path"], "~/.gemini/config/config.json",
+        "{card}"
+    );
+    let started = after_a_yes(&mut owner, &mut pm, (&asked, &args)).await;
+    assert_account(ok(&started), &account);
+    launches.recv_timeout(BOUND).unwrap();
+
+    fs::write(config, r#"{"userSettings":{"enableAdc":false}}"#).unwrap();
+    fs::write(
+        account.home.join("settings.json"),
+        r#"{"useG1Credits":true}"#,
+    )
+    .unwrap();
+    let asked = restarts(&mut pm, ok(&started), 1, "new").await;
+    let card = assert_asking_about_antigravity(&mut owner, &project, &account, &asked).await;
+    assert_eq!(
+        card["reasons"],
+        json!(["overage_account", "payer_unknown"]),
+        "{card}"
+    );
+    assert_eq!(
+        card["subject"]["terms"]["paid_elsewhere"],
+        json!({"kind":"way"}),
+        "{card}"
+    );
+    assert!(launches.try_recv().is_err());
 }

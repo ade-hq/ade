@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::{
-    ci::origin_url,
-    git::{RepositoryIdentity, verify_identity},
+    ci::origin_url_with,
+    git::{RepositoryIdentity, git, verify_identity_with},
     hosts::{CommitChecks, HostError, Operation},
     ipc::{Caller, error, internal},
     store::{Store, StoreError},
@@ -34,6 +34,8 @@ use crate::{
 
 use super::TaskFault;
 
+mod poll_git;
+pub(crate) use poll_git::ClosingRead;
 mod silent;
 pub(crate) mod standing;
 
@@ -376,6 +378,7 @@ impl Target {
 #[derive(Default)]
 pub(crate) struct Reader {
     reads: Mutex<()>,
+    poll_git: poll_git::InFlight,
     observed: Mutex<HashMap<Target, Observation>>,
     standing: Mutex<HashMap<Target, standing::Seen>>,
     silent: Mutex<silent::Memory>,
@@ -520,12 +523,12 @@ pub(crate) fn read_for_merge(
     checks: &TaskCiChecks,
 ) -> CiResult {
     let target = Target::new(project_id, head, TaskWaitForChecks::Merge);
-    refresh_checks(service, &target, false, Some(checks))
+    refresh_checks(service, &target, false, Some(checks), None)
         .unwrap_or_else(|_| CiResult::without_receipts(State::Unavailable))
 }
 
 fn refresh(service: &Service, target: &Target, background: bool) -> Result<CiResult, ()> {
-    refresh_checks(service, target, background, None)
+    refresh_checks(service, target, background, None, None)
 }
 
 /// What the core reads on its own.
@@ -541,6 +544,7 @@ fn refresh_checks(
     target: &Target,
     background: bool,
     asked: Option<&TaskCiChecks>,
+    poll_reason: Option<poll_git::Reason>,
 ) -> Result<CiResult, ()> {
     let wanted = |store: &Store| match asked {
         Some(checks) => Ok(checks.clone()),
@@ -573,17 +577,28 @@ fn refresh_checks(
         return Err(());
     }
     service.ci.wait_for_read();
+    let poll_read = poll_reason.map(|reason| poll_git::Read {
+        service,
+        store: &store,
+        target,
+        project: &project,
+        reason,
+    });
+    let read = |cwd: &std::path::Path, args: &[&str]| match &poll_read {
+        Some(poll_read) => poll_read.run(cwd, args),
+        None => git(&service.git, cwd, args),
+    };
     let binding = service.with_git_context(&store, |context| {
         let turn = context
             .queue
             .enter(&project.common_dir)
             .map_err(|_| HostError::ProviderUnavailable)?;
-        match verify_identity(context, &turn, &project) {
+        match verify_identity_with(context, &turn, &project, &read) {
             Ok(RepositoryIdentity::Unchanged) => {}
             Ok(_) => return Err(HostError::Stale),
             Err(_) => return Err(HostError::ProviderUnavailable),
         }
-        let remote = origin_url(context.runner, project.canonical_path.as_path())
+        let remote = origin_url_with(project.canonical_path.as_path(), &read)
             .map_err(|()| HostError::ProviderUnavailable)?;
         Ok(service.hosts.bind("origin", remote.as_deref()))
     });
@@ -610,8 +625,15 @@ fn refresh_checks(
             && reading.receipts.is_empty()
             && old.is_empty()
             && let Some(binding) = &binding
-            && silent::expected(service, &store, &project, binding, target, at, background)
-                == Ok(false)
+            && silent::expected(
+                service,
+                &store,
+                &|args| read(project.canonical_path.as_path(), args),
+                binding,
+                target,
+                at,
+                background,
+            ) == Ok(false)
         {
             no_checks = true;
             return Ok(None);
@@ -636,6 +658,9 @@ fn refresh_checks(
         || current.canonical_path != project.canonical_path
         || current.common_dir_file_id != project.common_dir_file_id
         || current.file_id != project.file_id
+        || poll_read
+            .as_ref()
+            .is_some_and(|read| !read.eligible(&store))
         || wanted(&store)? != checks
     {
         return Err(());
@@ -755,11 +780,16 @@ fn poll(service: &Service) {
                     head,
                     scope: TaskWaitForChecks::Merge,
                 },
-                false,
+                (poll_git::Reason::OpenTask, false),
             )
         })
         .collect();
-    targets.extend(waits.targets.keys().cloned().map(|target| (target, true)));
+    for target in waits.targets.keys() {
+        targets
+            .entry(target.clone())
+            .or_insert((poll_git::Reason::ExplicitWait, false))
+            .1 = true;
+    }
     drop(waits);
     let mut observed = service
         .ci_receipts
@@ -785,19 +815,19 @@ fn poll(service: &Service) {
     let at = now();
     let due = targets
         .into_iter()
-        .filter_map(|(target, waiting)| {
+        .filter_map(|(target, (reason, waiting))| {
             let checks = target.checks(&mut commits).ok()??;
             let read = observed.get(&target).filter(|o| o.checks == checks);
             (checks != TaskCiChecks::None
                 && read.is_none_or(|o| o.due(waiting, at, o.read.elapsed())))
-            .then_some((read.map(|o| o.read), target))
+            .then_some((read.map(|o| o.read), target, reason))
         })
-        .min_by_key(|(at, _)| *at);
+        .min_by_key(|(at, _, _)| *at);
     drop(observed);
     drop(commits);
     drop(store);
-    if let Some((_, target)) = due {
-        let _ = refresh(service, &target, true);
+    if let Some((_, target, reason)) = due {
+        let _ = refresh_checks(service, &target, true, None, Some(reason));
     }
 }
 
@@ -1102,6 +1132,17 @@ pub(crate) fn prepare_wait(
 }
 
 impl Reader {
+    pub(crate) fn closing_read<'a>(
+        &self,
+        mut tasks: impl Iterator<Item = &'a serde_json::Value>,
+    ) -> Option<ClosingRead> {
+        self.poll_git.closing(|project, head| {
+            tasks.any(|task| {
+                task["project_id"].as_str() == Some(project) && task["head"].as_str() == Some(head)
+            })
+        })
+    }
+
     pub(crate) fn stop(&self) {
         self.stopping
             .store(true, std::sync::atomic::Ordering::Release);

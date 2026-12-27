@@ -545,6 +545,8 @@ function AccountItem(props: {
     missing: boolean;
     settings?: Result<"account.check_sign_in">["settings"];
   }>();
+  const antigravitySubscription = () =>
+    account().client === "antigravity" && account().kind === "subscription";
   const noNewAnswer = () => {
     const check = unanswered();
     return check?.at === account().sign_in.checked_at ? check : undefined;
@@ -726,6 +728,11 @@ function AccountItem(props: {
   // ADE-946: asked once the account is connected. Any other press here passes it by.
   const [checkingCharges, setCheckingCharges] = createSignal(false);
   const canCheckCharges = () => askedAccounts([account()]).length > 0;
+  const showChargeDetails = () =>
+    details() &&
+    canCheckCharges() &&
+    programChecksCharges(account()) &&
+    !refused();
   const chargesUnknown = () =>
     account().overage === "unknown" &&
     account().extra_charges?.codex_top_up !== "dont_know" &&
@@ -1124,10 +1131,12 @@ function AccountItem(props: {
               </>
             )}
           </Show>
-          <Show when={chargesAfterSignIn()}>
-            <br />
-            <span>{text.extraCharges.unchecked}</span>
-          </Show>
+        </p>
+        <p
+          class={chargesAfterSignIn() ? undefined : "visually-hidden"}
+          role="status"
+        >
+          {chargesAfterSignIn() ? text.extraCharges.unchecked : ""}
         </p>
         <Show when={chargesAfterSignIn()}>
           <button
@@ -1161,6 +1170,19 @@ function AccountItem(props: {
             {unansweredText(check())}
           </p>
         )}
+      </Show>
+      <Show
+        when={
+          antigravitySubscription() &&
+          !account().antigravity_google_cloud &&
+          !activeSignIn(account().sign_in.state) &&
+          !refused() &&
+          !noNewAnswer()
+        }
+      >
+        <p class="accounts-note" role="status">
+          {strings.core.unusable.antigravity_subscription_unverified}
+        </p>
       </Show>
       <Show when={replaced() ? null : refused()}>
         {(state) => <p class="accounts-warning">{text.homeState[state()]}</p>}
@@ -1308,11 +1330,7 @@ function AccountItem(props: {
             <dd>{text.projection[account().projection]}</dd>
           </div>
         </dl>
-        <Show
-          when={
-            canCheckCharges() && programChecksCharges(account()) && !refused()
-          }
-        >
+        <Show when={showChargeDetails()}>
           <div class="accounts-note">
             <Show when={programChargeLine(account())}>
               {(line) => <p aria-live="polite">{line()}</p>}

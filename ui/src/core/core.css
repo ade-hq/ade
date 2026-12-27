@@ -150,6 +150,10 @@
   font-size: var(--text-sm);
 }
 
+.core-progress-late {
+  display: block;
+}
+
 .first-run {
   display: grid;
   gap: var(--space-2);

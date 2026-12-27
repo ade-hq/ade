@@ -77,6 +77,7 @@ wire_enum!(RestartObstacle {
     Unsupported,
     Unverified,
     Metered,
+    ExtraChargesUnchecked,
     AccountHeld,
     Home,
     AlreadyRestarted,
@@ -210,6 +211,9 @@ pub struct Terminal {
     pub restore_limit: Option<RestoreLimit>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub return_stop_pending: bool,
+    /// A restart waits for the download of the dialogue's Claude Code (adapters.md 13.6).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dialogue_downloading: bool,
     /// An unsent line may stand in Claude Code's input (control.md 7.1).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsent_line: bool,
@@ -229,6 +233,10 @@ pub struct Terminal {
     /// Whether the agent stopped at its subscription limit has a way on without the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_goes_on: Option<bool>,
+    /// Room on the account was asked for after that stop, so its limit is known to be over. Only
+    /// beside `limit_goes_on: false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limit_room: bool,
     /// The turn is over, and the agent waits for work of its own and not for the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Background>,
@@ -289,7 +297,7 @@ pub struct HandSession {
 
 impl Terminal {
     /// What the connection sees by its features `agents`, `accounts`, `window_close` and
-    /// `unread_wait`, `try_failed_wait` and `limit_goes_on`.
+    /// `unread_wait`, `try_failed_wait` and `limit_goes_on`, which `limit_room` goes with.
     pub(crate) fn filter_features(
         &mut self,
         (agents, accounts, window_close, late): (bool, bool, bool, LateWaits),
@@ -299,6 +307,7 @@ impl Terminal {
             self.hand_session = None;
             self.waits = None;
             self.return_stop_pending = false;
+            self.dialogue_downloading = false;
             self.unsent_line = false;
             self.unread_mail = false;
             self.unread_mail_count = None;
@@ -322,6 +331,7 @@ impl Terminal {
         }
         if !agents || !accounts || !late.limit_goes_on {
             self.limit_goes_on = None;
+            self.limit_room = false;
         }
     }
 }

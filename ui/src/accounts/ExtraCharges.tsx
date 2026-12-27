@@ -35,6 +35,8 @@ const topUpAnswers = ["off", "on", "dont_know"] as const;
 export function ExtraChargesDialog(props: {
   actions: Pick<AccountActions, "list" | "update" | "readLimits">;
   accountId?: string;
+  /** An Antigravity payer refusal from the current plan preview. */
+  unverifiedAntigravity?: boolean;
   onClose: () => void;
 }) {
   const text = strings.accounts.extraCharges;
@@ -140,7 +142,7 @@ export function ExtraChargesDialog(props: {
                       <p>
                         {reading()}
                         <Show when={account.overage === "possible"}>
-                          {" "}
+                          {reading() === text.enabled ? ". " : " "}
                           {text.noAutoMove}
                         </Show>
                       </p>
@@ -216,7 +218,13 @@ export function ExtraChargesDialog(props: {
                   </Show>
                   {text.where[client]}
                 </p>
-                <Show when={payerUnseen({ client })}>
+                <Show
+                  when={
+                    client === "antigravity"
+                      ? props.unverifiedAntigravity
+                      : payerUnseen({ client })
+                  }
+                >
                   <p class="muted">
                     {strings.accounts.choice.unseen(
                       strings.accounts.clients[client],

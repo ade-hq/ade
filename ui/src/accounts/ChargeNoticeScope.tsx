@@ -1,0 +1,63 @@
+import type { JSX } from "@solidjs/web";
+import {
+  createContext,
+  createEffect,
+  createSignal,
+  onCleanup,
+  useContext,
+} from "solid-js";
+import type { Common_Account } from "../ipc/wire.generated";
+import { paidBilling } from "./paid-billing";
+
+type Notices = Map<string, string>;
+type NoticeContext = {
+  notices: () => Notices;
+  update: (row: string, account?: string) => void;
+};
+const NoticeScope = createContext<NoticeContext | null>(null);
+
+/** A roster can offer several starts on the same subscription. One row explains its charge. */
+export function ChargeNoticeScope(props: { children: JSX.Element }) {
+  const [notices, setNotices] = createSignal<Notices>(new Map());
+  const update = (row: string, account?: string) =>
+    setNotices((current) => {
+      if (current.get(row) === account) return current;
+      const next = new Map(current);
+      if (account) next.set(row, account);
+      else next.delete(row);
+      return next;
+    });
+  return (
+    <NoticeScope value={{ notices, update }}>{props.children}</NoticeScope>
+  );
+}
+
+export function useChargeNotice(
+  row: string,
+  account: () => Common_Account | undefined,
+  line: () => string | undefined,
+) {
+  const scope = useContext(NoticeScope);
+  const own = () => (line() ? row : undefined);
+  if (!scope) return { visible: line, descriptionId: own };
+  const subscription = () => {
+    if (!line()) return undefined;
+    const entry = account();
+    return entry?.kind === "subscription" && !paidBilling(entry)
+      ? entry.id
+      : undefined;
+  };
+  createEffect(subscription, (id) => scope.update(row, id));
+  onCleanup(() => scope.update(row));
+  const descriptionId = () => {
+    const id = subscription();
+    if (!id) return own();
+    for (const [entry, account] of scope.notices()) {
+      if (account === id) return entry;
+    }
+  };
+  return {
+    visible: () => (descriptionId() === row ? line() : undefined),
+    descriptionId,
+  };
+}

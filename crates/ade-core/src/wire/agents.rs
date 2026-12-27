@@ -663,7 +663,25 @@ pub struct RecoveryLast {
     pub outcome: RecoveryOutcome,
     pub cause: RecoveryCause,
     pub reason: Option<String>,
+    /// Accounts ruled out only by their extra charges after a refused subscription resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub successor_charges: Option<RecoverySuccessorCharges>,
+    /// The new generation where recovery started a separate conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_generation: Option<u64>,
     pub at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoverySuccessorCharges {
+    pub possible: RecoveryChargeGroup,
+    pub unchecked: RecoveryChargeGroup,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryChargeGroup {
+    pub names: Vec<String>,
+    pub more: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -779,6 +797,14 @@ pub struct ConfirmFullLimit {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ConfirmUnknownLimit {
+    pub offer_id: uuid::Uuid,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm_extra_charge: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StartArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<LocalDestination>,
@@ -813,6 +839,8 @@ pub struct StartArgs {
     pub expect_account_id: Option<Uuid7>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_full_limit: Option<ConfirmFullLimit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_unknown_limit: Option<ConfirmUnknownLimit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -852,6 +880,8 @@ pub struct RelaunchArgs {
     pub expect_account_id: Option<Uuid7>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm_full_limit: Option<ConfirmFullLimit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_unknown_limit: Option<ConfirmUnknownLimit>,
     #[serde(
         default,
         deserialize_with = "present_nullable",

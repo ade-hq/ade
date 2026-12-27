@@ -1,6 +1,7 @@
 //! Account-scoped catalogue discovery and response-time rate annotations.
 
 mod anthropic;
+mod antigravity;
 pub(super) mod claude_list;
 pub(crate) mod codex;
 mod qwen;
@@ -86,6 +87,7 @@ impl From<&AccountRecord> for AccountBinding {
 #[derive(Default)]
 pub(super) struct Catalogs {
     scopes: Mutex<Scopes>,
+    agy: antigravity::Lists,
     /// The lists that Claude Code gave for subscription accounts.
     pub(in crate::accounts) lists: claude_list::Lists,
 }
@@ -98,6 +100,7 @@ struct Scopes {
 
 impl Catalogs {
     pub(super) fn remove(&self, id: &str) {
+        self.agy.remove(id);
         let mut scopes = self.scopes.lock().expect("catalogue scopes poisoned");
         scopes.api.remove(id);
         scopes.codex.invalidate(id);
@@ -105,12 +108,16 @@ impl Catalogs {
 
     // The sign-in writer calls this after a change in state, method or identity.
     pub(super) fn unbind_api(&self, id: &str) {
+        self.agy.remove(id);
         let mut scopes = self.scopes.lock().expect("catalogue scopes poisoned");
         scopes.api.remove(id);
         scopes.codex.invalidate_observed(id);
     }
 
     pub(super) fn unbind_home(&self, row: &AccountRecord) {
+        if row.account.client == AccountClient::Antigravity {
+            self.agy.remove_binding(row);
+        }
         let id = &row.account.id;
         let mut scopes = self.scopes.lock().expect("catalogue scopes poisoned");
         if scopes.api.get(id).is_some_and(|scope| {
@@ -556,7 +563,10 @@ impl Service {
             }
             return Ok(PickTupleInput::Scoped(ScopedPickInput { launch, accounts }));
         }
-        if client != AccountClient::ClaudeCode {
+        if !matches!(
+            client,
+            AccountClient::ClaudeCode | AccountClient::Antigravity
+        ) {
             return Ok(PickTupleInput::Unsupported);
         }
         let accounts = store
@@ -580,6 +590,15 @@ impl Service {
             PickTupleInput::Accounts(accounts) => {
                 for row in accounts {
                     let supports = match row.account.kind {
+                        AccountKind::Subscription if tuple.client == AccountClient::Antigravity => {
+                            self.catalogue_access(&row).is_ok()
+                                && matching_snapshot(
+                                    &self.antigravity_list(&row, true),
+                                    tuple,
+                                    now(),
+                                )
+                                .is_some()
+                        }
                         AccountKind::Subscription => {
                             self.catalogue_access(&row).is_ok()
                                 && claude_offline_pick_model(&tuple.model)
@@ -787,6 +806,9 @@ impl Service {
                 )
             }
             AccountClient::QwenCode => self.qwen_model_catalog(args, &row, cwd, None)?,
+            AccountClient::Antigravity if row.account.kind == AccountKind::Subscription => {
+                (None, self.antigravity_list(&row, probe))
+            }
             _ => {
                 let (default, catalogue) = self.model_catalog_local(&row);
                 (
@@ -836,6 +858,11 @@ impl Service {
         let row = self
             .model_catalog_account(&selection)?
             .ok_or_else(internal)?;
+        if row.account.client == AccountClient::Antigravity
+            && row.account.kind == AccountKind::Subscription
+        {
+            return self.refresh_antigravity_list(principal, &selection, &row, args.mode);
+        }
         if row.account.client == AccountClient::ClaudeCode
             && row.account.kind == AccountKind::Subscription
         {
@@ -947,6 +974,78 @@ impl Service {
         Ok(self.model_catalog_result(args.client, Some(&row), default, catalogue))
     }
 
+    pub(crate) fn has_antigravity_models(&self, row: &AccountRecord) -> bool {
+        let list = self.accounts.model_catalogs.agy.cached(row);
+        list.status(now()) == Status::Ready
+    }
+
+    /// Settle a cold model list before an actual start chooses between the plan and the
+    /// ordinary approval path. The caller supplies the same deadline as the rest of the start.
+    pub(crate) fn refresh_antigravity_for_start(&self, row: &AccountRecord, until: Instant) {
+        if Instant::now() >= until || self.catalogue_access(row).is_err() {
+            return;
+        }
+        let lists = &self.accounts.model_catalogs.agy;
+        if let Some(attempt) = lists.begin(row, false) {
+            lists.finish(row, attempt, antigravity::read_until(self, row, until));
+        } else {
+            lists.wait(row, until);
+        }
+    }
+
+    fn antigravity_list(&self, row: &AccountRecord, probe: bool) -> Catalogue {
+        if let Err(reason) = self.catalogue_access(row) {
+            return Catalogue::local(Err(reason), false);
+        }
+        let lists = &self.accounts.model_catalogs.agy;
+        if probe && let Some(attempt) = lists.begin(row, false) {
+            lists.finish(row, attempt, antigravity::read(self, row));
+        }
+        lists.cached(row)
+    }
+
+    fn refresh_antigravity_list(
+        &self,
+        principal: &Principal,
+        selection: &ResolveArgs,
+        row: &AccountRecord,
+        mode: ModelRefreshMode,
+    ) -> Result<ModelOptionsResult> {
+        let lists = &self.accounts.model_catalogs.agy;
+        if !self.catalogue_still_selected(selection, row)? {
+            return self.read_model_catalog_passive(selection);
+        }
+        let attempt = {
+            let _pass = self
+                .lan
+                .fence
+                .pass(principal)
+                .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+            lists.begin(row, mode == ModelRefreshMode::Force)
+        };
+        if let Some(attempt) = attempt {
+            let answer = antigravity::read(self, row);
+            let current = self.catalogue_still_selected(selection, row);
+            let answer = if matches!(current, Ok(true)) {
+                answer
+            } else {
+                Err(Why::AuthRequired)
+            };
+            lists.finish(row, attempt, answer);
+            current?;
+        }
+        let _pass = self
+            .lan
+            .fence
+            .pass(principal)
+            .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+        let mut result = self.read_model_catalog_passive(selection)?;
+        if attempt.is_none() && mode == ModelRefreshMode::Force {
+            result.refresh_throttled = Some(true);
+        }
+        Ok(result)
+    }
+
     /// The list of a subscription account, asked of Claude Code with the limits when it is wanted
     /// (core-ipc.md 14.3). The account keeps the list it has until a new one is proved.
     fn refresh_claude_list(
@@ -981,7 +1080,7 @@ impl Service {
             .expect("store poisoned")
             .has_live_claude_account(id)
             .map_err(super::store_error)?;
-        let (_, asked) = self.claude_reading(id, live, true, &mut None)?;
+        let (_, asked) = self.claude_reading(id, live, true)?;
         let after = read();
         let mut result = self.read_model_catalog_passive(selection)?;
         if after == before

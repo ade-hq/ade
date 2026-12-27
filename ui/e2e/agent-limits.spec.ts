@@ -154,7 +154,7 @@ for (const [language, width] of [
         card.locator(".ov-agent-window").nth(n),
       );
       await expect(short!.locator(".ov-limit-note")).toHaveText(text.reset);
-      await expect(short!).not.toContainText("64");
+      await expect(short!).not.toContainText(/64|\b36\s*%/);
       await expect(week!.locator(".ov-limit-value")).toContainText("59");
       await expect(card.locator(".ov-agent-read")).toHaveText(text.read);
       await frame(
@@ -172,8 +172,8 @@ for (const [language, width] of [
       ]);
       // Only the two that have ended have words, and their numbers are gone.
       await expect(card.locator(".ov-limit-note")).toHaveText([...text.ended]);
-      await expect(card).not.toContainText("100");
-      await expect(card).not.toContainText("83");
+      await expect(card).not.toContainText(/100|\b0\s*%/);
+      await expect(card).not.toContainText(/83|\b17\s*%/);
       const windows = card.locator(".ov-agent-window");
       for (const [n, percent] of [
         [2, "59"],

@@ -3,7 +3,7 @@
 //! reads once which account it is and what to do. After another version is installed the core tries
 //! again by itself.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::*;
 use crate::{
@@ -17,10 +17,14 @@ use crate::{
 const KEY: &str = "billing_route_unknown";
 const VERSION: &str = "client_version";
 
+pub(in crate::pty::lifecycle) type NamedKeys = BTreeMap<String, AccountClient>;
+
 #[derive(Default)]
 pub(in crate::pty) struct KeptOff {
     /// The client's file as it was when a stopped agent began to wait for another one.
     programs: HashMap<(String, u64), ProgramFile>,
+    /// The file whose try has ended without a start and without a word, and was given once more.
+    given_again: HashMap<(String, u64), ProgramFile>,
     /// The accounts that the person has read of, each for one agent, and whether for a key.
     told: HashSet<(String, u64, String, bool)>,
 }
@@ -32,15 +36,15 @@ pub(in crate::pty::lifecycle) fn named_keys(
     from: &str,
     left_out: &BTreeSet<String>,
     skipped: &[AccountMoveSkip],
-) -> Result<BTreeSet<String>> {
+) -> Result<NamedKeys> {
     let refused = (skipped.iter())
         .filter(|skip| skip.reason == MoveSkipReason::BillingRouteUnknown)
         .map(|skip| &skip.account_id);
-    let mut keys = BTreeSet::new();
+    let mut keys = BTreeMap::new();
     for id in left_out.iter().chain(refused).filter(|id| *id != from) {
         let row = store.account(id).map_err(store_failure)?;
-        if row.is_some_and(|row| service.accounts.proofs.names_a_key(&row)) {
-            keys.insert(id.clone());
+        if let Some(row) = row.filter(|row| service.accounts.proofs.names_a_key(row)) {
+            keys.insert(id.clone(), row.account.client);
         }
     }
     Ok(keys)
@@ -53,12 +57,12 @@ pub(in crate::pty::lifecycle) fn tell(
     store: &Store,
     role: &AdapterRole,
     (terminal, generation): (&str, u64),
-    keys: &BTreeSet<String>,
+    keys: &NamedKeys,
     skipped: &[AccountMoveSkip],
 ) -> Result<()> {
     let versions =
         (skipped.iter()).filter_map(|skip| Some((&skip.account_id, Some(skip.client_version?))));
-    let kept: Vec<_> = keys.iter().map(|id| (id, None)).chain(versions).collect();
+    let kept: Vec<_> = keys.keys().map(|id| (id, None)).chain(versions).collect();
     if kept.is_empty() {
         return Ok(());
     }
@@ -121,7 +125,7 @@ pub(in crate::pty::lifecycle) fn tell_in_recovery(
     let told = store.told_in_episode(episode).map_err(store_failure)?;
     let told =
         |id: &str, why: &str| (told.iter()).any(|(account, reason)| account == id && reason == why);
-    keys.retain(|id| !told(id, KEY));
+    keys.retain(|id, _| !told(id, KEY));
     skipped.retain(|skip| !told(&skip.account_id, VERSION));
     let row = |id: &String, why: &str| {
         let mut row = HistoryRow::of(episode, RecoveryHistoryKind::Waiting, now());
@@ -129,7 +133,7 @@ pub(in crate::pty::lifecycle) fn tell_in_recovery(
         row.reason = Some(why.into());
         row
     };
-    let rows: Vec<_> = (keys.iter().map(|id| row(id, KEY)))
+    let rows: Vec<_> = (keys.keys().map(|id| row(id, KEY)))
         .chain(skipped.iter().map(|skip| row(&skip.account_id, VERSION)))
         .collect();
     if rows.is_empty() {
@@ -144,6 +148,62 @@ pub(in crate::pty::lifecycle) fn tell_in_recovery(
         mail: None,
     });
     store.apply(&[write]).map_err(store_failure)
+}
+
+/// The try for another version has ended without a start and without a word, so it does not count:
+/// the next look gives one more, once for each change of the file. After that one the block names
+/// the version no longer where the new one has answered.
+pub(in crate::pty::lifecycle) fn without_a_word(
+    service: &std::sync::Arc<Service>,
+    store: &SharedStore,
+    (terminal, generation): (&str, u64),
+) -> Result<()> {
+    let store = store.lock().expect("store poisoned");
+    let row = super::super::terminal(&store, terminal)?;
+    if row.generation != generation || row.closed_at.is_some() {
+        // The agent has been started, by this try or by somebody else meanwhile.
+        return Ok(());
+    }
+    {
+        let mut kept_off = service.pty.kept_off.lock().expect("kept off poisoned");
+        let key = (terminal.to_owned(), generation);
+        let Some(program) = kept_off.programs.get(&key).cloned() else {
+            return Ok(());
+        };
+        let given = kept_off.given_again.insert(key.clone(), program.clone());
+        if given.as_ref() != Some(&program) {
+            kept_off.programs.remove(&key);
+            return Ok(());
+        }
+    }
+    let Some(mut block) = store.active_move_block(terminal).map_err(store_failure)? else {
+        return Ok(());
+    };
+    let mut answered = BTreeSet::new();
+    for skip in block
+        .skipped
+        .iter()
+        .filter(|skip| skip.client_version.is_some())
+    {
+        let row = store.account(&skip.account_id).map_err(store_failure)?;
+        if row.is_none_or(|row| claude_usage::refused_version(&row).is_none()) {
+            answered.insert(skip.account_id.clone());
+        }
+    }
+    if answered.is_empty() {
+        return Ok(());
+    }
+    (block.skipped).retain(|skip| !answered.contains(&skip.account_id));
+    if block.skipped.is_empty() {
+        store
+            .clear_move_block(terminal, now())
+            .map_err(store_failure)?;
+    } else {
+        store
+            .update_move_block_skips(&block)
+            .map_err(store_failure)?;
+    }
+    service.pty.publish_updated(service, &store, row)
 }
 
 /// The accounts of a standing block that wait for another version of the client, if its file is

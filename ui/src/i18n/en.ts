@@ -189,8 +189,15 @@ const onToken = (accounts: readonly string[]) =>
     ? `The account ${namedAccounts(accounts)} is connected by a token, and adehq cannot tell whose subscription it is`
     : `The accounts ${namedAccounts(accounts)} are connected by a token, and adehq cannot tell whose subscriptions they are`;
 /** ADE-946: a program that never shows who pays. One account of it can be connected. */
+const antigravityProof = {
+  missing: "Could not confirm the Antigravity subscription.",
+  checkSignIn: "Open Antigravity and check the sign-in.",
+  retry: "adehq will try again by itself.",
+};
 const unseenPayer = (program: string) =>
-  `adehq does not pick the ${program} account by itself: the program does not show who pays for the work.`;
+  program === "Antigravity"
+    ? antigravityProof.missing
+    : `adehq does not pick the ${program} account by itself: the program does not show who pays for the work.`;
 /** So only the person starts an agent there. */
 const leftByToken = (accounts: readonly string[]) =>
   `${onToken(accounts)}, so it does not choose ${accounts.length === 1 ? "it" : "them"} on its own`;
@@ -1097,6 +1104,8 @@ export const en = {
     conversationChanged: `The conversation changed while ${appName} was copying it. Start it again. If it is open somewhere else, stop it there first.`,
     /** An older Antigravity takes the person's own settings, which lead off the subscription. */
     antigravityRoute: {
+      warning:
+        "Google Cloud sign-in is on: the work may be billed there and not to the plan.",
       provider: (version: string) =>
         `The agent was not started: in this version of Antigravity, your modelProvider setting would move it from the subscription to paying by an API key. Update Antigravity to ${version} or later, or remove modelProvider.`,
       cloud: (version: string) =>
@@ -1121,6 +1130,12 @@ export const en = {
     },
     /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
     unusable: {
+      antigravity_version:
+        "To start automatically, update Antigravity to version 1.5.32 or later.",
+      antigravity_settings: "Could not read the Antigravity settings.",
+      antigravity_adc:
+        "To start on the subscription, turn off Google Cloud sign-in in the Antigravity settings (enableAdc).",
+      antigravity_subscription_unverified: `${antigravityProof.missing} ${antigravityProof.checkSignIn}`,
       home_missing:
         "The account's folder is missing: it was deleted, moved or is not a folder",
       home_changed:
@@ -1202,6 +1217,7 @@ export const en = {
       chooseFullAccount: "Choose an account and start",
       chooseFullAccountHint: "To start anyway, choose an account yourself.",
       fullLimit: {
+        unknown: (name: string) => `The limits of “${name}” are unknown.`,
         full: (name?: string) =>
           name
             ? `The last reading showed the account “${name}” at its limit.`
@@ -1226,6 +1242,18 @@ export const en = {
         resume: "Resume",
         cancel: "Cancel",
       },
+      overageUnknown: (account: string) =>
+        `Not checked: whether “${account}” charges extra once the plan's limit is used up.`,
+      overagePossible: (account: string) =>
+        `Once the plan's limit is used up, “${account}” can spend money on top of it.`,
+      moveNeedsChargeCheck: (account: string, quota: string) =>
+        `${quota} is left on “${account}”, but adehq will not move there until you confirm that it has no extra charges.`,
+      moveChecksProgram: (account: string, quota: string) =>
+        `${quota} is left on “${account}”. adehq needs to check extra charges before moving there.`,
+      moveChargesPossible: (account: string, quota: string) =>
+        `${quota} is left on “${account}”, but extra charges are possible.`,
+      currentLimitNearlyUsed: (account: string) =>
+        `The limit on “${account}” is nearly used up.`,
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `adehq picks the model: ${model}.`,
       newByPlan: (account: string) =>
@@ -1953,6 +1981,8 @@ export const en = {
   terminal: {
     changingRole: "Updating the agent session…",
     startingRole: "Starting the agent…",
+    startLate:
+      "The start is still being prepared and goes on by itself. No need to press again.",
     role: {
       title: "Agent",
       resume: "Resume",
@@ -2512,6 +2542,8 @@ export const en = {
         versionMismatch:
           "This Claude Code version has not been verified for Dialogue yet. For now, you can write to the agent in the terminal.",
         preparing: "Preparing Claude Code for Dialogue…",
+        downloading:
+          "Downloading Claude Code for the dialogue. You can start in the terminal instead of waiting.",
         fetchFailed:
           "adehq could not download or verify its copy of Claude Code.",
         runInTerminal: "Run in terminal",
@@ -3006,6 +3038,8 @@ export const en = {
           : "the agent program cannot be restarted with a message",
       unverified: "the session is not confirmed",
       metered: "work on this account can cost money",
+      extra_charges_unchecked:
+        "could not check whether there are extra charges",
       account_held: "the account is on hold",
       home: "the account's folder is not usable",
       already_restarted: "it was already restarted after this reset",
@@ -6529,10 +6563,12 @@ export const en = {
       signedIn: "Signed in as",
       inBrowser: "Sign in to this account in the browser.",
       where: {
-        claude_code: "the Usage credits section must be off.",
+        claude_code:
+          "if the Usage credits section is off, nothing extra can be charged.",
         codex:
-          "Settings, Usage: no credits on the balance, automatic reload off.",
-        antigravity: "The /settings command: Use AI Credits is off.",
+          "Settings, Usage: if there are no credits on the balance and automatic reload is off, nothing extra can be charged.",
+        antigravity:
+          "In Antigravity, type /settings: if Use AI Credits is off, nothing extra can be charged.",
       },
       answers: {
         none: "No extra charge",
@@ -6556,6 +6592,7 @@ export const en = {
       all: "All connected subscriptions",
       allHint:
         "Including ones you connect later. Paid keys are not part of this.",
+      allAppliesNow: "Applies at once, also to agents already at work.",
       chosen: "Only the ones I choose",
       chosenHint: "Tick the ones you want and put them in order.",
       pick: "adehq picks a model for the task, then the first account from the top that has that model and some limit left.",
@@ -6626,7 +6663,9 @@ export const en = {
       byToken:
         "adehq does not pick it by itself: it is connected by a token, and adehq cannot tell whose subscription it is.",
       payerUnseen: (program: string) =>
-        `adehq does not pick it by itself: ${program} does not show who pays for the work.`,
+        program === "Antigravity"
+          ? antigravityProof.missing
+          : `adehq does not pick it by itself: ${program} does not show who pays for the work.`,
       signedByKey:
         "adehq does not pick it by itself: it is signed in with a paid key.",
       held: (until: string) =>
@@ -7427,6 +7466,10 @@ export const en = {
         reset
           ? `Subscription limit reached, resets ${at(reset)}`
           : "Subscription limit reached",
+      /** ADE-1024: nothing starts the agent, and the limit is over: read, or only by its time. */
+      limitHasReset: "The limit has reset. Start the agent yourself.",
+      resetTimePassed:
+        "The limit's reset time has passed. Start the agent yourself.",
       startAfterReset:
         "adehq will not go on by itself: start the agent after the reset.",
       startWhenLimitFree:
@@ -7769,6 +7812,7 @@ export const en = {
       vendor: "Vendor instructions",
     },
     antigravity: {
+      proof: antigravityProof,
       fixed:
         "Antigravity has one folder per system user, ~/.gemini/antigravity-cli, and adehq cannot create another one for it.",
       install: "Install the Antigravity CLI with Google's instructions.",
@@ -8522,6 +8566,9 @@ export const en = {
         settling: "for the old process to end",
         duty: "for the duty role to ask",
         sign_in_check: "for the account's sign-in check",
+        extra_charges_unanswered: "for an answer about extra charges",
+        antigravity_subscription_unverified:
+          "for the Antigravity subscription check",
         sign_in: "for a sign-in to the account",
         account_held: "for the account's hold to end",
         model_overloaded: "for the provider's model to have capacity",
@@ -8537,6 +8584,10 @@ export const en = {
       tryFailed: "the try failed, start the agent",
       /** In place of a stopped agent's state (ADE-750). */
       comesBack: {
+        waitingForCharges: (program: string) =>
+          `The agent comes back once ${program} says whether there are extra charges.`,
+        chargesUnchecked:
+          "Could not check whether there are extra charges. Start the agent yourself.",
         starting: "adehq is starting the agent again",
         next: (at: string) =>
           `adehq will start the agent again, next try: ${moment(at)}`,
@@ -8599,6 +8650,8 @@ export const en = {
         account_policy: "the account is not allowed here",
         account_removed: "the account was removed",
         metered: "work on this account can cost money",
+        extra_charges_unchecked:
+          "could not check whether there are extra charges",
         sign_in: "the account needs a sign-in",
         checkout: "the worktree is gone",
         identity_mismatch: "another session answered",
@@ -8621,6 +8674,32 @@ export const en = {
         reason: string | null,
         at: string,
       ) => `${outcome} ${cause}${reason ? `: ${reason}` : ""}, ${moment(at)}`,
+      successorAccountNames: ({
+        names,
+        more,
+      }: {
+        names: string[];
+        more: number;
+      }) => {
+        const quoted = names.map((name) => `“${name}”`);
+        return more
+          ? `${quoted.join(", ")} and ${more} more`
+          : quoted.join(" and ");
+      },
+      successorCharges: (possible: string, unchecked: string) => {
+        const details = !possible
+          ? `it was not checked whether ${unchecked} can have extra charges`
+          : unchecked
+            ? `extra charges are possible on ${possible} and were not checked on ${unchecked}`
+            : `extra charges are possible on ${possible}`;
+        return `The agent was not restored: it could not be confirmed that a subscription pays for the previous conversation, and ${details}. Start the agent yourself.`;
+      },
+      freshAfterBilling: {
+        withContext:
+          "The previous conversation was not continued: it could not be confirmed that a subscription pays for it. A new session was started and given the context. The previous one is kept.",
+        withoutContext:
+          "The previous conversation was not continued: it could not be confirmed that a subscription pays for it. A new session was started without the context. The previous one is kept.",
+      },
       restarted: (at: string) =>
         `adehq restarted the role after a limit reset, ${moment(at)}`,
       saved: (title: string) => `“${title}”: recovery saved.`,

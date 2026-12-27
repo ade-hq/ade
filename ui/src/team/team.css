@@ -2076,6 +2076,10 @@
   row-gap: var(--space-1);
 }
 
+.roster-start > .roster-charge-check {
+  margin-block-start: var(--space-1);
+}
+
 .roster-table[data-live] .agent-row[data-roster-start] .agent-row-name-text,
 .roster-table[data-live]:has(.roster-start)
   .agent-row[data-stopped]
@@ -2602,11 +2606,17 @@ textarea.role-input {
     display: contents;
   }
 
-  .roster-start button {
+  .roster-start > .role-tab-action > button {
     grid-column: 2;
     grid-row: 1;
     justify-self: end;
     margin-inline-end: var(--space-3);
+  }
+
+  .roster-start > .roster-charge-check {
+    grid-column: 1 / -1;
+    justify-self: start;
+    margin: 0 var(--space-3) var(--space-2);
   }
 
   .roster-start .role-action-reason,
@@ -2662,11 +2672,20 @@ textarea.role-input {
       display: grid;
     }
 
-    .roster-table[data-live][data-standalone] .roster-start button {
+    .roster-table[data-live][data-standalone]
+      .roster-start
+      > .role-tab-action
+      > button {
       grid-column: auto;
       grid-row: auto;
       justify-self: start;
       margin-inline-end: 0;
+    }
+
+    .roster-table[data-live][data-standalone]
+      .roster-start
+      > .roster-charge-check {
+      margin: var(--space-1) 0 0;
     }
 
     .roster-table[data-live][data-standalone]

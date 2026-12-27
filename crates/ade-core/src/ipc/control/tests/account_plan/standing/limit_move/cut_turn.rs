@@ -1,7 +1,7 @@
 //! A verified stop before Claude's idle report can hand off its unfinished turn.
 use super::super::super::{
     extra_usage::store_program_no,
-    failed_answers::agy,
+    failed_answers::agy_with_catalogue,
     keep_model::{policy, window_ends},
 };
 use super::*;
@@ -997,10 +997,24 @@ async fn a_cut_turn_needs_a_proved_antigravity_payer_and_never_considers_qwen() 
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let (pair, mut role, _, packs) = setup(&core, &mut owner).await;
-    let (antigravity, _, launches) = agy(&core, &mut owner).await;
+    let (antigravity, _, launches) = agy_with_catalogue(&core, &mut owner).await;
+    let features = [FEATURES, &["account_model_catalog"]].concat();
+    let (mut catalog_window, _) = core.hello(core.owner_pid, None, &features).await;
+    let catalog = catalog_window
+        .req(
+            "account.model_options_refresh",
+            json!({
+                "client":"antigravity", "account_id":antigravity.id, "mode":"force"
+            }),
+        )
+        .await;
+    assert_eq!(ok(&catalog)["models"][0]["id"], "gemini-4-neon-high");
+    // The catalogue and quota can be read even when Google Cloud can pay for a turn.
+    let config = core.service().platform.paths.home().join(".gemini/config");
+    fs::create_dir_all(&config).unwrap();
     fs::write(
-        antigravity.home.join("fixture-antigravity-model.txt"),
-        "gemini-4-neon-xhigh",
+        config.join("config.json"),
+        r#"{"userSettings":{"enableAdc":true}}"#,
     )
     .unwrap();
     let qwen = Account::register(&core, &mut owner, "qwen", AccountClient::QwenCode, false).await;

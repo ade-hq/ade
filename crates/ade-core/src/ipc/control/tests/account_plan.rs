@@ -1,5 +1,6 @@
 //! Managed account plans through the role dispatcher and fake vendor processes.
 
+mod adopted_codex_recovery;
 mod all_accounts;
 mod answer_letters;
 mod choice;
@@ -10,6 +11,7 @@ mod extra_usage;
 mod failback_reset;
 mod failed_answers;
 mod forbidden;
+mod held_conversation;
 mod history;
 mod holds;
 mod introduction;
@@ -19,6 +21,7 @@ mod kept_reserve;
 mod late_or_never;
 mod mail_wake;
 mod model_rows;
+mod move_steps;
 mod named_model;
 mod never_numbered;
 mod new_project;
@@ -43,6 +46,7 @@ mod slowdown;
 mod standing;
 mod team_dialogue;
 mod unknown_cost;
+mod unknown_limit;
 mod unread_wait;
 mod unseen_payer;
 mod who_chose;
@@ -333,6 +337,15 @@ fn fake_codex_with(
     on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
     on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
 ) -> mpsc::Receiver<Launch> {
+    fake_codex_at_version(core, "0.177.0", on_request, on_launch)
+}
+
+fn fake_codex_at_version(
+    core: &Core,
+    version: &'static str,
+    on_request: impl Fn(&ProcCtx, &str) + Send + Sync + 'static,
+    on_launch: impl Fn(u32, bool) + Send + Sync + 'static,
+) -> mpsc::Receiver<Launch> {
     let program = core.root.path().join("bin/codex");
     // The fake process table runs this program. Give the launcher a native shape
     // so the test can supply its observation of the spawned Codex process.
@@ -340,7 +353,7 @@ fn fake_codex_with(
     let (send, receive) = mpsc::channel();
     core.machine.register_program(program, Arc::new(move |ctx: ProcCtx, args| {
         if args == ["--version"] {
-            ctx.write_out(b"codex-cli 0.177.0\n").unwrap();
+            ctx.write_out(format!("codex-cli {version}\n").as_bytes()).unwrap();
         } else if args.last().is_some_and(|last| last == "app-server") {
             let mut buffer = Vec::new();
             while let Some(request) = protocol_line(&ctx, &mut buffer) {
@@ -2496,10 +2509,7 @@ async fn report_codex(
     resume: bool,
 ) {
     let (client, server) = tokio::io::duplex(65_536);
-    let mut peer = Client {
-        stream: client,
-        id: 0,
-    };
+    let mut peer = Client::new(client);
     let connection = tokio::spawn(ipc::connection(
         core.service(),
         Local::new(server),

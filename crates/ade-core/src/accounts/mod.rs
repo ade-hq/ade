@@ -1,6 +1,6 @@
 //! Accounts registry and launch resolution (accounts.md sections 1–3).
 
-mod agy_usage;
+pub(crate) mod agy_usage;
 pub(crate) mod billing_route;
 mod claude_introduction;
 mod claude_key;
@@ -35,10 +35,12 @@ pub(crate) mod moves;
 pub(crate) mod probe;
 mod projection;
 pub(crate) mod qwen_console;
+pub(crate) mod recovery_payer;
 pub mod scan;
 use home_binding::HomeBindingError;
 use probe::vendor_output;
 mod sign_in;
+pub(crate) mod sign_in_mark;
 mod versions;
 pub(crate) mod whole_run;
 pub(crate) use sign_in::{SIGN_IN_MARK, is_account_login};
@@ -80,9 +82,12 @@ use crate::{
 
 type Result<T> = std::result::Result<T, Error<ErrorCode>>;
 
+pub(crate) mod unknown_limit;
+
 pub(crate) struct Registry {
     pub(crate) vendor_timeout: Duration,
     pub(crate) limits: limits::Policy,
+    pub(crate) unknown_limits: unknown_limit::Offers,
     pub(crate) moves: moves::Policy,
     // The latest install of each client (accounts.md 2.7), in memory.
     pub(crate) installs: install::Installs,
@@ -110,6 +115,7 @@ struct SeenHome {
     state: HomeState,
     changed: bool,
     signed_in_as: Option<String>,
+    antigravity_google_cloud: bool,
 }
 
 impl SeenHome {
@@ -117,13 +123,15 @@ impl SeenHome {
         state: HomeState::Ok,
         changed: false,
         signed_in_as: None,
+        antigravity_google_cloud: false,
     };
 
-    fn of(home: &AccountHome) -> Self {
+    fn of(account: &Account) -> Self {
         Self {
-            state: home.state,
-            changed: home.changed,
-            signed_in_as: home.signed_in_as.clone(),
+            state: account.home.state,
+            changed: account.home.changed,
+            signed_in_as: account.home.signed_in_as.clone(),
+            antigravity_google_cloud: account.antigravity_google_cloud,
         }
     }
 }
@@ -142,6 +150,7 @@ impl Default for Registry {
         Self {
             vendor_timeout: Duration::from_secs(15),
             limits: limits::Policy::default(),
+            unknown_limits: unknown_limit::Offers::default(),
             moves: moves::Policy::default(),
             installs: install::Installs::default(),
             folders: Arc::default(),
@@ -436,7 +445,7 @@ impl Service {
                 Ok(selected) => selected,
                 Err(mut refusal) => {
                     drop(store);
-                    if gates == gate::Gates::Pressed
+                    if gates.direct_press()
                         && refusal.code == ErrorCode::NoAccount
                         && refusal
                             .details
@@ -540,7 +549,7 @@ impl Service {
                     if asked.is_none() && gate::refresh_full_before_press(self, row, at) {
                         let id = row.account.id.clone();
                         drop(store);
-                        let read_at = self.read_limits_for_press(&id, prior_read.until);
+                        let read_at = self.read_limits_for_press(&id, prior_read.wait);
                         asked = Some((id, read_at));
                         continue;
                     }
@@ -899,10 +908,19 @@ impl Service {
             }
             row.charges.codex_top_up = Some(answer);
         }
-        // The owner's `none` does not outlast the setting that spends credits (1.4); with the
-        // setting off the owner's word stands.
-        if row.account.overage == AccountOverage::None && agy_usage::credits_on(&row) {
-            row.set_person_overage(AccountOverage::Possible);
+        if row.account.client == AccountClient::Antigravity
+            && row.account.kind == AccountKind::Subscription
+        {
+            // Off is a condition of the automatic launch, not an answer on the account.
+            if agy_usage::credits_at(row.canonical.as_path()).is_ok_and(|on| on) {
+                row.charges.evidence.program =
+                    Some(extra_usage::Observation::antigravity_credits_on(at));
+                row.charges.contradicted = true;
+            } else if args.overage.is_some() {
+                // A new answer can replace an old contradiction if the settings do not say on.
+                row.charges.evidence.program = None;
+                row.charges.contradicted = false;
+            }
         }
         row.charges
             .reconcile(&mut row.account, at, self.accounts.limits.fresh_ms);
@@ -1162,6 +1180,7 @@ impl Service {
         let binding = self.check_account_home(&row);
         self.shows_a_key(&mut row);
         let mut account = row.account;
+        self.show_antigravity_billing(&mut account);
         let at = now();
         // The gate reads the stored verdict, before the view refreshes it.
         account.ceiling = gate::ceiling(account.limit_ceiling_percent, account.limits.as_ref(), at);
@@ -1174,7 +1193,7 @@ impl Service {
             .observed
             .lock()
             .expect("account states poisoned");
-        let seen = SeenHome::of(&account.home);
+        let seen = SeenHome::of(&account);
         let news = observed.get(&account.id).unwrap_or(&SeenHome::USABLE) != &seen;
         observed.insert(account.id.clone(), seen);
         if news {
@@ -1213,6 +1232,7 @@ impl Service {
         let binding = self.check_account_home(&row);
         self.shows_a_key(&mut row);
         let mut account = row.account;
+        self.show_antigravity_billing(&mut account);
         account.ceiling = gate::ceiling(
             account.limit_ceiling_percent,
             account.limits.as_ref(),
@@ -1227,6 +1247,13 @@ impl Service {
             self.notifications
                 .extra_usage_enabled(self, &account.id, &account.label);
         }
+    }
+
+    fn show_antigravity_billing(&self, account: &mut Account) {
+        account.antigravity_google_cloud = account.client == AccountClient::Antigravity
+            && account.kind == AccountKind::Subscription
+            && crate::agents::antigravity::adc_enabled(self.platform.paths.home())
+                .is_ok_and(|enabled| enabled);
     }
 
     fn show_home(
@@ -1257,7 +1284,7 @@ impl Service {
             .observed
             .lock()
             .expect("account states poisoned")
-            .insert(account.id.clone(), SeenHome::of(&account.home));
+            .insert(account.id.clone(), SeenHome::of(&account));
         let event = if added {
             SubscriptionData::AccountAdded {
                 account: account.clone(),
@@ -1428,6 +1455,7 @@ fn new_account(
             limit_ceiling_percent: None,
             overage: AccountOverage::Unknown,
             extra_charges: None,
+            antigravity_google_cloud: false,
             home: AccountHome {
                 path: home.path,
                 canonical_path: Some(home.canonical.as_str().into()),
