@@ -366,7 +366,10 @@ fn direct_launch_gates(
     }
     let read_at = parse_limit_timestamp(&confirmation.read_at)
         .ok_or_else(|| invalid("/args/confirm_full_limit/read_at"))?;
-    Ok(Gates::PressedAtFull(read_at))
+    Ok(Gates::PressedAtFull(gate::FullLimitPress {
+        read_at,
+        confirm_extra_charge: confirmation.confirm_extra_charge,
+    }))
 }
 
 /// What a relaunch is refused for on any account, with the role, its terminal and the session a
@@ -3113,11 +3116,13 @@ impl Manager {
                 if gated && !rollback {
                     crate::accounts::gate::refuse_held(&store, &account.account_id)?;
                 }
-                // The kind and the overage are read here, in the section that
-                // commits the spawn, because the planning before it ran without
-                // the store's lock and the owner can edit the account meanwhile.
+                let at = now();
+                let confirmation = gate::confirmed_full_at(service, &record, at, gates);
+                // The owner can edit the account during planning. A direct press may accept the
+                // charge for this full reading. A move or unattended replacement still cannot.
                 if gated
                     && (non_metered || paused_since_stop)
+                    && confirmation.is_none()
                     && let Some(refusal) = crate::accounts::moves::metered_refusal(&record)
                 {
                     return Err(refusal);
@@ -3131,7 +3136,7 @@ impl Manager {
                             admission.start_refusal(service, &store, &record, project)?
                         }
                         None => {
-                            let (fresh_ms, at) = (service.accounts.limits.fresh_ms, now());
+                            let fresh_ms = service.accounts.limits.fresh_ms;
                             if gates.asked() {
                                 gate::asked_refusal(service, &store, &record, project, at, gates)
                             } else {
@@ -3143,8 +3148,7 @@ impl Manager {
                     if let Some(refusal) = refusal {
                         return Err(refusal);
                     }
-                    plan.generation.vendor_quota_confirmed_at =
-                        gate::confirmed_full_at(service, &record, now(), gates);
+                    plan.generation.vendor_quota_confirmed_at = confirmation;
                 }
             }
             if let Some(selection) = &past {

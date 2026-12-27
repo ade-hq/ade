@@ -3282,7 +3282,10 @@
       "description": "The owner or paired phone explicitly confirmed the shown vendor limit on a direct start. See accounts.md 4.4.",
       "type": "object",
       "required": ["read_at"],
-      "properties": { "read_at": { "$ref": "#/$defs/Timestamp" } },
+      "properties": {
+        "read_at": { "$ref": "#/$defs/Timestamp" },
+        "confirm_extra_charge": { "type": "boolean", "description": "The same question warned of possible extra charges. Required when the refusal's confirm_full_limit.may_charge_extra is true." }
+      },
       "additionalProperties": false
     },
     "adapter_start_args": {

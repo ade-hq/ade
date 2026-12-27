@@ -933,7 +933,7 @@ export function RoleTabHeader(props: {
   const busyWith = () =>
     !props.controls.client() || props.controls.elsewhere()
       ? "disconnected"
-      : props.controls.busy()
+      : props.controls.busy() && !props.controls.awaitingFullLimit()
         ? "busy"
         : handingOver()
           ? "handover"
@@ -1809,6 +1809,7 @@ export function RoleTabHeader(props: {
       (!props.startOnly || (props.rosterStart && launch.roster)) &&
       props.controls.action.running() &&
       props.controls.activity() === "startingRole" &&
+      !props.controls.awaitingFullLimit() &&
       launch.args.role_id === agent().role_id
     );
   };

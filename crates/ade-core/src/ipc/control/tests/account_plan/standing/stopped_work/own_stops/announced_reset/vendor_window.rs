@@ -472,3 +472,86 @@ async fn a_discarded_answer_throttles_the_next_question_without_changing_the_rea
         "the discarded answer adds no evidence or failure to the stored reading"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_and_go_on_needs_both_warnings_on_a_full_subscription() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let role = Role::limited(&core, &mut owner, &pair, "worker").await;
+    of_an_organisation(&pair.first, true);
+    has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
+    let wait = super::super::super::super::waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    crate::ipc::control::tests::account_plan::all_accounts::can_charge(&mut owner, &pair.first)
+        .await;
+    let read = now();
+    five_hour(&core, &pair.first, (100, far_reset()), read);
+    let mut args = go_on(&role, &wait["id"]);
+    let answer = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    let offer = &answer["error"]["details"]["confirm_full_limit"];
+    assert_eq!(
+        offer,
+        &json!({"read_at":timestamp(read),"may_charge_extra":true}),
+        "{answer}"
+    );
+
+    args["expect_account_id"] = json!(pair.first.id);
+    args["confirm_full_limit"] = json!({"read_at":timestamp(read)});
+    let limited = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(
+        limited["error"]["details"]["confirm_full_limit"], *offer,
+        "{limited}"
+    );
+    assert_no_launch(&core);
+    args["confirm_full_limit"]["confirm_extra_charge"] = json!(true);
+    let started = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(ok(&started)["terminal"]["generation"], 2, "{started}");
+    assert_resume(&last_launch(&core), &pair.first, &role.launch);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changing_charge_terms_reoffers_the_same_full_reading() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    of_an_organisation(&pair.first, true);
+    let read = now();
+    five_hour(&core, &pair.first, (100, far_reset()), read);
+    let mut args = json!({
+        "project_id":pair.project, "role":{"key":"direct","title":"Direct"},
+        "client":"claude_code", "account_id":pair.first.id, "cwd":{"kind":"project"},
+        "control":{"set":"worker"}
+    });
+    let initial = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(
+        initial["error"]["details"]["confirm_full_limit"],
+        json!({"read_at":timestamp(read)}),
+        "{initial}"
+    );
+    crate::ipc::control::tests::account_plan::all_accounts::can_charge(&mut owner, &pair.first)
+        .await;
+
+    args["confirm_full_limit"] = json!({"read_at":timestamp(read)});
+    let changed = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(
+        changed["error"]["details"]["confirm_full_limit"],
+        json!({"read_at":timestamp(read),"may_charge_extra":true}),
+        "{changed}"
+    );
+    assert_no_launch(&core);
+    args["confirm_full_limit"]["confirm_extra_charge"] = json!(true);
+    let started = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_eq!(ok(&started)["terminal"]["generation"], 1, "{started}");
+    let launch = last_launch(&core);
+    assert_eq!(
+        launch
+            .env
+            .get(std::ffi::OsStr::new("CLAUDE_CONFIG_DIR"))
+            .unwrap(),
+        pair.first.home.as_os_str()
+    );
+}

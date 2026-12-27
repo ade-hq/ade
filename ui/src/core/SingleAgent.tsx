@@ -313,7 +313,12 @@ export function SingleAgent(props: {
             </Show>
           </Show>
           <ManagedLaunchNotice controls={props.controls} answer={answer} />
-          <Show when={!props.controls.managedPreparing()}>
+          <Show
+            when={
+              !props.controls.managedPreparing() &&
+              !props.controls.awaitingFullLimit()
+            }
+          >
             <Progress
               action={action}
               what={strings.terminal[props.controls.activity()]}

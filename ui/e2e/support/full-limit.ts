@@ -13,11 +13,14 @@ export async function openFullLimit(
   width: number,
   language: keyof typeof catalog,
   mayPay: boolean,
+  shown?: { name: string; resetAt: string; formattedReset: string },
 ) {
   const account = {
     ...accounts[0]!,
     overage: mayPay ? "possible" : "none",
+    ...(shown ? { label: shown.name } : {}),
   } as const;
+  const resetAt = shown?.resetAt ?? (mayPay ? undefined : resetsAt);
   const tab = terminals[0]!;
   const title = language === "en" ? "Worker" : "Разработчик";
   const lost: Common_Terminal = {
@@ -25,7 +28,7 @@ export async function openFullLimit(
     state: "lost",
     title,
     title_user: title,
-    restore_limit: { resets_at: mayPay ? null : resetsAt },
+    restore_limit: { resets_at: resetAt ?? null },
     agent: {
       ...tab.agent!,
       session: {
@@ -48,7 +51,12 @@ export async function openFullLimit(
     roles: [{ ...roles[1]!, title }],
     terminals: [lost],
     launches: ["started"],
-    fullLimit: { account: account.id, readAt, ...(mayPay ? {} : { resetsAt }) },
+    fullLimit: {
+      account: account.id,
+      readAt,
+      resetsAt: resetAt,
+      mayChargeExtra: mayPay,
+    },
   });
   await page.goto("/?section=agents");
   await expect(page.locator("[data-ui-ready]")).toBeVisible();
@@ -58,28 +66,35 @@ export async function openFullLimit(
     name: text.resume,
     exact: true,
   });
-  const dialog = page.getByRole("dialog", { name: text.full });
+  const dialog = page.getByRole("dialog", { name: text.full(account.label) });
   const show = async () => {
     await press.click();
     await expect(dialog).toBeVisible();
     await expect(
       dialog.getByText(text.resumeQuestion, { exact: true }),
     ).toBeVisible();
-    if (mayPay) {
+    if (shown) {
       await expect(
-        dialog.getByText(text.noReset, { exact: true }),
+        dialog.getByText(text.reset(shown.formattedReset), { exact: true }),
       ).toBeVisible();
-      await expect(
-        dialog.getByText(words.overageStart, { exact: true }),
-      ).toBeVisible();
-    } else {
+    } else if (resetAt) {
       await expect(
         dialog.getByText(text.reset("").slice(0, -1).trim(), { exact: false }),
       ).toBeVisible();
+    } else {
       await expect(
-        dialog.getByText(words.overageStart, { exact: true }),
-      ).toHaveCount(0);
+        dialog.getByText(text.noReset, { exact: true }),
+      ).toBeVisible();
     }
+    const cost = dialog.getByText(words.overageStart, { exact: true });
+    if (mayPay) await expect(cost).toBeVisible();
+    else await expect(cost).toHaveCount(0);
+    await expect(
+      page.getByText(catalog[language].terminal.role.busy, { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByText(catalog[language].terminal.startingRole, { exact: true }),
+    ).toHaveCount(0);
     await expect(
       dialog.getByRole("button", { name: text.cancel }),
     ).toBeFocused();

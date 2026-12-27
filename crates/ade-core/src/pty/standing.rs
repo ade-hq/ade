@@ -1066,11 +1066,13 @@ impl Manager {
                 .map_err(store_failure)?
                 .ok_or_else(|| not_found("account", account))?;
             service.require_account_home(&record)?;
-            if let Some(refusal) = metered_refusal(&record) {
-                return Err(refusal);
-            }
             let project = terminal_row(store, terminal)?.project_id;
             let (project, at) = (project.as_deref(), now());
+            if gate::confirmed_full_at(service, &record, at, gates).is_none()
+                && let Some(refusal) = metered_refusal(&record)
+            {
+                return Err(refusal);
+            }
             let refused = if core {
                 gate::start_refusal(
                     store,

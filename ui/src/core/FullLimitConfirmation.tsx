@@ -15,9 +15,11 @@ interface Refusal {
   accountId: string;
   readAt: string;
   resetsAt?: string;
+  mayChargeExtra: boolean;
 }
 
 interface Offer extends Refusal {
+  accountName?: string;
   resume: boolean;
   cost?: string;
 }
@@ -65,6 +67,9 @@ export function fullLimitRefusal(
     accountId,
     readAt: confirmation.read_at,
     resetsAt: typeof resetsAt === "string" ? resetsAt : undefined,
+    mayChargeExtra:
+      "may_charge_extra" in confirmation &&
+      confirmation.may_charge_extra === true,
   };
 }
 
@@ -103,14 +108,14 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
   const text = strings.core.launchAccount.fullLimit;
   const reset = (when?: string) => {
     return when && Number.isFinite(Date.parse(when))
-      ? text.reset(strings.usage.moment(when))
+      ? text.reset(text.resetMoment(when))
       : text.noReset;
   };
   return (
     <Context value={ask}>
       {props.children}
       <dialog
-        class="team-dialog"
+        class="team-dialog full-limit-dialog"
         ref={(element) => (dialog = element)}
         aria-labelledby={heading}
         aria-describedby={details}
@@ -122,7 +127,7 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
         <Show when={pending()}>
           {(question) => (
             <div class="team-dialog-body">
-              <h4 id={heading}>{text.full}</h4>
+              <h4 id={heading}>{text.full(question().accountName)}</h4>
               <div id={details}>
                 <p>{reset(question().resetsAt)}</p>
                 <Show when={question().cost}>{(cost) => <p>{cost()}</p>}</Show>

@@ -278,6 +278,7 @@ export function createProjectTerminals(
   const [activity, setActivity] = createSignal<
     "creating" | "launching" | "closing" | "changingRole" | "startingRole"
   >("creating");
+  const [awaitingFullLimit, setAwaitingFullLimit] = createSignal(false);
   const [attemptedAgent, setAttemptedAgent] = createSignal<AgentProgram>();
   const [managedLaunch, setManagedLaunch] = createSignal<ManagedLaunch>();
   // ADE-485: the last start or relaunch, which a refusal about its account offers to send again by
@@ -610,7 +611,9 @@ export function createProjectTerminals(
         if (
           !refusal ||
           sent.by_plan ||
-          sent.confirm_full_limit?.read_at === refusal.readAt ||
+          (sent.confirm_full_limit?.read_at === refusal.readAt &&
+            (!refusal.mayChargeExtra ||
+              sent.confirm_full_limit.confirm_extra_charge)) ||
           (sent.expect_account_id &&
             sent.expect_account_id !== refusal.accountId)
         )
@@ -623,13 +626,20 @@ export function createProjectTerminals(
           "session" in sent
             ? sent.session === "resume"
             : Boolean(sent.resume_past || sent.resume_from_session);
+        const cost =
+          accountCostHint(account) ??
+          (refusal.mayChargeExtra
+            ? strings.core.launchAccount.overageStart
+            : account
+              ? undefined
+              : strings.core.launchAccount.maybePaidStart);
+        setAwaitingFullLimit(true);
         const accepted = await askFullLimit({
           ...refusal,
+          accountName: account?.label,
           resume,
-          cost: account
-            ? accountCostHint(account)
-            : strings.core.launchAccount.maybePaidStart,
-        });
+          cost,
+        }).finally(() => setAwaitingFullLimit(false));
         if (
           !accepted ||
           !mounted ||
@@ -640,7 +650,10 @@ export function createProjectTerminals(
         sent = {
           ...sent,
           expect_account_id: refusal.accountId,
-          confirm_full_limit: { read_at: refusal.readAt },
+          confirm_full_limit: {
+            read_at: refusal.readAt,
+            ...(cost ? { confirm_extra_charge: true } : {}),
+          },
         };
       }
     }
@@ -1022,6 +1035,7 @@ export function createProjectTerminals(
         : undefined;
     },
     activity,
+    awaitingFullLimit,
     attemptedAgent,
     attemptedLaunch,
     launchResolutionRetry,
@@ -1626,7 +1640,12 @@ export function ProjectTerminals(props: {
   const barAnswers = () => (
     <>
       <ManagedLaunchNotice controls={props.controls} answer={barAnswer} />
-      <Show when={!props.controls.managedPreparing()}>
+      <Show
+        when={
+          !props.controls.managedPreparing() &&
+          !props.controls.awaitingFullLimit()
+        }
+      >
         <Progress action={action} what={text[props.controls.activity()]} />
       </Show>
       <Show when={!stoppedRefusal()}>{operationError(barAnswer.place)}</Show>
