@@ -12,7 +12,7 @@ A role's tab has at most one wait: `Waits` `{id, reason, since, obstacle?, paid_
 - `since` is when the state behind the wait began: the request, the start, the limit or the refused move. For `resumed_idle` it is when the core found that the role stands. For `start_unconfirmed` and `limit` it can be earlier than the wait itself, which begins only after the times in section 2.
 
 - `obstacle` comes only with `limit_reset` of a terminal: why adehq did not restart the agent by itself (recovery.md, a terminal: a restart). It can change or pass while the wait lasts. The tab is then published, `id` stays, and no second notice comes. A reader that does not know the value shows the wait without a reason.
-- `paid_elsewhere` comes with `limit_reset` and `unread`: what pays for the work there in place of the plan, or hides who pays, when that is why adehq did not let the agent go on (accounts.md 1.7). It names a file or a variable and never a value from there. In a terminal `obstacle` is `metered` beside it. It changes as `obstacle` does.
+- `paid_elsewhere` comes with `limit_reset` and `unread`: what pays for the work there in place of the plan, or hides who pays, when that is why adehq did not let the agent go on (accounts.md 1.7). It names a file or a variable and never a value from there. With `limit_reset` in a terminal `obstacle` is `metered` beside it. It changes as `obstacle` does.
 
 Where a key pays, `limit_reset` keeps the words of `metered`. For the rest the row says one of these, whole:
 

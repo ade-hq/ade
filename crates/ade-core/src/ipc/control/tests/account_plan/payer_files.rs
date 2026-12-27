@@ -106,16 +106,24 @@ impl Names {
 /// wrote, and in no trace.
 #[track_caller]
 pub(super) fn assert_value_stays_in(file: &Path, core: &Core, answers: &[&Value]) {
+    assert_stays_in(VALUE, file, core, answers);
+}
+
+/// The same for another value.
+#[track_caller]
+pub(super) fn assert_stays_in(value: &str, file: &Path, core: &Core, answers: &[&Value]) {
     for answer in answers {
-        assert!(!answer.to_string().contains(VALUE), "an answer tells it");
+        assert!(!answer.to_string().contains(value), "an answer tells it");
     }
     let trace = format!("{:?}", core.trace.0.lock().unwrap());
-    assert!(!trace.contains(VALUE), "the trace tells it");
+    assert!(!trace.contains(value), "the trace tells it");
     let holds = |bytes: &[u8], what: &str| {
         let what = what.as_bytes();
         bytes.windows(what.len()).any(|part| part == what)
     };
-    let (mut folders, mut stored) = (vec![core.root.path().to_path_buf()], false);
+    let file = fs::canonicalize(file).unwrap();
+    let root = core.root.path().canonicalize().unwrap();
+    let (mut folders, mut stored) = (vec![root], false);
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(folder).unwrap() {
             let entry = entry.unwrap();
@@ -128,7 +136,7 @@ pub(super) fn assert_value_stays_in(file: &Path, core: &Core, answers: &[&Value]
                     println!("not searched: {}", path.display());
                     continue;
                 };
-                assert!(!holds(&bytes, VALUE), "{} tells it", path.display());
+                assert!(!holds(&bytes, value), "{} tells it", path.display());
                 stored |= holds(&bytes, "adehq") || holds(&bytes, "SQLite format 3");
             }
         }

@@ -1,7 +1,7 @@
 //! A start that an agent asks for, where the settings name another payer than the plan
 //! (docs/contracts/accounts.md 1.7, control.md 5.1).
 use super::*;
-use payer_files::{Names, assert_value_stays_in};
+use payer_files::{Names, assert_stays_in, assert_value_stays_in};
 
 async fn cards(owner: &mut Client) -> Vec<Value> {
     let listed = owner.req("control.approval.list", json!({})).await;
@@ -89,6 +89,7 @@ async fn a_lead_that_names_a_codex_account_waits_for_the_person_there_too() {
         );
         case.nobody_launched();
         let listed = json!(cards(&mut case.owner).await);
+        assert_stays_in(VALUE, &file, &case.core, &[&answer, &listed]);
         let named = &listed[0]["subject"]["terms"]["paid_elsewhere"];
         assert_eq!(named["kind"], kind, "{listed}");
         let path = Path::new(named["path"].as_str().unwrap());
@@ -96,6 +97,5 @@ async fn a_lead_that_names_a_codex_account_waits_for_the_person_there_too() {
             fs::canonicalize(path).unwrap(),
             fs::canonicalize(&file).unwrap()
         );
-        assert!(!format!("{answer}{listed}").contains(VALUE));
     }
 }

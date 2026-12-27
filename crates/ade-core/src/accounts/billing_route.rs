@@ -320,11 +320,26 @@ fn codex_config(fs: &dyn HomeFs, root: &Path, file: &str, names: &mut Vec<String
             .is_some_and(|value| value.as_str() != Some("chatgpt"))
         || ["openai_base_url", "chatgpt_base_url"]
             .iter()
-            .any(|key| config.contains_key(*key));
+            .any(|key| config.contains_key(*key))
+        || selected_profile(&config).is_some_and(|profile| {
+            // Codex reads no other key of a profile that says who pays.
+            profile
+                .get("model_provider")
+                .is_some_and(|value| value.as_str() != Some("openai"))
+                || profile.contains_key("chatgpt_base_url")
+        });
     Err(match elsewhere {
         true => in_file(Kind::Way, &path),
         false => NoPlan::Unproven,
     })
+}
+
+/// The profile that this file selects and holds. Codex reads one up to 0.133.0; since 0.134.0 it does
+/// not start with such a file (`core/src/config/mod.rs`). A profile in a file of its own is selected
+/// on the command line alone, where adehq names none.
+fn selected_profile(config: &toml::Table) -> Option<&toml::Table> {
+    let name = config.get("profile")?.as_str()?;
+    config.get("profiles")?.as_table()?.get(name)?.as_table()
 }
 
 fn codex_plan(config: &toml::Table, names: &mut Vec<String>) -> bool {

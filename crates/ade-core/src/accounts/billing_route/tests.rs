@@ -192,3 +192,26 @@ fn a_codex_config_is_named_where_it_sets_another_payer() {
         assert_eq!(files.codex(written), Ok(()), "{written}");
     }
 }
+
+#[test]
+fn the_codex_profile_that_is_selected_is_named_where_it_sets_another_payer() {
+    let files = Files::new();
+    let work = |profile: &str| format!("profile = \"work\"\n[profiles.work]\n{profile}\n");
+    for written in [
+        work(&format!("model_provider = \"{VALUE}\"")),
+        work(&format!("chatgpt_base_url = \"{VALUE}\"")),
+    ] {
+        files.names(files.codex(&written), "config.toml", Kind::Way);
+    }
+    for written in [
+        work("model = \"some-model\""),
+        work("model_provider = \"openai\""),
+        // Codex reads neither key in a profile.
+        work("forced_login_method = \"api\""),
+        work(&format!("openai_base_url = \"{VALUE}\"")),
+        // Another profile is selected, and this file does not hold it.
+        format!("profile = \"home\"\n[profiles.work]\nmodel_provider = \"{VALUE}\"\n"),
+    ] {
+        assert_eq!(files.codex(&written), Err(NoPlan::Unproven), "{written}");
+    }
+}
