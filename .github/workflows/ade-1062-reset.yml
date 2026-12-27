@@ -1,0 +1,45 @@
+name: ADE-1062 fractional reset idle evidence
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1062-idle-evidence]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  native:
+    name: Fractional reset fixture
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install pinned Bun and build libraries
+        run: bash scripts/ci/hosted-setup.sh bun build
+      - name: Install locked dependencies and build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Show the generation if the idle report is missed
+        run: |
+          cargo test --locked -p ade-core --features sandbox --lib \
+            ipc::control::tests::account_plan::failback_reset::a_claude_prompt_stop_400_ms_from_the_window_end_can_return_after_reset \
+            -- --exact --nocapture

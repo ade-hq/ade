@@ -121,7 +121,38 @@ async fn a_claude_prompt_stop_400_ms_from_the_window_end_can_return_after_reset(
         pair.first
             .reading_at(&core, 20, read_at + FIVE_HOURS, read_at);
     }
-    idle(&core, &mut peer, &current, &spare).await;
+    report_idle(&mut peer, &current, &spare).await;
+    let idle = tokio::time::timeout(BOUND, async {
+        loop {
+            if adapter(&core, &current)
+                .is_some_and(|value| !value["binding"]["idle_confirmed_at"].is_null())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    if idle.is_err() {
+        let (generation, state): (i64, String) = core
+            .db()
+            .query_row(
+                "SELECT generation, state FROM terminals WHERE id = ?1",
+                [tab["id"].as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        let states = move_states(&core, tab);
+        let pending = core.launches.try_recv().ok();
+        let original_account = pending.as_ref().is_some_and(|launch| {
+            launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR")) == Some(pair.first.home.as_os_str())
+        });
+        eprintln!(
+            "idle wait expired: generation={generation}, state={state}, moves={states:?}, launch_waiting={}, original_account={original_account}",
+            pending.is_some()
+        );
+        panic!("waiting for idle prompt");
+    }
     check_gates(&core, &pair.project);
     let restored = last_launch(&core);
     assert_resume(&restored, &pair.first, &spare);
