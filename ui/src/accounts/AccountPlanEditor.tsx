@@ -40,6 +40,7 @@ import {
   rowOrder,
   samePlan,
   toggled,
+  chargesLine,
   uncheckedCharges,
   withAll,
   type AccountChoice,
@@ -656,18 +657,10 @@ export function AccountPlanEditor(props: {
   const charges = createMemo(() =>
     uncheckedCharges(accountsOf(choice(), accounts())),
   );
-  const few = () => {
-    const { checked, unchecked, token, unseen, of } = charges();
-    if (now() || !projectId() || checked === of) return null;
-    if (token.length === of)
-      return strings.accounts.extraCharges.byToken(token);
-    const programs = unseen.map((client) => strings.accounts.clients[client]);
-    if (programs.length === of) return programs.map(words.unseen).join(" ");
-    if (of === 1) return words.oneUnchecked;
-    return unchecked === of
-      ? words.noneChecked
-      : words.few(checked, of, token, programs);
-  };
+  const few = () =>
+    now() || !projectId()
+      ? null
+      : chargesLine(accountsOf(choice(), accounts()), strings.accounts);
   const moveHint = () => {
     if (!choice().autoMove) return words.moveOff;
     const open = accountsOf(choice(), accounts()).filter(

@@ -897,7 +897,7 @@ test("@chromium the line over the list tells a token from an account that nobody
   const why =
     "Аккаунт «Claude по токену» подключён по токену, и adehq не видит, чья это подписка.";
   await expect(line.locator("p")).toHaveText(
-    `adehq сам выбирает только 1 из 3 аккаунтов. На одном из них не проверено, возможна ли доплата после лимита. ${why}`,
+    `adehq сам выбирает только 1 из 3 аккаунтов. Ещё на одном не проверено, возможна ли доплата после лимита. ${why}`,
   );
   const row = block.locator(`li[data-account="${token.id}"]`);
   await expect(row).toContainText(words.byToken);
@@ -944,7 +944,7 @@ test("@chromium the choice tells of a program that never shows who pays, and of 
   const why =
     "Аккаунт Antigravity adehq сам не берёт: программа не показывает, кто платит за работу.";
   await expect(line.locator("p")).toHaveText(
-    `adehq сам выбирает только 1 из 3 аккаунтов. На одном из них не проверено, возможна ли доплата после лимита. ${why}`,
+    `adehq сам выбирает только 1 из 3 аккаунтов. Ещё на одном не проверено, возможна ли доплата после лимита. ${why}`,
   );
   await expect(block.locator(`li[data-account="${free.id}"]`)).toContainText(
     "adehq не берёт его сам: Antigravity не показывает, кто платит за работу.",
