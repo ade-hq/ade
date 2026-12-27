@@ -668,7 +668,7 @@ pub(crate) fn after_stop(
         .as_ref()
         .is_some_and(|own| own.reason == TaskWorkerEndedReason::AtLimit);
     if block.is_some() || (none_free && full) {
-        let way = WayOn::of(store, &role, terminal, block.as_ref())?;
+        let way = WayOn::of(store, &role, terminal, block.as_ref(), now())?;
         return Ok(AfterStop {
             no_account: true,
             goes_on: way.goes_on,

@@ -36,7 +36,7 @@ pub(crate) use own::{
     untold,
 };
 use way_on::WayOn;
-pub(crate) use way_on::{account_follows, limit_account_terms, limit_goes_on};
+pub(crate) use way_on::{account_follows, account_follows_at, limit_account_terms, limit_goes_on};
 
 /// A person at the tab may answer, sign in or write; then nobody else has to hear of it.
 const PERSON_BOUND: Millis = 60_000;
@@ -267,7 +267,7 @@ impl Look<'_> {
         let way = if reason == Reason::NoAccount {
             let block = store.active_move_block(self.terminal)?;
             let role = &self.adapter.binding.role_id;
-            WayOn::of(store, role, self.terminal, block.as_ref())?
+            WayOn::of(store, role, self.terminal, block.as_ref(), self.at)?
         } else {
             WayOn::default()
         };
@@ -836,7 +836,7 @@ pub(crate) fn no_account(
         }) else {
             continue;
         };
-        let way = WayOn::of(store, role, terminal, block).map_err(|_| internal())?;
+        let way = WayOn::of(store, role, terminal, block, at).map_err(|_| internal())?;
         let stop = Stop {
             wait: block.map(|block| block.block_id.clone()),
             until: way.until,
