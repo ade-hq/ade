@@ -647,6 +647,23 @@
   overflow-wrap: anywhere;
 }
 
+@media (max-width: 30rem) {
+  .ov-agent-wait[data-undated-limit] {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    row-gap: 0.125rem;
+  }
+
+  .ov-agent-wait[data-undated-limit] > .icon {
+    margin-block-start: 0.125rem;
+  }
+
+  .ov-agent-wait[data-undated-limit] > .ov-row-meta {
+    grid-column: 2;
+    min-block-size: 0;
+  }
+}
+
 /* Ждёт вас */
 
 .ov-waiting {
