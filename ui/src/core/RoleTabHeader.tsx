@@ -93,10 +93,10 @@ import {
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import { DeafMark, useDeafFor } from "./DeafMark";
 import { UnreadMail } from "./UnreadMail";
+import { followMove } from "./move-follow";
 import {
   atMoveLimit,
   blockedByHold,
-  keepsFollowing,
   moveNoticeText,
   moveErrorText,
   moveSessionBlock,
@@ -174,6 +174,7 @@ import { focusQuietly } from "../actions/arrival";
 import { roleHosts, type RoleHost } from "../actions/hosts";
 import type { ActionState } from "../actions/types";
 import { isRendered } from "../format";
+import { lateFor, useNotice } from "../shell/notice";
 
 const text = strings.terminal.role;
 
@@ -1013,30 +1014,12 @@ export function RoleTabHeader(props: {
   /** Why the session cannot move, apart from an operation it waits for. */
   const moveBlock = () =>
     moveSessionBlock(props.terminal, accountsRead().value, readingAccount());
-  // The move of this role, read again until it settles. One read that fails
-  // is tried again; the line stops following it after two in a row.
   const ownMove = () => props.controls.moved(agent().role_id);
-  const [failedReads, setFailedReads] = createSignal(0);
-  createEffect(
-    () => ({
-      current: props.rosterStart ? undefined : ownMove(),
-      failed: failedReads(),
-    }),
-    ({ current, failed }) => {
-      const client = props.controls.client();
-      if (!current || !client || !keepsFollowing(current, failed)) return;
-      const timer = setTimeout(() => {
-        void client
-          .request("account.move.get", { move_id: current.move_id })
-          .then((result) => {
-            setFailedReads(0);
-            props.controls.setMoved(result.move);
-          })
-          .catch(() => setFailedReads(failed + 1));
-      }, 1000);
-      return () => clearTimeout(timer);
-    },
-  );
+  followMove({
+    client: () => props.controls.client(),
+    move: () => (props.rosterStart ? undefined : ownMove()),
+    told: (move) => props.controls.setMoved(move),
+  });
   const moveLine = () => {
     const current = ownMove();
     if (!current) return undefined;
@@ -2268,8 +2251,10 @@ export function RoleTabHeader(props: {
         ),
       ),
     );
+  const notice = useNotice();
   const host: RoleHost = {
     visible: () => Boolean(section && isRendered(section)),
+    say: (reason) => notice.say(reason, lateFor),
     state(id) {
       switch (id) {
         case "role.terminal":
@@ -3148,7 +3133,6 @@ export function RoleTabHeader(props: {
                   const relied = billingUnverified()
                     ? {}
                     : { expect_billing_route_verified: true };
-                  setFailedReads(0);
                   guarded(text.moveApply, (at) =>
                     props.controls.moveAccount(
                       {

@@ -1051,6 +1051,8 @@ export const en = {
     /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
     conversationOpen: (terminal: string) =>
       `This conversation is open in the terminal “${terminal}”. End it there, then continue here.`,
+    /** Without the last sentence a person whose conversation is at work would press in circles. */
+    conversationChanged: `The conversation changed while ${appName} was copying it. Start it again. If it is open somewhere else, stop it there first.`,
     /** An older Antigravity takes the person's own settings, which lead off the subscription. */
     antigravityRoute: {
       provider: (version: string) =>
@@ -2799,6 +2801,14 @@ export const en = {
     startAgent: "Start agent",
     dismissResult: "Dismiss run status",
     openOutput: "Open last run output",
+    /** A press on a palette row that is older than the button's state. */
+    late: {
+      ended: "The command has already ended.",
+      another:
+        "That run has already ended. A new one is running and was not stopped.",
+      running: "The command is already running.",
+      changed: "This button’s command has changed. Nothing was started.",
+    },
   },
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {
