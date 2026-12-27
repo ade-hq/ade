@@ -1,0 +1,49 @@
+name: Separate terminal agent menu probe
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-1003-agent-menu
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: Linux ${{ matrix.engine }} terminal agent menu
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build the product UI
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Exercise the menu and take frames
+        run: |
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=2 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: terminal-agent-menu-${{ matrix.engine }}
+          path: artifacts/browser/**/ade-1003-*.png
+          if-no-files-found: error
+          retention-days: 7
