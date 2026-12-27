@@ -78,7 +78,7 @@ pub(crate) struct FullLimitPress {
 pub(crate) struct StartLimitCheck<'a> {
     pub(crate) account: Option<&'a str>,
     pub(crate) fresh: Option<&'a str>,
-    pub(crate) until: Option<std::time::Instant>,
+    pub(crate) wait: Option<&'a super::extra_usage::PressedWait>,
 }
 
 impl Gates {
@@ -1411,7 +1411,7 @@ impl Service {
             | Gates::PressedByPlan
             | Gates::PressedWithoutFull
             | Gates::PressedAtFull(_)
-            | Gates::PressedAtUnknown(_) => self.read_limits_for_press(id, prior.until),
+            | Gates::PressedAtUnknown(_) => self.read_limits_for_press(id, prior.wait),
             _ => self.read_limits_for_start(id).ok().flatten(),
         };
         loop {

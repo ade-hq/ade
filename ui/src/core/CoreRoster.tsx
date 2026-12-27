@@ -482,6 +482,7 @@ function RoleRow(props: {
             <Progress
               action={controls.action}
               what={strings.terminal[controls.activity()]}
+              late={controls.startLate()}
             />
           </Show>
           <Show when={!managed() && refusal()}>

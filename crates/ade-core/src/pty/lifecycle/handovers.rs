@@ -714,7 +714,10 @@ impl Manager {
                     None
                 }
             };
-            let route = press.map(|press| press.route(service, store)).transpose()?;
+            let mut pressed = managed_plan::PressedCharges::default();
+            let route = press
+                .map(|press| press.route(service, store, &mut pressed))
+                .transpose()?;
             let picked = route.as_ref().and_then(|route| route.pick.clone());
             let target = AdapterHandoverTarget {
                 local: args.local.clone(),
@@ -842,15 +845,10 @@ impl Manager {
             let generation = terminal.generation;
             #[cfg(test)]
             self.pass_gate(&row.terminal_id);
-            let limit_check = route
-                .as_ref()
-                .map_or_else(gate::StartLimitCheck::default, |route| {
-                    gate::StartLimitCheck {
-                        account: route.charge_read.then_some(route.account_id.as_str()),
-                        fresh: None,
-                        until: route.charge_until,
-                    }
-                });
+            let limit_check = match route.as_ref().filter(|route| route.charge_read) {
+                Some(route) => pressed.gate_read(&route.account_id),
+                None => pressed.check(None),
+            };
             plan_successor(
                 service,
                 role,

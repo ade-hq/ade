@@ -544,7 +544,7 @@ impl Service {
                     if asked.is_none() && gate::refresh_full_before_press(self, row, at) {
                         let id = row.account.id.clone();
                         drop(store);
-                        let read_at = self.read_limits_for_press(&id, prior_read.until);
+                        let read_at = self.read_limits_for_press(&id, prior_read.wait);
                         asked = Some((id, read_at));
                         continue;
                     }

@@ -1160,6 +1160,15 @@ impl Manager {
         self.park(&format!("{terminal}/tries"))
     }
 
+    /// Holds the next request whose agent changed while its client was asked, before it chooses again.
+    pub(crate) fn park_choice(&self) -> Arc<Gate> {
+        self.park("a choice")
+    }
+
+    pub(super) fn pass_choice(&self) {
+        self.pass_gate("a choice");
+    }
+
     /// Holds a move between its copy of the conversation and its start.
     pub(crate) fn park_carried_of(&self, terminal: &str) -> Arc<Gate> {
         self.park(&format!("{terminal}/carried"))

@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     sync::{Weak, mpsc},
     time::{Duration, Instant},
 };
@@ -16,7 +17,31 @@ use crate::{
 };
 
 pub(crate) const DEFAULT_FRESH_MS: i64 = 300_000;
-pub(crate) const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
+const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
+
+/// The seconds that one press of a person may still spend on questions about limits and extra
+/// charges, however many accounts it asks and however often it chooses. Only the waiting counts.
+pub(crate) struct PressedWait(Cell<Duration>);
+
+impl Default for PressedWait {
+    fn default() -> Self {
+        Self(Cell::new(PRESSED_CHARGE_WAIT))
+    }
+}
+
+impl PressedWait {
+    pub(crate) fn is_spent(&self) -> bool {
+        self.0.get().is_zero()
+    }
+
+    /// The time of the reading that this question brought, if one came in what is left.
+    pub(crate) fn ask(&self, service: &Service, account: String) -> Option<String> {
+        let (left, began) = (self.0.get(), Instant::now());
+        let fresh = service.wait_for_pressed_charge_reading(account, began + left);
+        self.0.set(left.saturating_sub(began.elapsed()));
+        fresh
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -269,18 +294,21 @@ impl Answers {
 }
 
 impl Service {
-    pub(super) fn read_limits_for_press(&self, id: &str, until: Option<Instant>) -> Option<String> {
-        let until = until.unwrap_or_else(|| Instant::now() + PRESSED_CHARGE_WAIT);
-        self.wait_for_pressed_charge_reading(id.into(), until)
+    /// `wait`: what is left of the press. Without one, this question is the press's only one.
+    pub(super) fn read_limits_for_press(
+        &self,
+        id: &str,
+        wait: Option<&PressedWait>,
+    ) -> Option<String> {
+        match wait {
+            Some(wait) => wait.ask(self, id.into()),
+            None => PressedWait::default().ask(self, id.into()),
+        }
     }
 
     /// The pressed start can stop waiting without cancelling the account's ordinary quota probe.
     /// That probe owns the same per-account interval and locks as an explicit account check.
-    pub(crate) fn wait_for_pressed_charge_reading(
-        &self,
-        id: String,
-        until: Instant,
-    ) -> Option<String> {
+    fn wait_for_pressed_charge_reading(&self, id: String, until: Instant) -> Option<String> {
         let service = self.self_weak.get().and_then(Weak::upgrade)?;
         let runtime = self.runtime_handle.get()?;
         let (done, replied) = mpsc::sync_channel(1);

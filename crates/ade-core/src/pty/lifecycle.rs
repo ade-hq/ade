@@ -17,6 +17,7 @@ mod worktree_sandbox;
 pub(super) use managed_plan::kept_off::KeptOff;
 pub(super) use queued_dispatch::Unanswered;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
+pub(super) use roles::First;
 pub(crate) use roles::recovery::{Attempt as RecoveryAttempt, SESSION_OPEN, SIGN_IN_CHECK};
 pub(crate) use roles::window_close;
 

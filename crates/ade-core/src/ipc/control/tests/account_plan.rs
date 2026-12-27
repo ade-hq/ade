@@ -19,6 +19,7 @@ mod kept_reserve;
 mod late_or_never;
 mod mail_wake;
 mod model_rows;
+mod move_steps;
 mod named_model;
 mod never_numbered;
 mod new_project;

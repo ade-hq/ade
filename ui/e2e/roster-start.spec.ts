@@ -20,6 +20,7 @@ import {
   planQuestions,
   publishTerminal,
   roles,
+  singleProject,
   teamId,
   terminals,
   updateAccount,
@@ -144,6 +145,7 @@ async function open(
     | "accountMove"
     | "handoverFiles"
     | "holdRelaunch"
+    | "fullLimit"
   > & {
     localRole?: string;
     roleModels?: Record<string, string | null>;
@@ -1905,3 +1907,248 @@ test("@chromium @nightly-webkit a stopped tab names the charge check only when t
     await page.close();
   }
 });
+
+test("@chromium @nightly-webkit ADE-1008 in the list of all projects a start says one thing at a time while extra charges are checked", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install();
+  await addLateAnswers(page);
+  const tab = {
+    ...stopped(1, "Проверяющий доплату"),
+    state: "lost" as const,
+  };
+  const account: Common_Account = { ...includedAccount, overage: "unknown" };
+  await open(
+    page,
+    [tab],
+    {
+      accounts: [account, ...accounts.slice(1)],
+      planPreviews: {
+        [tab.agent.role_id]: {
+          ...planned,
+          next: null,
+          reason: "metered",
+          skipped: [{ account_id: account.id, reason: "metered" }],
+          charge_check: { account_id: account.id },
+        },
+      },
+      launches: ["started"],
+      holdRelaunch: true,
+    },
+    "common list",
+  );
+  const list = page.locator(".global-roster");
+  const button = list
+    .locator(".roster-item")
+    .filter({ has: page.getByText(tab.title, { exact: true }) })
+    .locator(".global-roster-relaunch")
+    .getByRole("button");
+  const line = list.locator(".core-progress");
+  const checking = ru.core.launchAccount.checkingCharges;
+  await expect(button).toHaveText(ru.terminal.role.newSession);
+  await expect(button).toBeEnabled();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  await button.dispatchEvent("click");
+  await expect.poll(() => heldRelaunches(page)).toBe(1);
+
+  await expect(button, "the pressed button says the check").toHaveText(
+    checking,
+  );
+  await expect(line, "a second line beside the button").toHaveCount(0);
+  await page.clock.runFor(2_100);
+  await expect(button).toHaveText(checking);
+  await expect(line, "a late line beside the button").toHaveCount(0);
+  await expect(
+    list.locator(".role-action-reason"),
+    "a reason drawn beside the button",
+  ).toHaveCount(0);
+  await expect(button).toHaveAccessibleDescription(ru.terminal.role.busy);
+  await expect(
+    list.getByText(ru.core.launchAccount.byPlanChargeCheck),
+  ).toHaveCount(0);
+  await button.scrollIntoViewIfNeeded();
+  await shot(page, { path: info.outputPath("all-projects-charges-390.png") });
+
+  const checkedAt = await page.evaluate(() => new Date().toISOString());
+  const answer = {
+    overage: "none",
+    source: "claude_usage",
+    checked_at: checkedAt,
+  } as const;
+  await answerWith(page, "account.plan.preview", planned);
+  await updateAccount(page, {
+    ...account,
+    overage: "none",
+    extra_charges: {
+      source: answer.source,
+      checked_at: checkedAt,
+      last_known: { ...answer, check_failed: false },
+    },
+  });
+  await page.clock.runFor(100);
+  await expect(line, "one line after the check").toHaveCount(1);
+  await expect(line).toContainText(ru.terminal.startingRole.replace(/…$/, ""));
+  await expect(line).toContainText(ru.terminal.startLate);
+  await expect(button).not.toHaveText(checking);
+  await shot(page, { path: info.outputPath("all-projects-late-390.png") });
+  expect(await heldRelaunches(page, true)).toBe(1);
+  expect(await starts(page)).toHaveLength(1);
+});
+
+test("@chromium @nightly-webkit ADE-1008 nothing is checked and nothing is late while a start asks the person", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.install();
+  const tab = {
+    ...stopped(1, "Проверяющий доплату"),
+    state: "lost" as const,
+  };
+  const account: Common_Account = { ...includedAccount, overage: "unknown" };
+  const readAt = "2026-12-27T07:00:00.000Z";
+  await open(
+    page,
+    [tab],
+    {
+      accounts: [account, ...accounts.slice(1)],
+      planPreviews: {
+        [tab.agent.role_id]: {
+          ...planned,
+          next: null,
+          reason: "metered",
+          skipped: [{ account_id: account.id, reason: "metered" }],
+          charge_check: { account_id: account.id },
+        },
+      },
+      launches: ["started"],
+      holdRelaunch: true,
+      fullLimit: { account: account.id, readAt, mayChargeExtra: true },
+    },
+    "common list",
+  );
+  const list = page.locator(".global-roster");
+  const button = list
+    .locator(".roster-item")
+    .filter({ has: page.getByText(tab.title, { exact: true }) })
+    .locator(".global-roster-relaunch")
+    .getByRole("button");
+  const line = list.locator(".core-progress");
+  const checking = ru.core.launchAccount.checkingCharges;
+  const question = page.locator(".full-limit-dialog[open]");
+  await expect(button).toHaveText(ru.terminal.role.newSession);
+  await expect(button).toBeEnabled();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  await button.dispatchEvent("click");
+  await expect.poll(() => heldRelaunches(page)).toBe(1);
+  await expect(button).toHaveText(checking);
+  await page.clock.runFor(1_000);
+
+  expect(await heldRelaunches(page, true)).toBe(1);
+  await expect(question).toBeVisible();
+  await expect(button, "the check goes on under the question").not.toHaveText(
+    checking,
+  );
+  await page.clock.runFor(2_100);
+  await expect(line, "a line under the question").toHaveCount(0);
+  await shot(page, { path: info.outputPath("question-charges-390.png") });
+
+  await question
+    .getByRole("button", { name: ru.core.launchAccount.fullLimit.start })
+    .click();
+  await expect.poll(() => heldRelaunches(page)).toBe(1);
+  await expect(question).toHaveCount(0);
+  await expect(button, "the old check comes back").not.toHaveText(checking);
+  await expect(line, "late at once after the answer").toHaveText(
+    ru.terminal.startingRole,
+  );
+  await page.clock.runFor(2_100);
+  await expect(line).toContainText(ru.terminal.startLate);
+  expect(await heldRelaunches(page, true)).toBe(1);
+  expect((await starts(page))[1]).toMatchObject({
+    confirm_full_limit: { read_at: readAt, confirm_extra_charge: true },
+  });
+});
+
+for (const width of [390, 1200])
+  test(
+    `ADE-1008 a start that takes long says that it goes on by itself, ${width}`,
+    { tag: "@chromium" },
+    async ({ page }, info) => {
+      await page.setViewportSize({ width, height: 844 });
+      await page.clock.install();
+      const tab = stopped(1, "Разработчик");
+      await open(page, [tab], { launches: ["started"], holdRelaunch: true });
+      await expect(start(page, tab)).toBeEnabled();
+      await page.clock.pauseAt(
+        (await page.evaluate(() => Date.now())) + 60_000,
+      );
+      const line = row(page, tab).locator(".core-progress");
+
+      await start(page, tab).click();
+      await expect(line).toHaveText(ru.terminal.startingRole);
+      await page.clock.runFor(1_900);
+      await expect(line).toHaveText(ru.terminal.startingRole);
+      await page.clock.runFor(200);
+      await expect(line).toContainText(ru.terminal.startLate);
+      await expect(line).toBeInViewport({ ratio: 1 });
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth - window.innerWidth,
+        ),
+        "the line makes the page no wider",
+      ).toBeLessThanOrEqual(0);
+      await shot(page, { path: info.outputPath(`start-late-${width}.png`) });
+
+      await start(page, tab).dispatchEvent("click");
+      await page.clock.resume();
+      expect(
+        await heldRelaunches(page, true),
+        "a press while the start is prepared sends nothing",
+      ).toBe(1);
+      await expect(start(page, tab)).toHaveCount(0);
+      await expect(line).toHaveCount(0);
+      expect(await starts(page)).toHaveLength(1);
+    },
+  );
+
+test(
+  "ADE-1008 a start that takes long goes on while the person looks at another project",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 844 });
+    await page.clock.install();
+    const tab = stopped(1, "Разработчик");
+    await open(page, [tab], { launches: ["started"], holdRelaunch: true });
+    await expect(start(page, tab)).toBeEnabled();
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+    const line = row(page, tab).locator(".core-progress");
+    const card = (projectId: string) =>
+      page.locator(`.project-item[data-project-id="${projectId}"]`);
+
+    await start(page, tab).click();
+    await expect(line).toHaveText(ru.terminal.startingRole);
+    await card(singleProject.id).click();
+    await expect(card(singleProject.id)).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    await expect(row(page, tab), "the other project is open").toHaveCount(0);
+    await page.clock.runFor(2_100);
+    await card(teamId).click();
+    await expect(
+      line,
+      "the row still says that the start goes on",
+    ).toContainText(ru.terminal.startLate);
+
+    await start(page, tab).dispatchEvent("click");
+    await page.clock.resume();
+    expect(
+      await heldRelaunches(page, true),
+      "a press after the way back sends nothing",
+    ).toBe(1);
+    await expect(start(page, tab)).toHaveCount(0);
+    await expect(line).toHaveCount(0);
+    expect(await starts(page), "one start in all").toHaveLength(1);
+  },
+);

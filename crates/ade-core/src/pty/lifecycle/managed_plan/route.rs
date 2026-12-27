@@ -84,7 +84,6 @@ pub(in crate::pty::lifecycle) struct Route {
     pub asked: bool,
     /// This press already asked for the selected account's charge and limit reading.
     pub charge_read: bool,
-    pub charge_until: Option<std::time::Instant>,
     /// Nobody chose it, and the plan does not take it by itself either (`unchecked_account`).
     pub open: bool,
 }
@@ -308,8 +307,10 @@ pub(in crate::pty::lifecycle) fn check_choice(
     (project, role): (&str, &str),
     (client, account): (AccountClient, &str),
     gates: Gates,
+    prior_read: StartLimitCheck<'_>,
 ) -> Result<bool> {
-    startable(service, db, project, (client, account), (false, gates)).map_err(|cause| {
+    let (to, how) = ((client, account), (false, gates));
+    startable_with_read(service, db, project, to, how, prior_read).map_err(|cause| {
         if stands_in_the_way(&cause) {
             refused_choice(cause, role, account)
         } else {
@@ -580,14 +581,20 @@ impl Press {
     }
 
     /// The account this press starts on, or why it starts on none.
-    pub fn route(&self, service: &Service, db: &SharedStore) -> Result<Route> {
+    /// `pressed`: one for the whole press, however often it chooses.
+    pub fn route(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+        pressed: &mut PressedCharges,
+    ) -> Result<Route> {
         let confirmed = self
             .source
             .as_ref()
             .filter(|source| self.confirmed_account.as_ref() == Some(&source.account_id));
         if let Some(source) = confirmed
             && let Some(chosen) = self
-                .chosen(service, db, true)?
+                .chosen(service, db, true, pressed)?
                 .filter(|choice| choice.applies)
         {
             shown(Some(&source.account_id), Some(&chosen.account_id))?;
@@ -602,7 +609,6 @@ impl Press {
                 non_metered: !unchecked,
                 asked: false,
                 charge_read: false,
-                charge_until: None,
                 open: false,
             });
         }
@@ -614,8 +620,7 @@ impl Press {
                     .as_ref()
                     .is_none_or(|(_, id)| id != &source.account_id)
         }) {
-            let mut pressed = PressedCharges::default();
-            self.own_account_by_plan(service, db, source, false, &mut pressed)?;
+            self.own_account_by_plan(service, db, source, false, pressed)?;
             return Ok(Route {
                 account_id: source.account_id.clone(),
                 client: source.client,
@@ -623,11 +628,10 @@ impl Press {
                 non_metered: true,
                 asked: false,
                 charge_read: pressed.read(&source.account_id),
-                charge_until: pressed.until(),
                 open: false,
             });
         }
-        if let Some(chosen) = self.chosen(service, db, false)?
+        if let Some(chosen) = self.chosen(service, db, false, pressed)?
             && chosen.applies
         {
             if let Some(cause) = chosen.refusal {
@@ -643,17 +647,22 @@ impl Press {
                 non_metered: false,
                 asked: moves,
                 charge_read: chosen.charge_read,
-                charge_until: None,
                 open: false,
             });
         }
         if let Some(pointer) = self.gates.confirmation_pointer() {
             return Err(super::super::invalid(pointer));
         }
-        self.by_plan(service, db, false)
+        self.by_plan(service, db, false, pressed)
     }
 
-    fn chosen(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Option<Chosen>> {
+    fn chosen(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+        preview: bool,
+        pressed: &mut PressedCharges,
+    ) -> Result<Option<Chosen>> {
         let Some((client, account_id)) = self.choice.clone() else {
             return Ok(None);
         };
@@ -661,14 +670,16 @@ impl Press {
         let (applies, checked) = match &self.source {
             None if self.client.is_some_and(|wanted| wanted != client) => (false, Ok(false)),
             None => {
-                let how = (preview, self.gates);
-                let checked = startable(service, db, project, (client, &account_id), how);
+                let (to, how) = ((client, account_id.as_str()), (preview, self.gates));
+                let prior_read = pressed.gate_read(&account_id);
+                let checked = startable_with_read(service, db, project, to, how, prior_read);
                 (true, checked)
             }
-            Some(source) if source.account_id == account_id => (
-                true,
-                self.own_account(service, db, source, preview, StartLimitCheck::default()),
-            ),
+            Some(source) if source.account_id == account_id => {
+                let prior_read = pressed.gate_read(&account_id);
+                let checked = self.own_account(service, db, source, preview, prior_read);
+                (true, checked)
+            }
             Some(source)
                 if source.client != client || !self.carries(service, db, &account_id)? =>
             {
@@ -691,6 +702,9 @@ impl Press {
             Err(cause) if stands_in_the_way(&cause) => (false, Some(cause)),
             Err(cause) => return Err(cause),
         };
+        if charge_read {
+            pressed.note_gate_read(&account_id);
+        }
         Ok(Some(Chosen {
             client,
             account_id,
@@ -809,9 +823,6 @@ impl Press {
         } else if read_due && asks {
             let _ = service.read_limits_for_start(id);
             asked_by_agent = true;
-        }
-        if self.asker == Asker::Person && !preview {
-            pressed.deadline();
         }
         let mut prior_read = pressed.gate_read(id);
         if asked_by_agent {
@@ -1037,8 +1048,13 @@ impl Press {
 
     /// The account without the person's choice: the session's own one while it has room, then the
     /// plan's pick. The pick stands from here on, whatever other account gets better meanwhile.
-    fn by_plan(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Route> {
-        let mut pressed = super::PressedCharges::default();
+    fn by_plan(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+        preview: bool,
+        pressed: &mut PressedCharges,
+    ) -> Result<Route> {
         let unchecked = loop {
             let unchecked = self.unchecked(service, db)?;
             if preview || self.asker != Asker::Person {
@@ -1083,7 +1099,6 @@ impl Press {
             };
             return Ok(Route {
                 charge_read,
-                charge_until: pressed.until(),
                 account_id,
                 client,
                 pick: None,
@@ -1098,11 +1113,10 @@ impl Press {
         let mut own_confirmation = None;
         let mut own_charge_check = None;
         if let Some(source) = &self.source {
-            match self.own_account_by_plan(service, db, source, preview, &mut pressed) {
+            match self.own_account_by_plan(service, db, source, preview, pressed) {
                 Ok(()) => {
                     return Ok(Route {
                         charge_read: pressed.read(&source.account_id),
-                        charge_until: pressed.until(),
                         account_id: source.account_id.clone(),
                         client: source.client,
                         pick: None,
@@ -1176,7 +1190,7 @@ impl Press {
                         new_project: false,
                     },
                     self.asked.clone(),
-                    (!preview).then_some(&mut pressed),
+                    (!preview).then_some(&mut *pressed),
                 ),
             ) {
                 Ok(pick) => pick,
@@ -1233,7 +1247,6 @@ impl Press {
             }
             return Ok(Route {
                 charge_read: pick.charge_read,
-                charge_until: pressed.until(),
                 account_id: id,
                 client: pick.selected.tuple.client,
                 pick: Some(Arc::new(pick.only())),
@@ -1401,7 +1414,9 @@ pub(super) fn preview_launch(
         press.effort.clone_from(&args.effort);
         press
     };
-    let choice = press.chosen(service, db, true)?.map(|chosen| {
+    let mut unasked = PressedCharges::default();
+    let choice = press.chosen(service, db, true, &mut unasked)?;
+    let choice = choice.map(|chosen| {
         let details = chosen.refusal.as_ref().map(|cause| &cause.details);
         json!({
             "account_id": chosen.account_id,
@@ -1413,7 +1428,7 @@ pub(super) fn preview_launch(
     });
     let (mut overloaded, mut slowed, mut skipped) = (None, None, Vec::new());
     let mut charge_check = None;
-    let (next, reason, retry_at) = match press.by_plan(service, db, true) {
+    let (next, reason, retry_at) = match press.by_plan(service, db, true, &mut unasked) {
         Ok(route) => {
             // Only a model that the person named starts anyway, and then they have to know.
             if press.source.is_none()

@@ -335,6 +335,7 @@ export function SingleAgent(props: {
             <Progress
               action={action}
               what={strings.terminal[props.controls.activity()]}
+              late={props.controls.startLate()}
             />
           </Show>
           <Show when={refusal()}>
@@ -1468,7 +1469,7 @@ export function StartForm(props: {
   };
   const busy = () => props.controls.busy();
   const chargeProgress = createChargeProgress(
-    busy,
+    props.controls.awaitsCore,
     props.controls.trackChargeCheck,
   );
   const chargeHint = () =>

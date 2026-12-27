@@ -6,7 +6,7 @@ use std::{
     time::Instant,
 };
 
-use crate::accounts::{billing_route::CodexBilling, moves::BillingCheck};
+use crate::accounts::{billing_route::CodexBilling, extra_usage::PressedWait, moves::BillingCheck};
 use crate::{
     accounts::{claude_usage, gate},
     pick::{
@@ -307,19 +307,16 @@ fn charge_check_value(account_id: &str) -> serde_json::Value {
     json!({ "account_id": account_id })
 }
 
-/// The one charge-check budget for a person's start, including any fallback after a refusal.
+/// What a person's press has asked about limits and extra charges, and the one budget for all of it,
+/// including any fallback after a refusal and every time the press chooses again.
 #[derive(Default)]
 pub(super) struct PressedCharges {
-    until: Option<Instant>,
+    wait: PressedWait,
     seen: BTreeSet<String>,
     read: BTreeMap<String, Option<String>>,
 }
 
 impl PressedCharges {
-    pub(super) fn until(&self) -> Option<Instant> {
-        self.until
-    }
-
     pub(super) fn read(&self, account: &str) -> bool {
         self.read.contains_key(account)
     }
@@ -328,21 +325,29 @@ impl PressedCharges {
         self.read.get(account).and_then(Option::as_deref)
     }
 
-    pub(super) fn gate_read<'a>(&'a self, account: &'a str) -> gate::StartLimitCheck<'a> {
+    /// For the gates of a start. `account`: the one that this press has already asked.
+    pub(super) fn check<'a>(&'a self, account: Option<&'a str>) -> gate::StartLimitCheck<'a> {
         gate::StartLimitCheck {
-            account: self.read(account).then_some(account),
-            fresh: self.fresh(account),
-            until: self.until,
+            account,
+            fresh: None,
+            wait: Some(&self.wait),
         }
     }
 
-    fn note_gate_read(&mut self, account: &str) {
+    pub(super) fn gate_read<'a>(&'a self, account: &'a str) -> gate::StartLimitCheck<'a> {
+        gate::StartLimitCheck {
+            fresh: self.fresh(account),
+            ..self.check(self.read(account).then_some(account))
+        }
+    }
+
+    pub(super) fn note_gate_read(&mut self, account: &str) {
         self.seen.insert(account.into());
         self.read.entry(account.into()).or_default();
     }
 
     fn may_ask(&self, account: &str) -> bool {
-        !self.seen.contains(account) && self.until.is_none_or(|until| Instant::now() < until)
+        !self.seen.contains(account) && !self.wait.is_spent()
     }
 
     pub(super) fn ask(&mut self, service: &Service, row: AccountRecord, cwd: &Path) -> Result<()> {
@@ -354,16 +359,9 @@ impl PressedCharges {
         Ok(())
     }
 
-    fn deadline(&mut self) -> Instant {
-        *self.until.get_or_insert_with(|| {
-            Instant::now() + crate::accounts::extra_usage::PRESSED_CHARGE_WAIT
-        })
-    }
-
     fn read_limits(&mut self, service: &Service, account: String) {
-        let until = self.deadline();
         self.seen.insert(account.clone());
-        let fresh = service.wait_for_pressed_charge_reading(account.clone(), until);
+        let fresh = self.wait.ask(service, account.clone());
         self.read.insert(account, fresh);
     }
 

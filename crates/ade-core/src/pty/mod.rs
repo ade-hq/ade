@@ -115,6 +115,8 @@ pub(crate) struct Manager {
     histories: Mutex<HashMap<String, usize>>,
     standing: crate::agents::standing::Standings,
     unanswered: Mutex<HashMap<String, lifecycle::Unanswered>>,
+    /// The agents of the queued tasks, as the first pass read each.
+    seen_dispatches: Mutex<HashMap<String, lifecycle::First>>,
     kept_off: Mutex<lifecycle::KeptOff>,
 }
 
@@ -134,6 +136,10 @@ struct Session {
     move_cancelled: AtomicBool,
     /// Stops of the role that wait until its turn ends.
     pending_stops: std::sync::atomic::AtomicUsize,
+    /// How often somebody stopped or removed the role. A start that asks a client meanwhile compares.
+    stops: std::sync::atomic::AtomicU64,
+    /// Restarts that wait for the download of the dialogue's Claude Code.
+    downloads: std::sync::atomic::AtomicUsize,
     /// The generation that ends to make room for the next one, while that one is not stored yet, and
     /// whether its agent was at rest.
     replaced: Mutex<Option<(u64, bool)>>,
@@ -296,6 +302,10 @@ impl Running {
 }
 
 impl Session {
+    fn stops(&self) -> u64 {
+        self.stops.load(Ordering::Acquire)
+    }
+
     /// The id of the move that owns the tab now.
     fn moving(&self) -> Option<String> {
         self.moving.lock().expect("PTY move poisoned").clone()
@@ -869,6 +879,7 @@ impl Manager {
             histories: Mutex::default(),
             standing: Default::default(),
             unanswered: Mutex::default(),
+            seen_dispatches: Mutex::default(),
             kept_off: Mutex::default(),
         }
     }
@@ -1053,6 +1064,8 @@ impl Manager {
             moving: Mutex::new(None),
             move_cancelled: AtomicBool::new(false),
             pending_stops: Default::default(),
+            stops: Default::default(),
+            downloads: Default::default(),
             replaced: Mutex::default(),
             wait_changed: self.wait_changed.clone(),
         })
@@ -1144,6 +1157,7 @@ impl Manager {
             terminal.seq_head = 0;
         }
         if let Some(session) = self.get(&terminal.id) {
+            terminal.dialogue_downloading = session.downloads.load(Ordering::Acquire) > 0;
             if let Some(running) = session
                 .running()
                 .filter(|running| running.generation == terminal.generation)

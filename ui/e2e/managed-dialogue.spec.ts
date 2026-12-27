@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { ru } from "../src/i18n/ru";
 import type { Args, Result } from "../src/ipc/wire";
 import type {
   Common_AdapterNote,
@@ -152,6 +153,17 @@ function bridge({
         reason === "client_version" ? "unsupported" : "unavailable",
         { what: "managed_dialogue", reason },
       );
+      managedReply = undefined;
+    },
+    /** The core downloads the copy for the pressed launch, or has ended that. */
+    ADE_MANAGED_DOWNLOAD(runs: boolean) {
+      updateTerminal({ ...terminal, dialogue_downloading: runs || undefined });
+    },
+    /** The copy has come, and another launch has taken the generation. */
+    ADE_MANAGED_TOO_LATE() {
+      if (managedReply === undefined) throw new Error("Missing managed launch");
+      updateTerminal({ ...terminal, dialogue_downloading: undefined });
+      failure(managedReply, "generation_mismatch");
       managedReply = undefined;
     },
     ADE_MANAGED_EXIT(notes: Common_AdapterNote[] = []) {
@@ -802,70 +814,87 @@ for (const locale of ["ru", "en"] as const) {
   });
 }
 
-// ADE-266 review B11 (lead 13:4x): «Запустить» while the copy is being fetched
-// sends one terminal launch at once; the managed launch that then loses the
-// generation shows nothing.
-test(
-  "Start while the copy is fetched sends one terminal launch",
-  { tag: "@nightly-webkit" },
-  async ({ page }) => {
-    await open(page, 1200, "en");
-    await expect(
-      page.getByRole("textbox", { name: "Message to agent" }),
-    ).toBeVisible();
-    await page.evaluate(() =>
-      (
-        window as unknown as { ADE_MANAGED_EXIT: () => void }
-      ).ADE_MANAGED_EXIT(),
-    );
-    const role = page.locator(".role-tab-header");
-    const start = role.getByRole("button", { name: "Start", exact: true });
-    const relaunches = () =>
-      page.evaluate(
-        () =>
-          (
-            window as unknown as {
-              ADE_MANAGED_RELAUNCHES: Args<"agent.relaunch">[];
-            }
-          ).ADE_MANAGED_RELAUNCHES,
+// ADE-1008: «Запустить» is off while the copy is downloaded, and «Запустить в
+// терминале» beside it sends one terminal launch at once (ADE-266 review B11);
+// the managed launch that then loses the generation shows nothing.
+/** The copy did not come, or it did and the terminal had started the agent. */
+for (const end of ["package_unavailable", "generation_mismatch"] as const)
+  test(
+    `Start is off while the copy is downloaded, and Run in terminal sends one terminal launch, then ${end}`,
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      await open(page, 1200, "en");
+      await expect(
+        page.getByRole("textbox", { name: "Message to agent" }),
+      ).toBeVisible();
+      await page.evaluate(() =>
+        (
+          window as unknown as { ADE_MANAGED_EXIT: () => void }
+        ).ADE_MANAGED_EXIT(),
       );
-    await start.click();
-    await expect(
-      role
-        .getByRole("status")
-        .filter({ hasText: "Preparing Claude Code for Dialogue" }),
-    ).toBeVisible();
-    await expect.poll(relaunches).toHaveLength(1);
-    const [managed] = await relaunches();
-    expect(managed?.managed).toBeUndefined();
-    await expect(start).toBeEnabled();
-    await start.click();
-    await expect.poll(relaunches).toHaveLength(2);
-    expect(await relaunches()).toEqual([
-      managed,
-      { ...managed, managed: false },
-    ]);
-    await expect(role.locator(".role-tab-state")).toHaveAttribute(
-      "data-state",
-      "running",
-    );
-    await page.evaluate(() =>
-      (
-        window as unknown as {
+      const role = page.locator(".role-tab-header");
+      const start = role.getByRole("button", { name: "Start", exact: true });
+      const relaunches = () =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                ADE_MANAGED_RELAUNCHES: Args<"agent.relaunch">[];
+              }
+            ).ADE_MANAGED_RELAUNCHES,
+        );
+      await start.click();
+      await expect(
+        role
+          .getByRole("status")
+          .filter({ hasText: "Preparing Claude Code for Dialogue" }),
+      ).toBeVisible();
+      await page.evaluate(() =>
+        (
+          window as unknown as { ADE_MANAGED_DOWNLOAD: (runs: boolean) => void }
+        ).ADE_MANAGED_DOWNLOAD(true),
+      );
+      await expect.poll(relaunches).toHaveLength(1);
+      const [managed] = await relaunches();
+      expect(managed?.managed).toBeUndefined();
+      await expect(start, "Start is off").toBeDisabled();
+      await start.dispatchEvent("click");
+      await role
+        .getByRole("button", { name: "Run in terminal", exact: true })
+        .click();
+      await expect.poll(relaunches).toHaveLength(2);
+      expect(await relaunches()).toEqual([
+        managed,
+        { ...managed, managed: false },
+      ]);
+      await expect(role.locator(".role-tab-state")).toHaveAttribute(
+        "data-state",
+        "running",
+      );
+      await page.evaluate((why) => {
+        const core = window as unknown as {
+          ADE_MANAGED_DOWNLOAD: (runs: boolean) => void;
           ADE_MANAGED_REFUSE: (why: "package_unavailable") => void;
-        }
-      ).ADE_MANAGED_REFUSE("package_unavailable"),
-    );
-    // The fixture answers synchronously, so a shown refusal would be on screen.
-    await expect(
-      page.locator(".project-terminals").getByRole("alert"),
-    ).toHaveCount(0);
-    const terminalLaunches = (await relaunches()).filter(
-      (args) => args.managed === false,
-    );
-    expect(terminalLaunches).toHaveLength(1);
-  },
-);
+          ADE_MANAGED_TOO_LATE: () => void;
+        };
+        if (why === "generation_mismatch") return core.ADE_MANAGED_TOO_LATE();
+        core.ADE_MANAGED_DOWNLOAD(false);
+        core.ADE_MANAGED_REFUSE(why);
+      }, end);
+      // The fixture answers synchronously, so a shown refusal would be on screen.
+      await expect(
+        page.locator(".project-terminals").getByRole("alert"),
+      ).toHaveCount(0);
+      const terminalLaunches = (await relaunches()).filter(
+        (args) => args.managed === false,
+      );
+      expect(terminalLaunches).toHaveLength(1);
+      expect(
+        await relaunches(),
+        "no second start when the download has ended",
+      ).toHaveLength(2);
+    },
+  );
 
 for (const label of ["Retry", "Run in terminal"]) {
   test(
@@ -1460,3 +1489,152 @@ for (const theme of ["dark", "light"] as const)
         await expect(field).toHaveValue(words.draft);
       });
     }
+
+for (const width of [390, 1200]) {
+  test(
+    `ADE-1008 a start in the dialogue that takes long says that it goes on by itself, ${width}`,
+    { tag: "@chromium" },
+    async ({ page }, info) => {
+      const sent = () =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                ADE_MANAGED_RELAUNCHES: Args<"agent.relaunch">[];
+              }
+            ).ADE_MANAGED_RELAUNCHES.length,
+        );
+      await page.clock.install();
+      await open(page, width, "ru");
+      await page.evaluate(() =>
+        (
+          window as unknown as { ADE_MANAGED_EXIT: () => void }
+        ).ADE_MANAGED_EXIT(),
+      );
+      const role = page.locator(".role-tab-header");
+      const start = role.getByRole("button", {
+        name: ru.terminal.role.start,
+        exact: true,
+      });
+      await expect(start).toBeEnabled();
+      await page.clock.pauseAt(
+        (await page.evaluate(() => Date.now())) + 60_000,
+      );
+      await start.click();
+      const line = role
+        .getByRole("status")
+        .filter({ hasText: ru.terminal.dialogue.composer.preparing });
+      await expect(line).toBeVisible();
+      await page.clock.runFor(1_900);
+      await expect(line).not.toContainText(ru.terminal.startLate);
+      await page.clock.runFor(200);
+      await expect(
+        line,
+        "the dialogue says that the start goes on",
+      ).toContainText(ru.terminal.startLate);
+      await expect(page.getByText(ru.terminal.startLate)).toHaveCount(1);
+      await expect(
+        start,
+        "no second press while the start is prepared",
+      ).toBeDisabled();
+      await start.dispatchEvent("click");
+      expect(await sent(), "a press that comes anyway sends nothing").toBe(1);
+      await expect(
+        role.getByRole("button", {
+          name: ru.terminal.dialogue.composer.runInTerminal,
+        }),
+        "nothing is downloaded, so the terminal would come no sooner",
+      ).toHaveCount(0);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await page.clock.resume();
+      await shot(page, {
+        path: info.outputPath(`start-late-dialogue-${width}.png`),
+        animations: "disabled",
+      });
+      await page.evaluate(() =>
+        (
+          window as unknown as {
+            ADE_MANAGED_REFUSE: (why: "package_unavailable") => void;
+          }
+        ).ADE_MANAGED_REFUSE("package_unavailable"),
+      );
+      await expect(
+        role
+          .getByRole("alert")
+          .filter({ hasText: ru.terminal.dialogue.composer.fetchFailed }),
+      ).toBeVisible();
+      await expect(page.getByText(ru.terminal.startLate)).toHaveCount(0);
+      expect(await sent(), "one start in all").toBe(1);
+    },
+  );
+}
+
+for (const width of [390, 1200]) {
+  test(
+    `ADE-1008 a start that downloads the dialogue's copy offers the terminal, ${width}`,
+    { tag: "@chromium" },
+    async ({ page }, info) => {
+      const words = ru.terminal.dialogue.composer;
+      const downloads = (runs: boolean) =>
+        page.evaluate(
+          (now) =>
+            (
+              window as unknown as {
+                ADE_MANAGED_DOWNLOAD: (runs: boolean) => void;
+              }
+            ).ADE_MANAGED_DOWNLOAD(now),
+          runs,
+        );
+      await page.clock.install();
+      await open(page, width, "ru");
+      await page.evaluate(() =>
+        (
+          window as unknown as { ADE_MANAGED_EXIT: () => void }
+        ).ADE_MANAGED_EXIT(),
+      );
+      const role = page.locator(".role-tab-header");
+      const start = role.getByRole("button", {
+        name: ru.terminal.role.start,
+        exact: true,
+      });
+      const terminal = role.getByRole("button", {
+        name: words.runInTerminal,
+        exact: true,
+      });
+      await expect(start).toBeEnabled();
+      await page.clock.pauseAt(
+        (await page.evaluate(() => Date.now())) + 60_000,
+      );
+      await start.click();
+      await downloads(true);
+      const line = role.locator(".core-progress");
+      await expect(line, "the download is named at once").toHaveText(
+        words.downloading,
+      );
+      await expect(terminal).toBeEnabled();
+      await expect(start).toBeDisabled();
+      await page.clock.runFor(2_100);
+      await expect(line, "one line at a time").toHaveText(words.downloading);
+      await expect(line).toBeInViewport({ ratio: 1 });
+      await expect(terminal).toBeInViewport({ ratio: 1 });
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await page.clock.resume();
+      await shot(page, {
+        path: info.outputPath(`start-download-${width}.png`),
+        animations: "disabled",
+      });
+      await downloads(false);
+      await expect(line, "the client is asked now").toContainText(
+        words.preparing,
+      );
+      await expect(line).toContainText(ru.terminal.startLate);
+      await expect(line).not.toContainText(words.downloading);
+      await expect(terminal).toHaveCount(0);
+      await expect(start).toBeDisabled();
+    },
+  );
+}

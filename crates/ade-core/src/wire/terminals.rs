@@ -207,6 +207,9 @@ pub struct Terminal {
     pub restore_limit: Option<RestoreLimit>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub return_stop_pending: bool,
+    /// A restart waits for the download of the dialogue's Claude Code (adapters.md 13.6).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dialogue_downloading: bool,
     /// An unsent line may stand in Claude Code's input (control.md 7.1).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsent_line: bool,
@@ -296,6 +299,7 @@ impl Terminal {
             self.hand_session = None;
             self.waits = None;
             self.return_stop_pending = false;
+            self.dialogue_downloading = false;
             self.unsent_line = false;
             self.unread_mail = false;
             self.unread_mail_count = None;
