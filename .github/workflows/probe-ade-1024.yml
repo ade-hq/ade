@@ -26,10 +26,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_alone.patch "$RUNNER_TEMP/"
-          git checkout -q --detach aa0344a91b342b278e898b62dfdc41e25128a28a
+          git checkout -q --detach 8849b9b4c6080fa44bac38b2b4e17faaf9532084
           git apply "$RUNNER_TEMP/p_alone.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 9ed739eab5243b3c2f7cb9b2bc2b11b6cd4f3843 ]
+          [ "$(git write-tree)" = 7d8d9e755d3dc22f261516a03ecbc7a09d1eb04e ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -58,10 +58,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_alone.patch "$RUNNER_TEMP/"
-          git checkout -q --detach aa0344a91b342b278e898b62dfdc41e25128a28a
+          git checkout -q --detach 8849b9b4c6080fa44bac38b2b4e17faaf9532084
           git apply "$RUNNER_TEMP/p_alone.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 9ed739eab5243b3c2f7cb9b2bc2b11b6cd4f3843 ]
+          [ "$(git write-tree)" = 7d8d9e755d3dc22f261516a03ecbc7a09d1eb04e ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -98,10 +98,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_alone.patch "$RUNNER_TEMP/"
-          git checkout -q --detach aa0344a91b342b278e898b62dfdc41e25128a28a
+          git checkout -q --detach 8849b9b4c6080fa44bac38b2b4e17faaf9532084
           git apply "$RUNNER_TEMP/p_alone.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 9ed739eab5243b3c2f7cb9b2bc2b11b6cd4f3843 ]
+          [ "$(git write-tree)" = 7d8d9e755d3dc22f261516a03ecbc7a09d1eb04e ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -139,10 +139,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_alone.patch "$RUNNER_TEMP/"
-          git checkout -q --detach aa0344a91b342b278e898b62dfdc41e25128a28a
+          git checkout -q --detach 8849b9b4c6080fa44bac38b2b4e17faaf9532084
           git apply "$RUNNER_TEMP/p_alone.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 9ed739eab5243b3c2f7cb9b2bc2b11b6cd4f3843 ]
+          [ "$(git write-tree)" = 7d8d9e755d3dc22f261516a03ecbc7a09d1eb04e ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -233,10 +233,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_alone.patch "$RUNNER_TEMP/"
-          git checkout -q --detach aa0344a91b342b278e898b62dfdc41e25128a28a
+          git checkout -q --detach 8849b9b4c6080fa44bac38b2b4e17faaf9532084
           git apply "$RUNNER_TEMP/p_alone.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 9ed739eab5243b3c2f7cb9b2bc2b11b6cd4f3843 ]
+          [ "$(git write-tree)" = 7d8d9e755d3dc22f261516a03ecbc7a09d1eb04e ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -285,10 +285,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_alone.patch "$RUNNER_TEMP/"
-          git checkout -q --detach aa0344a91b342b278e898b62dfdc41e25128a28a
+          git checkout -q --detach 8849b9b4c6080fa44bac38b2b4e17faaf9532084
           git apply "$RUNNER_TEMP/p_alone.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 9ed739eab5243b3c2f7cb9b2bc2b11b6cd4f3843 ]
+          [ "$(git write-tree)" = 7d8d9e755d3dc22f261516a03ecbc7a09d1eb04e ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -349,10 +349,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_alone.patch "$RUNNER_TEMP/"
-          git checkout -q --detach aa0344a91b342b278e898b62dfdc41e25128a28a
+          git checkout -q --detach 8849b9b4c6080fa44bac38b2b4e17faaf9532084
           git apply "$RUNNER_TEMP/p_alone.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 9ed739eab5243b3c2f7cb9b2bc2b11b6cd4f3843 ]
+          [ "$(git write-tree)" = 7d8d9e755d3dc22f261516a03ecbc7a09d1eb04e ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -395,10 +395,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_alone.patch "$RUNNER_TEMP/"
-          git checkout -q --detach aa0344a91b342b278e898b62dfdc41e25128a28a
+          git checkout -q --detach 8849b9b4c6080fa44bac38b2b4e17faaf9532084
           git apply "$RUNNER_TEMP/p_alone.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 9ed739eab5243b3c2f7cb9b2bc2b11b6cd4f3843 ]
+          [ "$(git write-tree)" = 7d8d9e755d3dc22f261516a03ecbc7a09d1eb04e ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -453,10 +453,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_alone.patch "$RUNNER_TEMP/"
-          git checkout -q --detach aa0344a91b342b278e898b62dfdc41e25128a28a
+          git checkout -q --detach 8849b9b4c6080fa44bac38b2b4e17faaf9532084
           git apply "$RUNNER_TEMP/p_alone.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 9ed739eab5243b3c2f7cb9b2bc2b11b6cd4f3843 ]
+          [ "$(git write-tree)" = 7d8d9e755d3dc22f261516a03ecbc7a09d1eb04e ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -520,10 +520,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_alone.patch "$RUNNER_TEMP/"
-          git checkout -q --detach aa0344a91b342b278e898b62dfdc41e25128a28a
+          git checkout -q --detach 8849b9b4c6080fa44bac38b2b4e17faaf9532084
           git apply "$RUNNER_TEMP/p_alone.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 9ed739eab5243b3c2f7cb9b2bc2b11b6cd4f3843 ]
+          [ "$(git write-tree)" = 7d8d9e755d3dc22f261516a03ecbc7a09d1eb04e ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -566,10 +566,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_alone.patch "$RUNNER_TEMP/"
-          git checkout -q --detach aa0344a91b342b278e898b62dfdc41e25128a28a
+          git checkout -q --detach 8849b9b4c6080fa44bac38b2b4e17faaf9532084
           git apply "$RUNNER_TEMP/p_alone.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 9ed739eab5243b3c2f7cb9b2bc2b11b6cd4f3843 ]
+          [ "$(git write-tree)" = 7d8d9e755d3dc22f261516a03ecbc7a09d1eb04e ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -624,10 +624,10 @@ jobs:
       - name: The tree of the run
         run: |
           cp .github/p_alone.patch "$RUNNER_TEMP/"
-          git checkout -q --detach aa0344a91b342b278e898b62dfdc41e25128a28a
+          git checkout -q --detach 8849b9b4c6080fa44bac38b2b4e17faaf9532084
           git apply "$RUNNER_TEMP/p_alone.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 9ed739eab5243b3c2f7cb9b2bc2b11b6cd4f3843 ]
+          [ "$(git write-tree)" = 7d8d9e755d3dc22f261516a03ecbc7a09d1eb04e ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
