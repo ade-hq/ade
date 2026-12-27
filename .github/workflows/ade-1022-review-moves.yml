@@ -1,0 +1,135 @@
+name: ADE-1022 handover and moves
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1022-review-moves"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  clippy:
+    name: Linux Clippy for Codex admission
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - id: setup
+        run: bun run build
+      - name: Compile and lint ade-core and its cases
+        run: cargo clippy --locked -p ade-core --lib --tests -- -D warnings
+  cases:
+    name: ${{ matrix.label }} Codex review cases and red controls
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    needs: clippy
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            label: Linux
+          - os: windows-2025
+            label: Windows
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - id: setup
+        run: bun run build
+      - if: runner.os == 'Windows'
+        name: Use a short temporary directory for fixtures
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+
+      - name: Run the named cases and require one pass per case
+        run: |
+          set -o pipefail
+          cargo test --locked -p ade-core --lib --no-run
+          result=0
+          while IFS= read -r case_name; do
+            log="$(mktemp)"
+            if ! cargo test --locked -p ade-core --lib "$case_name" -- --test-threads=1 2>&1 | tee "$log" ||
+               ! grep -Eq '^running 1 test[[:space:]]*$' "$log" ||
+               ! grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored' "$log"; then
+              printf 'Failed or missing case: %s\n' "$case_name"
+              result=1
+            fi
+          done <<'CASES'
+          a_full_claude_role_hands_over_to_codex_with_sqlite_home
+          a_full_claude_roles_preview_offers_a_codex_handover_with_sqlite_home
+          a_codex_move_refuses_a_separate_sqlite_home_on_the_source
+          a_codex_move_refuses_a_separate_sqlite_home_on_the_target
+          CASES
+          exit "$result"
+
+      - name: Require each control to fail at its own assertion
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          result=0
+          red() {
+            local case_name="$1" message="$2" log
+            log="$(mktemp)"
+            if cargo test --locked -p ade-core --lib "$case_name" -- --nocapture --test-threads=1 2>&1 | tee "$log"; then
+              printf 'Unexpected pass: %s\n' "$case_name"
+              result=1
+            elif ! grep -Eq '^running 1 test[[:space:]]*$' "$log" ||
+                 ! grep -Fq 'test result: FAILED. 0 passed; 1 failed; 0 ignored' "$log" ||
+                 ! grep -Fq "$message" "$log"; then
+              printf 'Control failed away from its expected assertion: %s\n' "$case_name"
+              result=1
+            else
+              printf 'Expected failure: %s (%s)\n' "$case_name" "$message"
+            fi
+          }
+
+          node scripts/ci/ade-1022-move-controls.mjs handover
+          cargo test --locked -p ade-core --lib --no-run
+          red a_full_claude_role_hands_over_to_codex_with_sqlite_home 'the full Claude role must launch its Codex handover'
+          red a_full_claude_roles_preview_offers_a_codex_handover_with_sqlite_home 'the preview must offer the Codex handover'
+
+          git restore crates/ade-core/src/pty/lifecycle/managed_plan.rs
+          node scripts/ci/ade-1022-move-controls.mjs move
+          cargo test --locked -p ade-core --lib --no-run
+          red a_codex_move_refuses_a_separate_sqlite_home_on_the_source 'a move with separate SQLite history must be unverified'
+          red a_codex_move_refuses_a_separate_sqlite_home_on_the_target 'a move with separate SQLite history must be unverified'
+          exit "$result"
