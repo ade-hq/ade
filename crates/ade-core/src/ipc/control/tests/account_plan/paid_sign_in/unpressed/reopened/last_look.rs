@@ -3,6 +3,8 @@
 use super::*;
 use crate::pty::tests_hook::Gate;
 
+mod known_before;
+
 /// Where the last look stands when the key becomes known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Look {

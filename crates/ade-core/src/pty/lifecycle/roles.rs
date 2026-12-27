@@ -3650,17 +3650,55 @@ impl Manager {
         let Some(stood) = next.generation.checked_sub(1).filter(|stood| *stood > 0) else {
             return Ok(());
         };
+        self.mark_and_tell(service, store, &next.id, account, (named_at, stood))
+    }
+
+    /// A recovery of this role ended with `billing_route`. Where the client of the agent's own account
+    /// has named a key, the tab says so. Settings and a payer that nobody can read end a recovery with
+    /// the same reason, and nothing is said of a key there.
+    pub(crate) fn tell_ended_by_key(
+        &self,
+        service: &Service,
+        store: &Store,
+        episode: &crate::store::Episode,
+    ) -> Result<()> {
+        let id = &episode.terminal_id;
+        // The last look has told it, with the account of its start.
+        if store.is_held_by_key(id).map_err(store_failure)? {
+            return Ok(());
+        }
+        let Some(row) = store.terminal(id).map_err(store_failure)? else {
+            return Ok(());
+        };
+        let role = live_role(store, &episode.role_id)?;
+        let Some(account) = resume_source(store, &row, verified_binding(&role)?)? else {
+            return Ok(());
+        };
+        let Some(named_at) = service.key_shown_at(store, &account)? else {
+            return Ok(());
+        };
+        self.mark_and_tell(service, store, id, &account, (named_at, row.generation))
+    }
+
+    fn mark_and_tell(
+        &self,
+        service: &Service,
+        store: &Store,
+        terminal: &str,
+        account: &str,
+        (named_at, tab): (i64, u64),
+    ) -> Result<()> {
         store
             .mark_held_by_key(
-                &next.id,
+                terminal,
                 &crate::agents::claude::HeldStart {
                     named_at,
                     account_id: account.to_owned(),
-                    tab: stood,
+                    tab,
                 },
             )
             .map_err(store_failure)?;
-        if let Some(row) = store.terminal(&next.id).map_err(store_failure)? {
+        if let Some(row) = store.terminal(terminal).map_err(store_failure)? {
             self.publish_updated(service, store, row)?;
         }
         Ok(())
