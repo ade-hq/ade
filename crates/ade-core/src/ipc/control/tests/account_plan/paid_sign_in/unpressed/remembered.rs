@@ -186,6 +186,102 @@ async fn no_agent_comes_back_by_numbers_from_before_the_restart() {
     }
 }
 
+/// The clients say nothing of their limits after a restart. That of the other account says who is
+/// signed in, by the plan or with a key.
+const AFTER_A_RESTART: [(&str, bool); 2] = [("unread claude.ai", false), ("unread api_key", true)];
+
+/// Event: adehq was restarted right after the numbers of another account were read, and a person
+/// moves an agent there. The client is asked who pays, so those numbers still serve: no silence on
+/// the limits refuses the press, and a key does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_after_a_restart_goes_by_the_numbers_from_before_it() {
+    for (answer, by_key) in AFTER_A_RESTART {
+        let mut case = Case::new(AccountClient::ClaudeCode).await;
+        let role = case.working().await;
+        let both = [(&case.own, None), (&case.other, None)];
+        plan(&case.core, &case.project, &both, &[], false);
+        let terminal = role.terminal()["id"].clone();
+        let press = role.args(1, json!({"session": "resume", "account_id": case.other.id}));
+        let Working { launch, peer, .. } = role;
+        *case.answer.lock().unwrap() = Some(answer);
+        case.other.reading(&case.core, 20, now() + HOUR);
+        let before = asked_who(&case.other);
+        drop(peer);
+        case.core.restart();
+        let mut person = case.core.owner().await;
+        let pressed = tokio::spawn(async move {
+            person
+                .mutation("agent.relaunch", press, Uuid::now_v7())
+                .await
+        });
+        if by_key {
+            let refused = pressed.await.unwrap();
+            assert_eq!(refused["error"]["code"], "metered_target", "{refused}");
+            case.nobody_launched();
+        } else {
+            let Ok(next) = case.core.launches.recv_timeout(BOUND) else {
+                panic!("{answer}: nothing was started: {:?}", pressed.await);
+            };
+            assert_resume(&next, &case.other, &launch);
+            let current = json!({"id": terminal, "generation": 2});
+            let _proof = verified_claude(&case.core, &current, &next, true).await;
+            assert_account(ok(&pressed.await.unwrap()), &case.other);
+        }
+        let asked = asked_who(&case.other) - before;
+        assert!(asked > 0, "{answer}: nobody asked the client who pays");
+        assert_said(&case.core, &case.other, BY_PLAN);
+    }
+}
+
+/// Event: the same restart while the agent's own account is used up, and the plan moves its agents
+/// by itself. The recovery takes the agent to the other account by those numbers, and to no key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_on_another_account_goes_by_the_numbers_from_before_the_restart() {
+    for (answer, by_key) in AFTER_A_RESTART {
+        let mut case = Case::new(AccountClient::ClaudeCode).await;
+        let role = case.working().await;
+        reboot_policy(&mut case.owner, &role.started).await;
+        let both = [(&case.own, None), (&case.other, None)];
+        plan(&case.core, &case.project, &both, &[], true);
+        let Working {
+            started,
+            launch,
+            peer,
+        } = role;
+        *case.answer.lock().unwrap() = Some(answer);
+        case.own.reading(&case.core, 100, now() + HOUR);
+        case.other.reading(&case.core, 20, now() + HOUR);
+        let before = asked_who(&case.other);
+        drop(peer);
+        case.core.restart();
+        let asked = || asked_who(&case.other) > before;
+        if by_key {
+            wait("the question who pays", || asked().then_some(())).await;
+            // Time for the start that would follow the answer.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            case.nobody_launched();
+        } else {
+            let Ok(next) = case.core.launches.recv_timeout(BOUND) else {
+                let mut owner = case.core.owner().await;
+                let listed = owner
+                    .req("role.list", json!({"project_id": case.project}))
+                    .await;
+                let roles = ok(&listed)["roles"].as_array().unwrap();
+                let role = roles
+                    .iter()
+                    .find(|role| role["id"] == started["role"]["id"]);
+                panic!(
+                    "{answer}: nothing was started: {}",
+                    role.unwrap()["recovery"]
+                );
+            };
+            assert_resume(&next, &case.other, &launch);
+            assert!(asked(), "{answer}: nobody asked the client who pays");
+        }
+        assert_said(&case.core, &case.other, BY_PLAN);
+    }
+}
+
 /// Event: an agent of Codex comes to the limit of its account, and the client of the plan's other one
 /// names a key by now. The person reads once which account it is and which client, and the list of
 /// the accounts shows the key, which nobody has stored.
