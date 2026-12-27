@@ -1,0 +1,120 @@
+name: ADE-1023 subscription proof and frames
+
+on:
+  push:
+    branches: [real/DXVSI/probe-ade-1023-payer]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  ADE_1023_PRODUCT: 2c3637849b0134fcd1a98e83cfda2feaff39a0e3
+
+jobs:
+  core:
+    name: Named core cases and controls (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Check core source and prepare embedded assets
+        run: |
+          test "$(git rev-parse HEAD^)" = "$ADE_1023_PRODUCT"
+          git diff --exit-code "$ADE_1023_PRODUCT" -- crates contracts
+          mkdir -p ui/dist
+      - name: Clippy
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Candidate cases and isolated assertion controls
+        run: node scripts/ci/ade-1023-core-probe.mjs
+
+  macos-compile:
+    name: macOS compile ADE-1023
+    needs: core
+    if: github.repository == 'ade-hq/ade'
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Compile loopback core tests without running them
+        run: |
+          test "$(git rev-parse HEAD^)" = "$ADE_1023_PRODUCT"
+          git diff --exit-code "$ADE_1023_PRODUCT" -- crates contracts
+          mkdir -p ui/dist
+          cargo test --locked -p ade-core --features test-loopback --lib --no-run
+
+  page:
+    name: Page cases, controls and frames (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      ADE_1023_ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bunx playwright install --with-deps "$ADE_1023_ENGINE"
+      - name: Build the product and capture approved scenes
+        run: |
+          test "$(git rev-parse HEAD^)" = "$ADE_1023_PRODUCT"
+          git diff --exit-code "$ADE_1023_PRODUCT" -- ui/src
+          bun run build
+          bash scripts/ci/ade-1023-page-probe.sh
+      - name: Upload frames and assertion logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1023-${{ matrix.engine }}
+          path: |
+            artifacts/ade-1023-frames/
+            artifacts/ade-1023-control-*.log
