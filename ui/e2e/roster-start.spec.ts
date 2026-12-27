@@ -1860,9 +1860,10 @@ for (const language of ["ru", "en"] as const) {
   }
 }
 test("@chromium @nightly-webkit a stopped tab names the charge check only when the plan says it alone is due", async ({
-  page,
+  context,
 }) => {
   for (const chargeOnly of [false, true]) {
+    const page = await context.newPage();
     const tab = stopped(1, "Проверяющий доплату");
     const account: Common_Account = {
       ...includedAccount,
@@ -1900,6 +1901,7 @@ test("@chromium @nightly-webkit a stopped tab names the charge check only when t
     await expect(button).toBeEnabled();
     if (!chargeOnly) {
       await expect(hint).toHaveCount(0);
+      await page.close();
       continue;
     }
     await expect(hint).toBeVisible();
@@ -1910,5 +1912,6 @@ test("@chromium @nightly-webkit a stopped tab names the charge check only when t
       page.getByText(ru.terminal.startingRole, { exact: true }),
     ).toHaveCount(0);
     await heldRelaunches(page, true);
+    await page.close();
   }
 });
