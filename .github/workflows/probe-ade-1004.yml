@@ -77,9 +77,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {part: why-base, runner: ubuntu-24.04}
-          - {part: why-mend, runner: ubuntu-24.04}
-          - {part: page, runner: ubuntu-24.04}
+          - {part: road, runner: ubuntu-24.04}
+          - {part: half-each, runner: ubuntu-24.04}
+          - {part: half-silent, runner: ubuntu-24.04}
+          - {part: half-second, runner: ubuntu-24.04}
+          - {part: half-project, runner: ubuntu-24.04}
+          - {part: older-lib, runner: ubuntu-24.04}
+          - {part: older-bins, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash

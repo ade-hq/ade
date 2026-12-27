@@ -22,6 +22,31 @@ new = old.replace("Err(_) => ", "Err(cause) => { eprintln!(\"REFUSED {} {cause:?
 open(name, "w", encoding="utf8").write(text.replace(old, new))
 PY
 }
+change() {
+  python3 - "$1" "$2" "$3" <<'PY' || exit 1
+import sys
+name, old, new = sys.argv[1:]
+text = open(name, encoding="utf8").read()
+assert text.count(old) == 1, (text.count(old), old)
+open(name, "w", encoding="utf8").write(text.replace(old, new))
+PY
+}
+w=crates/ade-core/src/supervisor/window_close.rs
+# Says in the log where the mend's own road ran.
+marks() {
+  tell $w "Err(_) => RestoreOutcome::Unavailable,"
+  change $w "Ok(Returned::Waits) => return Ok(Line::Waits)," "Ok(Returned::Waits) => { eprintln!(\"ROAD {} waits for its client\", entry.title); return Ok(Line::Waits) }"
+  change $w "let told = self.pty.ask_who_pays(self, store, first);" "let told = self.pty.ask_who_pays(self, store, first); eprintln!(\"ROAD asked once for {} agents, silent {}, refused {}\", waiting.len(), told.as_ref().is_err_and(no_answer), told.is_err());"
+}
+# half <what> <the cases that have to fall, and no other>
+half() {
+  echo "=== HALF $1"; git diff -U0 -- crates | grep -a "^[-+@]"; shift
+  run --no-fail-fast --lib -- unpressed::reopened:: --nocapture; told
+  local fell; fell=$(sed -n "/^failures:$/,\$p" run.log | grep -aE "^    [a-z_:]+$" | sed "s/.*:://" | sort -u)
+  local due; due=$(printf "%s\n" "$@" | sort -u)
+  if [ -n "$fell" ] && [ "$fell" = "$due" ]; then echo "HALF RED: exactly the named cases fell"; failed=0
+  else echo "HALF PROVES NOTHING, fell:"; echo "$fell"; echo "due:"; echo "$due"; failed=1; fi
+}
 told() { grep -aE "REFUSED" run.log | cut -c1-900; grep -aE "^(ClaudeCode|Codex|the person's press)" run.log | cut -c1-900; }
 case $PART in
 compile)
@@ -42,6 +67,23 @@ why-base|why-mend)
   tell $s/supervisor/window_close.rs "Err(_) => RestoreOutcome::Unavailable,"
   git diff HEAD --stat -- crates | tail -8
   run --no-fail-fast --lib -- unpressed::reopened:: --nocapture --test-threads 2; told ;;
+road)
+  marks
+  echo "=== one case after another, the road beside its case"
+  cargo test --locked -p ade-core $F --lib -- unpressed::reopened:: --nocapture --test-threads 1 > run.log 2>&1 || failed=1
+  grep -aE "^error|^test |ROAD|REFUSED|^(ClaudeCode|Codex|the person)|panicked at|^waiting for|^these agents|^nobody waits" run.log | sed 's/ipc::control::tests::account_plan::paid_sign_in::unpressed:://g' | cut -c1-600 ;;
+half-each)
+  change $w "let told = self.pty.ask_who_pays(self, store, first);" "let mut told = self.pty.ask_who_pays(self, store, first); for one in &waiting[1..] { told = self.pty.ask_who_pays(self, store, one); }"
+  half "one question for each agent" the_agents_of_a_reopened_window_go_on_only_where_the_plan_pays_{claude,codex} ;;
+half-silent)
+  change $w "if told.as_ref().is_err_and(no_answer) {" "if false && told.as_ref().is_err_and(no_answer) {"
+  half "a silent client gives the agents up" the_agents_wait_for_a_client_that_gives_no_answer_yet_{claude,codex} an_agent_that_the_person_starts_meanwhile_is_not_started_again a_second_close_while_the_agents_wait_loses_none_of_them_{claude,codex} ;;
+half-second)
+  change crates/ade-core/src/pty/lifecycle/roles/window_close.rs "role in earlier.roles.into_iter().filter(|role| role.waits)" "role in earlier.roles.into_iter().filter(|_| false)"
+  half "a second close forgets who waits" a_second_close_while_the_agents_wait_loses_none_of_them_{claude,codex} ;;
+half-project)
+  change crates/ade-core/src/pty/lifecycle/roles/window_close.rs "if paid_elsewhere(service, &account, session, cwd).is_some() {" "if false && paid_elsewhere(service, &account, session, cwd).is_some() {"
+  half "the settings of the project are not read" the_agents_of_a_reopened_window_go_on_only_where_the_plan_pays_claude ;;
 *) echo "no such part: $PART"; failed=1 ;;
 esac
 exit "$failed"
