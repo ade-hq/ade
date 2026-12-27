@@ -323,9 +323,7 @@ fn notify_charge_waiters(service: &Arc<Service>, store: &Mutex<Store>, at: i64) 
                     return Ok(None);
                 };
                 let Some(mut wait) = row.extra_charge_recovery_wait().cloned().filter(|wait| {
-                    wait.asked_at > 0
-                        && !wait.notified
-                        && at.saturating_sub(wait.started_at) >= CHARGE_WAIT_NOTICE_MS
+                    !wait.notified && at.saturating_sub(wait.started_at) >= CHARGE_WAIT_NOTICE_MS
                 }) else {
                     return Ok(None);
                 };

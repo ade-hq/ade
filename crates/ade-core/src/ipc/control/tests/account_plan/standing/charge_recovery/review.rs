@@ -543,3 +543,52 @@ async fn a_busy_claude_folder_does_not_consume_the_charge_retry() {
     assert!((began + MINUTE..=ended + MINUTE).contains(&next_at));
     assert_eq!(waiting_role(&core, &started).id, waiting.id);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_server_that_never_initializes_still_sends_one_wait_notice() {
+    let (mut core, account, started, _) = codex_reboot_scene().await;
+    let unfinished = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&unfinished);
+    let program = core.root.path().join("bin/codex");
+    core.machine.register_program(
+        program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"codex-cli 0.177.0\n").unwrap();
+            } else if args.last().is_some_and(|arg| arg == "app-server")
+                && protocol_line(&ctx, &mut Vec::new())
+                    .is_some_and(|request| request["method"] == "initialize")
+            {
+                observed.fetch_add(1, Ordering::SeqCst);
+                // The server exits before it can receive a limits request.
+            }
+        }),
+    );
+    restart_and_look(&mut core).await;
+    let waiting = waiting_role(&core, &started);
+    assert_eq!(next_look(&core, &account).0, 0);
+    assert_eq!(traced(&core, NOTICE), 0);
+    age_account_wait(&core, &account);
+
+    for notices in [1, 1] {
+        let before = unfinished.load(Ordering::SeqCst);
+        account.reading_at(&core, 20, now() + 60 * MINUTE, now() - 2 * MINUTE);
+        move_due_look_into_the_past(&core, &account, 1);
+        core.db()
+            .execute(
+                "UPDATE accounts SET extra_charge_evidence = json_set(extra_charge_evidence,
+                    '$.recovery_wait.floor_until', NULL) WHERE id = ?1",
+                [&account.id],
+            )
+            .unwrap();
+        look(&core);
+        assert_eq!(unfinished.load(Ordering::SeqCst), before + 1);
+        assert_eq!(next_look(&core, &account).0, 0);
+        assert_eq!(
+            traced(&core, NOTICE),
+            notices,
+            "one notice after half an hour even if no charge question could be sent"
+        );
+        assert_eq!(waiting_role(&core, &started).id, waiting.id);
+    }
+}
