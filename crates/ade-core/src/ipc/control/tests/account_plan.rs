@@ -2165,6 +2165,40 @@ fn read_two_minutes_ago(core: &Core, account: &Account, percent: u8, reset: i64)
     assert!(service.own_answer(row.account.limits.as_ref()).is_some());
 }
 
+/// Brings the moved session to the limit prompt of its account, the one state a person's move is
+/// admitted in. adehq does not move by itself from here on, so the press is the next move.
+async fn stands_at_limit(
+    core: &Core,
+    pair: &Pair,
+    peer: &mut Client,
+    terminal: &Value,
+    launch: &Launch,
+    reset: i64,
+) {
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(core, &pair.project, &accounts, &[], false);
+    let failure = json!({"hook_event_name":"StopFailure", "error":"rate_limit",
+        "session_id":launch.session});
+    hook(peer, terminal, "StopFailure", failure).await;
+    wait("the rate-limit failure", || {
+        (adapter(core, terminal)?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
+    let payload = json!({"session_id":launch.session, "prompt_id":"fixture-limit",
+        "rate_limits":{"five_hour":{"used_percentage":100, "resets_at":reset / 1000}}});
+    peer.send(&json!({"t":"ntf","op":"adapter.report","args":{
+        "terminal_id":terminal["id"], "generation":terminal["generation"],
+        "source":"claude_statusline", "event":null, "payload":payload,
+        "truncated":false, "payload_bytes":payload.to_string().len()
+    }}))
+    .await;
+    wait("the window at its limit", || {
+        (adapter(core, terminal)?["binding"]["limit"]["kind"] == "usage_limit").then_some(())
+    })
+    .await;
+    idle(core, peer, terminal, launch).await;
+}
+
 /// The person's move to the account that the role left is refused, and says what came of asking.
 async fn refused_as_left(owner: &mut Client, terminal: &Value, to: &Account, asked: &str) {
     let args = json!({"terminal_id":terminal["id"], "expect_generation":terminal["generation"],
@@ -2187,7 +2221,7 @@ async fn a_hand_move_does_not_go_by_room_that_was_read_before_the_leave() {
     let before = now();
     let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     let current = json!({"id":first["terminal"]["id"], "generation":2});
-    idle(&core, &mut peer, &current, &second).await;
+    stands_at_limit(&core, &pair, &mut peer, &current, &second, reset).await;
     answers_about(&core, &pair.first.home, None);
     pair.first.reading_at(&core, 50, reset, before);
     refused_as_left(&mut owner, &current, &pair.first, "no_answer").await;
@@ -2203,7 +2237,7 @@ async fn a_hand_move_does_not_go_by_room_that_the_press_did_not_get() {
     let reset = now() + 3_600_000;
     let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     let current = json!({"id":first["terminal"]["id"], "generation":2});
-    idle(&core, &mut peer, &current, &second).await;
+    stands_at_limit(&core, &pair, &mut peer, &current, &second, reset).await;
     answers_about(&core, &pair.first.home, None);
     left_ago(&core, &pair.first, 3 * 60_000);
     read_two_minutes_ago(&core, &pair.first, 50, reset);
@@ -2219,7 +2253,7 @@ async fn a_hand_move_to_an_account_that_still_shows_no_room_says_that_it_was_che
     let reset = now() + 3_600_000;
     let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
     let current = json!({"id":first["terminal"]["id"], "generation":2});
-    idle(&core, &mut peer, &current, &second).await;
+    stands_at_limit(&core, &pair, &mut peer, &current, &second, reset).await;
     answers_about(&core, &pair.first.home, Some((100, reset)));
     // What is kept shows room, so only the answer to the press can say that there is none.
     read_two_minutes_ago(&core, &pair.first, 50, reset);
