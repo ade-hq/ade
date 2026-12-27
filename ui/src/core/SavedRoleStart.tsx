@@ -9,6 +9,7 @@ import {
   onCleanup,
   onSettled,
 } from "solid-js";
+import { SLOW_CHECK_MS } from "../accounts/AccountPlanStatus";
 import {
   labelsOf,
   leftAccounts,
@@ -69,6 +70,7 @@ export function SavedRoleStart(props: {
   const core = useCore();
   const id = createUniqueId();
   const [attempt, recheck] = createSignal(0);
+  const [slowCheck, setSlowCheck] = createSignal(false);
   const [result, setResult] = createSignal<
     | { id: string; label: string; shown?: ShownResolution }
     | { error: unknown }
@@ -79,16 +81,38 @@ export function SavedRoleStart(props: {
   const [defaultOffer, setDefaultOffer] = createSignal(false);
   const [accountChoice, chooseAccount] = createSignal("");
   let button: HTMLButtonElement | undefined;
+  let pendingRetryButton: HTMLButtonElement | undefined;
   let checkButton: HTMLButtonElement | undefined;
   let card: HTMLDivElement | undefined;
+  let restoreActionFocus = false;
+  const restoreFocus = () => {
+    if (!restoreActionFocus) return;
+    onSettled(() => {
+      if (document.activeElement !== card) {
+        restoreActionFocus = false;
+        return;
+      }
+      if (!button?.isConnected || button.disabled) return;
+      restoreActionFocus = false;
+      button.focus({ preventScroll: true });
+    });
+  };
+  const keepActionFocus = () => {
+    restoreActionFocus = true;
+    card?.focus({ preventScroll: true });
+  };
   const actionRef = (element: HTMLButtonElement) => {
     button = element;
+    restoreFocus();
     onCleanup(() => {
-      if (document.activeElement === element)
-        onSettled(() => {
-          if (button?.isConnected) button.focus({ preventScroll: true });
-        });
+      if (document.activeElement !== element) return;
+      keepActionFocus();
+      restoreFocus();
     });
+  };
+  const clearSlowCheck = () => {
+    if (document.activeElement === pendingRetryButton) keepActionFocus();
+    setSlowCheck(false);
   };
   createEffect(
     () => setup() || checking() || !!accountChoice(),
@@ -140,6 +164,7 @@ export function SavedRoleStart(props: {
       );
     },
     (input) => {
+      clearSlowCheck();
       setResult((held) =>
         input &&
         input.connected &&
@@ -182,9 +207,18 @@ export function SavedRoleStart(props: {
         return;
       }
       let live = true;
+      const slowTimer = input.planned
+        ? undefined
+        : setTimeout(() => setSlowCheck(true), SLOW_CHECK_MS);
+      const answered = () => {
+        if (!live) return false;
+        clearTimeout(slowTimer);
+        clearSlowCheck();
+        return true;
+      };
       void accounts.resolve(request).then(
         (resolution) => {
-          if (!live) return;
+          if (!answered()) return;
           const { account } = resolution;
           if (!account) {
             setResult(null);
@@ -200,11 +234,12 @@ export function SavedRoleStart(props: {
           if (setup() && !defaultOffer() && signedIn(account)) close();
         },
         (error: unknown) => {
-          if (live) setResult({ error });
+          if (answered()) setResult({ error });
         },
       );
       return () => {
         live = false;
+        clearTimeout(slowTimer);
       };
     },
   );
@@ -398,6 +433,9 @@ export function SavedRoleStart(props: {
       ref={(element) => (card = element)}
       class="saved-role-start"
       data-waiting-start=""
+      data-legacy-account-check={
+        props.open && !props.role.local && !launch.planned() ? "" : undefined
+      }
       data-settling={result() || props.role.local ? undefined : ""}
       tabindex="-1"
     >
@@ -439,21 +477,26 @@ export function SavedRoleStart(props: {
       </Show>
       <Switch
         fallback={
-          <>
+          <div class="saved-role-account-check">
             <p class="muted" role="status">
               {strings.accounts.plan.checking}
             </p>
             <Show when={props.open && !launch.planned()}>
               <button
-                ref={actionRef}
+                ref={(element) => {
+                  pendingRetryButton = element;
+                  actionRef(element);
+                }}
                 type="button"
                 class="ov-button"
+                data-check-wait={slowCheck() ? undefined : ""}
+                disabled={!slowCheck()}
                 onClick={review}
               >
                 {strings.wizard.agents.retry}
               </button>
             </Show>
-          </>
+          </div>
         }
       >
         <Match when={props.role.local}>
@@ -634,7 +677,7 @@ export function SavedRoleStart(props: {
         </Match>
         <Match when={failure()}>
           {(failed) => (
-            <>
+            <div class="saved-role-account-check">
               <ErrorMessage error={failed().error} lineOnly />
               <button
                 ref={actionRef}
@@ -644,7 +687,7 @@ export function SavedRoleStart(props: {
               >
                 {strings.wizard.agents.retry}
               </button>
-            </>
+            </div>
           )}
         </Match>
         <Match when={result()}>

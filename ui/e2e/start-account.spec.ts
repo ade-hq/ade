@@ -35,9 +35,11 @@ import {
   holdAnswers,
   pressThroughAnswer,
   publishEvent,
+  receivedTimes,
   refuseFromLoad,
   refuseNoMore,
   releaseAnswers,
+  releaseNextAnswer,
   sentTimes,
 } from "./support/late-answer";
 import { overMidnight, today } from "./support/next-try";
@@ -6895,6 +6897,243 @@ const legacySavedCard = (page: Page, title: string) =>
   page
     .getByRole("group", { name: title, exact: true })
     .locator(".saved-role-start");
+
+const savedAccountCheck = "account.resolve";
+// The product's existing slow account-check threshold.
+const savedSlowCheckMs = 500;
+
+async function openSavedAccountCheck(
+  page: Page,
+  options: {
+    language?: Language;
+    width?: number;
+    refuse?: boolean;
+    noAccount?: boolean;
+  } = {},
+) {
+  const {
+    language = "en",
+    width = 390,
+    refuse = false,
+    noAccount = false,
+  } = options;
+  const savedRole = {
+    ...legacySavedPm,
+    title: language === "ru" ? "Руководитель проекта" : legacySavedPm.title,
+  };
+  await page.clock.install();
+  await addLateAnswers(page);
+  if (refuse) await refuseFromLoad(page, [savedAccountCheck]);
+  await open(
+    page,
+    language,
+    width,
+    {
+      previews: byPlan,
+      unplanned: true,
+      accounts: noAccount ? [] : [legacyIncluded],
+      roles: [savedRole],
+      unusable: noAccount
+        ? { codex: { code: "no_account", details: { client: "codex" } } }
+        : undefined,
+    },
+    "agents",
+    false,
+  );
+  const card = legacySavedCard(page, savedRole.title);
+  const words = catalogs[language];
+  const start = card.getByRole("button", {
+    name: words.team.roster.live.start(savedRole.title),
+  });
+  // Let startup settle before freezing time and asking for a fresh check.
+  await expect
+    .poll(() => receivedTimes(page, savedAccountCheck))
+    .toBeGreaterThan(0);
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+  if (!refuse && !noAccount)
+    await answerWith(
+      page,
+      savedAccountCheck,
+      resolvedLaunch(legacyIncluded, "client_default"),
+    );
+  await holdAnswers(page, savedAccountCheck);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await answerIsLate(page);
+  const status = card.getByRole("status");
+  await expect(status).toHaveText(words.accounts.plan.checking);
+  return {
+    card,
+    status,
+    retry: card.getByRole("button", {
+      name: words.wizard.agents.retry,
+      exact: true,
+    }),
+    start,
+  };
+}
+
+test(
+  "ADE-887 a quick saved-account check offers no Retry",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    const { retry, start } = await openSavedAccountCheck(page);
+    await expect(retry).toHaveCount(0);
+    await page.clock.runFor(savedSlowCheckMs - 1);
+    await expect(retry).toHaveCount(0);
+    await releaseAnswers(page);
+    await expect(start).toBeEnabled();
+    await page.clock.runFor(savedSlowCheckMs);
+    await expect(retry).toHaveCount(0);
+  },
+);
+
+test(
+  "ADE-887 a slow saved-account check keeps the card still and retries once from the keyboard",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const { card, status, retry, start } = await openSavedAccountCheck(page);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const measure = () =>
+      card.evaluate((element) => {
+        const status = element.querySelector<HTMLElement>('[role="status"]')!;
+        return {
+          height: element.getBoundingClientRect().height,
+          statusTop:
+            status.getBoundingClientRect().top -
+            element.getBoundingClientRect().top,
+        };
+      });
+    const before = await measure();
+    await card.focus();
+    await page.clock.runFor(savedSlowCheckMs - 1);
+    await expect(retry).toHaveCount(0);
+    await page.clock.runFor(1);
+    await expect(retry).toBeEnabled();
+    await expect(card).toBeFocused();
+    expect(await measure()).toEqual(before);
+
+    await page.keyboard.press("Tab");
+    await expect(retry).toBeFocused();
+    const requests = await sentTimes(page, savedAccountCheck);
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => sentTimes(page, savedAccountCheck))
+      .toBe(requests + 1);
+    await expect(retry).toHaveCount(0);
+    await expect(card).toBeFocused();
+    await expect(status).toBeVisible();
+    await releaseAnswers(page);
+    await expect(start).toBeEnabled();
+    await page.clock.runFor(32);
+    await expect(start).toBeFocused();
+    await expect(retry).toHaveCount(0);
+    expect(await sentTimes(page, savedAccountCheck)).toBe(requests + 1);
+  },
+);
+
+test(
+  "ADE-887 a refused saved-account check offers Retry immediately",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    const { card, retry } = await openSavedAccountCheck(page, { refuse: true });
+    await releaseAnswers(page);
+    await expect(card.getByRole("alert")).toBeVisible();
+    await expect(retry).toBeEnabled();
+  },
+);
+
+test(
+  "ADE-887 a new saved-account check starts the wait again and ignores the old answer",
+  { tag: ["@chromium", "@nightly-webkit"] },
+  async ({ page }) => {
+    const { status, retry, start } = await openSavedAccountCheck(page);
+    const requests = await sentTimes(page, savedAccountCheck);
+    const answers = await receivedTimes(page, savedAccountCheck);
+    await page.clock.runFor(savedSlowCheckMs / 2);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect
+      .poll(() => sentTimes(page, savedAccountCheck))
+      .toBe(requests + 1);
+    await releaseNextAnswer(page);
+    await expect
+      .poll(() => receivedTimes(page, savedAccountCheck))
+      .toBe(answers + 1);
+    await expect(status).toHaveText(en.accounts.plan.checking);
+    await expect(start).toHaveCount(0);
+    await page.clock.runFor(savedSlowCheckMs - 1);
+    await expect(retry).toHaveCount(0);
+    await page.clock.runFor(1);
+    await expect(retry).toBeEnabled();
+    await releaseAnswers(page);
+    await expect(start).toBeEnabled();
+    await expect(retry).toHaveCount(0);
+  },
+);
+
+// The phone status wraps beside Retry. The desktop must keep the same height
+// across the states with a single status line and the smaller body text.
+for (const width of [390, 1200]) {
+  for (const noAccount of [false, true]) {
+    const outcome = noAccount ? "Add account" : "Start";
+    test(
+      `ADE-887 saved-account row keeps its height through checking, refusal and ${outcome} at ${width}`,
+      {
+        tag: "@webkit",
+        annotation: {
+          type: "why-widths",
+          description:
+            "The phone wraps the status beside Retry, while the desktop uses a single line and smaller body text.",
+        },
+      },
+      async ({ page }) => {
+        const { card, retry, start } = await openSavedAccountCheck(page, {
+          language: "ru",
+          width,
+          refuse: true,
+          noAccount,
+        });
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const height = () =>
+          card.evaluate((element) => element.getBoundingClientRect().height);
+        const first = await height();
+        await page.clock.runFor(savedSlowCheckMs);
+        await expect(retry).toBeEnabled();
+        const slow = await height();
+        await releaseAnswers(page);
+        await expect(card.getByRole("alert")).toBeVisible();
+        await expect(retry).toBeEnabled();
+        const refused = await height();
+        await refuseNoMore(page, savedAccountCheck);
+        if (!noAccount)
+          await answerWith(
+            page,
+            savedAccountCheck,
+            resolvedLaunch(legacyIncluded, "client_default"),
+          );
+        await retry.focus();
+        await page.keyboard.press("Enter");
+        await expect(
+          noAccount
+            ? card.getByRole("button", {
+                name: ru.wizard.core.setup.add,
+                exact: true,
+              })
+            : start,
+        ).toBeEnabled();
+        const answered = await height();
+        console.log(
+          `ADE-887 ${width} ${outcome}: first=${first} slow=${slow} refused=${refused} answered=${answered}`,
+        );
+        expect({ first, slow, refused }).toEqual({
+          first: answered,
+          slow: answered,
+          refused: answered,
+        });
+        expect(answered).toBe(width === 390 ? 116 : 90.5);
+      },
+    );
+  }
+}
 
 test(
   "ADE-913 a saved card with or without a model can retry an unanswered account check",
