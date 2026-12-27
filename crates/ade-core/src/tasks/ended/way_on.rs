@@ -24,8 +24,8 @@ pub(super) struct WayOn {
     pub(super) unanswered: Option<AccountClient>,
     /// A known successor retry is independent of who pays for the stopped account.
     tries_move: bool,
-    /// A first move has no answer yet, or an eligible recovery may still look for a successor.
-    move_unanswered: bool,
+    /// A recovery is still eligible to look for another account.
+    recovery_may_move: bool,
 }
 
 impl WayOn {
@@ -141,7 +141,7 @@ impl WayOn {
             until,
             goes_on,
             tries_move,
-            move_unanswered: (tries && block.is_none()) || (moves && recovers),
+            recovery_may_move: moves && recovers,
             overloaded: names(MoveSkipReason::ModelOverloaded)
                 && !names(MoveSkipReason::AccountHeld)
                 && !names(MoveSkipReason::Slowed)
@@ -149,11 +149,11 @@ impl WayOn {
         })
     }
 
-    fn limit_answer(&self, billing: Option<bool>) -> Option<bool> {
+    fn limit_answer(&self, billing: Option<bool>, move_pending: bool) -> Option<bool> {
         if self.tries_move {
             Some(true)
         } else if !self.goes_on || billing == Some(false) {
-            (!self.move_unanswered).then_some(false)
+            (!move_pending).then_some(false)
         } else {
             billing
         }
@@ -163,6 +163,7 @@ impl WayOn {
 /// The same recovery decision, for a tab even if its agent has no assigned task. The tab can
 /// say the agent stays stopped only when neither recovery nor a successor can take it.
 pub(crate) fn limit_goes_on(
+    service: &Service,
     store: &Store,
     role: &str,
     terminal: &str,
@@ -170,13 +171,38 @@ pub(crate) fn limit_goes_on(
     account: Option<&str>,
 ) -> Result<Option<bool>, StoreError> {
     let way = WayOn::of(store, role, terminal, block)?;
+    let pending = limit_move_pending(service, store, role, terminal, account, &way)?;
     if way.tries_move || !way.goes_on {
-        return Ok(way.limit_answer(None));
+        return Ok(way.limit_answer(None, pending));
     }
     let Some(account) = account.map(|id| store.account(id)).transpose()?.flatten() else {
         return Ok(None);
     };
-    Ok(way.limit_answer(limit_billing(&account)))
+    Ok(way.limit_answer(limit_billing(&account), pending))
+}
+
+fn limit_move_pending(
+    service: &Service,
+    store: &Store,
+    role: &str,
+    terminal: &str,
+    account: Option<&str>,
+    way: &WayOn,
+) -> Result<bool, StoreError> {
+    if duty::moving_after_stop(service, store, role, terminal)? {
+        return Ok(true);
+    }
+    if way.recovery_may_move
+        && let Some(account) = account
+        && let Some(role) = store.role(role)?
+    {
+        return Ok(duty::can_look_for_limit_successor(
+            store,
+            &role.project_id,
+            account,
+        ));
+    }
+    Ok(false)
 }
 
 pub(crate) fn limit_billing(account: &crate::store::AccountRecord) -> Option<bool> {
@@ -193,15 +219,17 @@ pub(crate) fn limit_billing(account: &crate::store::AccountRecord) -> Option<boo
 }
 
 pub(crate) fn limit_billing_changes_answer(
+    service: &Service,
     store: &Store,
     role: &str,
     terminal: &str,
     block: Option<&AccountMoveBlocked>,
-    before: Option<bool>,
-    after: Option<bool>,
+    account: &str,
+    (before, after): (Option<bool>, Option<bool>),
 ) -> Result<bool, StoreError> {
     let way = WayOn::of(store, role, terminal, block)?;
-    Ok(way.limit_answer(before) != way.limit_answer(after))
+    let pending = limit_move_pending(service, store, role, terminal, Some(account), &way)?;
+    Ok(way.limit_answer(before, pending) != way.limit_answer(after, pending))
 }
 
 fn own_reset(adapter: &Generation) -> Option<Timestamp> {

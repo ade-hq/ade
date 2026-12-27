@@ -97,6 +97,12 @@ enum ClaudeReport {
     Rejected,
 }
 
+pub(crate) struct StoppedLimitAnswer {
+    terminal: String,
+    generation: u64,
+    goes_on: Option<bool>,
+}
+
 pub(crate) struct Manager {
     ring_bytes: usize,
     snapshot_lines: usize,
@@ -1263,6 +1269,7 @@ impl Manager {
                     .as_deref()
                     .and_then(|accounts| accounts.first());
                 terminal.limit_goes_on = crate::tasks::ended::limit_goes_on(
+                    service,
                     store,
                     &binding.role_id,
                     &terminal.id,
@@ -1819,6 +1826,47 @@ impl Manager {
         Ok(vendor_limit.then_some(view))
     }
 
+    pub(crate) fn stopped_limit_answer(
+        &self,
+        service: &Service,
+        store: &Store,
+        terminal: &str,
+    ) -> Option<StoppedLimitAnswer> {
+        let row = store.terminal(terminal).ok().flatten()?;
+        let view = self
+            .stopped_limit_view(service, store, &row)
+            .ok()
+            .flatten()?;
+        Some(StoppedLimitAnswer {
+            terminal: view.id,
+            generation: view.generation,
+            goes_on: view.limit_goes_on,
+        })
+    }
+
+    pub(crate) fn publish_limit_answer_change(
+        &self,
+        service: &Service,
+        store: &Store,
+        before: Option<StoppedLimitAnswer>,
+    ) {
+        let Some(before) = before else { return };
+        let send = || -> Result<()> {
+            if let Some(row) = store.terminal(&before.terminal).map_err(store_failure)?
+                && row.generation == before.generation
+                && self
+                    .stopped_limit_view(service, store, &row)?
+                    .is_some_and(|view| view.limit_goes_on != before.goes_on)
+            {
+                self.publish_updated(service, store, row)?;
+            }
+            Ok(())
+        };
+        if send().is_err() {
+            service.trace("terminal.limit_answer_follow_failed");
+        }
+    }
+
     pub(crate) fn follow_limit_billing(
         &self,
         service: &Service,
@@ -1848,12 +1896,13 @@ impl Manager {
                 }
                 let block = store.active_move_block(&row.id).map_err(store_failure)?;
                 if crate::tasks::ended::limit_billing_changes_answer(
+                    service,
                     store,
                     &agent.binding.role_id,
                     &row.id,
                     block.as_ref(),
-                    before,
-                    after,
+                    account,
+                    (before, after),
                 )
                 .map_err(store_failure)?
                 {

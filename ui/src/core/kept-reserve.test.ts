@@ -104,7 +104,7 @@ describe("an agent that waits for the end of a reserve", () => {
   test("a client that cannot read limits does not say the account was removed", () => {
     const tab = waiting(null, ["b", "reading_unknown"]);
     tab.account_move_blocked!.skipped[0]!.client_version = "too_old";
-    expect(notice(tab)).not.toContain(role.sentence(stop.accountRemoved));
+    expect(notice(tab)).toBe(role.moveBlocked("Worker"));
     expect(waitWord(tab)).toBe("move_blocked");
   });
 

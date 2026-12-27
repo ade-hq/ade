@@ -191,7 +191,7 @@ async fn a_limit_tab_says_that_antigravity_needs_a_manual_restart() {
         "authority": "ade", "expect_revision": 0
     });
     ok(&owner.req("role.recovery.set", policy).await);
-    plan(&core, &agent.project, &[(&agent.account, None)], &[], false);
+    plan(&core, &agent.project, &[(&agent.account, None)], &[], true);
 
     let mut exhausted: Value = serde_json::from_slice(&usage()).unwrap();
     let groups = exhausted["command"]["data"]["groups"]
@@ -219,6 +219,10 @@ async fn a_limit_tab_says_that_antigravity_needs_a_manual_restart() {
     check_gates(&core, &agent.project);
     agent.ends(&core, true);
     stopped(&core, &agent.terminal).await;
+    wait("the limit stop after looking for a successor", || {
+        (traced(&core, "notifications.gate_stop") == 1).then_some(())
+    })
+    .await;
 
     let features: Vec<_> = FEATURES.iter().copied().chain(["limit_goes_on"]).collect();
     let (mut window, _) = core.hello(core.owner_pid, None, &features).await;

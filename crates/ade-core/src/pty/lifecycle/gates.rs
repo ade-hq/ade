@@ -741,7 +741,13 @@ impl Manager {
                         }
                     }
                 }
-                drop(moving);
+                if let Some(moving) = moving {
+                    // The exit was published while the move still owned the stop.
+                    let db = store.lock().expect("store poisoned");
+                    let before = self.stopped_limit_answer(service, &db, &session.id);
+                    drop(moving);
+                    self.publish_limit_answer_change(service, &db, before);
+                }
                 let after = self.told_down(service, store, &session.id, none_free);
                 if let Some(agent) = &process.agent {
                     let label = label.as_deref();

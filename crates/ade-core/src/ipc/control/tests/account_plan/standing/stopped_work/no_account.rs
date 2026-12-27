@@ -350,6 +350,109 @@ async fn waiting_to_recover() -> (Core, Client, Pair, Worker) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_answers_once_when_the_move_finds_no_account() {
+    let (core, mut owner, pair, worker) = team().await;
+    recovers(&core, &mut owner, &worker, false).await;
+    let mut window = limit_tab_events(&core).await;
+    pair.second.reading(&core, 100, now() + 2 * HOUR);
+    pair.first.reading(&core, 100, now() + 3 * HOUR);
+    check_gates(&core, &pair.project);
+
+    wait("the limit stop after the move gives up", || {
+        core.trace
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| {
+                event.stage == Stage::Core("notifications.gate_stop")
+                    && worker.started["terminal"]["id"] == event.tag
+            })
+            .then_some(())
+    })
+    .await;
+    assert_eq!(
+        limit_tab_answers(&mut window, &worker).await,
+        vec![Value::Null, json!(false)],
+        "the move starts unanswered and sends one manual-start answer when it gives up"
+    );
+    let tab = tab_after_limit(&mut window, &pair, &worker).await;
+    assert!(tab["account_move_blocked"].is_null(), "{tab}");
+    assert_eq!(tab["limit_goes_on"], false, "{tab}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_does_not_disclaim_a_move_that_takes_the_agent() {
+    let (core, mut owner, pair, worker) = team().await;
+    recovers(&core, &mut owner, &worker, false).await;
+    let mut window = limit_tab_events(&core).await;
+    pair.second.reading(&core, 20, now() + 2 * HOUR);
+    pair.first.reading(&core, 100, now() + 3 * HOUR);
+    check_gates(&core, &pair.project);
+
+    wait("the successor starts", || {
+        terminal_generation(&core, &worker.started["terminal"], 2)
+    })
+    .await;
+    assert_resume(&last_launch(&core), &pair.second, &worker.launch);
+    let answers = limit_tab_answers(&mut window, &worker).await;
+    assert_eq!(answers.first(), Some(&Value::Null), "{answers:?}");
+    assert!(!answers.contains(&json!(false)), "{answers:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_answers_once_when_recovery_runs_out_of_time() {
+    let (core, _, pair, worker) = waiting_to_recover().await;
+    let mut window = limit_tab_events(&core).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        true
+    );
+    deadline_passes(&core);
+    wait("recovery closed as failed", || {
+        let sql = "SELECT count(*) FROM recovery_episodes
+                   WHERE state = 'failed' AND closed_at IS NOT NULL";
+        let closed: i64 = core.db().query_row(sql, [], |row| row.get(0)).unwrap();
+        (closed == 1).then_some(())
+    })
+    .await;
+    // The list takes the same store lock as the writer, including its publication.
+    let mut fresh = window_with_limit_answer(&core).await;
+    let tab = tab_after_limit(&mut fresh, &pair, &worker).await;
+    assert_eq!(
+        limit_tab_answers(&mut window, &worker).await,
+        vec![json!(false)],
+        "exhausting the recovery sends the stopped tab once"
+    );
+    assert_eq!(tab["limit_goes_on"], false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_answers_once_when_the_owner_stops_a_waiting_recovery() {
+    let (core, mut owner, pair, worker) = waiting_to_recover().await;
+    let mut window = limit_tab_events(&core).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        true
+    );
+    let stop = json!({
+        "role_id": worker.started["role"]["id"],
+        "expect_generation": worker.started["terminal"]["generation"],
+        "grace_ms": 0
+    });
+    ok(&owner.mutation("agent.stop", stop, Uuid::now_v7()).await);
+    assert_eq!(
+        limit_tab_answers(&mut window, &worker).await,
+        vec![json!(false)],
+        "calling off the recovery sends the stopped tab once"
+    );
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        false
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_limit_tab_follows_recovery_being_turned_off() {
     let (core, mut owner, pair, worker) = waiting_to_recover().await;
     let mut window = window_with_limit_answer(&core).await;

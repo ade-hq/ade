@@ -350,6 +350,18 @@ fn other_accounts(store: &Store, project: &str, own: &str) -> Vec<AccountRecord>
         .collect()
 }
 
+/// An alternative that recovery can still consider when the source cannot pay.
+pub(crate) fn can_look_for_limit_successor(store: &Store, project: &str, own: &str) -> bool {
+    other_accounts(store, project, own).iter().any(|row| {
+        row.account.client.definition().capabilities.payer_shown
+            && crate::accounts::moves::metered_refusal(row).is_none()
+            && !matches!(
+                row.account.sign_in.state,
+                SignInState::SignedOut | SignInState::Expired
+            )
+    })
+}
+
 /// The newest change among those, as an attempt finds them before it picks: only a later one
 /// wakes its wait.
 pub(crate) fn others_changed_at(store: &Store, project: &str, own: &str) -> Option<i64> {
@@ -421,14 +433,7 @@ fn scan(
         }
         // Nor while the core moves it after a stop of its own. The move starts it or fails, and
         // what stands then is looked at by a later pass.
-        if service.pty.gate_moves(terminal)
-            || store
-                .running_move(&role.id)?
-                .is_some_and(|one| one.op_id.is_none())
-            || store
-                .unfinished_handover(&role.id)?
-                .is_some_and(|one| one.op_id == one.id)
-        {
+        if moving_after_stop(service, store, &role.id, terminal)? {
             service.recovery.ended();
             continue;
         }
@@ -439,6 +444,22 @@ fn scan(
         opened.push((role.project_id.clone(), role.id.clone()));
     }
     Ok(opened)
+}
+
+/// An automatic move still owns this stop, even before it has a stored handover.
+pub(crate) fn moving_after_stop(
+    service: &Service,
+    store: &Store,
+    role: &str,
+    terminal: &str,
+) -> Result<bool> {
+    Ok(service.pty.gate_moves(terminal)
+        || store
+            .running_move(role)?
+            .is_some_and(|one| one.op_id.is_none())
+        || store
+            .unfinished_handover(role)?
+            .is_some_and(|one| one.op_id == one.id))
 }
 
 /// Why a new episode opens for the ended generation of a role that has none open, if one does.
@@ -1322,13 +1343,14 @@ fn leave_the_start_for_later(
     service: &Service,
     store: &mut Store,
     episode: &Episode,
-) -> Result<()> {
+) -> Result<bool> {
     let (role, generation) = (&episode.role_id, episode.current_generation);
     if episode.waits_for_a_person() && store.try_failed(role, generation)?.is_some() {
         failed_try_waits(service, store, episode);
         publish_tab(service, store, &episode.terminal_id);
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Sends a tab that does not run to the windows again: nothing else looks at what it waits with.
@@ -2231,8 +2253,16 @@ fn finish_episode(
     if service.pty.check_stopping().is_err() && !matches!(finish, Finish::ExplicitStop(_)) {
         return Ok(());
     }
-    match finish {
-        Finish::Recovered => write_recovered(service, store, episode, at),
+    // An explicit stop records intent before this writer. Its caller snapshots the tab first.
+    let before = if matches!(&finish, Finish::Failed { .. } | Finish::Cancelled(_)) {
+        service
+            .pty
+            .stopped_limit_answer(service, store, &episode.terminal_id)
+    } else {
+        None
+    };
+    let tab_sent = match finish {
+        Finish::Recovered => return write_recovered(service, store, episode, at),
         Finish::Failed {
             reason,
             history,
@@ -2241,12 +2271,19 @@ fn finish_episode(
             if restore_stop {
                 failed_try(service, store, episode);
             }
-            write_failed(service, store, episode, reason.code(), history, at)
+            write_failed(service, store, episode, reason.code(), history, at)?
         }
         Finish::Cancelled(reason) | Finish::ExplicitStop(reason) => {
-            write_cancelled(service, store, episode, reason.code(), at)
+            write_cancelled(service, store, episode, reason.code(), at)?;
+            false
         }
+    };
+    if !tab_sent {
+        service
+            .pty
+            .publish_limit_answer_change(service, store, before);
     }
+    Ok(())
 }
 
 /// Close the episode as recovered and tell the PM in the same transaction.
@@ -2300,7 +2337,7 @@ fn write_failed(
     reason: &str,
     mut history: Vec<HistoryRow>,
     at: i64,
-) -> Result<()> {
+) -> Result<bool> {
     episode.state = EpisodeState::Failed;
     episode.reason = Some(reason.into());
     episode.closed_at = Some(at);
@@ -2336,13 +2373,13 @@ fn write_failed(
         at,
     });
     store.apply(&changes)?;
-    leave_the_start_for_later(service, store, episode)?;
+    let tab_sent = leave_the_start_for_later(service, store, episode)?;
     // A hold that stands without the recovery still has its end.
     account_follows(service, store, &episode.terminal_id);
     if let Some((task, _)) = work {
         crate::tasks::ended::show(service, store, &task);
     }
-    Ok(())
+    Ok(tab_sent)
 }
 
 /// The task a role works on or reviews, and who gave it out.
@@ -2696,23 +2733,24 @@ pub(crate) fn cancel_on_stop(
     // The stop's intent for the role's newest generation, recorded with its
     // admission and before the process ends: an end that came first, and
     // the scan that has not seen it yet, no longer qualify.
-    if let Some(terminal) = store.role(role)?.and_then(|role| role.terminal_id)
+    let before = if let Some(terminal) = store.role(role)?.and_then(|role| role.terminal_id)
         && let Some(row) = store.terminal(&terminal)?
         && store.generation(&terminal, row.generation)?.is_some()
     {
+        let before = service.pty.stopped_limit_answer(service, store, &terminal);
         store.mark_stop(&terminal, row.generation, reason.code(), at)?;
-    }
-    let Some(mut episode) = store.open_episode(role)? else {
-        return Ok(false);
+        before
+    } else {
+        None
     };
-    finish_episode(
-        service,
-        store,
-        &mut episode,
-        Finish::ExplicitStop(&reason),
-        at,
-    )?;
-    Ok(true)
+    let mut episode = store.open_episode(role)?;
+    if let Some(episode) = episode.as_mut() {
+        finish_episode(service, store, episode, Finish::ExplicitStop(&reason), at)?;
+    }
+    service
+        .pty
+        .publish_limit_answer_change(service, store, before);
+    Ok(episode.is_some())
 }
 
 /// The durable history of one role's recovery, for the owner and its
