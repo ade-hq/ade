@@ -6,6 +6,7 @@ struct Vendor {
     models: Arc<AtomicUsize>,
     silent: Arc<AtomicBool>,
     version_silent: Arc<AtomicBool>,
+    version_old: Arc<AtomicBool>,
     launches: mpsc::Receiver<(Value, Launch)>,
 }
 
@@ -14,7 +15,9 @@ impl Vendor {
         let models = Arc::new(AtomicUsize::new(0));
         let silent = Arc::new(AtomicBool::new(false));
         let version_silent = Arc::new(AtomicBool::new(false));
+        let version_old = Arc::new(AtomicBool::new(false));
         let no_version = version_silent.clone();
+        let old_version = version_old.clone();
         let reads = models.clone();
         let unanswered = silent.clone();
         let (sent, launches) = mpsc::channel();
@@ -24,6 +27,8 @@ impl Vendor {
                 if args == ["--version"] {
                     if no_version.load(Ordering::Acquire) {
                         ctx.exit(1);
+                    } else if old_version.load(Ordering::Acquire) {
+                        ctx.write_out(b"1.5.31\n").unwrap();
                     } else {
                         ctx.write_out(b"1.5.32\n").unwrap();
                     }
@@ -65,6 +70,7 @@ impl Vendor {
             models,
             silent,
             version_silent,
+            version_old,
             launches,
         }
     }
@@ -719,6 +725,147 @@ async fn a_limit_move_leaves_out_antigravity_with_credits_on() {
         tab["account_move_skips"][0]["account_id"],
         team.antigravity.id
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_antigravity_candidate_keeps_its_exact_billing_refusal_without_a_wait() {
+    use crate::{
+        accounts::billing_route::AntigravityRefusal::*, ipc::control::tests::stop_reasons::Lead,
+    };
+
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for (refusal, reason, explanation) in [
+        (
+            Key,
+            "The agent did not move to another account: Antigravity runs on an API key there, and the key would pay. Only the person can start it there.",
+            json!({"reason":"paid_key","client":"antigravity"}),
+        ),
+        (
+            GoogleCloud,
+            "Google Cloud sign-in is enabled. Work may be billed there instead of to the subscription.",
+            json!({"reason":"antigravity_adc"}),
+        ),
+        (
+            Settings,
+            "Could not read the Antigravity settings.",
+            json!({"reason":"antigravity_settings"}),
+        ),
+        (
+            Version,
+            "Subscription billing could not be verified.",
+            json!({"reason":"billing_route_unknown"}),
+        ),
+        (
+            VersionTooOld,
+            "Update Antigravity to version 1.5.32 or later to verify subscription billing.",
+            json!({"reason":"antigravity_version"}),
+        ),
+    ] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let team = CrossClient::start_before_idle(&core, &mut owner).await;
+        let terminal = &team.started["terminal"];
+        let (lead, launch) = core
+            .launch(&mut owner, &team.project, &team.claude.id, "lead", "lead")
+            .await;
+        let mut lead = Lead::of(&core, &team.project, &lead, &launch).await;
+        let work = lead.gives(&team.started).await;
+        let mut peer = verified_claude(&core, terminal, &team.launch, false).await;
+        idle(&core, &mut peer, terminal, &team.launch).await;
+        let program = core.root.path().join("bin/agy");
+        match refusal {
+            // A key recorded on the row is refused before the vendor's settings are read.
+            Key => {
+                let shared = core.service().store_handle().unwrap();
+                let mut store = shared.lock().unwrap();
+                let mut row = store.account(&team.antigravity.id).unwrap().unwrap();
+                row.account.kind = crate::wire::accounts::AccountKind::ApiKey;
+                store
+                    .change_accounts(&[crate::store::Change::PutAccount(&row)])
+                    .unwrap();
+            }
+            GoogleCloud => {
+                let config = core.service().platform.paths.home().join(".gemini/config");
+                fs::create_dir_all(&config).unwrap();
+                fs::write(
+                    config.join("config.json"),
+                    r#"{"userSettings":{"enableAdc":true}}"#,
+                )
+                .unwrap();
+            }
+            Settings => fs::write(team.antigravity.home.join("settings.json"), b"{").unwrap(),
+            Version => fs::remove_file(program).unwrap(),
+            VersionTooOld => {
+                team.vendor.version_old.store(true, Ordering::Release);
+                // The registered program's previous version was observed on another file revision.
+                fs::write(program, b"old Antigravity").unwrap();
+            }
+            _ => unreachable!(),
+        }
+        team.reaches_limit(&core);
+
+        let shared = core.service().store_handle().unwrap();
+        let role = team.started["role"]["id"].as_str().unwrap();
+        let considered = format!("the picker lists the declined candidate for {refusal:?}");
+        wait(&considered, || {
+            let pick = shared
+                .lock()
+                .unwrap()
+                .last_pick(&team.project, role)
+                .unwrap()?;
+            pick.considered
+                .into_iter()
+                .find(|row| row.account_id.as_deref() == Some(team.antigravity.id.as_str()))
+        })
+        .await;
+        let letter = format!("the dispatcher hears the final refusal for {refusal:?}");
+        let text = wait(&letter, || {
+            work.told(&core)
+                .into_iter()
+                .find(|(notice, _)| notice["result"] == "no_account")
+                .map(|(_, text)| text)
+        })
+        .await;
+        let line = text
+            .lines()
+            .next()
+            .and_then(|line| line.split_once(" stopped. "))
+            .map(|(_, reason)| reason.to_owned());
+        let ended = work.ended(&core);
+        assert_eq!(ended["reason"], "no_account", "{refusal:?}: {ended}");
+        assert!(ended["until"].is_null(), "{refusal:?}: {ended}");
+        assert!(ended["goes_on"].is_null(), "{refusal:?}: {ended}");
+
+        let reply = owner
+            .req("terminal.list", json!({"project_id":team.project}))
+            .await;
+        let tab = ok(&reply)["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tab| tab["id"] == terminal["id"])
+            .unwrap();
+        assert!(tab["account_move_blocked"].is_null(), "{refusal:?}: {tab}");
+        assert!(team.vendor.launches.try_recv().is_err(), "{refusal:?}");
+        assert!(
+            terminal_generation(&core, terminal, 2).is_none(),
+            "{refusal:?}"
+        );
+        let skip = &tab["account_move_skips"][0];
+        let shown = skip
+            .get("explanation")
+            .cloned()
+            .unwrap_or_else(|| json!({"reason":skip["reason"]}));
+        assert_eq!(
+            skip["account_id"], team.antigravity.id,
+            "{refusal:?}: {tab}"
+        );
+        assert!(skip["until"].is_null(), "{refusal:?}: {skip}");
+        actual.push((refusal, line, shown));
+        expected.push((refusal, Some(reason.to_owned()), explanation));
+    }
+    assert_eq!(actual, expected);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

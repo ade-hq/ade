@@ -454,7 +454,6 @@ struct AccountModels {
     models: Vec<ModelSupport>,
     blocker: Option<&'static str>,
     pending_version: bool,
-    observed_billing: Option<MoveSkipBilling>,
 }
 
 struct ModelSupport {
@@ -467,6 +466,7 @@ struct Criteria {
     request: pick::Request,
     inputs: Inputs,
     models: Vec<AccountModels>,
+    observed_billing: MoveBilling,
     excluded: BTreeSet<String>,
     proven: Option<Proven>,
     /// Accounts that nobody can ask and that this choice judges so (`Snapshot::waive`).
@@ -2273,20 +2273,20 @@ fn record_move_billing(
         .candidates
         .iter()
         .filter_map(|candidate| {
-            candidate.account_id.as_deref().filter(|_| {
-                candidate
-                    .blockers
-                    .iter()
-                    .any(|one| matches!(one.reason, "metered" | "billing_unverified"))
+            candidate.account_id.as_deref().filter(|id| {
+                criteria.observed_billing.contains_key(*id)
+                    || candidate
+                        .blockers
+                        .iter()
+                        .any(|one| matches!(one.reason, "metered" | "billing_unverified"))
             })
         })
         .collect();
     for id in accounts {
         let observed = criteria
-            .models
-            .iter()
-            .find(|model| model.id == id)
-            .and_then(|model| model.observed_billing)
+            .observed_billing
+            .get(id)
+            .copied()
             .or_else(|| move_skip_billing(store, id));
         if let Some(why) = observed {
             billing.insert(id.into(), why);
@@ -2532,6 +2532,7 @@ fn prepare(
     };
     let mut profiles = Vec::<Profile>::new();
     let mut models = Vec::new();
+    let mut observed_billing = MoveBilling::new();
     let mut billing_verified = BTreeSet::new();
     let works_on = match &scan.asker {
         Asker::Agent(own) if scan.new_agent && plan.plan.accounts.is_some() => own.as_ref(),
@@ -2580,20 +2581,20 @@ fn prepare(
             && scan.refresh
             && request.purpose == pick::Purpose::Move;
         let mut agy_blocker = None;
-        let mut observed_billing = None;
         if agy_move {
             use crate::accounts::moves::RouteFailure;
 
             let env = billing_environment(service, client)?;
             let budget = refresh_until.saturating_duration_since(Instant::now());
-            match service.antigravity_move_route(&row, &env, Some(budget)) {
+            let route = service.inspect_antigravity_move_route(&row, &env, Some(budget), |cause| {
+                observed_billing
+                    .insert(row.account.id.clone(), MoveSkipBilling::Antigravity(cause));
+            });
+            match route {
                 Ok(()) => service.refresh_antigravity_for_start(&row, refresh_until),
                 Err(RouteFailure::Wait(reason)) => agy_blocker = Some(reason),
                 Err(RouteFailure::GiveUp(RecoveryEndReason::Metered)) => {
                     agy_blocker = Some("metered");
-                    if !row.account.is_metered() {
-                        observed_billing = Some(MoveSkipBilling::PossibleOverage);
-                    }
                 }
                 Err(RouteFailure::GiveUp(_)) => {}
             }
@@ -2702,7 +2703,6 @@ fn prepare(
             models: account_models,
             blocker: agy_blocker.or(unread),
             pending_version,
-            observed_billing,
         });
     }
     if directory.is_some()
@@ -2730,6 +2730,7 @@ fn prepare(
         },
         request,
         models,
+        observed_billing,
         excluded: scan.excluded,
         proven: None,
         unasked: Vec::new(),

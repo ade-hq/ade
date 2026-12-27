@@ -1,11 +1,17 @@
 // What the role tab keeps of an account move (accounts.md 5). A stale reply
 // that replaces a newer one shows a finished move at a step it has passed; a
 // refusal without its reason leaves the owner guessing why the account failed.
+import { flush } from "solid-js";
 import { describe, expect, test } from "vitest";
 import { CoreError } from "../ipc/client";
-import type { Common_Account, Common_AccountMove } from "../ipc/wire.generated";
-import { strings } from "../strings";
+import type {
+  Common_Account,
+  Common_AccountMove,
+  Common_AccountMoveSkip,
+} from "../ipc/wire.generated";
+import { language, setLanguage, strings } from "../strings";
 import {
+  displayedMoveSkipText,
   keepsFollowing,
   moveErrorText,
   moveKey,
@@ -434,3 +440,56 @@ describe("the accounts a move offers", () => {
     expect(offered(accounts, "current")).toEqual([]);
   });
 });
+
+test.each(["en", "ru"] as const)(
+  "%s names the Antigravity candidate's billing refusal on the tab",
+  (locale) => {
+    const cases = [
+      {
+        explanation: { reason: "paid_key", client: "antigravity" },
+        en: "Antigravity runs on an API key here, and the key would pay.",
+        ru: "Antigravity работает здесь через API-ключ. Оплата пойдёт с ключа.",
+      },
+      {
+        explanation: { reason: "antigravity_adc" },
+        en: "Google Cloud sign-in is enabled. Work may be billed there instead of to the subscription.",
+        ru: "Включён вход через Google Cloud: работа может списываться там, а не с подписки.",
+      },
+      {
+        explanation: { reason: "antigravity_settings" },
+        en: "Could not read the Antigravity settings.",
+        ru: "Не удалось прочитать настройки Antigravity.",
+      },
+      {
+        explanation: { reason: "billing_route_unknown" },
+        en: "Subscription billing could not be verified.",
+        ru: "Не удалось подтвердить оплату по подписке.",
+      },
+      {
+        explanation: { reason: "antigravity_version" },
+        en: "Update Antigravity to version 1.5.32 or later to verify subscription billing.",
+        ru: "Чтобы проверить оплату по подписке, обновите Antigravity до версии 1.5.32 или новее.",
+      },
+    ] satisfies {
+      explanation: Common_AccountMoveSkip["explanation"];
+      en: string;
+      ru: string;
+    }[];
+    const previous = language();
+    setLanguage(locale);
+    flush();
+    try {
+      for (const { explanation, ...words } of cases) {
+        const shown = displayedMoveSkipText({
+          account_id: "01a254bc-f780-7006-8006-5eed00000008",
+          reason: "unavailable",
+          explanation,
+        });
+        expect(shown, explanation.reason).toBe(words[locale]);
+      }
+    } finally {
+      setLanguage(previous);
+      flush();
+    }
+  },
+);

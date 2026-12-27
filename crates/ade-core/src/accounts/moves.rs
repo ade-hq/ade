@@ -976,6 +976,17 @@ impl Service {
         env: &Environment,
         budget: Option<Duration>,
     ) -> std::result::Result<(), RouteFailure> {
+        self.inspect_antigravity_move_route(row, env, budget, |_| {})
+    }
+
+    /// The picker also keeps the billing fact for the explanation of a refused move.
+    pub(crate) fn inspect_antigravity_move_route(
+        &self,
+        row: &AccountRecord,
+        env: &Environment,
+        budget: Option<Duration>,
+        observed: impl FnOnce(AntigravityRefusal),
+    ) -> std::result::Result<(), RouteFailure> {
         self.require_account_home(row)
             .map_err(|_| RouteFailure::GiveUp(RecoveryEndReason::Home))?;
         if matches!(
@@ -985,6 +996,9 @@ impl Service {
             return Err(RouteFailure::GiveUp(RecoveryEndReason::SignIn));
         }
         if row.account.has_no_plan() {
+            if row.account.kind == AccountKind::ApiKey || row.account.payer() == Payer::Key {
+                observed(AntigravityRefusal::Key);
+            }
             return Err(RouteFailure::GiveUp(RecoveryEndReason::BillingRoute));
         }
         if !non_metered(row) {
@@ -992,12 +1006,17 @@ impl Service {
         }
         billing_route::antigravity_settings(self, row)
             .and_then(|()| billing_route::antigravity_version(self, env, budget))
-            .map_err(|cause| match cause {
-                AntigravityRefusal::ExtraCharges => {
-                    RouteFailure::GiveUp(RecoveryEndReason::Metered)
+            .map_err(|cause| {
+                observed(cause);
+                match cause {
+                    AntigravityRefusal::ExtraCharges => {
+                        RouteFailure::GiveUp(RecoveryEndReason::Metered)
+                    }
+                    AntigravityRefusal::SubscriptionUnverified => {
+                        RouteFailure::Wait(cause.reason())
+                    }
+                    _ => RouteFailure::GiveUp(RecoveryEndReason::BillingRoute),
                 }
-                AntigravityRefusal::SubscriptionUnverified => RouteFailure::Wait(cause.reason()),
-                _ => RouteFailure::GiveUp(RecoveryEndReason::BillingRoute),
             })
     }
 

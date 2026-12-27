@@ -15,6 +15,7 @@ use super::{
     operations::write_progress,
 };
 use crate::{
+    accounts::billing_route::AntigravityRefusal,
     supervisor::timestamp,
     wire::{
         accounts::{
@@ -131,6 +132,7 @@ pub(crate) enum MoveSkipBilling {
     Key(AccountClient),
     PossibleOverage,
     UncheckedOverage,
+    Antigravity(AntigravityRefusal),
 }
 
 pub(crate) type MoveBilling = BTreeMap<String, MoveSkipBilling>;

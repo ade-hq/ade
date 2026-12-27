@@ -79,6 +79,7 @@ fn skip_billing(skip: &AccountMoveSkip, billing: &MoveBilling) -> Option<MoveSki
         };
     }
     match (skip.reason, billing.get(&skip.account_id).copied()) {
+        (MoveSkipReason::Metered, Some(MoveSkipBilling::Antigravity(_))) => None,
         (MoveSkipReason::Metered, billing) => billing,
         (MoveSkipReason::BillingRouteUnknown, key @ Some(MoveSkipBilling::Key(_))) => key,
         _ => None,
@@ -97,6 +98,9 @@ fn skip_text(skip: &AccountMoveSkip, billing: Option<MoveSkipBilling>) -> String
             }
             MoveSkipBilling::UncheckedOverage => {
                 "Nobody has checked whether this account can charge extra after the limit.".into()
+            }
+            MoveSkipBilling::Antigravity(_) => {
+                unreachable!("the explanation already names the refusal")
             }
         };
     }

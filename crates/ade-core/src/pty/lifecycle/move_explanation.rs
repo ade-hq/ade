@@ -2,9 +2,12 @@
 use serde_json::Value;
 
 use crate::{
+    accounts::billing_route::AntigravityRefusal,
     pick::{OVERLOADED, SlowReason},
     store::{MoveBilling, MoveSkipBilling},
-    wire::accounts::{AccountMoveSkip, MoveSkipExplanation as Shown, MoveSkipReason as Skip},
+    wire::accounts::{
+        AccountClient, AccountMoveSkip, MoveSkipExplanation as Shown, MoveSkipReason as Skip,
+    },
 };
 
 pub(super) fn from_candidates(
@@ -37,7 +40,27 @@ pub(super) fn from_candidates(
                     .then_some(shown)
                 })
         })
+        .chain(billing.and_then(|fact| match fact {
+            MoveSkipBilling::Antigravity(refusal) => Some(antigravity(refusal)),
+            _ => None,
+        }))
         .min()
+}
+
+fn antigravity(refusal: AntigravityRefusal) -> Shown {
+    use AntigravityRefusal::*;
+
+    match refusal {
+        Key => Shown::PaidKey {
+            client: AccountClient::Antigravity,
+        },
+        ExtraCharges => Shown::PossibleOverage,
+        GoogleCloud => Shown::AntigravityAdc,
+        Settings => Shown::AntigravitySettings,
+        VersionTooOld => Shown::AntigravityVersion,
+        Version | SubscriptionUnverified => Shown::BillingRouteUnknown,
+        Limit | Ceiling => Shown::ReadingFull,
+    }
 }
 
 pub(super) fn from_blocker(reason: &str, billing: Option<MoveSkipBilling>) -> Option<Shown> {
@@ -48,6 +71,7 @@ pub(super) fn from_blocker(reason: &str, billing: Option<MoveSkipBilling>) -> Op
         "paid_key" | "billing_unverified" | "antigravity_subscription_unverified" => {
             match billing {
                 Some(MoveSkipBilling::Key(client)) => Shown::PaidKey { client },
+                Some(MoveSkipBilling::Antigravity(refusal)) => antigravity(refusal),
                 _ => Shown::BillingRouteUnknown,
             }
         }
@@ -55,6 +79,7 @@ pub(super) fn from_blocker(reason: &str, billing: Option<MoveSkipBilling>) -> Op
             Some(MoveSkipBilling::Key(client)) => Shown::PaidKey { client },
             Some(MoveSkipBilling::PossibleOverage) => Shown::PossibleOverage,
             Some(MoveSkipBilling::UncheckedOverage) => Shown::UncheckedOverage,
+            Some(MoveSkipBilling::Antigravity(refusal)) => antigravity(refusal),
             None => Shown::Metered,
         },
         "antigravity_adc" => Shown::AntigravityAdc,
