@@ -32,10 +32,10 @@ index 80cb3bc9f..55f0ae611 100644
  
 diff --git a/crates/ade-core/src/ipc/control/tests/beat.rs b/crates/ade-core/src/ipc/control/tests/beat.rs
 new file mode 100644
-index 000000000..9b81754e1
+index 000000000..23de24fcc
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/beat.rs
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,151 @@
 +//! Probe only. A plain timer, a file kept open and a file made anew each time run beside the cases,
 +//! so that a start that stalls can be laid beside the machine and its disk.
 +use super::*;
@@ -43,6 +43,7 @@ index 000000000..9b81754e1
 +use std::{
 +    io::{Seek, Write},
 +    sync::Once,
++    time::Instant,
 +};
 +
 +const EVERY: Duration = Duration::from_millis(50);

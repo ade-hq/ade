@@ -46,6 +46,7 @@ jobs:
         run: |
           git apply "$RUNNER_TEMP/f_1024beat.patch"
           echo "processors $(nproc)"
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA9 '^error' build.log | head -80; exit 1; }
           red=0
           for i in $(seq 1 4); do
             cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::" --nocapture > r.log 2>&1 || red=1
@@ -92,6 +93,7 @@ jobs:
         run: |
           git apply "$RUNNER_TEMP/f_1024beat.patch"
           echo "processors $(nproc)"
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA9 '^error' build.log | head -80; exit 1; }
           red=0
           for i in $(seq 1 4); do
             cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::" --nocapture > r.log 2>&1 || red=1
@@ -138,6 +140,7 @@ jobs:
         run: |
           git apply "$RUNNER_TEMP/f_1024beat.patch"
           echo "processors $(nproc)"
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA9 '^error' build.log | head -80; exit 1; }
           red=0
           for i in $(seq 1 4); do
             cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::" --nocapture > r.log 2>&1 || red=1
@@ -184,6 +187,7 @@ jobs:
         run: |
           git apply "$RUNNER_TEMP/f_1024beat.patch"
           echo "processors $(nproc)"
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA9 '^error' build.log | head -80; exit 1; }
           red=0
           for i in $(seq 1 4); do
             cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::" --nocapture > r.log 2>&1 || red=1
@@ -230,6 +234,7 @@ jobs:
         run: |
           git apply "$RUNNER_TEMP/f_1024beat.patch"
           echo "processors $(nproc)"
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA9 '^error' build.log | head -80; exit 1; }
           red=0
           for i in $(seq 1 4); do
             cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::" --nocapture > r.log 2>&1 || red=1
