@@ -2888,7 +2888,13 @@ pub(crate) fn preview(
     }).collect();
 
     let charge_check = if next.is_none() && (active_id.is_none() || criteria.plan.plan.auto_move) {
-        charge_check::offer(service, &store, (project_id, &cwd), &decision, inputs.at)?
+        charge_check::offer(
+            service,
+            &store,
+            (project_id, cwd.as_path()),
+            &decision,
+            inputs.at,
+        )?
     } else {
         None
     };
