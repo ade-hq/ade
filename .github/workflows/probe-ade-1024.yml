@@ -1,4 +1,4 @@
-name: probe ADE-1024 the reads beside the writes, again, with the dialogue and its page
+name: probe ADE-1008 a stop between two attempts, and ADE-1024 the search
 on:
   push:
     branches: ["DXVSI/probe-ade-1024"]
@@ -25,11 +25,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/p_dialogue.patch "$RUNNER_TEMP/"
-          git checkout -q --detach f2ad4d50866e515211eb6225fa4f8d58f79055a7
-          git apply "$RUNNER_TEMP/p_dialogue.patch"
+          cp .github/p_1008u.patch "$RUNNER_TEMP/"
+          git checkout -q --detach c87666dd702642ade99815d2d98ad5fa8d3c1c35
+          git apply "$RUNNER_TEMP/p_1008u.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 5c5367b5495af72b2ab9dde342ba03cb4ac6c320 ]
+          [ "$(git write-tree)" = ce02179e2fb7c58b910052259b9b192aadb38924 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -50,7 +50,7 @@ jobs:
       - if: always()
         run: node scripts/check-policy.mjs
   lin:
-    name: the changed cases three times, Linux
+    name: starts beside a silent client, Linux
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -65,11 +65,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/p_dialogue.patch "$RUNNER_TEMP/"
-          git checkout -q --detach f2ad4d50866e515211eb6225fa4f8d58f79055a7
-          git apply "$RUNNER_TEMP/p_dialogue.patch"
+          cp .github/p_1008u.patch "$RUNNER_TEMP/"
+          git checkout -q --detach c87666dd702642ade99815d2d98ad5fa8d3c1c35
+          git apply "$RUNNER_TEMP/p_1008u.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 5c5367b5495af72b2ab9dde342ba03cb4ac6c320 ]
+          [ "$(git write-tree)" = ce02179e2fb7c58b910052259b9b192aadb38924 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -82,44 +82,20 @@ jobs:
       - run: bun run build
       - if: runner.os == 'Linux'
         run: bash scripts/ci/tests-in-memory.sh
-      - name: The changed cases, three rounds
+      - name: The cases of the starts and of the queue, three rounds
         if: success() || failure()
         run: |
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
           red=0
-          for i in $(seq 3); do for group in "ipc::control::tests::reads::" "store::reader::" "ipc::control::tests::account_plan::team_dialogue::" "dialogue::"; do
+          for i in $(seq 3); do for group in "ipc::control::tests::account_plan::paid_sign_in::unpressed::one_after_another::" "ipc::control::tests::account_plan::paid_sign_in::unpressed::by_task::"; do
             echo "##### round $i $group"
             cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$group" > r.log 2>&1 || red=1
-            grep -aE '^(the press|own try|told:|on the work)|^test .*FAILED$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the |^a letter|^these wait' r.log > shown.log || true; cut -c1-700 shown.log | sed -n 1,200p; echo "passed $(grep -acE '^test .* ok$' r.log || true), failed $(grep -acE '^test .* FAILED$' r.log || true)"
+            { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the ' r.log || true; } | cut -c1-900 | sed -n 1,400p
+            grep -aqE '^test result: .* [1-9][0-9]* passed' r.log || { echo "THE GROUP HAS NO CASE: $group"; red=1; }
           done; done
           [ "$red" = 0 ]
-      - name: Each mend taken out, its case red at its own words
-        if: success() || failure()
-        run: |
-          cd crates/ade-core/src
-          sed -i 's/let Some(store) = reader.as_ref() else {/let Some(store) = reader.as_ref().filter(|_| std::env::var_os("HALF").is_none_or(|half| half != "lock")) else {/' supervisor/reads.rs
-          sed -i 's/^\( *\)drop(view);$/\1if std::env::var_os("HALF").is_some_and(|half| half == "view") { std::mem::forget(view) } else { drop(view) }/' supervisor/reads.rs
-          sed -i 's/^\( *\)\*at = Some(before);$/\1*at = Some(before).filter(|_| std::env::var_os("HALF").is_none_or(|half| half != "number"));/' supervisor/reads.rs
-          sed -i 's/OpenFlags::SQLITE_OPEN_READ_ONLY/(if std::env::var_os("HALF").is_some_and(|half| half == "write") { OpenFlags::SQLITE_OPEN_READ_WRITE } else { OpenFlags::SQLITE_OPEN_READ_ONLY })/' store/reader.rs
-          git diff --stat; [ "$(git diff | grep -cE '^[+][^+]')" = 4 ]
-          cd ../../..
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
-          bad=0
-          while IFS='|' read -r half case words; do
-            echo "##### half $half $case"
-            HALF="$half" cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- --exact "$case" > r.log 2>&1 || true
-            grep -aE '^(the press|own try|told:|on the work)|^test .*FAILED$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the |^a letter|^these wait' r.log > shown.log || true; cut -c1-700 shown.log | sed -n 1,200p; echo "passed $(grep -acE '^test .* ok$' r.log || true), failed $(grep -acE '^test .* FAILED$' r.log || true)"
-            grep -aqE '^test result: FAILED. 0 passed; 1 failed' r.log && grep -aqF "$words" r.log || { echo "NOT RED AT ITS WORDS"; bad=1; }
-          done <<'CASES'
-          lock|ipc::control::tests::reads::what_only_shows_rows_waits_for_no_write|these wait for the write
-          number|ipc::control::tests::reads::an_answer_has_the_number_of_the_last_event_before_its_rows|the answer names event
-          view|ipc::control::tests::reads::no_view_is_left_open_after_an_answer|a view of a read is still open
-          write|store::reader::tests::a_reader_sees_what_is_committed_and_writes_nothing|the reader has written
-          CASES
-          git checkout -- crates
-          [ "$bad" = 0 ]
-  lintwo:
-    name: tasks, store, search and the core, Linux
+  wide:
+    name: every start and stop once, Linux
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -134,11 +110,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/p_dialogue.patch "$RUNNER_TEMP/"
-          git checkout -q --detach f2ad4d50866e515211eb6225fa4f8d58f79055a7
-          git apply "$RUNNER_TEMP/p_dialogue.patch"
+          cp .github/p_1008u.patch "$RUNNER_TEMP/"
+          git checkout -q --detach c87666dd702642ade99815d2d98ad5fa8d3c1c35
+          git apply "$RUNNER_TEMP/p_1008u.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 5c5367b5495af72b2ab9dde342ba03cb4ac6c320 ]
+          [ "$(git write-tree)" = ce02179e2fb7c58b910052259b9b192aadb38924 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -151,19 +127,245 @@ jobs:
       - run: bun run build
       - if: runner.os == 'Linux'
         run: bash scripts/ci/tests-in-memory.sh
-      - name: The groups, once
+      - name: Every start, stop and queued task, once
         if: success() || failure()
         run: |
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
           red=0
-          for i in $(seq 1); do for group in "tasks::" "store::" "search::" "ipc::control::tests::project_run::" "ipc::control::tests::matrix::" "supervisor::"; do
+          for i in $(seq 1); do for group in "ipc::control::tests::account_plan::" "ipc::control::tests::return_dispatch::" "pty::" "tasks::"; do
             echo "##### round $i $group"
             cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$group" > r.log 2>&1 || red=1
-            grep -aE '^(the press|own try|told:|on the work)|^test .*FAILED$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the |^a letter|^these wait' r.log > shown.log || true; cut -c1-700 shown.log | sed -n 1,200p; echo "passed $(grep -acE '^test .* ok$' r.log || true), failed $(grep -acE '^test .* FAILED$' r.log || true)"
+            { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the ' r.log || true; } | cut -c1-900 | sed -n 1,400p
+            grep -aqE '^test result: .* [1-9][0-9]* passed' r.log || { echo "THE GROUP HAS NO CASE: $group"; red=1; }
           done; done
           [ "$red" = 0 ]
   win:
-    name: the changed cases three times, Windows
+    name: starts beside a silent client, Windows
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_1008u.patch "$RUNNER_TEMP/"
+          git checkout -q --detach c87666dd702642ade99815d2d98ad5fa8d3c1c35
+          git apply "$RUNNER_TEMP/p_1008u.patch"
+          git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = ce02179e2fb7c58b910052259b9b192aadb38924 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The cases of the starts and of the queue, three rounds
+        if: success() || failure()
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
+          red=0
+          for i in $(seq 3); do for group in "ipc::control::tests::account_plan::paid_sign_in::unpressed::one_after_another::" "ipc::control::tests::account_plan::paid_sign_in::unpressed::by_task::"; do
+            echo "##### round $i $group"
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$group" > r.log 2>&1 || red=1
+            { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the ' r.log || true; } | cut -c1-900 | sed -n 1,400p
+            grep -aqE '^test result: .* [1-9][0-9]* passed' r.log || { echo "THE GROUP HAS NO CASE: $group"; red=1; }
+          done; done
+          [ "$red" = 0 ]
+      - name: The starts that nobody pressed, once
+        if: success() || failure()
+        run: |
+          red=0
+          for i in $(seq 1); do for group in "ipc::control::tests::account_plan::paid_sign_in::unpressed::"; do
+            echo "##### round $i $group"
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$group" > r.log 2>&1 || red=1
+            { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the ' r.log || true; } | cut -c1-900 | sed -n 1,400p
+            grep -aqE '^test result: .* [1-9][0-9]* passed' r.log || { echo "THE GROUP HAS NO CASE: $group"; red=1; }
+          done; done
+          [ "$red" = 0 ]
+  half:
+    name: without the fence, each road red at its own words, Linux
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_1008u.patch "$RUNNER_TEMP/"
+          git checkout -q --detach c87666dd702642ade99815d2d98ad5fa8d3c1c35
+          git apply "$RUNNER_TEMP/p_1008u.patch"
+          git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = ce02179e2fb7c58b910052259b9b192aadb38924 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Four halves
+        if: success() || failure()
+        run: |
+          perl -0pi -e 's/(            let result = self\.start_role_once\()/if std::env::var("HALF").is_ok_and(|half| half == "start") { first = First::default(); }\n$1/; s/(            let result = self\.relaunch_role_with\()/if std::env::var("HALF").is_ok_and(|half| half == "restart") { first = First::default(); }\n$1/' crates/ade-core/src/pty/lifecycle/roles.rs
+          perl -0pi -e 's/(            if let Err\(error\) = self\.resume_dispatch\()/if std::env::var("HALF").is_ok_and(|half| half == "queue") { first = roles::First::default(); }\n$1/' crates/ade-core/src/pty/lifecycle/queued_dispatch.rs
+          perl -0pi -e 's/(        if let Some\(removed\) = first\.role)/if std::env::var("HALF").is_ok_and(|half| half == "removal") { first.role = None; }\n$1/' crates/ade-core/src/pty/lifecycle/roles/order.rs
+          git diff | grep -E '^[+][^+]' | tee half.txt
+          [ "$(grep -c HALF half.txt)" = 4 ]
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
+          red=0
+          half() {
+            echo "##### half $1: $2"
+            HALF="$1" cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::paid_sign_in::unpressed::$2" > r.log 2>&1 || true
+            { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the ' r.log || true; } | cut -c1-900 | sed -n 1,200p
+            grep -aqE '^test result: FAILED. 0 passed; 1 failed' r.log || { echo "NOT RED: $1"; red=1; }
+            grep -aqF "$3" r.log || { echo "NOT AT ITS WORDS: $1"; red=1; }
+          }
+          a=one_after_another::a_stop_before_the_start_chooses_again_wins_over_it
+          half start "$a" 'the start goes on after agent.stop, StartedAgain'
+          half removal "$a" 'the start goes on after role.remove, StartedAgain'
+          half restart "$a" 'the start goes on after agent.stop, Resumed'
+          half queue by_task::a_stop_before_the_queue_looks_again_wins_over_the_task 'the task starts the agent after the stop'
+          [ "$red" = 0 ]
+  page:
+    name: a slow start in the dialogue and in the list, Chromium
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_1008u.patch "$RUNNER_TEMP/"
+          git checkout -q --detach c87666dd702642ade99815d2d98ad5fa8d3c1c35
+          git apply "$RUNNER_TEMP/p_1008u.patch"
+          git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = ce02179e2fb7c58b910052259b9b192aadb38924 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - name: Format, lint and types of the page
+        run: |
+          node_modules/.bin/prettier --check ui/src/core ui/src/team ui/src/i18n ui/e2e/roster-start.spec.ts ui/e2e/managed-dialogue.spec.ts
+          node_modules/.bin/oxlint --deny-warnings -D eslint/no-debugger -D typescript/no-explicit-any ui/src/core ui/src/team ui/e2e/roster-start.spec.ts ui/e2e/managed-dialogue.spec.ts
+          bun run types
+      - if: success() || failure()
+        run: bun run build
+      - if: success() || failure()
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: The starts in the list, the line among them
+        if: success() || failure()
+        env:
+          PLAYWRIGHT_PROJECT: chromium
+          ADE_PLAYWRIGHT_CONTAINER: "1"
+          ADE_CONTAINER_ENGINE: docker
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: bun run e2e:browser --project=chromium --workers=2 '/(roster-start|managed-dialogue)\.spec\.ts$'
+      - name: The frames of the green run apart
+        if: always()
+        run: mkdir -p kept && cp -r artifacts kept/ || true
+      - name: Without the line in the dialogue, both widths red at their own words
+        if: success() || failure()
+        env:
+          PLAYWRIGHT_PROJECT: chromium
+          ADE_PLAYWRIGHT_CONTAINER: "1"
+          ADE_CONTAINER_ENGINE: docker
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          sed -i 's/<Show when={props.controls.startLate()}>/<Show when={undefined as string | undefined}>/' ui/src/core/RoleTabHeader.tsx
+          [ "$(git diff ui/src/core/RoleTabHeader.tsx | grep -cF 'undefined as string')" = 1 ]
+          bun run build
+          bun run e2e:browser --project=chromium --workers=2 --retries=0 --grep 'a start in the dialogue that takes long' 'managed-dialogue\.spec\.ts$' > half.log 2>&1 || true
+          sed 's/\x1b\[[0-9;]*m//g' half.log | grep -aE 'Error:|failed|passed|Expected|Received' | cut -c1-300 | sed -n 1,40p
+          sed 's/\x1b\[[0-9;]*m//g' half.log | grep -aqE '^ +2 failed'
+          [ "$(sed 's/\x1b\[[0-9;]*m//g' half.log | grep -acE 'Error: the dialogue says that the start goes on')" -ge 2 ]
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: page-1008
+          path: kept/
+          if-no-files-found: ignore
+          retention-days: 7
+  searchlin:
+    name: the search over the new connection, Linux
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_dialogue.patch "$RUNNER_TEMP/"
+          git checkout -q --detach f2ad4d50866e515211eb6225fa4f8d58f79055a7
+          git apply "$RUNNER_TEMP/p_dialogue.patch"
+          git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 5c5367b5495af72b2ab9dde342ba03cb4ac6c320 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The search and its neighbours, a file at a time
+        if: success() || failure()
+        run: |
+          red=0
+          for file in search store_database conformance vendor_dialogue project_run task_status_events; do
+            echo "##### $file"
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --test "$file" > r.log 2>&1 || red=1
+            { grep -aE '^test .*(ok|FAILED|ignored)$|^test result|^error|panicked at|^assertion|^ +(left|right):' r.log || true; } | cut -c1-900 | sed -n 1,200p
+            grep -aqE '^test result: .* [1-9][0-9]* passed' r.log || { echo "THE FILE HAS NO CASE: $file"; red=1; }
+          done
+          [ "$red" = 0 ]
+  searchwin:
+    name: the search over the new connection, Windows
     if: github.repository == 'ade-hq/ade'
     runs-on: windows-2025
     timeout-minutes: 90
@@ -195,90 +397,14 @@ jobs:
       - run: bun run build
       - if: runner.os == 'Linux'
         run: bash scripts/ci/tests-in-memory.sh
-      - name: The changed cases, three rounds
+      - name: The search and its neighbours, a file at a time
         if: success() || failure()
         run: |
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
           red=0
-          for i in $(seq 3); do for group in "ipc::control::tests::reads::" "store::reader::" "ipc::control::tests::account_plan::team_dialogue::" "dialogue::"; do
-            echo "##### round $i $group"
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$group" > r.log 2>&1 || red=1
-            grep -aE '^(the press|own try|told:|on the work)|^test .*FAILED$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the |^a letter|^these wait' r.log > shown.log || true; cut -c1-700 shown.log | sed -n 1,200p; echo "passed $(grep -acE '^test .* ok$' r.log || true), failed $(grep -acE '^test .* FAILED$' r.log || true)"
-          done; done
+          for file in search store_database conformance vendor_dialogue project_run task_status_events; do
+            echo "##### $file"
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --test "$file" > r.log 2>&1 || red=1
+            { grep -aE '^test .*(ok|FAILED|ignored)$|^test result|^error|panicked at|^assertion|^ +(left|right):' r.log || true; } | cut -c1-900 | sed -n 1,200p
+            grep -aqE '^test result: .* [1-9][0-9]* passed' r.log || { echo "THE FILE HAS NO CASE: $file"; red=1; }
+          done
           [ "$red" = 0 ]
-      - name: The store and the start and end of the core, once
-        if: success() || failure()
-        run: |
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
-          red=0
-          for i in $(seq 1); do for group in "store::" "search::" "supervisor::"; do
-            echo "##### round $i $group"
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$group" > r.log 2>&1 || red=1
-            grep -aE '^(the press|own try|told:|on the work)|^test .*FAILED$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the |^a letter|^these wait' r.log > shown.log || true; cut -c1-700 shown.log | sed -n 1,200p; echo "passed $(grep -acE '^test .* ok$' r.log || true), failed $(grep -acE '^test .* FAILED$' r.log || true)"
-          done; done
-          [ "$red" = 0 ]
-  page:
-    name: the page of a dialogue, unit cases and Chromium
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/p_dialogue.patch "$RUNNER_TEMP/"
-          git checkout -q --detach f2ad4d50866e515211eb6225fa4f8d58f79055a7
-          git apply "$RUNNER_TEMP/p_dialogue.patch"
-          git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 5c5367b5495af72b2ab9dde342ba03cb4ac6c320 ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - name: Format, lint and types of the page
-        run: |
-          node_modules/.bin/prettier --check ui/src/dialogue ui/src/on-change.ts
-          node_modules/.bin/oxlint --deny-warnings -D eslint/no-debugger -D typescript/no-explicit-any ui/src/dialogue ui/src/on-change.ts
-          bun run types
-      - name: The unit cases of the page
-        if: success() || failure()
-        run: bun run test:ui
-      - name: Without the look back, both cases red at their own words
-        if: success() || failure()
-        run: |
-          sed -i 's/return !same(grown, now\[0\])/return false \&\& !same(grown, now[0])/' ui/src/dialogue/reader.ts
-          [ "$(git diff | grep -cE '^[+][^+]')" = 1 ]
-          node_modules/.bin/vitest run --config ui/vite.config.ts ui/src/dialogue/reader.test.ts > half.log 2>&1 || true
-          sed 's/\x1b\[[0-9;]*m//g' half.log | grep -aE 'FAIL|AssertionError|Tests ' | sed -n 1,20p
-          git checkout -- ui/src/dialogue/reader.ts
-          [ "$(sed 's/\x1b\[[0-9;]*m//g' half.log | grep -acE '^ *FAIL .*(growth that is told while the newest page loads|a record that comes while its absence is answered)')" = 2 ]
-          sed 's/\x1b\[[0-9;]*m//g' half.log | grep -aqE 'Tests +2 failed'
-          [ "$(sed 's/\x1b\[[0-9;]*m//g' half.log | grep -acE 'AssertionError: expected .* to have a length of 2 but got 1')" -ge 2 ]
-      - if: success() || failure()
-        run: bun run build
-      - if: success() || failure()
-        run: bash scripts/browser-e2e.sh --pull-image
-      - name: The dialogues in the browser
-        if: success() || failure()
-        env:
-          PLAYWRIGHT_PROJECT: chromium
-          ADE_PLAYWRIGHT_CONTAINER: "1"
-          ADE_CONTAINER_ENGINE: docker
-          LIBGL_ALWAYS_SOFTWARE: "1"
-        run: bun run e2e:browser --project=chromium --workers=2 '/(dialogue|managed-dialogue|dialogue-roles|role-tab|account-hooks|limit-reset)\.spec\.ts$'
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: page-1024
-          path: artifacts/
-          if-no-files-found: ignore
-          retention-days: 7
