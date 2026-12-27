@@ -531,7 +531,8 @@ async fn reboot(rollout: Rollout) {
 
                 // The stopped tab's Start uses RoleTabHeader.relaunches and shownArgs in
                 // launch-account.ts: it repeats the preview's account as expect_account_id.
-                let preview = owner
+                let mut picker = directory_test_picker(&core).await;
+                let preview = picker
                     .req(
                         "account.plan.preview",
                         json!({
@@ -547,7 +548,7 @@ async fn reboot(rollout: Rollout) {
                     &shown["next"]["account_id"]
                 };
                 assert_eq!(expected, &json!(account.id));
-                let answer = owner
+                let answer = picker
                     .mutation(
                         "agent.relaunch",
                         json!({
@@ -557,9 +558,14 @@ async fn reboot(rollout: Rollout) {
                         Uuid::now_v7(),
                     )
                     .await;
-                ok(&answer);
+                let continued = ok(&answer);
+                assert_account(continued, &account);
+                assert_eq!(continued["terminal"]["generation"], generation + 1);
                 let resumed = launches.recv_timeout(BOUND).unwrap();
-                assert_eq!(resumed.session, before.session);
+                assert_eq!(
+                    resumed.session, before.session,
+                    "Start must continue the original Codex session"
+                );
                 assert_eq!(resumed.env.get(home), Some(account.home.as_os_str()));
             }
             return;
