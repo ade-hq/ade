@@ -23,6 +23,8 @@ import {
   nothingWaits,
 } from "./support/waiting-core";
 import type { Common_Sprint } from "../src/ipc/wire.generated";
+import { en } from "../src/i18n/en";
+import { ru } from "../src/i18n/ru";
 
 const row = (page: Page, id: string) => page.locator(`[data-waiting="${id}"]`);
 const opener = (page: Page, id: string) =>
@@ -761,17 +763,54 @@ for (const width of [390, 1200] as const)
       const since = new Date().toISOString();
       const pending = {
         ...source,
+        generation: source.generation + 1,
         unread_mail: true,
         unread_mail_count: 1,
-        agent: { ...agent, state: "at_limit" as const, state_since: since },
+        agent: {
+          ...agent,
+          session_mode: "resume" as const,
+          state: "at_limit" as const,
+          state_since: since,
+        },
         waits: { id: "limit_dispatch:1:1000", reason: "limit" as const, since },
       };
       const handedOff = {
         ...pending,
         waits: { ...pending.waits, id: "limit_undated:1:1000" },
       };
+      const readerless = {
+        ...handedOff,
+        waits: { ...handedOff.waits, id: "limit_undated:manual:1:1000" },
+      };
+      const other = terminals.find(
+        (terminal) => terminal.id === agentTerminal,
+      )!;
+      const otherWaiting = {
+        ...other,
+        agent: {
+          ...other.agent!,
+          state: "at_limit" as const,
+          state_since: since,
+        },
+        waits: { ...handedOff.waits, id: "limit_undated:1:1001" },
+      };
+      const context = everythingWaits().waiting;
       const setup = nothingWaits();
-      setup.waiting.terminals = [pending];
+      setup.waiting.terminals = [pending, other];
+      setup.waiting.tasks = context.tasks.filter(({ id }) => id === readyTask);
+      setup.waiting.checks = { [readyTask]: context.checks[readyTask]! };
+      setup.waiting.thread = [
+        {
+          ...context.questions[0]!,
+          from: { kind: "owner" },
+          to: { kind: "role", role_id: agent.role_id },
+          task_id: readyTask,
+          kind: "note",
+          text:
+            language === "ru" ? "Проверьте результат." : "Check the result.",
+          delivery: { ...context.questions[0]!.delivery, reach: "waiting" },
+        },
+      ];
       await open(page, setup, "/?section=overview", undefined, {
         width,
         language,
@@ -786,6 +825,14 @@ for (const width of [390, 1200] as const)
         language === "ru"
           ? "Лимит Claude Code исчерпан, время сброса неизвестно. Письма ждут, adehq проверяет сам. Можно запустить агента и раньше."
           : "The Claude Code limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also start the agent earlier.";
+      const readerlessLine =
+        language === "ru"
+          ? "Лимит Claude Code исчерпан, время сброса неизвестно. Письма ждут. Вы можете запустить агента сами."
+          : "The Claude Code limit is used up and its reset time is unknown. Letters are waiting. You can start the agent yourself.";
+      const senderLine =
+        language === "ru"
+          ? "Письмо ждёт: агент на лимите Claude Code, время сброса неизвестно."
+          : "The letter is waiting: the agent is at its Claude Code limit and the reset time is unknown.";
       const address = `?project=${teamId}&tab=worktree&terminal=${workerTerminal}`;
       await pressAddress(page, address);
       await expect(page.getByText(tabLine, { exact: true })).toBeVisible();
@@ -794,7 +841,7 @@ for (const width of [390, 1200] as const)
           path: info.outputPath(`ade-996-${kind}-${language}-${width}.png`),
           animations: "disabled",
         });
-      await frame("tab");
+      await frame("manual-start-held-mail");
 
       await page.goBack();
       await publishTerminal(page, handedOff);
@@ -807,5 +854,60 @@ for (const width of [390, 1200] as const)
         page.locator('.terminal-tab[aria-selected="true"]'),
       ).toHaveAttribute("data-terminal", workerTerminal);
       await expect(page.getByText(tabLine, { exact: true })).toBeVisible();
-      await frame("notice-target");
+      await frame("tab-with-reader");
+
+      await page.goBack();
+      await publishTerminal(page, readerless);
+      await expect(
+        row(page, workerTerminal).getByText(readerlessLine, { exact: true }),
+      ).toBeVisible();
+      await frame("readerless-row");
+      await pressAddress(page, address);
+      await expect(page.getByText(tabLine, { exact: true })).toBeVisible();
+      await frame("tab-without-reader");
+
+      await page.goBack();
+      await publishTerminal(page, handedOff);
+      await publishTerminal(page, otherWaiting);
+      const many = language === "ru" ? "Агенты ждут: 2" : "Agents waiting: 2";
+      await expect(page.getByText(many, { exact: true })).toHaveCount(1);
+      await expect(page.getByText(many, { exact: true })).toBeVisible();
+      await frame("account-group");
+
+      await expect(opener(page, readyTask)).toBeVisible();
+      await opener(page, readyTask).click();
+      await expect(page.getByText(senderLine, { exact: true })).toBeVisible();
+      await frame("sender-thread");
+
+      const reset = new Date(Date.now() + 60 * 60_000).toISOString();
+      const dated = {
+        ...pending,
+        agent: {
+          ...pending.agent,
+          limit: {
+            kind: "usage_limit" as const,
+            source: "forwarder" as const,
+            resets_at: reset,
+          },
+        },
+      };
+      await publishTerminal(page, dated);
+      const copy = language === "ru" ? ru : en;
+      await expect(
+        page.getByText(copy.waiting.undatedLimit.sender("Claude Code", reset), {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(page.getByText(senderLine, { exact: true })).toHaveCount(0);
+      await pressAddress(page, address);
+      const limitLine = copy.terminal.role.limitLine;
+      const resetWords = limitLine(null, reset).slice(
+        limitLine(null, null).length - 1,
+      );
+      await expect(
+        page
+          .getByText(copy.waiting.undatedLimit.lettersWaiting, { exact: false })
+          .filter({ hasText: resetWords }),
+      ).toBeVisible();
+      await expect(page.getByText(tabLine, { exact: true })).toHaveCount(0);
     });

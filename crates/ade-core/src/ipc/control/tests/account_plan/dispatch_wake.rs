@@ -1379,12 +1379,43 @@ async fn a_manual_codex_resume_starts_without_mail_if_the_reply_is_full() {
         Some(&first.session),
         "a full answer keeps the letter queued"
     );
-    assert!(waiting["unread_dispatch_after_reset"]["at"].is_string());
+    let dispatch = &waiting["unread_dispatch_after_reset"];
+    assert!(
+        dispatch["at"].is_string(),
+        "the full answer keeps its reset date: {dispatch}"
+    );
+    assert_eq!(
+        waiting["terminal"]["agent"]["limit"]["resets_at"],
+        dispatch["at"]
+    );
+    assert!(
+        waiting["terminal"]["waits"]["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("limit_dispatch:")),
+        "the dated tab still says its letter waits"
+    );
+    let watched = codex_wait(
+        &mut team.owner,
+        &waiting["terminal"],
+        json!(["needs_owner"]),
+    )
+    .await;
+    assert_eq!(watched["met"][0]["condition"], "needs_owner");
+    assert_eq!(watched["tabs"][0]["limit"]["resets_at"], dispatch["at"]);
     assert_one_letter(&core, &waiting);
     assert_eq!(questions.load(Ordering::SeqCst), before + 1);
     let (waiting_again, launched_again) = team.resume(&waiting, &launches).await;
     assert_eq!(launched_again.args.last(), Some(&first.session));
-    assert!(waiting_again["unread_dispatch_after_reset"]["at"].is_string());
+    assert_eq!(
+        waiting_again["unread_dispatch_after_reset"]["at"],
+        dispatch["at"]
+    );
+    assert!(
+        waiting_again["terminal"]["waits"]["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("limit_dispatch:")),
+        "a second press keeps the date and the notice that the letter waits"
+    );
     assert_eq!(questions.load(Ordering::SeqCst), before + 1);
 }
 
@@ -1439,6 +1470,164 @@ async fn codex_does_not_hold_mail_after_a_later_successful_turn() {
     let (resumed, launch) = team.resume(&waiting, &launches).await;
     assert!(launch.args.last().unwrap().contains("ade mail inbox"));
     assert!(resumed["unread_dispatch_after_reset"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blocked_move_is_shown_and_notified_before_and_after_undated_handoff() {
+    use crate::wire::accounts::AccountMoveBlocked;
+
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut team = Team::start(&core).await;
+    let (account, worker, _peer) = claude_stops_without_a_date(&core, &mut team).await;
+    let service = core.service();
+    service.notifications.test_capture(&service);
+    let shared = service.store_handle().unwrap();
+    let terminal = worker["terminal"]["id"].as_str().unwrap();
+    let generation = worker["terminal"]["generation"].as_u64().unwrap();
+    let role = worker["role"]["id"].as_str().unwrap();
+    let at = now();
+    let block: AccountMoveBlocked = serde_json::from_value(json!({
+        "block_id": Uuid::now_v7(),
+        "terminal_id": terminal,
+        "role_id": role,
+        "client": "claude_code",
+        "from_account_id": account.id,
+        "evidence": {"signal": "claude_stop_failure_rate_limit", "detail": "At its limit", "reading": null},
+        "skipped": [],
+        "created_at": timestamp(at),
+    }))
+    .unwrap();
+    let since = {
+        let store = shared.lock().unwrap();
+        let (_, limit) = store.undated_limit(terminal, generation).unwrap().unwrap();
+        assert!(!store.undated_limit_handed_off(&account.id).unwrap());
+        store.record_move_block(&block, role, at).unwrap();
+        limit.since
+    };
+    let first = team.owner.req("terminal.list", json!({})).await;
+    let blocked = |result: &Value| {
+        ok(result)["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tab| tab["id"] == terminal)
+            .unwrap()["waits"]
+            .clone()
+    };
+    let waits = blocked(&first);
+    assert_eq!(
+        waits["reason"], "move_blocked",
+        "the blocked move must be shown immediately"
+    );
+    assert_eq!(waits["id"], block.block_id);
+    let notified = || {
+        core.trace
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event.stage == Stage::Core("notifications.owner_move_blocked"))
+            .count()
+    };
+    wait("the move refusal notice", || {
+        (notified() == 1).then_some(())
+    })
+    .await;
+
+    service
+        .pty
+        .test_look_at_undated_limits(&service, since + 30 * 60_000);
+    assert!(
+        shared
+            .lock()
+            .unwrap()
+            .undated_limit_handed_off(&account.id)
+            .unwrap()
+    );
+    let later = team.owner.req("terminal.list", json!({})).await;
+    assert_eq!(
+        blocked(&later),
+        waits,
+        "the blocked move must stay first after the handoff"
+    );
+    assert_eq!(notified(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unconfirmed_resume_stays_visible_while_an_undated_limit_holds() {
+    use crate::{
+        agents::waits::{Asked, Tab, read},
+        wire::{
+            agents::{AdapterState, AdapterVerification},
+            terminals::{State, WaitReason},
+        },
+    };
+
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    core.service().pty.test_queue_turn_gates();
+    let launches = fake_codex(&core);
+    let mut team = Team::start(&core).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
+    codex_reaches_limit(&core, &account, &worker, &first).await;
+    let args = team
+        .assignment(&worker, "Leave work for the unconfirmed start")
+        .await;
+    ok(&dispatch(&mut team.owner, args).await);
+    let (resumed, _) = team.resume(&worker, &launches).await;
+    let terminal = resumed["terminal"]["id"].as_str().unwrap();
+    let generation = resumed["terminal"]["generation"].as_u64().unwrap();
+    let shared = core.service().store_handle().unwrap();
+    let store = shared.lock().unwrap();
+    let (_, limit) = store.undated_limit(terminal, generation).unwrap().unwrap();
+    let mut binding = store
+        .claude_generation(terminal, generation)
+        .unwrap()
+        .unwrap()
+        .binding;
+    let at = now();
+    // Query the wait once the adapter has failed to confirm the resumed start.
+    binding.state = AdapterState::Starting;
+    binding.state_since = timestamp(at);
+    binding.session.verification = AdapterVerification::Pending;
+    let assert_wait = |time| {
+        let shown = read(
+            &store,
+            &Tab {
+                id: terminal,
+                project: Some(&team.project),
+                state: State::Running,
+                generation,
+                binding: &binding,
+                prompted: true,
+                asked: Asked {
+                    silent: Some(time - at),
+                    ..Asked::default()
+                },
+            },
+            time,
+        )
+        .unwrap();
+        assert_eq!(
+            shown.map(|wait| wait.reason),
+            Some(WaitReason::StartUnconfirmed),
+            "the unconfirmed start must stay visible while letters wait"
+        );
+    };
+    assert_wait(at + 5 * 60_000);
+    let handoff = limit.since + 30 * 60_000;
+    store
+        .claim_undated_limit_read(&account.id, handoff, Some(handoff + 30 * 60_000))
+        .unwrap();
+    assert_wait(handoff);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1509,6 +1698,7 @@ async fn an_undated_codex_account_is_asked_once_per_half_hour_across_a_restart()
     drop(team);
 
     core.restart();
+    let _ready = core.owner().await;
     let service = core.service();
     service.notifications.test_capture(&service);
     let shared = service.store_handle().unwrap();
