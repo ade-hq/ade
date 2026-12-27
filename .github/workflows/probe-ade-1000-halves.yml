@@ -1,4 +1,4 @@
-name: ADE-1000 isolated rule checks and quota timing
+name: ADE-1000 review repairs
 on:
   push:
     branches: ["real/DXVSI/probe-ade-1000-halves"]
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 env:
-  ADE_1000_HEAD: 3da4a2ac15f56fe75e1882de7fc9ff4a6bb132e2
+  ADE_1000_HEAD: ddc4b20abbecf04e5fe1910c85b09d9d92ada35d
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
@@ -25,6 +25,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 30
       - name: Verify the delivery source
         run: |
           git rev-parse HEAD
@@ -41,5 +42,90 @@ jobs:
           bun run build
       - name: Clippy with warnings denied
         run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
-      - name: Check each missing rule and time one quota question
-        run: bash scripts/ci/ade-1000-halves.sh
+
+  core:
+    name: Vendor-limit review cases (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 30
+      - name: Verify the delivery source
+        run: |
+          git merge-base --is-ancestor "$ADE_1000_HEAD" HEAD
+          git diff --exit-code "$ADE_1000_HEAD" HEAD -- crates ui
+          git rev-parse "$ADE_1000_HEAD"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Run the full vendor-window file
+        run: bash scripts/ci/ade-1000-review-proof.sh positive
+      - name: Verify the assertions fail without the repairs
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/ade-1000-review-proof.sh negative
+
+  browser:
+    name: Confirmation in Chromium and WebKit
+    if: github.repository == 'ade-hq/ade'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 30
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: |
+          git diff --exit-code "$ADE_1000_HEAD" HEAD -- crates ui
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Confirm a planned waiting start in Chromium
+        run: bun run e2e:browser --project=chromium ui/e2e/full-limit.spec.ts
+      - name: Check the focus, progress and legacy-core cases in WebKit
+        if: ${{ !cancelled() }}
+        run: bun run e2e:browser --project=webkit ui/e2e/full-limit.spec.ts
+      - name: Isolate the old progress line from the project roster
+        if: ${{ !cancelled() }}
+        run: |
+          git restore --source=4395d9b5b38b0eb90b3f7d8cc4aaa17a11964bff -- ui/src/core/CoreRoster.tsx
+          bun run build
+          result=0
+          bun run e2e:browser --project=webkit ui/e2e/full-limit.spec.ts --grep 'agents shows launch progress only after the full-limit confirmation' > roster-red.log 2>&1 || result=$?
+          cat roster-red.log
+          test "$result" != 0
+          grep -F '1 failed' roster-red.log
+          grep -F "getByText('Запускаем агента…', { exact: true })" roster-red.log
+          grep -E 'Expected: +0' roster-red.log
+          grep -E 'Received: +1' roster-red.log
