@@ -1,0 +1,80 @@
+name: ADE-1069 cross-project dispatch baseline
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1069-dispatch-sweep]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  baseline:
+    name: ${{ matrix.platform }} cross-project dispatch red case
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: Linux
+          - os: windows-2025
+            platform: Windows
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install Linux test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run the single cross-project dispatch case on the baseline
+        run: |
+          set -euo pipefail
+          case_name=ipc::control::tests::account_plan::dispatch_wake::a_queued_dispatch_in_another_project_starts_while_antigravity_is_silent
+          log=$(mktemp)
+          set +e
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" -- --exact --nocapture 2>&1 | tee "$log"
+          result=${PIPESTATUS[0]}
+          set -e
+          if [[ "$result" -eq 0 ]]; then
+            echo '::error::The baseline case did not fail.'
+            exit 1
+          fi
+          if ! grep -Fq "thread '$case_name'" "$log" ||
+             ! grep -Fq "the other project's queued task did not start while Antigravity was silent" "$log" ||
+             ! grep -Fq 'test result: FAILED. 0 passed; 1 failed' "$log"; then
+            echo '::error::The baseline did not reach the expected assertion.'
+            exit 1
+          fi
+          echo 'ADE-1069 baseline reached the cross-project assertion.'
+          exit "$result"
