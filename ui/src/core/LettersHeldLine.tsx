@@ -4,6 +4,7 @@ import type { Common_Terminal } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { heldLine } from "./letters-held";
 import { RoleAction, dropRepeatedEnter } from "./RoleTabHeader";
+import { waitsForDecision } from "./waits-for-decision";
 
 const text = strings.terminal.role.lettersHeld;
 
@@ -15,6 +16,12 @@ export function LettersHeldLine(props: {
   stop: { label: string; reason: string | undefined; run: () => void };
 }) {
   const held = () => props.terminal.letters_held;
+  /** adehq cannot hold the turn that the end of the agent's own background work begins. */
+  const ownWork = () => {
+    if (!waitsForDecision(props.terminal)) return undefined;
+    const kind = props.terminal.background?.kind;
+    return kind && (kind === "command" ? text.ownCommand : text.ownWork);
+  };
   /** The `id` of the one that was pressed. The core takes the line away. */
   const [pressed, setPressed] = createSignal<string>();
   const [failed, setFailed] = createSignal<string>();
@@ -58,6 +65,7 @@ export function LettersHeldLine(props: {
         >
           <p role="status">
             {heldLine(now(), props.terminal.agent?.client)}
+            <Show when={ownWork()}> {ownWork()}</Show>
             <Show when={failed() === now().id}> {text.failed}</Show>
           </p>
           <Show when={props.client?.welcome.features.includes("letters_held")}>

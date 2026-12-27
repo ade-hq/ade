@@ -377,6 +377,44 @@ async fn the_tab_says_that_an_event_waits_without_a_letter() {
     }
 }
 
+/// Events: the turn is over, a command of the agent's own goes on, and another payer comes. adehq
+/// cannot hold the turn that the end of the command begins, so the tab names both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_command_of_the_agent_is_named_beside_another_payer() {
+    for names in [Names::Key, Names::Way] {
+        let (core, _vendor, mut owner, pair) = fixture().await;
+        let mut role = at_rest(&core, &mut owner, &pair).await;
+        role.reports("UserPromptSubmit", json!({"prompt": "Build it"}))
+            .await;
+        wait("the turn", || {
+            (role.state(&core) == "running").then_some(())
+        })
+        .await;
+        let build = json!({"id": "b1", "type": "shell", "status": "running", "command": "make"});
+        let left = json!({"background_tasks": [build], "session_crons": []});
+        role.reports("Stop", left).await;
+        wait("the end of the turn", || {
+            (role.state(&core) == "waiting_input").then_some(())
+        })
+        .await;
+        println!("{names:?}");
+        let before = tab(&core, &role).await;
+        assert_eq!(before["background"]["kind"], "command", "on the plan");
+        assert_eq!(before["letters_held"], Value::Null, "on the plan");
+
+        names.written(&core, &pair.first);
+        later(&core, 2 * MINUTE);
+        let now = tab(&core, &role).await;
+        assert!(now["letters_held"]["paid_elsewhere"].is_object(), "{now}");
+        assert_eq!(
+            now["background"], before["background"],
+            "its command beside the payer"
+        );
+        let entry = changed_row(&core, &role).await;
+        assert_eq!(entry["reason"], "payer_changed", "{entry}");
+    }
+}
+
 /// The letter in the list that its sender reads.
 async fn listed(sender: &mut Client, pair: &Pair, letter: &Value) -> Value {
     let list = (sender.req("mail.list", json!({"project_id": pair.project}))).await;

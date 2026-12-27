@@ -1971,6 +1971,10 @@ export const en = {
         unanswered: (program: string) =>
           `${program} does not say who is signed in. adehq will ask again.`,
         wait: "Letters and events for the agent are waiting.",
+        ownCommand:
+          "The agent's background command is still running; it may go on by itself after it.",
+        ownWork:
+          "The agent's background work is still running; it may go on by itself after it.",
         goOn: "Go on anyway",
         going: "Going on…",
         failed: "That did not work, press again.",
@@ -2242,6 +2246,8 @@ export const en = {
         ended: roleState.ended,
         unknown: "State unknown",
       },
+      /** At rest, until the person decides who may pay. */
+      waitsForDecision: "Waiting",
     },
     past: {
       session: "Session",

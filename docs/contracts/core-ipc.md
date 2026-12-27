@@ -1262,6 +1262,8 @@ Feature `letters_held` (2.7), for the owner's window and a paired phone. The cor
 
 While another payer than the plan has come during an agent's work, or its client does not say who is signed in, letters and events wait there (accounts.md 1.7). The tab says so in the field `letters_held`: `{id, since, paid_elsewhere?}`. It comes with a change also while nothing waits yet, and for a silent client only once something waits. `paid_elsewhere` names what pays or hides who pays, and is absent for a silent client. `terminal.updated` comes when the field comes, changes or goes.
 
+An agent at rest whose `letters_held` has `paid_elsewhere` waits for the person's decision. Every place that names its state says «Ждёт» / "Waiting" in the warning colour, in place of «Свободен» and of work of its own that goes on. That work is not held: its end can begin a turn (accounts.md 1.7), so the line of the tab says that the agent may go on by itself. While it works, and while its client only does not say who is signed in, the state is the usual one.
+
 **`agent.go_on`** `{terminal_id, id}` returns `{}`, and what waited comes now, each once and in order. `id` is that of the field which the person was shown.
 
 1. The person's word is about this `id` already: `{}`, and nothing more happens. Event: the button is pressed twice.
@@ -1275,11 +1277,13 @@ The line of the tab says why, and then that the letters and events wait:
 | `letters_held` | Russian | English |
 | --- | --- | --- |
 | a key without a file or variable | «{Программа} сообщает о ключе API: работа может оплачиваться по нему, а не по подписке.» | "{Program} reports an API key: work may be billed to it, not to the subscription." |
-| a key, or a command that gives one out, in the settings or the environment | «В настройках указан ключ API, работа может оплачиваться по нему, а не подпиской.» | "The settings name an API key: work may be billed to it, not to the subscription." |
+| a key, or a command that gives one out, in the settings or the environment | «В настройках указан ключ API, работа может оплачиваться по нему, а не по подписке.» | "The settings name an API key: work may be billed to it, not to the subscription." |
 | another payer without a file or variable | «Подписка не подтверждена: программа вошла по токену, и adehq не видит, кто за него платит.» | "The subscription is not confirmed: the program signed in with a token, and adehq cannot see who pays for it." |
 | any other | the sentence of waiting.md 1 for that payer, up to who pays | the same |
 | without `paid_elsewhere` | «{Программа} не отвечает, кто вошёл в аккаунт. adehq спросит снова.» | "{Program} does not say who is signed in. adehq will ask again." |
 | the end of each | «Письма и события для агента ждут.» | "Letters and events for the agent are waiting." |
+| after that, at rest with `paid_elsewhere` and a `background` of the kind `command` | «Фоновая команда агента ещё идёт, после неё он может продолжить сам.» | "The agent's background command is still running; it may go on by itself after it." |
+| the same with a `background` of the kind `unknown` | «Фоновая работа агента ещё идёт, после неё он может продолжить сам.» | "The agent's background work is still running; it may go on by itself after it." |
 
 Beside it stand «Всё равно продолжить» / "Go on anyway" and the tab's usual «Остановить» / "Stop". One press answers for one payer: a key that is held down does not press again, and a press that began at one payer says nothing about the next.
 

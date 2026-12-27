@@ -217,7 +217,7 @@ pub struct Terminal {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waits: Option<Waits>,
     /// Another payer than the plan came during the agent's work, or its client does not say who pays,
-    /// so no letter and no event begins a turn there (accounts.md 1.7).
+    /// so adehq hands over no letter and no event there (accounts.md 1.7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub letters_held: Option<LettersHeld>,
     /// The role generation stayed stopped at the account limit after restore.

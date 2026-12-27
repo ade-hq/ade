@@ -797,8 +797,8 @@ impl EventWait {
         if met.is_empty() && !over && !ends {
             return Ok(None);
         }
-        // Its end begins a turn, which only a person may do once another payer has come
-        // (accounts.md 1.7). Nothing is taken from the mailbox, so all of it comes later.
+        // Its end begins a turn, and once another payer has come the core holds it back until a person
+        // lets the agent go on (accounts.md 1.7). Nothing is taken from the mailbox, so all of it comes later.
         let held = self.tab().is_some_and(|(terminal, generation)| {
             let tab = (terminal.as_str(), generation);
             let pty = &self.service.pty;

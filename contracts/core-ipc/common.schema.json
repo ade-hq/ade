@@ -2140,7 +2140,7 @@
       }
     },
     "Background": {
-      "description": "The turn of a running role is over, and its client named work of the agent's own that goes on (tasks.md 9.2). For the person's eyes only: no rule of the core reads it. Absent while the tab has a wait of waiting.md other than unread, without the agents feature and from a core older than the field.",
+      "description": "The turn of a running role is over, and its client named work of the agent's own that goes on (tasks.md 9.2). For the person's eyes only: no rule of the core reads it. Absent while the tab has a wait of waiting.md other than unread and payer_changed, without the agents feature and from a core older than the field.",
       "type": "object",
       "required": ["kind", "since"],
       "properties": {
@@ -4493,7 +4493,7 @@
       "additionalProperties": false
     },
     "LettersHeld": {
-      "description": "agents feature: another payer than the plan came during the agent's work, or its client does not say who pays, so no letter and no event begins a turn there until a person lets the agent go on or the client names the plan (accounts.md 1.7). Absent otherwise.",
+      "description": "agents feature: another payer than the plan came during the agent's work, or its client does not say who pays, so adehq hands over no letter and no event there until a person lets the agent go on or the client names the plan. The end of the agent's own background command still begins a turn (accounts.md 1.7). Absent otherwise.",
       "type": "object",
       "required": ["id", "since"],
       "properties": {

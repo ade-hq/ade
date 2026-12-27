@@ -21,7 +21,7 @@ test("the line names what pays and says that letters and events wait", () => {
     ],
     [
       { kind: "key", path },
-      "В настройках указан ключ API, работа может оплачиваться по нему, а не подпиской.",
+      "В настройках указан ключ API, работа может оплачиваться по нему, а не по подписке.",
       "The settings name an API key: work may be billed to it, not to the subscription.",
     ],
     [

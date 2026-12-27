@@ -62,7 +62,7 @@ pub(crate) struct Asked {
     pub unwoken: Option<i64>,
     /// What pays there in place of the plan, where that is why the core does not wake it.
     pub letters_kept: Option<PaidElsewhere>,
-    /// Another payer came during the work, so only a person begins a turn there.
+    /// Another payer came during the work, so adehq begins no turn there until a person allows it.
     pub payer_changed: Option<LettersHeld>,
 }
 
