@@ -35,7 +35,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PAGE_SIDE_OWNED_ENABLED: ${{ vars.PAGE_SIDE_OWNED_ENABLED == 'true' }}
-          PAGE_OWNED_WORKFLOW_SHA: "de57127fd610b8a89713ca61545213909143dc48"
+          PAGE_OWNED_WORKFLOW_SHA: "c34735bc1496444206f422da6a63ed8b6540badf"
         run: python3 scripts/ci/page-side-route.py
       - name: Publish the single route decision
         continue-on-error: ${{ steps.route.outputs.route == 'hosted' }}

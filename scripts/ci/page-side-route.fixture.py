@@ -14,10 +14,10 @@ from urllib.parse import urlsplit
 
 
 def iso(epoch):
-    return datetime.fromtimestamp(epoch, timezone.utc).isoformat()
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def grants_checkout(decision, picked_up, now):
+def grants_checkout(decision, picked_up, now, *, drops=(), waits=()):
     route = runpy.run_path("scripts/ci/page-side-route.py")
     created = 1800000000
     starts = created + picked_up
@@ -70,8 +70,18 @@ def grants_checkout(decision, picked_up, now):
         prefix + "runs/40/attempts/1/jobs": {"jobs": [job]},
     }
 
+    remaining_drops = list(drops)
+
     def api(request, **_):
-        return io.StringIO(json.dumps(responses[urlsplit(request.full_url).path]))
+        path = urlsplit(request.full_url).path
+        if remaining_drops and path == prefix + remaining_drops[0]:
+            remaining_drops.pop(0)
+            raise RemoteDisconnected("fixture dropped the grant read")
+        return io.StringIO(json.dumps(responses[path]))
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
 
     with TemporaryDirectory() as folder:
         output = Path(folder) / "output"
@@ -85,15 +95,17 @@ def grants_checkout(decision, picked_up, now):
         with (
             patch.dict(os.environ, environment),
             patch("urllib.request.urlopen", api),
-            patch("time.time", return_value=created + now),
+            patch("time.time", side_effect=lambda: created + now),
+            patch("time.sleep", side_effect=sleep) as wait,
         ):
             try:
                 exec(compile(code, "owned grant step", "exec"), {})
             except SystemExit as refusal:
                 assert refusal.code == "Missing or expired page route grant. Checkout did not run."
                 assert not output.exists(), "A refused attempt set the checkout gate"
-                return False
-        return output.read_text(encoding="utf-8") == "granted=true\n"
+        assert not remaining_drops
+        assert tuple(call.args[0] for call in wait.call_args_list) == waits
+        return output.exists() and output.read_text(encoding="utf-8") == "granted=true\n"
 
 
 assert grants_checkout("owned", picked_up=90, now=100)
@@ -102,6 +114,22 @@ assert not grants_checkout("missing", picked_up=181, now=182)
 assert not grants_checkout("owned", picked_up=181, now=182)
 assert not grants_checkout("owned", picked_up=90, now=241)
 print("Timely grant accepted. Late, missing and expired grants refused before checkout.")
+
+
+def dropped_grant_reads():
+    assert grants_checkout("owned", picked_up=90, now=100, drops=("runs/40",), waits=(5,))
+    assert grants_checkout(
+        "owned", picked_up=90, now=100,
+        drops=("workflows/page-side.yml/runs", "runs/41/artifacts", "runs/40/attempts/1/jobs"),
+        waits=(5, 5, 5),
+    )
+    assert not grants_checkout(
+        "owned", picked_up=90, now=229, drops=("runs/41/artifacts",) * 3, waits=(5, 5, 1),
+    )
+
+
+dropped_grant_reads()
+print("Dropped grant reads retry. An outage through the cutoff refuses checkout.")
 
 select = runpy.run_path("scripts/ci/page-side-route.py")["select"]
 for setting in ({}, {"PAGE_SIDE_OWNED_ENABLED": "false"}):

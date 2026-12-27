@@ -20,4 +20,4 @@ jobs:
       github.event.deleted == false &&
       github.run_attempt == 1 &&
       vars.PAGE_SIDE_OWNED_ENABLED == 'true'
-    uses: ade-hq/ade/.github/workflows/page-side-owned.yml@de57127fd610b8a89713ca61545213909143dc48
+    uses: ade-hq/ade/.github/workflows/page-side-owned.yml@c34735bc1496444206f422da6a63ed8b6540badf
