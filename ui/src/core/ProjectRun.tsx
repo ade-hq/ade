@@ -22,7 +22,7 @@ import type {
 import { createChangeEffect } from "../on-change";
 import { PlayIcon, TerminalIcon } from "../shell/icons";
 import { language, strings } from "../strings";
-import { createPacer } from "../usage/refresh";
+import { createReadPacer } from "../usage/refresh";
 import { ErrorMessage, createAction, createAnswerView } from "./parts";
 import "./project-run.css";
 
@@ -57,7 +57,7 @@ export function createProjectRun(
       setBindFeedback(undefined);
     },
   );
-  let runReads: ReturnType<typeof createPacer> | undefined;
+  let runReads: ReturnType<typeof createReadPacer> | undefined;
   let receivedSnapshot = false;
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   function dismissResult() {
@@ -66,7 +66,7 @@ export function createProjectRun(
   }
 
   function refresh() {
-    return runReads?.poke();
+    return runReads?.poke(false);
   }
   // Project updates can reevaluate active() without changing the connection.
   const activeClient = createMemo(() =>
@@ -78,7 +78,7 @@ export function createProjectRun(
       return;
     }
     setConnection(client);
-    const reads = createPacer(200, async () => {
+    const reads = createReadPacer(0, async (background) => {
       try {
         const result = await client.request(
           "project.run.show",
@@ -86,7 +86,7 @@ export function createProjectRun(
             project_id: projectId,
           },
           undefined,
-          { background: true },
+          { background },
         );
         if (runReads !== reads) return;
         const previous = state()?.run;
@@ -115,18 +115,20 @@ export function createProjectRun(
       if (!("ev" in event)) return;
       switch (event.name) {
         case "project.updated":
-          if (event.data?.project.id === projectId) void reads.poke();
+          if (event.data?.project.id === projectId) void reads.poke(true);
           break;
         case "terminal.updated":
         case "terminal.added":
-          if (event.data?.terminal.project_id === projectId) void reads.poke();
+          if (event.data?.terminal.project_id === projectId)
+            void reads.poke(true);
           break;
         case "mail.updated":
-          if (event.data?.message.project_id === projectId) void reads.poke();
+          if (event.data?.message.project_id === projectId)
+            void reads.poke(true);
           break;
       }
     });
-    void reads.poke();
+    void reads.poke(true);
     return () => {
       cancel();
       runReads = undefined;
