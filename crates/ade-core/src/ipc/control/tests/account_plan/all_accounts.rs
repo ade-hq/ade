@@ -74,7 +74,7 @@ async fn stops(core: &Core, started: &Value) {
     .await;
 }
 
-async fn can_charge(owner: &mut Client, account: &Account) {
+pub(super) async fn can_charge(owner: &mut Client, account: &Account) {
     let args = json!({"account_id":account.id, "overage":"possible"});
     ok(&owner.req("account.update", args).await);
 }
@@ -575,6 +575,65 @@ async fn a_token_that_nobody_answered_for_starts_only_by_its_name() {
         came,
         [expected(false), expected(true)].concat(),
         "a reading, who asks, whether the token is taken, the reason"
+    );
+}
+
+/// Event: a person and an agent start another agent without naming an account, and the only one with
+/// room is left to a name. Each reads in the refusal who can start there, and only what is so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_start_says_who_can_start_on_the_account_that_waits_for_its_name() {
+    let mut came = Vec::new();
+    for (overage, method) in [("possible", "claude.ai"), ("none", "oauth_token")] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let left = unchecked(&core, &mut owner, "left").await;
+        signed_in_with(&core, &mut owner, &left, Some(method)).await;
+        let answer = json!({"account_id":left.id, "overage":overage});
+        ok(&owner.req("account.update", answer).await);
+        // The agent that asks works on another one, which starts nobody without its name either.
+        let seat = unchecked(&core, &mut owner, "seat").await;
+        can_charge(&mut owner, &seat).await;
+        works_on_all(&core, &project);
+        let (_, process) = core
+            .launch(&mut owner, &project, &seat.id, "pm", "pm")
+            .await;
+        let (mut pm, _) = core.capability(&process).await;
+
+        for (asker, caller) in [("a person", &mut owner), ("an agent", &mut pm)] {
+            let refused = start_worker(caller, &project, "worker").await;
+            let error = &refused["error"];
+            assert_eq!(error["code"], "no_account", "{asker}: {refused}");
+            let named = error["details"]["by_hand"] == left.id;
+            let message = error["message"].as_str().unwrap();
+            let said = message.split_once(". ").map_or("", |(_, way)| way);
+            came.push((overage, asker, named, said.to_owned()));
+        }
+        // What the agent's own start on it comes to.
+        let args = json!({"project_id":project, "role":{"key":"other","title":"other"},
+            "client":"claude_code", "account_id":left.id, "cwd":{"kind":"project"},
+            "control":{"set":"worker"}});
+        let named = pm.mutation("agent.start", args, Uuid::now_v7()).await;
+        if overage == "possible" {
+            assert_eq!(named["error"]["code"], "approval_required", "{named}");
+            assert_no_launch(&core);
+        } else {
+            assert_account(ok(&named), &left);
+            assert_home(&last_launch(&core), &left);
+        }
+    }
+    let person = "\"left\" starts only when you choose it yourself.";
+    let agent = "A person can start an agent on \"left\".";
+    let asks = format!("{agent} If you name this account yourself, adehq asks the person first.");
+    let expected = [
+        ("possible", "a person", true, person.to_owned()),
+        ("possible", "an agent", true, asks),
+        ("none", "a person", true, person.to_owned()),
+        ("none", "an agent", true, agent.to_owned()),
+    ];
+    assert_eq!(
+        came, expected,
+        "who asks, the account in the details, the text"
     );
 }
 

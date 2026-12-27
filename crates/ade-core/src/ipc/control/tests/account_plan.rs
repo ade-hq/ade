@@ -39,6 +39,7 @@ mod standing;
 mod team_dialogue;
 mod unknown_cost;
 mod unread_wait;
+mod unseen_payer;
 mod who_chose;
 mod window_close;
 

@@ -96,7 +96,10 @@ fn agy_usage() -> Vec<u8> {
 }
 
 /// Antigravity has one home. Its next start needs room in that home's windows.
-async fn agy(core: &Core, owner: &mut Client) -> (Account, Arc<AtomicUsize>, mpsc::Receiver<u32>) {
+pub(super) async fn agy(
+    core: &Core,
+    owner: &mut Client,
+) -> (Account, Arc<AtomicUsize>, mpsc::Receiver<u32>) {
     let program = core.root.path().join("bin/agy");
     fs::write(&program, "").unwrap();
     let failed = Arc::new(AtomicUsize::new(0));

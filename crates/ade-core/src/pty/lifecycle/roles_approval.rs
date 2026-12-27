@@ -6,7 +6,7 @@ use crate::{
     strictness,
     tasks::vendors::vendor,
     wire::{
-        accounts::ResolveArgs,
+        accounts::{AccountOverage, ResolveArgs},
         control::{ControlApprovalReason, ControlSet},
         tasks::TaskRef,
     },
@@ -94,6 +94,8 @@ pub(in crate::pty::lifecycle) struct LaunchApproval {
     pub op: String,
     pub sandbox_override: Option<crate::wire::agents::SandboxMode>,
     pub selection: Option<ResolveArgs>,
+    /// Nobody named the account of the selection (`unchecked_account`).
+    pub open: bool,
     pub new_role: bool,
     pub managed: bool,
     pub prompt: Option<String>,
@@ -208,6 +210,15 @@ impl LaunchApproval {
                         reasons.push(ControlApprovalReason::PayerUnknown);
                     }
                 }
+            }
+            // An answer on extra charges does not say whose subscription pays, so the person is asked
+            // as they are without one (accounts.md 3.4).
+            if reasons.is_empty()
+                && self.open
+                && account.account.overage == AccountOverage::None
+                && !role.client.definition().capabilities.payer_shown
+            {
+                reasons.push(ControlApprovalReason::PayerUnknown);
             }
             terms.reasons.extend(reasons);
         }

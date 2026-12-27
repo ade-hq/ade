@@ -79,6 +79,8 @@ pub(in crate::pty::lifecycle) struct Route {
     pub pick: Option<Arc<Pick>>,
     /// The person did not choose it, so it must not bring extra charges.
     pub non_metered: bool,
+    /// Nobody chose it, and the plan does not take it by itself either (`unchecked_account`).
+    pub open: bool,
 }
 
 /// The session a relaunch goes on with, and the account it lives on.
@@ -444,6 +446,7 @@ impl Press {
                 client: source.client,
                 pick: None,
                 non_metered: !unchecked,
+                open: false,
             });
         }
         if let Some(chosen) = self.chosen(service, db, false)?
@@ -456,6 +459,7 @@ impl Press {
                     client: chosen.client,
                     pick: None,
                     non_metered: false,
+                    open: false,
                 }),
             };
         }
@@ -713,6 +717,7 @@ impl Press {
                 client,
                 pick: None,
                 non_metered: false,
+                open: self.source.is_none(),
             });
         }
         let mut excluded = BTreeSet::new();
@@ -725,6 +730,7 @@ impl Press {
                         client: source.client,
                         pick: None,
                         non_metered: true,
+                        open: false,
                     });
                 }
                 Err(cause) if stands_in_the_way(&cause) => {
@@ -828,6 +834,7 @@ impl Press {
                 client: pick.selected.tuple.client,
                 pick: Some(Arc::new(pick.only())),
                 non_metered: true,
+                open: false,
             });
         }
     }
