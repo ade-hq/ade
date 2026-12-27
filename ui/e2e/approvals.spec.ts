@@ -886,6 +886,43 @@ test(
   },
 );
 
+test(
+  "a subscription that became an API key says that work can cost money",
+  {
+    tag: "@nightly-webkit",
+    annotation: {
+      type: "why-engines",
+      description:
+        "The visible consent wording runs in Chromium in quick and in WebKit at night.",
+    },
+  },
+  async ({ page }) => {
+    const { overage_account, api_account } = eachReason();
+    const request = {
+      ...overage_account,
+      subject: {
+        ...overage_account.subject,
+        account_label: api_account.subject.account_label,
+        terms: {
+          ...overage_account.subject.terms,
+          client: api_account.subject.terms.client,
+          account_id: api_account.subject.terms.account_id,
+        },
+      },
+    };
+    await open(page, 1440, `/?project=${teamId}`, { approvals: [request] });
+    const card = waitingCard(page);
+    await approvalRow(card, request.id).click();
+    const item = approvalItem(card, request.id);
+    await expect(item.locator(".approval-changed")).toContainText(
+      "теперь «работа на этом аккаунте может стоить денег».",
+    );
+    await expect(
+      item.locator(".approval-actions").getByRole("button"),
+    ).toHaveText(["Отклонить"]);
+  },
+);
+
 for (const width of widths) {
   test(`a long brief folds to four lines at ${width}px`, async ({
     page,

@@ -45,6 +45,7 @@ mod owner_pages;
 mod project_branches;
 mod project_run;
 mod prompt_context;
+mod reads;
 mod return_dispatch;
 mod start_message;
 mod stop_reasons;
@@ -125,6 +126,8 @@ struct Core {
     lifetime: Arc<dyn CoreLifetime>,
     thread: Option<thread::JoinHandle<Result<(), StartError>>>,
     launches: mpsc::Receiver<Launch>,
+    /// What the fixture's own Claude was asked beside its sessions, when, and what it said.
+    asked: Arc<Mutex<Vec<(i64, String)>>>,
     trace: Arc<Trace>,
     root: tempfile::TempDir,
     store: PathBuf,
@@ -211,14 +214,24 @@ impl Core {
         let claude = bin.join("claude");
         fs::write(&claude, "").unwrap();
         let (send, launches) = mpsc::channel();
+        let client_trace = platform.trace.clone();
         let installed = bin.join("claude-version");
+        let asked = Arc::<Mutex<Vec<(i64, String)>>>::default();
+        let notes = asked.clone();
         machine.register_program(
             claude,
             Arc::new(move |ctx: ProcCtx, args| {
+                let note = |what: &str| {
+                    let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                    let folder = home.and_then(|home| Path::new(home).file_name());
+                    let line = format!("{what}, in {folder:?}");
+                    notes.lock().unwrap().push((now(), line));
+                };
                 if args == ["--version"] {
                     // Another version than the usual one, where a case has installed it.
                     let version = fs::read_to_string(&installed);
                     let version = version.unwrap_or_else(|_| "2.1.341".into());
+                    note(&format!("its version: {version}"));
                     ctx.write_out(format!("{version} (Claude Code)\n").as_bytes())
                         .unwrap();
                     return;
@@ -241,6 +254,7 @@ impl Core {
                         std::io::Write::write_all(&mut file, b".").unwrap();
                     }
                     let method = method.as_deref().unwrap_or("claude.ai");
+                    note(&format!("who is signed in: {method}"));
                     if method == "silent" {
                         return;
                     }
@@ -259,9 +273,17 @@ impl Core {
                         json!({"authMethod": method, "configDirectory": home})
                     };
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
+                    if home.is_some_and(|home| home.join("trace-auth-answer").is_file()) {
+                        client_trace.emit(
+                            "claude auth status",
+                            Some(ctx.pid()),
+                            Stage::Core("fixture.claude_auth_answered"),
+                        );
+                    }
                     return;
                 }
                 if claude_answers::asked(&args) {
+                    note("its limits");
                     claude_answers::answer(&ctx);
                     return;
                 }
@@ -300,6 +322,7 @@ impl Core {
             lifetime,
             thread: Some(thread),
             launches,
+            asked,
             trace,
             root,
             store,

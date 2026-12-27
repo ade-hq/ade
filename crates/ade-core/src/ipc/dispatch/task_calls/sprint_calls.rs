@@ -6,6 +6,28 @@ use crate::{
     wire::{JsonObject, requests::Request, sprints::*},
 };
 
+pub(super) fn list(
+    store: &Store,
+    caller: &Caller,
+    op: &str,
+    args: &SprintListArgs,
+) -> Result<JsonObject, TaskFault> {
+    tasks::project(store, caller, op, &args.project_id)?;
+    store.sprint_list(args).map(object).map_err(|_| internal())
+}
+
+pub(super) fn get(
+    store: &Store,
+    caller: &Caller,
+    op: &str,
+    args: &SprintIdArgs,
+) -> Result<JsonObject, TaskFault> {
+    tasks::project(store, caller, op, &args.project_id)?;
+    let sprint = sprints::find(store, caller, op, &args.project_id, &args.sprint_id)?;
+    let events = store.sprint_events(&sprint.id).map_err(|_| internal())?;
+    Ok(object(SprintGetResult { sprint, events }))
+}
+
 impl Service {
     pub(super) fn dispatch_sprint(
         &self,
@@ -27,18 +49,6 @@ impl Service {
             sprints::rollover(store, caller, op, args)
         };
         let (sprint, action) = match request {
-            Request::SprintList(call) => {
-                check_project(&call.args.project_id)?;
-                return store
-                    .sprint_list(&call.args)
-                    .map(object)
-                    .map_err(|_| internal());
-            }
-            Request::SprintGet(call) => {
-                let sprint = find(&call.args.project_id, &call.args.sprint_id)?;
-                let events = store.sprint_events(&sprint.id).map_err(|_| internal())?;
-                return Ok(object(SprintGetResult { sprint, events }));
-            }
             Request::SprintPreview(call) => return Ok(object(rollover(&call.args)?.preview)),
             Request::SprintCreate(call) => {
                 check_project(&call.args.project_id)?;

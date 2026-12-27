@@ -33,6 +33,82 @@ export class CoreBye extends Error {
 /** The core did not answer in time, and nothing said why. */
 export class CoreSilent extends Error {}
 
+/** Background work reached the number of places it may occupy. */
+class BackgroundFull extends Error {}
+
+export interface RequestOptions<T> {
+  /** Unmarked requests are foreground. Event handlers must mark reads. */
+  background?: boolean;
+  /** A foreground read can wait for a pre-admission overload to clear. */
+  read?: boolean;
+  /** A foreground view may show a warning while the admitted read continues. */
+  slow?: (error: CoreSilent) => void;
+  /** Cancels a waiting request or stops delivering its answer to the view. */
+  signal?: AbortSignal;
+  /** Releases a resource a read abandoned by the view still acquired. */
+  late?: (result: T) => void;
+}
+
+const ROOM_WAIT_MS = 30_000;
+const SLOW_REPLY_MS = 30_000;
+const FOREGROUND_PLACES = 8;
+const PRESSURE_START = 48;
+const PRESSURE_INTERVAL_MS = 60_000;
+const ROOM_BACKOFF_MS = [100, 250, 500, 1_000, 2_000, 4_000, 8_000];
+
+function roomUnadmitted(error: unknown, limit: () => number) {
+  return (
+    error instanceof BackgroundFull ||
+    (error instanceof CoreError &&
+      error.code === "too_many_requests" &&
+      error.payload.retryable &&
+      error.payload.admitted === false &&
+      error.payload.details.limit === limit())
+  );
+}
+
+function cancelled() {
+  return new ClosedHere("The view no longer needs the request");
+}
+
+function waitBeforeRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(cancelled());
+      return;
+    }
+    const timer = setTimeout(() => finish(), ms);
+    const abort = () => finish(cancelled());
+    function finish(error?: Error) {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      if (error) reject(error);
+      else resolve();
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
+async function readWhenReady<T>(
+  ask: () => Promise<T>,
+  limit: () => number,
+  due: number,
+  signal?: AbortSignal,
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await ask();
+    } catch (error) {
+      if (!roomUnadmitted(error, limit)) throw error;
+      const left = due - performance.now();
+      if (left <= 0)
+        throw new CoreSilent("No answer while waiting for request room");
+      const delay = ROOM_BACKOFF_MS[attempt] ?? 8_000;
+      await waitBeforeRetry(Math.min(left, delay), signal);
+    }
+  }
+}
+
 /** This side closed the connection itself, so its end is no failure. */
 export class ClosedHere extends Error {
   constructor(
@@ -147,10 +223,20 @@ export type EventFrame =
 type Response = Extract<ServerFrame, { t: "res" }>;
 type Pending = {
   op: Operation;
+  started: number;
   settle: (response: Response, pending: number) => void;
   reject: (error: Error) => void;
   /** Handed to the carrier, so the core may have it. */
   sent: boolean;
+};
+type Waiting = {
+  start: () => void;
+  reject: (error: Error) => void;
+};
+export type Occupant = {
+  operation: Operation;
+  count: number;
+  oldestMs: number;
 };
 type Listener<T> = (frame: T) => void;
 
@@ -159,6 +245,7 @@ export type RequestProblem = {
   pending: number;
 } & (
   | { kind: "core_error"; error: CoreError }
+  | { kind: "request_pressure"; occupants: Occupant[] }
   | {
       kind:
         | "before_welcome"
@@ -223,7 +310,8 @@ export function prepareOperation<K extends Mutation>(
   const saved = JSON.stringify(args);
   return {
     opId,
-    attempt: (client: CoreClient) => client.sendOperation<K>(op, saved, opId),
+    attempt: (client: CoreClient, signal?: AbortSignal) =>
+      client.sendOperation<K>(op, saved, opId, signal),
     receipt: (client: CoreClient) =>
       client.request("operation.get", { op_id: opId }),
   };
@@ -241,6 +329,8 @@ export class CoreClient {
   private sends = Promise.resolve();
   private nextId = 0;
   private readonly pending = new Map<number, Pending>();
+  private readonly waiting = new Set<Waiting>();
+  private lastPressure = -Infinity;
   private readonly events = new Set<Listener<EventFrame>>();
   private readonly data = new Set<Listener<DataFrame>>();
   private readonly responses = new Set<Listener<number>>();
@@ -280,6 +370,7 @@ export class CoreClient {
       features: [
         "agents",
         "accounts",
+        "confirm_full_limit",
         "account_model_catalog",
         "account_model_catalog_passive",
         "account_profile_recovery",
@@ -314,6 +405,7 @@ export class CoreClient {
         "unread_wait_routing",
         // waiting.md 2: the one try after a reset failed and nobody else heard.
         "try_failed_wait",
+        "limit_goes_on",
       ],
       ...(auth ? { auth } : {}),
     };
@@ -383,17 +475,28 @@ export class CoreClient {
     op: K,
     args: Args<K>,
     accept?: Listener<Result<K>>,
+    options?: RequestOptions<Result<K>>,
   ): Promise<Result<K>> {
-    return this.dispatch(op, args, undefined, accept);
+    const due = performance.now() + ROOM_WAIT_MS;
+    const ask = () => this.dispatch(op, args, undefined, accept, options, due);
+    return options?.background || options?.read
+      ? readWhenReady(
+          ask,
+          () => this.welcome.limits.max_inflight,
+          due,
+          options.signal,
+        )
+      : ask();
   }
 
   sendOperation<K extends Mutation>(
     op: K,
     saved: string,
     opId: string,
+    signal?: AbortSignal,
   ): Promise<Result<K>> {
     const args: unknown = JSON.parse(saved);
-    return this.dispatch(op, args, opId);
+    return this.dispatch(op, args, opId, undefined, { signal });
   }
 
   ack(args: Wire["ack"]): Promise<void> {
@@ -405,7 +508,11 @@ export class CoreClient {
     args: unknown,
     opId?: string,
     accept?: Listener<Result<K>>,
+    options?: RequestOptions<Result<K>>,
+    due = performance.now() + ROOM_WAIT_MS,
+    next = false,
   ): Promise<Result<K>> {
+    if (options?.signal?.aborted) return Promise.reject(cancelled());
     if (this.failure) return Promise.reject(unanswered(this.failure, false));
     if (this.held && (opId !== undefined || ACTS.has(op)))
       return Promise.reject(new ClosedHere("The core does not answer"));
@@ -419,13 +526,22 @@ export class CoreClient {
         new Error(`${op} has to wait for the core's welcome`),
       );
     }
-    if (this.pending.size >= this.welcome.limits.max_inflight) {
-      this.report?.({
-        operation: op,
-        kind: "request_limit",
-        pending: this.pending.size,
-      });
-      return Promise.reject(new Error("Core request limit reached"));
+    const max = this.welcome.limits.max_inflight;
+    if (options?.background) {
+      if (this.pending.size >= Math.max(1, max - FOREGROUND_PLACES))
+        return Promise.reject(
+          new BackgroundFull("Background request limit reached"),
+        );
+    } else if (this.pending.size >= max || (!next && this.waiting.size)) {
+      if (performance.now() >= due)
+        return Promise.reject(
+          new CoreSilent("No answer while waiting for request room"),
+        );
+      return this.waitForRoom(
+        () => this.dispatch(op, args, opId, accept, options, due, true),
+        due,
+        options?.signal,
+      );
     }
     const id = this.nextId;
     this.nextId = (id + 1) >>> 0;
@@ -439,10 +555,30 @@ export class CoreClient {
     }
 
     const signal = deferred<Result<K>>();
+    let abandoned = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const clearWait = () => {
+      clearTimeout(timer);
+      options?.signal?.removeEventListener("abort", abortRead);
+    };
+    const reject = (error: Error) => {
+      clearWait();
+      signal.reject(error);
+    };
+    const abortRead = () => {
+      abandoned = true;
+      reject(cancelled());
+    };
     const request: Pending = {
       op,
+      started: performance.now(),
       sent: false,
       settle: (response, pending) => {
+        clearWait();
+        if (abandoned) {
+          if (response.ok) options?.late?.(response.result as Result<K>);
+          return;
+        }
         if (!response.ok) {
           const error = new CoreError(response.error);
           this.report?.({
@@ -469,9 +605,12 @@ export class CoreClient {
           signal.reject(error);
         }
       },
-      reject: signal.reject,
+      reject,
     };
     this.pending.set(id, request);
+    if (options?.read || options?.background)
+      options.signal?.addEventListener("abort", abortRead, { once: true });
+    this.reportPressure(op, request.started);
     void this.send(
       {
         t: "req",
@@ -481,7 +620,18 @@ export class CoreClient {
         ...(opId ? { op_id: opId } : {}),
       },
       () => {
+        if (options?.signal?.aborted) {
+          this.pending.delete(id);
+          reject(cancelled());
+          this.admitWaiting();
+          return false;
+        }
         request.sent = true;
+        if (!options?.background && options?.slow)
+          timer = setTimeout(
+            () => options.slow?.(new CoreSilent(`No answer to ${op}`)),
+            SLOW_REPLY_MS,
+          );
       },
     ).catch((error: unknown) => {
       if (this.pending.has(id) && !this.failure)
@@ -491,12 +641,84 @@ export class CoreClient {
           pending: this.pending.size,
         });
       this.pending.delete(id);
-      signal.reject(error);
+      reject(asError(error));
+      this.admitWaiting();
     });
     return signal.promise;
   }
 
-  private send(frame: ClientFrame, sending?: () => void): Promise<void> {
+  private waitForRoom<T>(
+    start: () => Promise<T>,
+    due: number,
+    signal?: AbortSignal,
+  ) {
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(
+        () =>
+          entry.reject(
+            new CoreSilent("No answer while waiting for request room"),
+          ),
+        Math.max(0, due - performance.now()),
+      );
+      const abort = () => entry.reject(cancelled());
+      const remove = () => {
+        this.waiting.delete(entry);
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", abort);
+      };
+      const entry: Waiting = {
+        start() {
+          remove();
+          if (performance.now() < due) void start().then(resolve, reject);
+          else
+            reject(new CoreSilent("No answer while waiting for request room"));
+        },
+        reject(error) {
+          remove();
+          reject(error);
+        },
+      };
+      this.waiting.add(entry);
+      signal?.addEventListener("abort", abort, { once: true });
+    });
+  }
+
+  private admitWaiting() {
+    for (const entry of this.waiting) {
+      if (this.pending.size >= this.welcome.limits.max_inflight) return;
+      entry.start();
+    }
+  }
+
+  private reportPressure(operation: Operation, now: number) {
+    if (
+      !this.report ||
+      this.pending.size < PRESSURE_START ||
+      now - this.lastPressure < PRESSURE_INTERVAL_MS
+    )
+      return;
+    this.lastPressure = now;
+    const byOperation = new Map<Operation, Occupant>();
+    for (const { op, started } of this.pending.values()) {
+      const age = Math.max(0, Math.floor(now - started));
+      const previous = byOperation.get(op);
+      if (previous) {
+        previous.count += 1;
+        previous.oldestMs = Math.max(previous.oldestMs, age);
+      } else byOperation.set(op, { operation: op, count: 1, oldestMs: age });
+    }
+    this.report({
+      kind: "request_pressure",
+      operation,
+      pending: this.pending.size,
+      occupants: [...byOperation.values()],
+    });
+  }
+
+  private send(
+    frame: ClientFrame,
+    sending?: () => false | void,
+  ): Promise<void> {
     if (this.failure) return Promise.reject(this.failure);
     const limit = this.negotiated?.limits.max_frame_bytes ?? PREFACE_LIMIT;
     let text: string;
@@ -509,7 +731,7 @@ export class CoreClient {
     }
     const sent = this.sends.then(async () => {
       if (this.failure) throw this.failure;
-      sending?.();
+      if (sending?.() === false) return;
       await this.carrier.send(text);
     });
     this.sends = sent.catch((error: unknown) => this.fail(asError(error)));
@@ -555,6 +777,7 @@ export class CoreClient {
           throw error;
         }
         request.settle(frame, pending);
+        this.admitWaiting();
       } else if (frame.t === "evt") {
         for (const listener of this.events) listener(frame);
       } else {
@@ -580,6 +803,8 @@ export class CoreClient {
       request.reject(unanswered(error, request.sent));
     }
     this.pending.clear();
+    for (const waiting of this.waiting)
+      waiting.reject(unanswered(error, false));
     this.carrier.close();
     for (const listener of this.closures) listener(error);
     this.events.clear();

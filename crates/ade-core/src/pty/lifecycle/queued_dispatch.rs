@@ -341,8 +341,9 @@ impl Manager {
                 resume: Some(&binding),
                 gated: true,
                 gates_judged: false,
+                limit_check: None,
                 gates: if entry.idle_input.is_some() {
-                    Gates::of(&entry.principal)
+                    Gates::of(&entry.principal).without_full_confirmation()
                 } else {
                     Gates::Strict
                 },

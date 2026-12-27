@@ -39,7 +39,12 @@ import { accountSettingsId } from "./AccountPlanStatus";
 import { createRemovalImpact } from "./removal-impact";
 import { AccountImport } from "./AccountImport";
 import { canPickFolder } from "./folderPicker";
-import { askedAccounts } from "./extra-charges";
+import {
+  askedAccounts,
+  creditBalance,
+  programChargeLine,
+  programChecksCharges,
+} from "./extra-charges";
 import { ExtraChargesDialog } from "./ExtraCharges";
 import { GeneratorChoices } from "./GeneratorChoices";
 import { HandoverState } from "./HandoverState";
@@ -720,8 +725,12 @@ function AccountItem(props: {
   );
   // ADE-946: asked once the account is connected. Any other press here passes it by.
   const [checkingCharges, setCheckingCharges] = createSignal(false);
+  const canCheckCharges = () => askedAccounts([account()]).length > 0;
   const chargesUnknown = () =>
-    account().overage === "unknown" && askedAccounts([account()]).length > 0;
+    account().overage === "unknown" &&
+    account().extra_charges?.codex_top_up !== "dont_know" &&
+    canCheckCharges();
+  const chargesAfterSignIn = () => !!signInConfirmed() && chargesUnknown();
   // Its only way on is the person's word about the folder (accounts.md 1.3).
   const replaced = () => refused() === "changed";
   // Another person than the account's own is signed in there, both by name.
@@ -1115,9 +1124,12 @@ function AccountItem(props: {
               </>
             )}
           </Show>
+          <Show when={chargesAfterSignIn()}>
+            <br />
+            <span>{text.extraCharges.unchecked}</span>
+          </Show>
         </p>
-        <Show when={signInConfirmed() && chargesUnknown()}>
-          <p>{text.extraCharges.unchecked}</p>
+        <Show when={chargesAfterSignIn()}>
           <button
             type="button"
             class="ov-button"
@@ -1131,6 +1143,7 @@ function AccountItem(props: {
       <Show when={checkingCharges()}>
         <ExtraChargesDialog
           actions={props.actions}
+          accountId={account().id}
           onClose={() => {
             setCheckingCharges(false);
             accountRow?.focus({ preventScroll: true });
@@ -1295,6 +1308,32 @@ function AccountItem(props: {
             <dd>{text.projection[account().projection]}</dd>
           </div>
         </dl>
+        <Show
+          when={
+            canCheckCharges() && programChecksCharges(account()) && !refused()
+          }
+        >
+          <div class="accounts-note">
+            <Show when={programChargeLine(account())}>
+              {(line) => <p aria-live="polite">{line()}</p>}
+            </Show>
+            <Show when={creditBalance(account())}>
+              {(balance) => <p>{balance()}</p>}
+            </Show>
+            <Show when={!chargesAfterSignIn()}>
+              <button
+                type="button"
+                class="ov-button"
+                aria-haspopup="dialog"
+                onClick={() => setCheckingCharges(true)}
+              >
+                {account().extra_charges?.last_known
+                  ? text.extraCharges.checkAgain
+                  : text.extraCharges.check}
+              </button>
+            </Show>
+          </div>
+        </Show>
         <Show when={generatorShown()}>
           <GeneratorChoices
             core={props.core}

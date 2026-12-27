@@ -30,16 +30,18 @@ mod operations;
 pub(crate) mod owner_pages;
 mod pick;
 mod project_run;
+mod reader;
 mod recovery;
 mod restoration;
 pub(crate) mod search;
+mod slow;
 mod sprints;
 mod strictness;
 pub mod tasks;
 mod usage;
 pub(crate) mod window_close;
 
-pub use accounts::AccountRecord;
+pub use accounts::{AccountRecord, Answers};
 pub use arguments::hash_arguments;
 pub(crate) use claude::{PreparedLaunch, saved_session};
 pub(crate) use cleanup::{CloseRecord, FolderTasks};
@@ -596,6 +598,7 @@ pub struct Retention {
 /// guard, so the lock outlives the connection whoever drops the store last.
 pub struct Store {
     connection: rusqlite::Connection,
+    slow: slow::Clock,
     installation_id: Uuid,
     path: PathBuf,
     unconfirmed_backups: Vec<PathBuf>,
@@ -606,6 +609,7 @@ pub struct Store {
     profile_paths: Option<Arc<dyn ade_platform::Paths>>,
     /// Hears of each commit of usage buckets (usage.md 5.6).
     usage_sink: Option<UsageSink>,
+    pub(crate) account_reading_fresh_ms: i64,
     /// Fields drop in order: the instance lock goes only after `connection` has closed.
     _instance: Option<Arc<InstanceGuard>>,
 }
@@ -619,5 +623,10 @@ impl Store {
         self.connection
             .close()
             .map_err(|(_, error)| StoreError::Sqlite(error))
+    }
+
+    /// How long whoever has the lock now waited for it. The log names a long wait.
+    pub(crate) fn waited(&self, waited: std::time::Duration) {
+        self.slow.waited(waited);
     }
 }

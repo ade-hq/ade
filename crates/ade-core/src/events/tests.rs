@@ -41,6 +41,161 @@ fn subscribe(hub: &Hub, connection: ConnectionId, cursor: Option<Cursor>) -> Sub
     serde_json::from_value(next(hub, connection)["result"].clone()).unwrap()
 }
 
+fn stopped_limit_tab() -> Terminal {
+    let examples: Value = serde_json::from_str(include_str!(
+        "../../../../contracts/core-ipc/events.valid.json"
+    ))
+    .unwrap();
+    let mut tab = examples["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "terminal.updated")
+        .unwrap()["message"]["data"]["terminal"]
+        .clone();
+    tab["state"] = json!("exited");
+    tab["process"] = Value::Null;
+    tab["limit_goes_on"] = json!(false);
+    tab["agent"] = json!({
+        "role_id": EPOCH, "client": "claude_code", "session_mode": "new", "model": null,
+        "effort": null, "session": {
+            "client": "claude_code", "id": null, "bound_by": null,
+            "verification": "pending", "resumable": false
+        },
+        "state": "ended", "state_since": "2026-12-08T08:25:00.000Z",
+        "idle_confirmed_at": null, "limit": null, "last_error": null, "usage": null, "notes": [],
+        "gate_stop": { "gate": "vendor_limit", "limit_percent": 100, "percent": 100,
+                       "window": null, "resets_at": null }
+    });
+    serde_json::from_value(tab).unwrap()
+}
+
+fn window_with_stopped_limit(hub: &Hub, tab: Terminal) -> ConnectionId {
+    let (connection, _) = hub.attach_with_features(true, true);
+    hub.enable_late_waits(
+        connection,
+        LateWaits {
+            limit_goes_on: true,
+            ..LateWaits::default()
+        },
+    );
+    hub.subscribe(
+        connection,
+        1,
+        SubscribeArgs {
+            topics: vec![Topic::Terminals],
+            cursor: None,
+            project_id: tab.project_id.clone(),
+            snapshot: Some(true),
+        },
+        Some(SubscriptionSnapshot {
+            core: None,
+            machine_load: None,
+            projects: None,
+            worktrees: None,
+            terminals: Some(vec![tab]),
+            operations: None,
+            accounts: None,
+        }),
+    )
+    .unwrap();
+    assert!(next(hub, connection)["result"]["snapshot"]["terminals"].is_array());
+    connection
+}
+
+#[test]
+fn a_stopped_limit_snapshot_is_the_first_answer_after_a_restart() {
+    let tab = stopped_limit_tab();
+    let hub = Hub::new(EPOCH.into(), default_limits());
+    let window = window_with_stopped_limit(&hub, tab.clone());
+    for _ in 0..2 {
+        assert!(!hub.publish_if_limit_changed(tab.clone()));
+    }
+    assert!(hub.next(window).is_none());
+    assert_eq!(hub.published_stopped_limits(), 0);
+
+    let mut changed = tab;
+    changed.limit_goes_on = Some(true);
+    assert!(hub.publish_if_limit_changed(changed));
+    assert_eq!(
+        next(&hub, window)["data"]["terminal"]["limit_goes_on"],
+        true
+    );
+    assert_eq!(hub.published_stopped_limits(), 1);
+}
+
+#[test]
+fn a_late_stopped_limit_snapshot_does_not_take_the_answer_from_the_first_window() {
+    let mut tab = stopped_limit_tab();
+    let hub = Hub::new(EPOCH.into(), default_limits());
+    hub.publish(
+        SubscriptionData::TerminalUpdated {
+            terminal: tab.clone(),
+        },
+        None,
+    );
+    let earlier = window_with_stopped_limit(&hub, tab.clone());
+    tab.limit_goes_on = Some(true);
+    let later = window_with_stopped_limit(&hub, tab.clone());
+
+    assert!(hub.publish_if_limit_changed(tab.clone()));
+    assert_eq!(
+        next(&hub, earlier)["data"]["terminal"]["limit_goes_on"],
+        true
+    );
+    assert!(hub.next(later).is_none());
+    assert!(!hub.publish_if_limit_changed(tab));
+}
+
+#[test]
+fn published_stopped_limits_are_forgotten_on_restart_replacement_and_removal() {
+    let mut tab = stopped_limit_tab();
+    let hub = Hub::new(EPOCH.into(), default_limits());
+    for _ in 0..1_440 {
+        // One separate stop per minute of a day, with several ways a tab can leave that stop.
+        tab.id = uuid::Uuid::now_v7().to_string();
+        tab.generation = 1;
+        tab.state = crate::wire::terminals::State::Exited;
+        hub.publish(
+            SubscriptionData::TerminalUpdated {
+                terminal: tab.clone(),
+            },
+            None,
+        );
+        assert_eq!(hub.published_stopped_limits(), 1);
+        tab.generation = 2;
+        tab.state = crate::wire::terminals::State::Running;
+        hub.publish(
+            SubscriptionData::TerminalUpdated {
+                terminal: tab.clone(),
+            },
+            None,
+        );
+        assert_eq!(hub.published_stopped_limits(), 0);
+
+        tab.state = crate::wire::terminals::State::Exited;
+        assert!(hub.publish_if_limit_changed(tab.clone()));
+        tab.state = crate::wire::terminals::State::Closed;
+        hub.publish(
+            SubscriptionData::TerminalUpdated {
+                terminal: tab.clone(),
+            },
+            None,
+        );
+        assert_eq!(hub.published_stopped_limits(), 0);
+
+        tab.state = crate::wire::terminals::State::Exited;
+        assert!(hub.publish_if_limit_changed(tab.clone()));
+        hub.publish(
+            SubscriptionData::TerminalRemoved {
+                terminal_id: tab.id.clone(),
+            },
+            None,
+        );
+        assert_eq!(hub.published_stopped_limits(), 0);
+    }
+}
+
 #[test]
 fn lag_notice_replaces_first_dropped_event_before_queued_response() {
     let hub = Hub::new(

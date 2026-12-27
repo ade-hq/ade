@@ -50,3 +50,22 @@ export function createPress() {
     hold,
   };
 }
+
+/** A held Enter cannot authorize work on terms that appeared during that press. */
+export function requireFreshEnter(element: HTMLElement): void {
+  element.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key !== "Enter" || !event.repeat) return;
+      const target = event.target;
+      if (
+        target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLElement && target.isContentEditable)
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+    },
+    true,
+  );
+}

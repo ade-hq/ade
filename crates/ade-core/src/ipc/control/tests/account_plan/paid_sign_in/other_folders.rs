@@ -170,16 +170,22 @@ impl InDefaultFolder {
         press.await
     }
 
-    /// Both presses start the client.
-    async fn both_start(&mut self) {
-        let answer = self.names("second").await;
-        println!("a new agent: {answer}");
-        assert_account(ok(&answer), &self.case.own);
-        self.launched();
-        let answer = self.resumes().await;
-        println!("its own session: {answer}");
-        assert_account(ok(&answer), &self.case.own);
-        assert_eq!(self.launched().session, self.session);
+    /// Both presses start the client. The first one comes right after the settings have changed, so
+    /// nothing but them can have held it before.
+    async fn both_start(&mut self, session_first: bool) {
+        for session in [session_first, !session_first] {
+            if session {
+                let answer = self.resumes().await;
+                println!("its own session: {answer}");
+                assert_account(ok(&answer), &self.case.own);
+                assert_eq!(self.launched().session, self.session);
+            } else {
+                let answer = self.names("second").await;
+                println!("a new agent: {answer}");
+                assert_account(ok(&answer), &self.case.own);
+                self.launched();
+            }
+        }
         self.nobody_launched();
     }
 }
@@ -225,7 +231,13 @@ async fn names_the_file(case: &mut Case, answer: &Value, file: &Path) {
 /// nobody again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start() {
-    for client in [AccountClient::Codex, AccountClient::QwenCode] {
+    for (client, session_first) in [
+        (AccountClient::Codex, true),
+        (AccountClient::Codex, false),
+        (AccountClient::QwenCode, true),
+        (AccountClient::QwenCode, false),
+    ] {
+        println!("{client:?}, the session first {session_first}");
         let mut made = InDefaultFolder::new(client).await;
         let home = &made.case.own.home;
         let (file, text) = if client == AccountClient::Codex {
@@ -254,23 +266,26 @@ async fn a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start() {
             Some(text) => fs::write(&file, text).unwrap(),
             None => fs::remove_file(&file).unwrap(),
         }
-        made.both_start().await;
+        made.both_start(session_first).await;
     }
 }
 
 /// The person's own Codex often knows other providers. One that no setting selects pays for nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_default_codex_folder_stays_a_plan_beside_a_profile_that_is_not_selected() {
-    let mut made = InDefaultFolder::new(AccountClient::Codex).await;
-    let file = made.case.own.home.join("config.toml");
-    let plain = fs::read_to_string(&file).unwrap();
-    let others = format!(
-        "\n[profiles.elsewhere]\nmodel_provider = \"gateway\"\n\n[model_providers.gateway]\n\
-         name = \"Gateway\"\nbase_url = \"{}\"\n",
-        value()
-    );
-    fs::write(&file, plain + &others).unwrap();
-    made.both_start().await;
+    for session_first in [true, false] {
+        println!("the session first {session_first}");
+        let mut made = InDefaultFolder::new(AccountClient::Codex).await;
+        let file = made.case.own.home.join("config.toml");
+        let plain = fs::read_to_string(&file).unwrap();
+        let others = format!(
+            "\n[profiles.elsewhere]\nmodel_provider = \"gateway\"\n\n[model_providers.gateway]\n\
+             name = \"Gateway\"\nbase_url = \"{}\"\n",
+            value()
+        );
+        fs::write(&file, plain + &others).unwrap();
+        made.both_start(session_first).await;
+    }
 }
 
 /// Writes into the main checkout's own local settings, and gives the file.

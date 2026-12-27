@@ -10,6 +10,7 @@ use crate::{
     },
 };
 
+mod aged_charge_summary;
 mod in_settings;
 mod other_folders;
 mod unpressed;
@@ -1041,4 +1042,183 @@ async fn the_pool_of_reviewers_takes_no_paid_account_without_the_persons_word() 
             assert!(!left_out(&case.other), "{excluded:?}");
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claude_key_report_cannot_be_overridden_by_full_limit_consent() {
+    let mut case = Case::new(AccountClient::ClaudeCode).await;
+    fs::write(case.own.home.join("remote-settings.json"), "{}").unwrap();
+    *case.answer.lock().unwrap() = Some("api_key");
+    let check = json!({"account_id":case.own.id});
+    let observed = case.owner.req("account.check_sign_in", check).await;
+    assert_eq!(ok(&observed)["account"]["sign_in"]["method"], "api_key");
+    // The row still says subscription. The live report is independently kept in memory.
+    let plan = ("subscription", "none", Some("claude.ai"));
+    stands(&case.core, &case.own, plan);
+    assert_said(&case.core, &case.own, plan);
+    let read = now();
+    case.own.reading_at(&case.core, 100, read + HOUR, read);
+    let refused = case
+        .owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":case.project, "role":{"key":"worker","title":"Worker"},
+                "client":"claude_code", "account_id":case.own.id,
+                "cwd":{"kind":"project"}, "control":{"set":"worker"},
+                "confirm_full_limit":{"read_at":timestamp(read),"confirm_extra_charge":true}
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "billing_unverified",
+        "a client-reported key cannot use full-limit consent: {refused}"
+    );
+    assert!(
+        refused["error"]["details"]["confirm_full_limit"].is_null(),
+        "{refused}"
+    );
+    case.nobody_launched();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_codex_offer_does_not_authorize_a_key_that_signed_in_afterward() {
+    let mut case = Case::new(AccountClient::Codex).await;
+    let read = now();
+    case.own.reading_at(&case.core, 100, read + HOUR, read);
+    let mut press = json!({
+        "project_id":case.project,
+        "role":{"key":"worker","title":"Worker"},
+        "client":"codex",
+        "account_id":case.own.id,
+        "model":SOL,
+        "cwd":{"kind":"project"},
+        "control":{"set":"worker"}
+    });
+    let offered = case
+        .owner
+        .mutation("agent.start", press.clone(), Uuid::now_v7())
+        .await;
+    let offer = &offered["error"]["details"]["confirm_full_limit"];
+    assert_eq!(offer["read_at"], timestamp(read), "{offered}");
+    case.nobody_launched();
+
+    fs::write(case.own.home.join(SIGNED_IN_WITH), "apiKey").unwrap();
+    let observed = case
+        .owner
+        .req("account.check_sign_in", json!({"account_id":case.own.id}))
+        .await;
+    assert_eq!(ok(&observed)["account"]["sign_in"]["method"], "apiKey");
+    for confirm_extra_charge in [false, true] {
+        press["confirm_full_limit"] = json!({
+            "read_at":offer["read_at"], "confirm_extra_charge":confirm_extra_charge
+        });
+        let refused = case
+            .owner
+            .mutation("agent.start", press.clone(), Uuid::now_v7())
+            .await;
+        let details = &refused["error"]["details"];
+        assert_eq!(
+            details["reason"], "billing_unverified",
+            "a full-limit yes cannot authorize a key: {refused}"
+        );
+        assert!(details["confirm_full_limit"].is_null(), "{refused}");
+        case.nobody_launched();
+    }
+}
+
+fn codex_limit_press(case: &Case) -> Value {
+    json!({
+        "project_id":case.project,"role":{"key":"worker","title":"Worker"},
+        "client":"codex","account_id":case.own.id,"model":SOL,
+        "cwd":{"kind":"project"},"control":{"set":"worker"},
+    })
+}
+
+fn stale_full_codex(case: &Case) -> i64 {
+    stands(
+        &case.core,
+        &case.own,
+        ("subscription", "none", Some("chatgpt")),
+    );
+    let read = now() - 360_000;
+    case.own.reading_at(&case.core, 100, read + HOUR, read);
+    assert_eq!(
+        case.core
+            .db()
+            .execute(
+                r#"UPDATE account_readings SET reading = json_set(reading, '$.codex_credits',
+            json('{"balance":0,"unlimited":false}')) WHERE account_id = ?1"#,
+                [&case.own.id],
+            )
+            .unwrap(),
+        1
+    );
+    read
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stale_full_codex_reading_is_checked_on_offer_and_on_confirmation() {
+    for confirming in [false, true] {
+        let mut case = Case::new(AccountClient::Codex).await;
+        let old = stale_full_codex(&case);
+        fs::write(case.own.home.join(CODEX_LIMIT_ANSWER), json!({
+            "rateLimits": {
+                "limitId":"codex",
+                "primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":(old+HOUR)/1000},
+                "credits":{"balance":"42","unlimited":false},
+            }
+        }).to_string()).unwrap();
+        let mut press = codex_limit_press(&case);
+        if confirming {
+            press["confirm_full_limit"] = json!({"read_at":timestamp(old)});
+        }
+        let refused = case
+            .owner
+            .mutation("agent.start", press.clone(), Uuid::now_v7())
+            .await;
+        let offer = &refused["error"]["details"]["confirm_full_limit"];
+        let reported = offer["read_at"].as_str().unwrap_or_default();
+        assert!(
+            crate::wire::accounts::parse_limit_timestamp(reported).is_some_and(|at| at > old),
+            "a stale full reading needs a live offer on this press: {refused}"
+        );
+        assert_eq!(offer["fresh"], true, "{refused}");
+        assert_eq!(
+            offer["may_charge_extra"], true,
+            "the new credits must be named: {refused}"
+        );
+        case.nobody_launched();
+
+        press["confirm_full_limit"] = json!({"read_at":reported,"confirm_extra_charge":true});
+        let started = case
+            .owner
+            .mutation("agent.start", press, Uuid::now_v7())
+            .await;
+        assert_account(ok(&started), &case.own);
+        assert_eq!(
+            case.launched().env.get(OsStr::new("CODEX_HOME")),
+            Some(case.own.home.as_os_str())
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_probe_without_an_answer_reoffers_the_saved_full_reading() {
+    let mut case = Case::new(AccountClient::Codex).await;
+    let old = stale_full_codex(&case);
+    fs::write(case.own.home.join(TELLS_NO_LIMITS), "").unwrap();
+    let args = codex_limit_press(&case);
+    let refused = case
+        .owner
+        .mutation("agent.start", args, Uuid::now_v7())
+        .await;
+    let offer = &refused["error"]["details"]["confirm_full_limit"];
+    assert_eq!(
+        offer,
+        &json!({"read_at":timestamp(old)}),
+        "the unanswered question must leave the saved offer: {refused}"
+    );
+    case.nobody_launched();
 }

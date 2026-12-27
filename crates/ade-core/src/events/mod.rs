@@ -12,13 +12,14 @@ use tokio::sync::Notify;
 use crate::{
     ipc::Fault,
     wire::{
+        accounts::AccountMoveBlocked,
         common::{Cursor, ErrorCode, Seq, Topic},
         envelope::{EventTag, Failure, Success},
         events::{
             Lagged, NoticeName, StreamData, StreamEvent, SubscriptionData, SubscriptionNotice,
         },
         session::{Limits, SubscribeArgs, SubscribeResult, SubscriptionSnapshot},
-        terminals::LateWaits,
+        terminals::{LateWaits, Terminal},
     },
 };
 
@@ -37,6 +38,25 @@ struct State {
     journal: VecDeque<Entry>,
     next_connection: ConnectionId,
     connections: BTreeMap<ConnectionId, Outbox>,
+    // The last journaled view of each tab still at a vendor-limit stop.
+    stopped_limits: BTreeMap<String, StoppedLimitView>,
+}
+
+#[derive(PartialEq, Eq)]
+struct StoppedLimitView {
+    generation: u64,
+    answer: Option<bool>,
+    block: Option<AccountMoveBlocked>,
+}
+
+impl StoppedLimitView {
+    fn of(terminal: &Terminal) -> Option<Self> {
+        terminal.stopped_at_vendor_limit().then(|| Self {
+            generation: terminal.generation,
+            answer: terminal.limit_goes_on,
+            block: terminal.account_move_blocked.clone(),
+        })
+    }
 }
 
 struct Entry {
@@ -63,6 +83,8 @@ struct Subscription {
     project: Option<String>,
     written: Seq,
     pending: usize,
+    // What this window received before the first journal event for each stopped tab.
+    stopped_limits_in_snapshot: BTreeMap<String, StoppedLimitView>,
 }
 
 impl Subscription {
@@ -461,7 +483,7 @@ impl Hub {
         Some(output)
     }
 
-    #[cfg(test)]
+    /// The number of the last event.
     pub(crate) fn head(&self) -> Seq {
         self.lock().head
     }
@@ -529,10 +551,23 @@ impl Hub {
     /// Publish after the corresponding store transaction commits. Project
     /// identity is supplied for terminal exit/removal events that only carry an id.
     pub(crate) fn publish(&self, data: SubscriptionData, project: Option<String>) {
+        self.publish_event(data, project, false);
+    }
+
+    pub(crate) fn publish_if_limit_changed(&self, terminal: Terminal) -> bool {
+        self.publish_event(SubscriptionData::TerminalUpdated { terminal }, None, true)
+    }
+
+    fn publish_event(
+        &self,
+        data: SubscriptionData,
+        project: Option<String>,
+        only_limit_change: bool,
+    ) -> bool {
         use SubscriptionData::*;
         let (topic, project) = match &data {
             OperationUpdated { operation } if crate::ipc::is_internal(&operation.op) => {
-                return;
+                return false;
             }
             CoreUpdated(_) => (Topic::Core, None),
             MachineLoadUpdated(_) => (Topic::Machine, None),
@@ -583,27 +618,68 @@ impl Hub {
             | AccountProjectionUpdated { .. } => (Topic::Accounts, None),
         };
         let mut state = self.lock();
-        state.head += 1;
         let now = Instant::now();
         let entry = Entry {
-            ev: state.head,
+            ev: state.head + 1,
             at: now,
             topic,
             project,
             data,
         };
+        let (id, next) = match &entry.data {
+            TerminalAdded { terminal } | TerminalUpdated { terminal } => {
+                (Some(terminal.id.as_str()), StoppedLimitView::of(terminal))
+            }
+            TerminalRemoved { terminal_id } => (Some(terminal_id.as_str()), None),
+            _ => (None, None),
+        };
+        let last = id.and_then(|id| state.stopped_limits.get(id));
+        if only_limit_change {
+            let id = id.expect("a limit update has a terminal");
+            let mut matching = state
+                .connections
+                .values()
+                .flat_map(|outbox| outbox.subscriptions.values())
+                .filter(|filter| filter.matches(&entry))
+                .peekable();
+            if (last.is_some() || matching.peek().is_some())
+                && (last.is_none() || last == next.as_ref())
+                && matching.all(|filter| {
+                    filter.stopped_limits_in_snapshot.get(id).or(last) == next.as_ref()
+                })
+            {
+                return false;
+            }
+        }
+        let last = id.and_then(|id| state.stopped_limits.remove(id));
         for outbox in state.connections.values_mut() {
             let matches: Vec<_> = outbox
                 .subscriptions
-                .iter()
-                .filter_map(|(&sub, filter)| filter.matches(&entry).then_some(sub))
+                .iter_mut()
+                .filter_map(|(&sub, filter)| {
+                    let snapshot = id.and_then(|id| filter.stopped_limits_in_snapshot.remove(id));
+                    (filter.matches(&entry)
+                        && (!only_limit_change
+                            || snapshot.as_ref().or(last.as_ref()) != next.as_ref()))
+                    .then_some(sub)
+                })
                 .collect();
             for sub in matches {
                 outbox.event(sub, &entry, &self.epoch, &self.limits);
             }
         }
+        if let (Some(id), Some(next)) = (id, next) {
+            state.stopped_limits.insert(id.into(), next);
+        }
+        state.head = entry.ev;
         state.journal.push_back(entry);
         self.evict(&mut state, now);
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn published_stopped_limits(&self) -> usize {
+        self.lock().stopped_limits.len()
     }
 
     /// The caller serializes snapshot reads with mutations. The response
@@ -641,6 +717,16 @@ impl Hub {
             return Ok(());
         };
         let sub = outbox.next_sub.checked_add(1).ok_or(Fault::SlowConsumer)?;
+        let stopped_limits_in_snapshot = snapshot
+            .as_ref()
+            .filter(|_| args.cursor.is_none())
+            .and_then(|snapshot| snapshot.terminals.as_ref())
+            .into_iter()
+            .flatten()
+            .filter_map(|terminal| {
+                StoppedLimitView::of(terminal).map(|view| (terminal.id.clone(), view))
+            })
+            .collect();
         let frame = Success::new(
             id,
             head,
@@ -680,6 +766,7 @@ impl Hub {
             project: args.project_id,
             written: start,
             pending: 0,
+            stopped_limits_in_snapshot,
         };
         let replay = journal
             .iter()

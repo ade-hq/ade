@@ -95,8 +95,8 @@ pub(crate) fn alternative_launcher(
         return None;
     }
     let home = platform.paths.home();
-    let vendor_native = home.join(".local/bin/codex");
-    let npm = home.join(".npm-global/bin/codex");
+    let vendor_native = home.join(".local").join("bin").join("codex");
+    let npm = home.join(".npm-global").join("bin").join("codex");
     env.get(OsStr::new("PATH"))
         .into_iter()
         .flat_map(std::env::split_paths)

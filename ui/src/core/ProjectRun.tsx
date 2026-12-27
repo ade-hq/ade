@@ -5,6 +5,7 @@ import {
   createMemo,
   createSignal,
   createUniqueId,
+  onCleanup,
   onSettled,
 } from "solid-js";
 import { arrivalTicket } from "../actions/arrival";
@@ -22,6 +23,7 @@ import type {
 import { createChangeEffect } from "../on-change";
 import { PlayIcon, TerminalIcon } from "../shell/icons";
 import { language, strings } from "../strings";
+import { createReadPacer } from "../usage/refresh";
 import { ErrorMessage, createAction, createAnswerView } from "./parts";
 import "./project-run.css";
 
@@ -56,22 +58,38 @@ export function createProjectRun(
       setBindFeedback(undefined);
     },
   );
-  let refreshCount = 0;
+  let runReads: ReturnType<typeof createReadPacer> | undefined;
   let receivedSnapshot = false;
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   function dismissResult() {
     clearTimeout(noticeTimer);
     setNoticeRunId(undefined);
   }
+  function refresh() {
+    return runReads?.press();
+  }
 
-  async function refresh(client = connection()) {
-    if (!client) return;
-    const request = ++refreshCount;
-    try {
-      const result = await client.request("project.run.show", {
-        project_id: projectId,
-      });
-      if (connection() === client && request === refreshCount) {
+  // Project updates can reevaluate active() without changing the connection.
+  const activeClient = createMemo(() =>
+    active() ? core.terminalClient() : undefined,
+  );
+  createEffect(activeClient, (client) => {
+    if (!client?.welcome.features.includes("project_run")) {
+      setConnection(undefined);
+      return;
+    }
+    setConnection(client);
+    const reads = createReadPacer(0, async (background, signal) => {
+      try {
+        const result = await client.request(
+          "project.run.show",
+          {
+            project_id: projectId,
+          },
+          undefined,
+          { background, read: true, signal },
+        );
+        if (signal.aborted) return;
         const previous = state()?.run;
         const run = result.run;
         // The first snapshot is history. Delivery updates to one result also
@@ -89,42 +107,33 @@ export function createProjectRun(
         receivedSnapshot = true;
         setState(result);
         setFresh(true);
+      } catch {
+        // Keep the last view for a transient reconnect.
       }
-    } catch {
-      // Keep the last view for a transient reconnect.
-    }
-  }
-  // Project updates can reevaluate active() without changing the connection.
-  const activeClient = createMemo(() =>
-    active() ? core.terminalClient() : undefined,
-  );
-  createEffect(activeClient, (client) => {
-    if (!client?.welcome.features.includes("project_run")) {
-      setConnection(undefined);
-      return;
-    }
-    setConnection(client);
+    });
+    runReads = reads;
     const cancel = client.onEvent((event) => {
       if (!("ev" in event)) return;
       switch (event.name) {
         case "project.updated":
-          if (event.data?.project.id === projectId) void refresh(client);
+          if (event.data?.project.id === projectId) void reads.poke(true);
           break;
         case "terminal.updated":
         case "terminal.added":
           if (event.data?.terminal.project_id === projectId)
-            void refresh(client);
+            void reads.poke(true);
           break;
         case "mail.updated":
           if (event.data?.message.project_id === projectId)
-            void refresh(client);
+            void reads.poke(true);
           break;
       }
     });
-    void refresh(client);
+    void reads.poke(false);
     return () => {
       cancel();
-      refreshCount += 1;
+      runReads = undefined;
+      reads.stop();
       receivedSnapshot = false;
       setFresh(false);
       dismissResult();
@@ -439,6 +448,7 @@ export function ProjectRunButton(props: {
   const resultNotice = () => {
     const run = last();
     return props.showResultNotice &&
+      !late() &&
       run &&
       run.state !== "active" &&
       run.id === props.run.noticeRunId()
@@ -460,10 +470,33 @@ export function ProjectRunButton(props: {
       ? live() && last()?.id === intent.runId
       : !live() &&
         (intent.revision === null || intent.revision === binding()?.revision);
+  // An object, so the same sentence twice in a row is read out each time.
+  const [late, setLate] = createSignal<{ text: string }>();
+  let lateTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(lateTimer));
+  /** Says why a palette row that was read earlier does nothing now (ADE-1024). */
+  function sayLate(intent?: RunIntent) {
+    clearTimeout(lateTimer);
+    if (!intent) {
+      setLate(undefined);
+      return;
+    }
+    const words = text.late;
+    const stops = intent.kind === "stop";
+    const now = live()
+      ? stops
+        ? words.another
+        : words.running
+      : stops
+        ? words.ended
+        : words.changed;
+    setLate({ text: now });
+    lateTimer = setTimeout(() => setLate(undefined), resultNoticeDuration);
+  }
   /**
    * The button's press, the palette's too (ADE-281). From the palette it
    * does what the row offered or, when the button offers something else
-   * now, only takes the focus; the hint of an unbound button opens with
+   * now, takes the focus and says so; the hint of an unbound button opens with
    * the focus on the button. True when the focus goes into what the press
    * opens.
    */
@@ -471,9 +504,11 @@ export function ProjectRunButton(props: {
     setEscaped(false);
     if (props.run.action.running()) return false;
     if (intent && !offers(intent)) {
+      sayLate(intent);
       runButton?.focus();
       return true;
     }
+    sayLate();
     const run = last();
     if (run?.state === "active") {
       void props.run.stop(run);
@@ -558,6 +593,9 @@ export function ProjectRunButton(props: {
         </Show>
       </div>
       <div class="notice-region run-notice" aria-live="polite">
+        <Show when={late()} keyed>
+          {(line) => <p class="notice">{line.text}</p>}
+        </Show>
         <Show when={resultNotice()}>
           {(run) => (
             <div class="notice run-summary">

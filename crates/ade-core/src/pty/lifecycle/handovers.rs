@@ -4,7 +4,7 @@ use std::io::Write;
 
 use crate::{
     accounts::{
-        gate::Gates,
+        gate::{self, Gates},
         moves::{BillingCheck, skipped},
     },
     handover::{self, NOTE_LIMIT, PackPaths, Snapshot},
@@ -666,7 +666,15 @@ impl Manager {
             return Ok(());
         }
         let judged = by_time(args.recovery.as_ref());
-        let mut launch = plan_successor(service, role, terminal, location, &record, &row, judged)?;
+        let mut launch = plan_successor(
+            service,
+            role,
+            terminal,
+            location,
+            &record,
+            &row,
+            (judged, None),
+        )?;
         pick.pin(service, &account()?, &mut launch.plan)
     }
 
@@ -698,7 +706,11 @@ impl Manager {
                     // A person's press by the plan is a start they asked for (accounts.md 4.4).
                     // One that takes the role's earlier kept choice passes as for a move.
                     let asked = args.by_plan && !by_core(&receipt.request.principal);
-                    let gates = if asked { Gates::Pressed } else { Gates::Strict };
+                    let gates = if asked {
+                        Gates::PressedWithoutFull
+                    } else {
+                        Gates::Strict
+                    };
                     let press =
                         managed_plan::route::Press::relaunch(service, &db, receipt, args, gates)?;
                     let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
@@ -837,6 +849,21 @@ impl Manager {
             let generation = terminal.generation;
             #[cfg(test)]
             self.pass_gate(&row.terminal_id);
+            let mut limit_check =
+                route
+                    .as_ref()
+                    .map_or_else(gate::StartLimitCheck::default, |route| {
+                        gate::StartLimitCheck {
+                            account: route.charge_read.then_some(route.account_id.as_str()),
+                            fresh: None,
+                            until: route.charge_until,
+                        }
+                    });
+            if let Some(id) = row.request.to.account_id.as_deref()
+                && service.check_full_limit_without_confirmation(id, limit_check)?
+            {
+                limit_check.account = Some(id);
+            }
             plan_successor(
                 service,
                 role,
@@ -844,7 +871,7 @@ impl Manager {
                 location,
                 &project_record,
                 &row,
-                false,
+                (false, Some(limit_check)),
             )?;
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             phase(
@@ -1544,7 +1571,16 @@ impl Flow<'_> {
             location,
             &project_record,
             &self.row,
-            by_time(self.recovery.as_ref()),
+            (
+                by_time(self.recovery.as_ref()),
+                self.pick
+                    .as_ref()
+                    .filter(|pick| pick.charge_read)
+                    .map(|pick| gate::StartLimitCheck {
+                        account: Some(pick.selected.account_id.as_str()),
+                        ..gate::StartLimitCheck::default()
+                    }),
+            ),
         );
         if let Ok(launch) = &planned {
             let db = self.store.lock().expect("store poisoned");
@@ -1672,7 +1708,7 @@ fn plan_successor(
     location: Location,
     project: &ProjectRecord,
     row: &HandoverRecord,
-    gates_judged: bool,
+    (gates_judged, limit_check): (bool, Option<gate::StartLimitCheck<'_>>),
 ) -> Result<RoleLaunch> {
     let request = &row.request;
     let to = &request.to;
@@ -1711,7 +1747,12 @@ fn plan_successor(
             resume: None,
             gated: true,
             gates_judged,
-            gates: if asked { Gates::Pressed } else { Gates::Strict },
+            limit_check,
+            gates: if asked {
+                Gates::PressedWithoutFull
+            } else {
+                Gates::Strict
+            },
             codex_rights: None,
         },
     )?;

@@ -2,7 +2,7 @@
 // the error's code, and the core's own words below it for the details.
 import { refusedUnasked } from "../accounts/unmeasured";
 import { BridgeEnded, BridgeError } from "../ipc/carriers";
-import { CoreBye, CoreError } from "../ipc/client";
+import { CoreBye, CoreError, CoreSilent } from "../ipc/client";
 import { CoreNotReady, RestartIncomplete } from "../data/core-source";
 import { cutShort, neverSent } from "../data/start-reason";
 import { strings } from "../strings";
@@ -100,6 +100,15 @@ function conversationOpenText(
 function clientName(client: unknown): string | undefined {
   return Object.entries(clientNames).find(([key]) => key === client)?.[1];
 }
+
+/** Somebody went on with the conversation while a start copied it (past-sessions.md). */
+const conversationChanged = (
+  code: string,
+  details: Record<string, unknown>,
+): string | undefined =>
+  code === "not_resumable" && details.reason === "changed"
+    ? text.conversationChanged
+    : undefined;
 
 /** What about the client keeps a session from its resume (adapters.md 4.1, 4.4, 4.5). */
 function clientRefusalText(
@@ -204,6 +213,7 @@ export function reasonText(
     unusableText(code, details) ??
     openCodeModelText(details) ??
     conversationOpenText(details) ??
+    conversationChanged(code, details) ??
     clientRefusalText(details) ??
     antigravityRouteText(details) ??
     (details.what === "permission_profile_blocked"
@@ -266,6 +276,11 @@ export function describeError(
     (plain ? text.unexpected : text.unknownError(code));
 
   // The core said nothing, so there are no words of its own to add.
+  if (error instanceof CoreSilent)
+    return {
+      text: text.noCore.desktop.no_answer[0] ?? text.unexpected,
+      detail: null,
+    };
   if (cutShort(error)) return { text: byCode("request_cut"), detail: null };
   if (neverSent(error)) return { text: byCode("not_connected"), detail: null };
   if (plain) {

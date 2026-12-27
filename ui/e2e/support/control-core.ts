@@ -8,6 +8,7 @@ import type { Page } from "@playwright/test";
 import type { Args, Result } from "../../src/ipc/wire";
 import type {
   Common_Account,
+  Common_ConfirmFullLimit,
   Common_AccountClientInfo,
   Common_AccountMove,
   Common_AdapterHandoverFile,
@@ -25,6 +26,7 @@ import type {
   Common_TaskMergeCheck,
   Common_Terminal,
   Common_Worktree,
+  Owner_pages_decision,
   Owner_pages_proposal,
 } from "../../src/ipc/wire.generated";
 import { addCoreBridge, type FixtureBuild } from "./core-build";
@@ -669,6 +671,7 @@ export type ControlSetup = {
   letters?: Partial<Record<string, Common_ControlApprovalLetter>>;
   /** The core offers the owner's pages: «Агенты» has its sections. */
   ownerPages?: boolean;
+  decisions?: Owner_pages_decision[];
   /** The answer to `project.ci`; without it the core refuses the request. */
   ci?: Result<"project.ci">;
   /** Accounts whose spending past the plan changed after the requests came. */
@@ -699,9 +702,22 @@ export type ControlSetup = {
     | "local_server"
     | "no_account"
     | { held: string; account: string }
+    | { chooseFullAccountAt: string; withoutPlan?: true }
   )[];
   /** Hold relaunch requests until the case lets the core answer. */
   holdRelaunch?: true;
+  /** A saved full Claude window requires the same reading to be confirmed. */
+  fullLimit?: {
+    account: string;
+    readAt: string;
+    resetsAt?: string;
+    mayChargeExtra?: boolean;
+    staleUndated?: true;
+    fresh?: true;
+    chargeAfterFirstYes?: true;
+    legacy?: true;
+    reason?: "restore_limit";
+  };
   /** Hold the role snapshot until the case lets the core answer. */
   holdRoleList?: boolean;
   /** The files of the role's pack: the core answers `agent.handover_pack`. */
@@ -1117,6 +1133,9 @@ function controlBridge(setup: BridgeSetup) {
   const features = [
     "agents",
     "accounts",
+    ...(setup.fullLimit && !setup.fullLimit.legacy
+      ? ["confirm_full_limit"]
+      : []),
     ...(setup.unreadWait ? ["unread_wait"] : []),
     ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),
@@ -1480,6 +1499,13 @@ function controlBridge(setup: BridgeSetup) {
     publish("account.added", { account });
   };
   Object.assign(window, { ADE_CONTROL_ACCOUNT: publishAccount });
+  const updateAccount: AccountProbe = (account) => {
+    setup.accounts = setup.accounts?.map((item) =>
+      item.id === account.id ? account : item,
+    );
+    publish("account.updated", { account });
+  };
+  Object.assign(window, { ADE_CONTROL_UPDATE_ACCOUNT: updateAccount });
 
   let initialBranchReadHeld = false;
   let branchSubscription: number | undefined;
@@ -1648,6 +1674,7 @@ function controlBridge(setup: BridgeSetup) {
       op === "role.set_profile" ||
       op === "role.apply_permission_default" ||
       op === "role.recovery.set" ||
+      op === "account.read_limits" ||
       op === "project.set_agent_mode" ||
       (op === "settings.set" &&
         (args.id === "terminal_history_lines" ||
@@ -1677,6 +1704,16 @@ function controlBridge(setup: BridgeSetup) {
     switch (op) {
       case "core.status":
         return reply(id, { ...status, limits, control });
+      case "decision.list":
+        if (!setup.decisions) break;
+        return reply(id, {
+          decisions: setup.decisions.filter(
+            (row) =>
+              row.project_id === args.project_id &&
+              row.withdrawn === (args.view === "withdrawn"),
+          ),
+          next_cursor: null,
+        });
       case "events.subscribe":
         return reply(id, {
           sub: 1,
@@ -1852,10 +1889,42 @@ function controlBridge(setup: BridgeSetup) {
       case "agent.relaunch": {
         if (!setup.launches) break;
         requests.push({ op, args });
+        if (setup.fullLimit) {
+          const { account, readAt, resetsAt, chargeAfterFirstYes } =
+            setup.fullLimit;
+          const confirmation = args.confirm_full_limit as
+            Common_ConfirmFullLimit | undefined;
+          const mayChargeExtra =
+            setup.fullLimit.mayChargeExtra ||
+            (chargeAfterFirstYes && confirmation?.read_at === readAt);
+          if (
+            confirmation?.read_at !== readAt ||
+            (mayChargeExtra && !confirmation.confirm_extra_charge)
+          )
+            return refuse(id, "account_unusable", {
+              account_id: account,
+              reason: setup.fullLimit.reason ?? "vendor_limit_reached",
+              resets_at: resetsAt,
+              confirm_full_limit: {
+                read_at: readAt,
+                ...(setup.fullLimit.fresh ? { fresh: true } : {}),
+                ...(setup.fullLimit.staleUndated
+                  ? { stale_undated: true }
+                  : {}),
+                ...(mayChargeExtra ? { may_charge_extra: true } : {}),
+              },
+            });
+        }
         const launch = setup.launches.shift();
         // accounts.md 3.1: no account of the client, refused before anything starts.
         if (launch === "no_account")
           return refuse(id, "no_account", { client: args.client });
+        if (typeof launch === "object" && "chooseFullAccountAt" in launch)
+          return refuse(id, "no_account", {
+            reason: launch.withoutPlan ? "no_default" : "vendor_limit_reached",
+            retry_at: launch.chooseFullAccountAt,
+            choose_full_account: true,
+          });
         if (typeof launch === "object")
           return refuse(id, "account_unusable", {
             account_id: launch.account,
@@ -2444,6 +2513,17 @@ export function addAccount(page: Page, account: Common_Account) {
       (
         window as unknown as { ADE_CONTROL_ACCOUNT: AccountProbe }
       ).ADE_CONTROL_ACCOUNT(account),
+    account,
+  );
+}
+
+/** The core publishes a fresh reading for an existing account. */
+export function updateAccount(page: Page, account: Common_Account) {
+  return page.evaluate(
+    (account) =>
+      (
+        window as unknown as { ADE_CONTROL_UPDATE_ACCOUNT: AccountProbe }
+      ).ADE_CONTROL_UPDATE_ACCOUNT(account),
     account,
   );
 }

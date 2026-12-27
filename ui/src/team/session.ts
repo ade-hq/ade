@@ -25,6 +25,7 @@ import type {
   Team,
   TeamChange,
   TeamLink,
+  TaskLookupRead,
   TerminalLine,
 } from "./team-source";
 
@@ -121,7 +122,7 @@ export interface TeamSession {
    * false when the core has no such task; rejects when the read was
    * refused on a live connection. The demo holds every task it has.
    */
-  findTask(taskId: string): Promise<boolean>;
+  findTask(taskId: string, read?: TaskLookupRead): Promise<boolean>;
   /** A report's text, to read on tap; null when it is not kept. */
   report(reportId: string): Promise<string | null>;
   /**
@@ -347,8 +348,8 @@ export function createTeamSession(
       link?.open(taskId, message, didRead);
     },
 
-    findTask(taskId) {
-      return link ? link.find(taskId) : Promise.resolve(false);
+    findTask(taskId, read) {
+      return link ? link.find(taskId, read) : Promise.resolve(false);
     },
 
     report(reportId) {

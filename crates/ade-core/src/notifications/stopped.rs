@@ -73,6 +73,28 @@ impl Notifications {
         );
     }
 
+    /// Told once, when the core has looked for the last time at an account whose limits nobody knows
+    /// (accounts.md 5.3). Opens the agent's tab.
+    pub(crate) fn limits_unknown(
+        &self,
+        service: &Arc<Service>,
+        account: Option<&str>,
+        (project, agent): (&str, &str),
+        (terminal, project_id): (&str, &str),
+    ) {
+        service.trace("notifications.limits_unknown");
+        let language = Language::chosen(service);
+        self.deliver(
+            service,
+            language,
+            (
+                format!("{project} · {agent}"),
+                limits_unknown(account, language),
+            ),
+            service.remote.terminal_link(terminal, project_id),
+        );
+    }
+
     /// The notice opens the agent's tab.
     pub(super) fn agent_stopped(
         &self,
@@ -161,6 +183,23 @@ pub(super) fn not_moved(client: AccountClient, language: Language) -> String {
         Language::Russian => format!(
             "Агент не перешёл на другой аккаунт: {program} не ответил, кто в него вошёл. \
              Запустите агента сами."
+        ),
+    }
+}
+
+/// Nobody knows the limits of the account that could take the agent, and only the person brings it
+/// back. The agent's tab says the same.
+pub(super) fn limits_unknown(account: Option<&str>, language: Language) -> String {
+    match language {
+        Language::English => format!(
+            "adehq will not go on by itself: the limits of {} are unknown. Start the agent yourself.",
+            account.map_or("another account".into(), |name| format!("“{name}”"))
+        ),
+        Language::Russian => format!(
+            "adehq не продолжит сам: лимиты {} неизвестны. Запустите агента сами.",
+            account.map_or("другого аккаунта".into(), |name| format!(
+                "аккаунта «{name}»"
+            ))
         ),
     }
 }

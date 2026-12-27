@@ -1,6 +1,10 @@
 //! Prepare the native picker's inputs for an account-plan launch.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    time::Instant,
+};
 
 use crate::accounts::{billing_route::CodexBilling, moves::BillingCheck};
 use crate::{
@@ -17,8 +21,9 @@ use crate::{
     wire::{
         accounts::{
             AccountBinding, AccountClient, AccountKind, AccountLimitReading, AccountMoveBlocked,
-            AccountMoveEvidence, AccountMoveSkip, AccountOverage, AccountPlanGate, LimitVerdict,
-            MoveSignal, MoveSkipReason, Payer, ResolveArgs, SignInState, parse_limit_timestamp,
+            AccountMoveEvidence, AccountMoveSkip, AccountOverage, AccountPlanGate,
+            ExtraChargeSource, LimitVerdict, MoveSignal, MoveSkipReason, Payer, ResolveArgs,
+            SignInState, parse_limit_timestamp,
         },
         agents::{AdapterRole, AdapterSession},
         common::{Principal, PrincipalKind},
@@ -40,11 +45,13 @@ mod other_model;
 pub(super) mod route;
 pub(super) mod silence;
 mod successor;
+pub(super) mod unread;
 
 pub(super) use bans::Launching;
 use history::{Asked, Made};
 pub(super) use successor::{
-    chosen_client, failback, failback_waits, running_overloaded, start_fresh_on, successor,
+    chosen_client, failback, failback_overloaded_until, running_overloaded, start_fresh_on,
+    successor,
 };
 
 /// The evaluator's reason for an account a choice leaves out.
@@ -70,15 +77,18 @@ fn passes(reason: &str) -> bool {
 
 /// The same, or the core has no reading to tell by.
 fn passes_or_unread(reason: &str) -> bool {
-    passes(reason)
-        || matches!(
-            reason,
-            "limits_unknown"
-                | "vendor_limit_unknown"
-                | "share_unknown"
-                | "ceiling_unknown"
-                | "overflow_maximum_unknown"
-        )
+    passes(reason) || unread_gate(reason)
+}
+
+fn unread_gate(reason: &str) -> bool {
+    matches!(
+        reason,
+        "limits_unknown"
+            | gate::VENDOR_UNKNOWN
+            | "share_unknown"
+            | "ceiling_unknown"
+            | "overflow_maximum_unknown"
+    )
 }
 
 /// The earliest next try after one that has just been made. Other agents use the account too, and
@@ -208,6 +218,246 @@ pub(super) fn unchecked_account(
     Ok(at.map(|at| open.swap_remove(at)))
 }
 
+/// The unchecked path may offer its full subscription only if no eligible account has room.
+pub(super) fn refuse_ambiguous_full(
+    service: &Service,
+    store: &Store,
+    (project, plan): (&str, &AccountPlan),
+    (kind, bound): (Kind, Option<AccountClient>),
+    selected: &str,
+    gates: gate::Gates,
+) -> Result<()> {
+    if gates != gate::Gates::Pressed {
+        return Ok(());
+    }
+    let at = now();
+    let project_id = Some(project);
+    let Some(row) = store.account(selected).map_err(store_failure)? else {
+        return Ok(());
+    };
+    let Some(refused) = gate::asked_refusal(service, store, &row, project_id, at, gates)
+        .map_err(store_failure)?
+        .filter(|refused| refused.details.contains_key("confirm_full_limit"))
+    else {
+        return Ok(());
+    };
+    let policy = load(service, store)?;
+    let options = policy.options(project, kind);
+    let does = |client| match bound {
+        Some(wanted) => wanted == client,
+        None => options.iter().any(|option| option.client == client),
+    };
+    let mut another = None;
+    let mut failure = error(
+        ErrorCode::NoAccount,
+        "Choose an account to start at its full limit",
+        false,
+        json!({"reason": "vendor_limit_reached"}),
+    );
+    for (id, _) in gate::managed::entries(plan) {
+        if id == selected {
+            continue;
+        }
+        let Some(row) = store.account(id).map_err(store_failure)? else {
+            continue;
+        };
+        if !does(row.account.client)
+            || row.profile_retired
+            || crate::accounts::unusable_reason(&row.account).is_some()
+            || gate::refuse_held(store, id).is_err()
+        {
+            continue;
+        }
+        match gate::asked_refusal(service, store, &row, project_id, at, gates)
+            .map_err(store_failure)?
+        {
+            Some(other)
+                if another.is_none() && other.details.contains_key("confirm_full_limit") =>
+            {
+                another = Some(other);
+            }
+            None => {
+                failure.message = "Choose an eligible account for this start".into();
+                failure.details.clear();
+                return Err(failure);
+            }
+            _ => {}
+        }
+    }
+    if let Some(other) = &another {
+        gate::note_ambiguous_full(&mut failure, &refused, other);
+        return Err(failure);
+    }
+    Ok(())
+}
+
+const CHARGE_CHECK: &str = "charge_check";
+
+fn charge_check_value(account_id: &str) -> serde_json::Value {
+    json!({ "account_id": account_id })
+}
+
+/// The one charge-check budget for a person's start, including any fallback after a refusal.
+#[derive(Default)]
+pub(super) struct PressedCharges {
+    until: Option<Instant>,
+    seen: BTreeSet<String>,
+    read: BTreeMap<String, Option<String>>,
+}
+
+impl PressedCharges {
+    pub(super) fn until(&self) -> Option<Instant> {
+        self.until
+    }
+
+    pub(super) fn read(&self, account: &str) -> bool {
+        self.read.contains_key(account)
+    }
+
+    fn fresh(&self, account: &str) -> Option<&str> {
+        self.read.get(account).and_then(Option::as_deref)
+    }
+
+    pub(super) fn gate_read<'a>(&'a self, account: &'a str) -> gate::StartLimitCheck<'a> {
+        gate::StartLimitCheck {
+            account: self.read(account).then_some(account),
+            fresh: self.fresh(account),
+            until: self.until,
+        }
+    }
+
+    fn note_gate_read(&mut self, account: &str) {
+        self.seen.insert(account.into());
+        self.read.entry(account.into()).or_default();
+    }
+
+    fn may_ask(&self, account: &str) -> bool {
+        !self.seen.contains(account) && self.until.is_none_or(|until| Instant::now() < until)
+    }
+
+    pub(super) fn ask(&mut self, service: &Service, row: AccountRecord, cwd: &Path) -> Result<()> {
+        let id = row.account.id.clone();
+        self.seen.insert(id.clone());
+        if charge_route_verified(service, row, cwd)? {
+            self.read_limits(service, id);
+        }
+        Ok(())
+    }
+
+    fn deadline(&mut self) -> Instant {
+        *self.until.get_or_insert_with(|| {
+            Instant::now() + crate::accounts::extra_usage::PRESSED_CHARGE_WAIT
+        })
+    }
+
+    fn read_limits(&mut self, service: &Service, account: String) {
+        let until = self.deadline();
+        self.seen.insert(account.clone());
+        let fresh = service.wait_for_pressed_charge_reading(account.clone(), until);
+        self.read.insert(account, fresh);
+    }
+
+    /// The all-accounts fallback already picked its account. Do not try the others in parallel.
+    pub(super) fn unchecked_target(
+        &self,
+        service: &Service,
+        store: &Store,
+        project: &str,
+        target: Option<&(AccountClient, String)>,
+    ) -> Result<Option<AccountRecord>> {
+        let Some((_, id)) = target.filter(|(_, id)| self.may_ask(id)) else {
+            return Ok(None);
+        };
+        let Some(row) = store.account(id).map_err(store_failure)? else {
+            return Ok(None);
+        };
+        Ok(charge_read_gates(service, store, &row, project)?
+            .filter(|unknown| *unknown || stale_for_press(service, &row))
+            .map(|_| row))
+    }
+}
+
+/// Check the payer as if the charge answer were no, without asking the client.
+fn charge_route_verified(service: &Service, mut row: AccountRecord, cwd: &Path) -> Result<bool> {
+    let client = row.account.client;
+    row.account.overage = AccountOverage::None;
+    let env = billing_environment(service, client)?;
+    let billing = BillingCheck {
+        env: &env,
+        codex_openai_thread: client == AccountClient::Codex,
+    };
+    Ok(service.move_billing_verified(&row, cwd, billing))
+}
+
+/// An unknown gate may be settled by the same read. A known refusal cannot.
+pub(super) fn charge_read_gates(
+    service: &Service,
+    store: &Store,
+    row: &AccountRecord,
+    project: &str,
+) -> Result<Option<bool>> {
+    let account = &row.account;
+    if account.kind != AccountKind::Subscription
+        || account.sign_in.state != SignInState::SignedIn
+        || account.payer() != Payer::Plan
+        || account
+            .client
+            .definition()
+            .capabilities
+            .limit_probe
+            .is_none()
+        || service.accounts.proofs.names_a_key(row)
+        || account.extra_charges.as_ref().is_some_and(|answer| {
+            account.overage == AccountOverage::Possible
+                && answer.source == Some(ExtraChargeSource::Person)
+        })
+        || gate::refuse_held(store, &account.id).is_err()
+    {
+        return Ok(None);
+    }
+    let checks = gate::checks(
+        store,
+        row,
+        Some(project),
+        now(),
+        service.accounts.limits.fresh_ms,
+    )
+    .map_err(store_failure)?;
+    let mut unknown = false;
+    for reason in checks.iter().filter_map(gate::Check::reason) {
+        if !unread_gate(reason) {
+            return Ok(None);
+        }
+        unknown = true;
+    }
+    Ok(Some(unknown))
+}
+
+/// A read can fill in missing or expired evidence. An old program yes stays in force until the
+/// program gives a new answer.
+fn stale_for_press(service: &Service, row: &AccountRecord) -> bool {
+    let account = &row.account;
+    let charges_due = service.extra_charges_need_reading(row);
+    if account.overage == AccountOverage::Possible {
+        return charges_due
+            && account.extra_charges.as_ref().is_some_and(|answer| {
+                answer
+                    .source
+                    .is_some_and(|source| source != ExtraChargeSource::Person)
+                    && answer.last_known.is_some()
+            });
+    }
+    let limits_due = account
+        .limits
+        .as_ref()
+        .and_then(|one| one.age_ms(now()))
+        .is_none_or(|age| age > service.accounts.limits.fresh_ms);
+    limits_due
+        || charges_due
+            && (account.overage == AccountOverage::Unknown
+                || row.charges.last_known_extra_charges().is_some())
+}
+
 pub(super) fn kind(role: &AdapterRole) -> Kind {
     if role.standing.is_some()
         || role.control.as_ref().is_some_and(|control| {
@@ -242,6 +492,7 @@ struct AccountModels {
     id: String,
     models: Vec<ModelSupport>,
     unread: Option<&'static str>,
+    pending_version: bool,
 }
 
 struct ModelSupport {
@@ -329,6 +580,8 @@ impl Proven {
 }
 
 pub(super) struct Pick {
+    /// The selected account was asked within the person's launch budget.
+    pub(super) charge_read: bool,
     pub(super) selected: Selection,
     criteria: Criteria,
     policy: pick::Revision,
@@ -377,7 +630,7 @@ impl Criteria {
         if gates == gate::Gates::Asked && self.admitted_token() == Some(account) {
             gate::Gates::AskedOnOwn
         } else {
-            gates
+            gates.without_full_confirmation()
         }
     }
 
@@ -476,6 +729,71 @@ impl Criteria {
             }
         }
         Ok(())
+    }
+
+    /// Offer one eligible full account. If it still needs a fresh check, return its id first.
+    fn offer_full_account(
+        &self,
+        service: &Service,
+        store: &Store,
+        decision: &Decision,
+        failure: &mut super::Failure,
+        pressed: Option<&PressedCharges>,
+    ) -> Result<Option<String>> {
+        if failure.details.contains_key("by_hand") {
+            return Ok(None);
+        }
+        let mut seen = BTreeSet::new();
+        let mut offers = Vec::new();
+        let project = Some(self.request.project_id.as_str());
+        let at = now();
+        for item in &decision.candidates {
+            let Some(id) = &item.account_id else {
+                continue;
+            };
+            if item.blockers.is_empty()
+                || item.blockers.iter().any(|blocker| {
+                    !matches!(
+                        blocker.reason,
+                        "vendor_limit_reached"
+                            | "vendor_limit_unknown"
+                            | "limits_unknown"
+                            | "no_room"
+                            | "metered"
+                    )
+                })
+                || !seen.insert(id)
+            {
+                continue;
+            }
+            let Some(row) = store.account(id).map_err(store_failure)? else {
+                continue;
+            };
+            let refusal =
+                gate::asked_refusal(service, store, &row, project, at, gate::Gates::Pressed)
+                    .map_err(store_failure)?;
+            let Some(mut refusal) = refusal else {
+                return Ok(None);
+            };
+            if refusal.details.contains_key("confirm_full_limit") {
+                let fresh = pressed.and_then(|pressed| pressed.fresh(id));
+                gate::mark_full_offer_fresh(&mut refusal, fresh);
+                offers.push((row, refusal));
+            }
+        }
+        match offers.as_slice() {
+            [] => {}
+            [(row, offer)] => {
+                if pressed.is_some_and(|pressed| pressed.may_ask(&row.account.id))
+                    && gate::refresh_full_before_press(service, row, at)
+                {
+                    return Ok(Some(row.account.id.clone()));
+                }
+                gate::copy_full_offer(failure, row.account.client, offer);
+            }
+            [(_, first), (_, second), ..] => gate::note_ambiguous_full(failure, first, second),
+        }
+        Ok(None)
     }
 
     /// A start that somebody asked for and that no account with known room takes goes to the first
@@ -630,6 +948,20 @@ impl Criteria {
 }
 
 impl Pick {
+    pub(super) fn return_skip(&self, account: &str) -> Option<AccountMoveSkip> {
+        let candidates: Vec<_> = self
+            .made
+            .decision
+            .candidates
+            .iter()
+            .filter(|row| row.account_id.as_deref() == Some(account) && !row.eligible())
+            .map(|row| candidate_details(row, None))
+            .collect();
+        let mut skips = Vec::new();
+        skips_from_candidates(&candidates, &BTreeSet::new(), &BTreeSet::new(), &mut skips);
+        skips.into_iter().next()
+    }
+
     pub(super) fn plan(&self) -> &EffectiveAccountPlan {
         &self.criteria.plan
     }
@@ -1002,6 +1334,15 @@ pub(super) fn move_skips(
     else {
         return;
     };
+    skips_from_candidates(items, excluded, waited, skipped);
+}
+
+fn skips_from_candidates(
+    items: &[serde_json::Value],
+    excluded: &BTreeSet<String>,
+    waited: &BTreeSet<String>,
+    skipped: &mut Vec<AccountMoveSkip>,
+) {
     let mut seen = excluded.clone();
     for item in items {
         let Some(id) = item["account_id"]
@@ -1024,6 +1365,7 @@ pub(super) fn move_skips(
                 unanswered: None,
                 asked: None,
                 client_version: None,
+                unread_since: None,
             });
             continue;
         }
@@ -1039,6 +1381,7 @@ pub(super) fn move_skips(
                 unanswered: None,
                 asked: None,
                 client_version: None,
+                unread_since: None,
             });
             continue;
         }
@@ -1052,6 +1395,7 @@ pub(super) fn move_skips(
                 unanswered: None,
                 asked: None,
                 client_version: None,
+                unread_since: None,
             });
             continue;
         }
@@ -1087,6 +1431,7 @@ pub(super) fn move_skips(
             unanswered: None,
             asked: None,
             client_version: None,
+            unread_since: None,
         });
     }
 }
@@ -1154,6 +1499,7 @@ pub(super) fn held_skip(store: &Store, account: &str) -> Result<Option<AccountMo
         unanswered: None,
         asked: None,
         client_version: None,
+        unread_since: None,
     }))
 }
 
@@ -1309,6 +1655,7 @@ fn look_again(
             let until = skip.until.as_deref().and_then(parse_limit_timestamp);
             if skip.keeps_reserve()
                 && skip.unanswered.is_none()
+                && skip.unread_since.is_none()
                 && until.is_some_and(|until| until < earliest)
             {
                 skip.until = Some(crate::supervisor::timestamp(earliest));
@@ -1358,7 +1705,7 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
     if service.pty.check_stopping().is_err() {
         return;
     }
-    let ended = ended_waits(service, &mut shared.lock().expect("store poisoned"));
+    let ended = ended_waits(service, &mut shared.lock().expect("store poisoned"), now());
     let Ok(ended) = ended else {
         service.trace("account.end_follow_failed");
         return;
@@ -1368,17 +1715,20 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
             continue;
         }
         let mut store = shared.lock().expect("store poisoned");
+        if unread::give_up(service, &mut store, &row).is_err() {
+            service.trace("account.end_follow_failed");
+        }
         crate::tasks::ended::account_follows(service, &mut store, &row.id);
     }
 }
 
 /// The tabs with an end that has come, each with the accounts whose kept reserve ended, and without
-/// those whose own look is still to come.
+/// those whose own look is still to come. `at`: the time of this look.
 fn ended_waits(
     service: &std::sync::Arc<Service>,
     store: &mut Store,
+    at: i64,
 ) -> Result<Vec<(TerminalRecord, Apart)>> {
-    let at = now();
     let mut ended = Vec::new();
     let mut blocks = Vec::<AccountMoveBlocked>::new();
     for reason in [
@@ -1394,10 +1744,19 @@ fn ended_waits(
         }
     }
     for mut block in blocks {
+        // The try for it can outlive the time that was written before it, as where the computer
+        // sleeps meanwhile. Until it is over the agent may still start, and nothing is asked or
+        // told; what stands then is looked at by a later pass.
+        if service.pty.on_its_way(&block.terminal_id) {
+            continue;
+        }
         let mut changed = false;
         let mut waited = BTreeSet::new();
         // While a time is still to come, nobody is told that the questions are over.
         let end_told = !silence::brings_a_try(&block.skipped);
+        let (unread, ends) = unread::due(store, &mut block, at)?;
+        changed |= !unread.is_empty();
+        waited.extend(unread);
         for skip in &mut block.skipped {
             let until = skip.until.as_deref().and_then(parse_limit_timestamp);
             // No overload lasts longer: this end was written by a clock that has been set back.
@@ -1405,7 +1764,7 @@ fn ended_waits(
                 MoveSkipReason::ModelOverloaded => at.saturating_add(pick::CAPACITY_BLOCK_MS),
                 _ => i64::MAX,
             };
-            if skip.unanswered.is_some() {
+            if skip.unanswered.is_some() || skip.unread_since.is_some() {
                 continue;
             }
             if gives_a_try(skip) && until.is_some_and(|until| until <= at || until > latest) {
@@ -1432,7 +1791,7 @@ fn ended_waits(
                 store
                     .update_move_block_skips(&block)
                     .map_err(store_failure)?;
-                crate::tasks::ended::account_follows(service, store, &block.terminal_id);
+                crate::tasks::ended::account_follows_at(service, store, &block.terminal_id, at);
                 let row = super::terminal(store, &block.terminal_id)?;
                 service.pty.publish_updated(service, store, row)?;
                 continue;
@@ -1442,12 +1801,30 @@ fn ended_waits(
                 continue;
             }
         }
+        if ends && !changed {
+            if silence::left(store, &block)? {
+                // A person has stopped the agent within that try, or its recovery is on by now.
+                for skip in &mut block.skipped {
+                    skip.unread_since = None;
+                }
+            } else if !silence::brings_a_try(&block.skipped) {
+                silence::end_block(service, store, block)?;
+                continue;
+            }
+            store
+                .update_move_block_skips(&block)
+                .map_err(store_failure)?;
+            let row = super::terminal(store, &block.terminal_id)?;
+            service.pty.publish_updated(service, store, row)?;
+        }
         if changed {
             store
                 .update_move_block_skips(&block)
                 .map_err(store_failure)?;
             let row = super::terminal(store, &block.terminal_id)?;
-            service.pty.publish_updated(service, store, row.clone())?;
+            if !service.pty.refresh_stopped_limit(service, store, &row)? {
+                service.pty.publish_updated(service, store, row.clone())?;
+            }
             let apart = Apart {
                 excluded: silence::asked_later(store, &block, &waited)?,
                 waited,
@@ -1456,15 +1833,21 @@ fn ended_waits(
             };
             ended.push((row, apart));
         } else if (block.skipped.iter()).any(|skip| gives_a_try(skip) && skip.until.is_some()) {
-            // The project can stop moving its agents while this one waits.
-            crate::tasks::ended::account_follows(service, store, &block.terminal_id);
+            // The project can stop moving its agents while this one waits. By a later time than this
+            // look's own the wait could seem over, and no try has begun.
+            crate::tasks::ended::account_follows_at(service, store, &block.terminal_id, at);
         }
     }
     Ok(ended)
 }
 
-/// The project's plan has changed: a stopped agent that waits for the end of a reserve goes on
-/// there only while the plan has that account and moves its agents, and its tab says so.
+/// One look at the waits at this time. Whether it found nothing to try.
+#[cfg(test)]
+pub(crate) fn looks_at(service: &std::sync::Arc<Service>, store: &mut Store, at: i64) -> bool {
+    ended_waits(service, store, at).is_ok_and(|ended| ended.is_empty())
+}
+
+/// A plan change can remove a potential successor even from a stopped tab without a retry block.
 pub(super) fn follow_plan(service: &Service, shared: &SharedStore, project: &str) {
     let store = shared.lock().expect("store poisoned");
     if publish_waits(service, &store, project).is_err() {
@@ -1473,12 +1856,22 @@ pub(super) fn follow_plan(service: &Service, shared: &SharedStore, project: &str
 }
 
 fn publish_waits(service: &Service, store: &Store, project: &str) -> Result<()> {
+    let tabs = store
+        .stopped_terminals(Some(project))
+        .map_err(store_failure)?;
+    service.pty.refresh_limit_tabs(service, store, &tabs);
+    let mut published: BTreeSet<_> = tabs.into_iter().map(|row| row.id).collect();
     for reason in [MoveSkipReason::Slowed, MoveSkipReason::ReadingUnknown] {
         for block in store.move_blocks_naming(reason).map_err(store_failure)? {
             let row = super::terminal(store, &block.terminal_id)?;
-            if row.project_id.as_deref() == Some(project)
-                && (block.skipped.iter()).any(|skip| skip.reason == reason && skip.until.is_some())
-            {
+            if row.project_id.as_deref() != Some(project) || published.contains(&row.id) {
+                continue;
+            }
+            let timed = (block.skipped.iter()).any(|skip| {
+                skip.reason == reason && (skip.until.is_some() || skip.unread_since.is_some())
+            });
+            if timed {
+                published.insert(row.id.clone());
                 service.pty.publish_updated(service, store, row)?;
             }
         }
@@ -1563,7 +1956,13 @@ pub(super) fn choose_asked(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (asker, excluded, asked): (Asker, BTreeSet<String>, Asked),
+    (asker, excluded, asked, offer_full, pressed): (
+        Asker,
+        BTreeSet<String>,
+        Asked,
+        bool,
+        &mut PressedCharges,
+    ),
 ) -> Result<Pick> {
     let scan = Scan {
         excluded,
@@ -1572,10 +1971,19 @@ pub(super) fn choose_asked(
         own: None,
         proven: None,
         asker,
+        offer_full,
         new_agent: true,
         new_project: false,
     };
-    choose_with(service, db, plan, request, review, cwd, (scan, Some(asked)))
+    choose_with(
+        service,
+        db,
+        plan,
+        request,
+        review,
+        cwd,
+        (scan, Some(asked), Some(pressed)),
+    )
 }
 
 /// The same, where `proven` is an account whose reset is proven by time: it is judged as it stands
@@ -1596,10 +2004,11 @@ pub(super) fn choose_after_reset(
         own: None,
         proven: proven.map(str::to_owned),
         asker: Asker::Core,
+        offer_full: false,
         new_agent: false,
         new_project: false,
     };
-    choose_with(service, db, plan, request, review, cwd, (scan, asked))
+    choose_with(service, db, plan, request, review, cwd, (scan, asked, None))
 }
 
 fn choose_with(
@@ -1609,63 +2018,184 @@ fn choose_with(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (mut scan, asked): (Scan, Option<Asked>),
+    (mut scan, asked, mut pressed): (Scan, Option<Asked>, Option<&mut PressedCharges>),
 ) -> Result<Pick> {
     let own = scan.own.take();
     let proven = scan.proven.take();
     let asker = scan.asker.clone();
-    let (policy, mut criteria) = prepare(service, db, plan, request, review, cwd, scan)?;
-    let mut store = db.lock().expect("store poisoned");
-    if let Some(account) = proven {
-        criteria.proven = Proven::of(service, &store, account)?;
-    }
-    if read(&store, &criteria.request.project_id)?.as_ref() != Some(&criteria.plan) {
-        return Err(changed());
-    }
-    let inputs = criteria.inputs_now(&store)?;
-    (criteria.inputs.capacity_blocks).clone_from(&inputs.capacity_blocks);
-    let mut decision = criteria.evaluate(&store, &policy, inputs.clone(), None, None)?;
-    if asker != Asker::Core && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
-        let evaluate =
-            |criteria: &Criteria| criteria.evaluate(&store, &policy, inputs.clone(), None, None);
-        let refused = (decision, inputs.at);
-        decision = criteria.or_unasked(service, &store, &asker, refused, evaluate)?;
-        if matches!(decision.outcome, pick::Outcome::Refused { .. }) {
-            let refused = (decision, inputs.at);
-            decision = criteria.or_own_token(service, &store, &asker, refused, evaluate)?;
+    loop {
+        let (policy, mut criteria) = prepare(
+            service,
+            db,
+            plan.clone(),
+            request.clone(),
+            review.clone(),
+            cwd,
+            scan.clone(),
+        )?;
+        let mut store = db.lock().expect("store poisoned");
+        if let Some(account) = &proven {
+            criteria.proven = Proven::of(service, &store, account.clone())?;
         }
-    }
-    let mut made = Made::now(&store, &criteria, decision, asked)?;
-    if let Some(proven) = &criteria.proven {
-        proven.unnumbered(&mut made.decision);
-    }
-    for one in criteria.unasked.iter().filter(|one| one.past_reset) {
-        one.unnumbered(&mut made.decision);
-    }
-    for row in &mut made.decision.candidates {
-        row.gates.retain(|item| !gate::is_waived(item));
-    }
-    let decision = &made.decision;
-    match &decision.outcome {
-        pick::Outcome::Selected(selected) => {
+        if read(&store, &criteria.request.project_id)?.as_ref() != Some(&criteria.plan) {
+            return Err(changed());
+        }
+        let inputs = criteria.inputs_now(&store)?;
+        (criteria.inputs.capacity_blocks).clone_from(&inputs.capacity_blocks);
+        let mut decision = criteria.evaluate(&store, &policy, inputs.clone(), None, None)?;
+        if let Some(pressed) = pressed.as_deref_mut().filter(|_| asker == Asker::Person)
+            && let Some(target) = pressed_target(
+                service,
+                &store,
+                &criteria.request.project_id,
+                &decision,
+                pressed,
+            )?
+        {
             drop(store);
-            #[cfg(test)]
-            pick::after_choice::run(&criteria.request.project_id, &selected.account_id);
-            Ok(Pick {
-                selected: selected.clone(),
-                policy: decision.policy.clone(),
-                criteria,
-                made,
-            })
+            pressed.ask(service, target.account, cwd)?;
+            continue;
         }
-        pick::Outcome::Refused { .. } => {
-            history::refused(service, &mut store, &criteria, &made);
-            let chosen = criteria.request.chosen_client();
-            let mut failure = no_room(decision, chosen, own.as_ref());
-            criteria.name_by_hand(service, &store, &asker, &mut failure)?;
-            Err(failure)
+        let charge_check = if !scan.refresh && asker == Asker::Person {
+            pressed_target(
+                service,
+                &store,
+                &criteria.request.project_id,
+                &decision,
+                &PressedCharges::default(),
+            )?
+            .and_then(PressedTarget::charge_check)
+        } else {
+            None
+        };
+        if asker != Asker::Core && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
+            let evaluate = |criteria: &Criteria| {
+                criteria.evaluate(&store, &policy, inputs.clone(), None, None)
+            };
+            let refused = (decision, inputs.at);
+            decision = criteria.or_unasked(service, &store, &asker, refused, evaluate)?;
+            if matches!(decision.outcome, pick::Outcome::Refused { .. }) {
+                let refused = (decision, inputs.at);
+                decision = criteria.or_own_token(service, &store, &asker, refused, evaluate)?;
+            }
+        }
+        let mut made = Made::now(&store, &criteria, decision, asked.clone())?;
+        if let Some(proven) = &criteria.proven {
+            proven.unnumbered(&mut made.decision);
+        }
+        for one in criteria.unasked.iter().filter(|one| one.past_reset) {
+            one.unnumbered(&mut made.decision);
+        }
+        for row in &mut made.decision.candidates {
+            row.gates.retain(|item| !gate::is_waived(item));
+        }
+        let decision = &made.decision;
+        return match &decision.outcome {
+            pick::Outcome::Selected(selected) => {
+                drop(store);
+                #[cfg(test)]
+                pick::after_choice::run(&criteria.request.project_id, &selected.account_id);
+                Ok(Pick {
+                    charge_read: pressed
+                        .as_ref()
+                        .is_some_and(|press| press.read(&selected.account_id)),
+                    selected: selected.clone(),
+                    policy: decision.policy.clone(),
+                    criteria,
+                    made,
+                })
+            }
+            pick::Outcome::Refused { .. } => {
+                let chosen = criteria.request.chosen_client();
+                let mut failure = no_room(decision, chosen, own.as_ref());
+                if let Some(account) = charge_check {
+                    failure
+                        .details
+                        .insert(CHARGE_CHECK.into(), charge_check_value(&account));
+                }
+                criteria.name_by_hand(service, &store, &asker, &mut failure)?;
+                if scan.offer_full
+                    && asker == Asker::Person
+                    && failure.code == ErrorCode::NoAccount
+                    && let Some(id) = criteria.offer_full_account(
+                        service,
+                        &store,
+                        decision,
+                        &mut failure,
+                        pressed.as_deref(),
+                    )?
+                    && let Some(pressed) = pressed.as_deref_mut()
+                {
+                    drop(store);
+                    pressed.read_limits(service, id);
+                    continue;
+                }
+                history::refused(service, &mut store, &criteria, &made);
+                Err(failure)
+            }
+        };
+    }
+}
+
+/// The ranking is the real picker's order. Only removable reading blockers may be ignored
+/// here, and only to choose which account to ask. The result never admits a launch.
+struct PressedTarget {
+    account: AccountRecord,
+    only_charge: bool,
+}
+
+impl PressedTarget {
+    fn charge_check(self) -> Option<String> {
+        self.only_charge.then_some(self.account.account.id)
+    }
+}
+
+fn pressed_target(
+    service: &Service,
+    store: &Store,
+    project: &str,
+    decision: &Decision,
+    pressed: &PressedCharges,
+) -> Result<Option<PressedTarget>> {
+    if matches!(decision.outcome, pick::Outcome::Selected(_)) {
+        return Ok(None);
+    }
+    for candidate in &decision.candidates {
+        let Some(id) = candidate
+            .account_id
+            .as_deref()
+            .filter(|id| pressed.may_ask(id))
+        else {
+            continue;
+        };
+        if !candidate
+            .blockers
+            .iter()
+            .all(|blocker| blocker.reason == "metered" || unread_gate(blocker.reason))
+        {
+            continue;
+        }
+        let Some(row) = store.account(id).map_err(store_failure)? else {
+            continue;
+        };
+        let unknown = candidate
+            .blockers
+            .iter()
+            .any(|blocker| unread_gate(blocker.reason));
+        if let Some(gate) = charge_read_gates(service, store, &row, project)?
+            && (gate || unknown || stale_for_press(service, &row))
+        {
+            let only_charge = !gate
+                && !unknown
+                && !candidate.blockers.is_empty()
+                && service.extra_charges_need_reading(&row);
+            return Ok(Some(PressedTarget {
+                account: row,
+                only_charge,
+            }));
         }
     }
+    Ok(None)
 }
 
 /// Who asks for a start that names no account. What adehq starts by itself takes only an account
@@ -1681,7 +2211,9 @@ pub(super) enum Asker {
 impl Asker {
     pub(super) fn of(store: &Store, principal: &Principal) -> Result<Self> {
         Ok(match gate::Gates::of(principal) {
-            gate::Gates::Pressed => Self::Person,
+            gate::Gates::Pressed
+            | gate::Gates::PressedWithoutFull
+            | gate::Gates::PressedAtFull(_) => Self::Person,
             gate::Gates::Asked | gate::Gates::AskedOnOwn => {
                 Self::Agent(own_account(store, principal)?)
             }
@@ -1718,6 +2250,7 @@ fn own_account(store: &Store, principal: &Principal) -> Result<Option<String>> {
     Ok(account.map(|account| account.account_id))
 }
 
+#[derive(Clone)]
 struct Scan {
     excluded: BTreeSet<String>,
     refresh: bool,
@@ -1727,6 +2260,8 @@ struct Scan {
     proven: Option<String>,
     /// Whether it may fall back to an account that nobody can ask, or that has said nothing yet.
     asker: Asker,
+    /// The person's request can name an eligible full account on a second press.
+    offer_full: bool,
     /// The start of a new agent, which may go to the asking agent's own account on a token
     /// (`Criteria::own_token`).
     new_agent: bool,
@@ -1769,9 +2304,9 @@ fn model_support(
     row: &crate::store::AccountRecord,
     cwd: &Path,
     probe: bool,
-) -> Result<(Vec<ModelSupport>, Option<&'static str>)> {
+) -> Result<(Vec<ModelSupport>, Option<&'static str>, bool)> {
     if let Some(reason) = service.plan_home_blocker(row) {
-        return Ok((Vec::new(), Some(reason)));
+        return Ok((Vec::new(), Some(reason), false));
     }
     if args.client == AccountClient::ClaudeCode && row.account.kind == AccountKind::Subscription {
         let efforts = levels(args.client);
@@ -1783,9 +2318,9 @@ fn model_support(
                 efforts: efforts.clone(),
             })
             .collect();
-        return Ok((models, None));
+        return Ok((models, None, false));
     }
-    let catalogue = service.read_model_catalog_at_cwd(args, cwd, probe)?;
+    let (catalogue, pending_version) = service.read_model_catalog_at_cwd(args, cwd, probe)?;
     let unread = (args.client == AccountClient::Codex
         && row.account.sign_in.state == crate::wire::accounts::SignInState::Unknown
         && catalogue.catalog.as_ref().and_then(|status| status.error)
@@ -1805,7 +2340,7 @@ fn model_support(
                 .collect(),
         })
         .collect();
-    Ok((models, unread))
+    Ok((models, unread, pending_version))
 }
 
 /// A session already runs on the agent's own model, or a start names one. Claude Code lists no
@@ -1876,13 +2411,42 @@ fn prepare(
     let mut profiles = Vec::<Profile>::new();
     let mut models = Vec::new();
     let mut billing_verified = BTreeSet::new();
-    let works_on = match scan.asker {
-        Asker::Agent(own) if scan.new_agent && plan.plan.accounts.is_some() => own,
+    let works_on = match &scan.asker {
+        Asker::Agent(own) if scan.new_agent && plan.plan.accounts.is_some() => own.as_ref(),
         _ => None,
     };
     let mut own_token = None;
-    let refresh_until = std::time::Instant::now() + service.accounts.vendor_timeout;
-    for row in accounts {
+    let refresh_until = Instant::now() + service.accounts.vendor_timeout;
+    let refresh_limits = scan.refresh && scan.asker != Asker::Person;
+    for mut row in accounts {
+        // A Claude move asks who pays on the selected account. That question also reads charges.
+        // Read here only when the charge answer can change which account the plan selects.
+        let asks_at_move = request.purpose == pick::Purpose::Move
+            && row.account.client == AccountClient::ClaudeCode
+            && crate::accounts::moves::metered_refusal(&row).is_none();
+        let renewed_charges = refresh_limits
+            && !asks_at_move
+            && service.extra_charges_need_reading(&row)
+            && Instant::now() < refresh_until
+            && charge_read_gates(
+                service,
+                &db.lock().expect("store poisoned"),
+                &row,
+                &request.project_id,
+            )?
+            .is_some();
+        if renewed_charges {
+            let _ = service.read_limits_for_start(&row.account.id);
+            let Some(refreshed) = db
+                .lock()
+                .expect("store poisoned")
+                .account(&row.account.id)
+                .map_err(store_failure)?
+            else {
+                continue;
+            };
+            row = refreshed;
+        }
         let client = row.account.client;
         let args = ResolveArgs {
             client,
@@ -1890,7 +2454,7 @@ fn prepare(
             role_id: None,
             project_id: (!scan.new_project).then(|| request.project_id.clone()),
         };
-        let Ok((mut account_models, unread)) =
+        let Ok((mut account_models, unread, pending_version)) =
             model_support(service, &args, &row, cwd, !scan.passive_catalogue)
         else {
             continue;
@@ -1957,17 +2521,22 @@ fn prepare(
             } else {
                 service.move_billing_verified(&row, cwd, billing)
             };
-            let token = works_on.as_ref() == Some(&row.account.id)
-                && service.pays_by_token(&row, cwd, billing);
+            let token =
+                works_on == Some(&row.account.id) && service.pays_by_token(&row, cwd, billing);
             if token {
                 own_token = Some(row.account.id.clone());
             } else if verified {
                 billing_verified.insert(row.account.id.clone());
             }
             if (token || verified)
-                && scan.refresh
+                && refresh_limits
+                && !renewed_charges
                 && client.definition().capabilities.limit_probe.is_some()
-                && std::time::Instant::now() < refresh_until
+                && Instant::now() < refresh_until
+                && {
+                    let store = db.lock().expect("store poisoned");
+                    gate::refuse_held(&store, &row.account.id).is_ok()
+                }
                 && (match request.purpose {
                     pick::Purpose::Start => service.start_verdict(&row),
                     pick::Purpose::Move => service.recovery_verdict(&row),
@@ -1981,6 +2550,7 @@ fn prepare(
             id: row.account.id,
             models: account_models,
             unread,
+            pending_version,
         });
     }
     if directory.is_some()
@@ -2093,26 +2663,6 @@ impl Walk {
     }
 }
 
-/// Whether the client named a token just now on the asking agent's own account, which was chosen as
-/// one of the plan. The next choice then leaves it for last (`Criteria::own_token`).
-pub(super) fn token_named(
-    service: &Service,
-    db: &SharedStore,
-    pick: &Pick,
-    asker: &Asker,
-) -> Result<bool> {
-    if pick.on_own_token()
-        || pick.plan().plan.accounts.is_none()
-        || !asker.may_take_unread(&pick.selected.account_id)
-    {
-        return Ok(false);
-    }
-    let store = db.lock().expect("store poisoned");
-    let row = store.account(&pick.selected.account_id);
-    let row = row.map_err(store_failure)?;
-    Ok(row.is_some_and(|row| service.token_named(&row)))
-}
-
 /// The refusal of a start that nobody pressed while the client says nothing of who is signed in.
 pub(super) fn payer_unanswered(account: &str) -> super::Failure {
     error(
@@ -2189,7 +2739,7 @@ pub(super) fn check_pause(
 const PAUSED_WORDS: &str = "The project is paused. The pause can be lifted on the owner's \
      computer: Settings → Model selection.";
 
-fn changed() -> super::Failure {
+pub(super) fn changed() -> super::Failure {
     error(
         ErrorCode::Conflict,
         "The account pick changed before launch",
@@ -2227,6 +2777,24 @@ pub(super) fn held_since_choice(cause: &super::Failure) -> bool {
         && cause.details.contains_key("until")
 }
 
+fn candidate_details(item: &Candidate, own: Option<&OwnAccount>) -> serde_json::Value {
+    let mut row = json!({
+        "account_id": item.account_id,
+        "client": item.tuple.client,
+        "model": item.tuple.model,
+        "effort": item.effort,
+        "reasons": item.blockers.iter().map(|blocker| blocker.reason).collect::<Vec<_>>(),
+    });
+    if let Some(until) = held_until(&item.blockers).or_else(|| passing_end(&item.blockers)) {
+        row["until"] = json!(until);
+    }
+    if let Some(own) = own.filter(|own| item.account_id.as_ref() == Some(&own.id)) {
+        row["reasons"] = json!([own.reason]);
+        row["until"] = json!(own.until.map(crate::supervisor::timestamp));
+    }
+    row
+}
+
 /// `chosen`: the client that somebody chose, which the refusal names.
 fn no_room(
     decision: &Decision,
@@ -2240,24 +2808,7 @@ fn no_room(
     let mut reasons: Vec<_> = decision
         .candidates
         .iter()
-        .map(|item| {
-            let mut row = json!({
-                "account_id": item.account_id,
-                "client": item.tuple.client,
-                "model": item.tuple.model,
-                "effort": item.effort,
-                "reasons": item.blockers.iter().map(|blocker| blocker.reason).collect::<Vec<_>>(),
-            });
-            if let Some(until) = held_until(&item.blockers).or_else(|| passing_end(&item.blockers))
-            {
-                row["until"] = json!(until);
-            }
-            if let Some(own) = own.filter(|own| item.account_id.as_ref() == Some(&own.id)) {
-                row["reasons"] = json!([own.reason]);
-                row["until"] = json!(own.until.map(crate::supervisor::timestamp));
-            }
-            row
-        })
+        .map(|item| candidate_details(item, own))
         .collect();
     // Refused before any model was weighed, so there is none to name.
     if let Some(client) = chosen
@@ -2408,6 +2959,7 @@ pub(crate) fn first_account(
         own: None,
         proven: None,
         asker: Asker::Person,
+        offer_full: false,
         new_agent: false,
         new_project: true,
     };
@@ -2604,6 +3156,7 @@ pub(crate) fn preview(
         own: None,
         proven: None,
         asker: Asker::Core,
+        offer_full: false,
         new_agent: false,
         new_project: false,
     };
@@ -2624,8 +3177,20 @@ pub(crate) fn preview(
     let drafted = |criteria: &Criteria| criteria.drafted(&store, &policy, inputs.clone());
     let mut decision = drafted(&criteria)?;
     let automatic_accounts = automatic
-        .then(|| automatic_rows(&store, &criteria.plan.plan, &decision))
+        .then(|| automatic_rows(service, &store, &criteria, &decision, cwd.as_path()))
         .transpose()?;
+    let charge_check = if !automatic && active.is_none() && unchecked.is_none() && role.is_none() {
+        pressed_target(
+            service,
+            &store,
+            project_id,
+            &decision,
+            &PressedCharges::default(),
+        )?
+        .and_then(PressedTarget::charge_check)
+    } else {
+        None
+    };
     // What the next press would take. A running agent's next account is a move, which looks
     // strictly.
     if !automatic && active.is_none() && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
@@ -2709,17 +3274,31 @@ pub(crate) fn preview(
     if let Some(rows) = automatic_accounts {
         answer.insert("automatic_accounts".into(), json!(rows));
     }
+    if next.is_none()
+        && let Some(account) = charge_check
+    {
+        answer.insert(CHARGE_CHECK.into(), charge_check_value(&account));
+    }
     answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));
     Ok(answer)
 }
 
 fn automatic_rows(
+    service: &Service,
     store: &Store,
-    plan: &crate::store::account_plan::AccountPlan,
+    criteria: &Criteria,
     decision: &Decision,
+    cwd: &Path,
 ) -> Result<Vec<serde_json::Value>> {
     let mut rows = Vec::new();
-    for (id, _) in gate::managed::entries(plan) {
+    let paused = matches!(
+        decision.outcome,
+        pick::Outcome::Refused {
+            code: "project_paused",
+            ..
+        }
+    );
+    for (id, _) in gate::managed::entries(&criteria.plan.plan) {
         let Some(row) = store.account(id).map_err(store_failure)? else {
             continue;
         };
@@ -2727,37 +3306,112 @@ fn automatic_rows(
         if account.has_no_plan() {
             continue;
         }
-        let candidates = decision
+        let pending_version = criteria
+            .models
+            .iter()
+            .any(|models| models.id == id && models.pending_version);
+        let mut candidates = decision
             .candidates
             .iter()
             .filter(|candidate| candidate.account_id.as_deref() == Some(id));
-        let (reason, charge_note) = if candidates.clone().any(pick::Candidate::eligible) {
-            (None, None)
+        let blocks_admission = |blocker: &pick::Blocker| blocker.reason != "primary_available";
+        let needs_catalogue = |blocker: &pick::Blocker| {
+            matches!(
+                blocker.reason,
+                "account_model_unavailable" | "model_unsupported"
+            )
+        };
+        let admitted = candidates
+            .clone()
+            .any(|candidate| !candidate.blockers.iter().any(blocks_admission));
+        let catalogue_pending = pending_version
+            && candidates.clone().any(|candidate| {
+                candidate.blockers.iter().any(needs_catalogue)
+                    && candidate
+                        .blockers
+                        .iter()
+                        .filter(|blocker| blocks_admission(blocker))
+                        .all(needs_catalogue)
+            });
+        let reason = if paused {
+            Some("project_paused")
+        } else if admitted || catalogue_pending {
+            None
         } else {
-            let mut blockers = candidates.flat_map(|candidate| &candidate.blockers);
+            let mut blockers = candidates
+                .clone()
+                .flat_map(|candidate| &candidate.blockers)
+                .filter(|blocker| blocks_admission(blocker))
+                .filter(|blocker| !pending_version || !needs_catalogue(blocker));
             let reason = blockers
                 .clone()
                 .find(|blocker| matches!(blocker.reason, "metered" | "billing_unverified"))
                 .or_else(|| blockers.next())
                 .map_or("no_eligible_option", |blocker| blocker.reason);
-            let note = match reason {
-                "metered" if account.overage == AccountOverage::Possible => Some("possible"),
-                "metered" | "billing_unverified" if account.payer() == Payer::Token => {
-                    Some("token")
-                }
-                "metered" | "billing_unverified"
-                    if !account.client.definition().capabilities.payer_shown =>
-                {
-                    Some("payer_unseen")
-                }
-                "metered" if account.overage == AccountOverage::Unknown => Some("unchecked"),
-                _ => None,
-            };
-            (Some(reason), note)
+            // This counts a dated answer for the summary only. The picker still needs a fresh read.
+            let may_count_after_recheck = reason == "metered"
+                && account.overage == AccountOverage::Unknown
+                && row
+                    .charges
+                    .last_known_extra_charges()
+                    .is_some_and(|last| last.overage == AccountOverage::None && !last.check_failed)
+                && candidates.any(|candidate| {
+                    candidate
+                        .blockers
+                        .iter()
+                        .filter(|blocker| blocks_admission(blocker))
+                        .all(|blocker| blocker.reason == "metered" || unread_gate(blocker.reason))
+                })
+                && charge_read_gates(service, store, &row, &criteria.request.project_id)?.is_some();
+            if !may_count_after_recheck {
+                Some(reason)
+            } else if service.signed_in_by_token(&row)
+                || !charge_route_verified(service, row.clone(), cwd)?
+            {
+                Some("billing_unverified")
+            } else if account.client == AccountClient::ClaudeCode && claude_usage::not_asked(&row) {
+                Some(
+                    blockers
+                        .find(|blocker| unread_gate(blocker.reason))
+                        .map_or(reason, |blocker| blocker.reason),
+                )
+            } else {
+                None
+            }
         };
-        rows.push(json!({"account_id": id, "reason": reason, "charge_note": charge_note}));
+        let charge_note = automatic_charge_note(account, reason);
+        let mut answer = json!({"account_id": id, "reason": reason, "charge_note": charge_note});
+        if catalogue_pending {
+            answer["catalogue_pending"] = json!(true);
+        }
+        rows.push(answer);
     }
     Ok(rows)
+}
+
+fn automatic_charge_note(
+    account: &crate::wire::accounts::Account,
+    reason: Option<&str>,
+) -> Option<&'static str> {
+    match reason {
+        Some("metered" | "project_paused") if account.overage == AccountOverage::Possible => {
+            Some("possible")
+        }
+        Some("metered" | "billing_unverified" | "project_paused")
+            if account.payer() == Payer::Token =>
+        {
+            Some("token")
+        }
+        Some("metered" | "billing_unverified" | "project_paused")
+            if !account.client.definition().capabilities.payer_shown =>
+        {
+            Some("payer_unseen")
+        }
+        Some("metered" | "project_paused") if account.overage == AccountOverage::Unknown => {
+            Some("unchecked")
+        }
+        _ => None,
+    }
 }
 
 fn stored_role_terminal(
@@ -2988,6 +3642,7 @@ pub(super) fn start_hint(
             own: None,
             proven: None,
             asker: Asker::Person,
+            offer_full: false,
             new_agent: false,
             new_project: false,
         },

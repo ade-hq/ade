@@ -3,6 +3,7 @@ import { SettingsSwitch } from "../components/SettingsSwitch";
 import type { CoreClient } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import { strings } from "../strings";
+import { pollRead } from "../usage/refresh";
 import { settingText } from "./settings-registry";
 import { ErrorMessage, createAnswerView, useCore } from "./parts";
 
@@ -56,17 +57,21 @@ function OwnerNotifications(props: { client: CoreClient }) {
 
   onSettled(() => {
     refresh();
-    const timer = setInterval(() => {
+    return pollRead(2000, (signal) => {
       if (!busy()) {
-        void props.client.request("notifications.status", {}).then(
-          (next) => {
-            if (!busy()) setStatus(next);
-          },
-          () => undefined,
-        );
+        return props.client
+          .request("notifications.status", {}, undefined, {
+            background: true,
+            signal,
+          })
+          .then(
+            (next) => {
+              if (!signal.aborted && !busy()) setStatus(next);
+            },
+            () => undefined,
+          );
       }
-    }, 2000);
-    return () => clearInterval(timer);
+    });
   });
 
   function configure(channel: "desktop" | "telegram", enabled: boolean) {

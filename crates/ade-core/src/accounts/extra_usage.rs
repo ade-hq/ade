@@ -1,0 +1,315 @@
+use std::{
+    sync::{Weak, mpsc},
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    store::AccountRecord,
+    supervisor::timestamp,
+    supervisor::{Service, now},
+    wire::accounts::{
+        Account, AccountClient, AccountKind, AccountOverage, AccountSignIn, CodexCredits,
+        CodexTopUp, ExtraChargeSource, ExtraCharges, LastKnownExtraCharges, SignInState,
+    },
+};
+
+pub(crate) const DEFAULT_FRESH_MS: i64 = 300_000;
+pub(crate) const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ProgramAnswer {
+    Possible,
+    None,
+    ZeroCredits,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Observation {
+    pub(crate) source: ExtraChargeSource,
+    pub(crate) answer: ProgramAnswer,
+    pub(crate) at: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unconfirmed: bool,
+}
+
+impl Observation {
+    pub(super) fn claude(enabled: bool, at: i64) -> Self {
+        Self {
+            source: ExtraChargeSource::ClaudeUsage,
+            answer: if enabled {
+                ProgramAnswer::Possible
+            } else {
+                ProgramAnswer::None
+            },
+            at,
+            unconfirmed: false,
+        }
+    }
+
+    pub(super) fn codex(credits: &CodexCredits, at: i64) -> Option<Self> {
+        let balance = credits.balance.as_ref().and_then(|value| value.as_f64());
+        let answer = if credits.has_credits == Some(true)
+            || credits.unlimited == Some(true)
+            || balance.is_some_and(|amount| amount > 0.0)
+        {
+            ProgramAnswer::Possible
+        } else if credits.has_credits == Some(false)
+            && credits.unlimited == Some(false)
+            && balance == Some(0.0)
+        {
+            ProgramAnswer::ZeroCredits
+        } else {
+            return None;
+        };
+        Some(Self {
+            source: ExtraChargeSource::CodexCredits,
+            answer,
+            at,
+            unconfirmed: false,
+        })
+    }
+
+    fn fresh(self, at: i64, fresh_ms: i64) -> bool {
+        !self.unconfirmed && (0..=fresh_ms).contains(&at.saturating_sub(self.at))
+    }
+
+    pub(crate) fn without_confirmation(mut self) -> Self {
+        self.unconfirmed = true;
+        self
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SignInScope {
+    method: Option<String>,
+    identity: Option<String>,
+}
+
+impl SignInScope {
+    fn of(sign_in: &AccountSignIn) -> Option<Self> {
+        (sign_in.state == SignInState::SignedIn).then(|| Self {
+            method: sign_in.method.clone(),
+            identity: sign_in.identity.clone(),
+        })
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Evidence {
+    pub(crate) program: Option<Observation>,
+    sign_in: Option<SignInScope>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Answers {
+    /// The separately stored answer, when a program observation changed what the account shows.
+    pub(crate) person: Option<AccountOverage>,
+    pub(crate) evidence: Evidence,
+    pub(crate) codex_top_up: Option<CodexTopUp>,
+    pub(crate) contradicted: bool,
+}
+
+impl Answers {
+    pub(crate) fn person(&self, account: &Account) -> AccountOverage {
+        self.person.unwrap_or(account.overage)
+    }
+
+    pub(crate) fn set_person(&mut self, account: &mut Account, answer: AccountOverage) {
+        self.person = Some(answer);
+        if account.client == AccountClient::Codex {
+            self.codex_top_up = (answer == AccountOverage::None).then_some(CodexTopUp::Off);
+        }
+    }
+
+    /// Keep the last definite sign-in across a silent check, which may still clear the quota.
+    pub(crate) fn observe_sign_in(
+        &mut self,
+        account: &Account,
+        observed: &AccountSignIn,
+        silent: bool,
+        replaced: bool,
+    ) {
+        let claude = account.client == AccountClient::ClaudeCode;
+        if !matches!(
+            account.client,
+            AccountClient::ClaudeCode | AccountClient::Codex
+        ) {
+            return;
+        }
+        let previous = self
+            .evidence
+            .sign_in
+            .take()
+            .or_else(|| SignInScope::of(&account.sign_in))
+            .or_else(|| {
+                // Preserve a known break if a later status command gives no answer.
+                (claude
+                    && matches!(
+                        account.sign_in.state,
+                        SignInState::SignedOut | SignInState::Expired
+                    ))
+                .then(SignInScope::default)
+            });
+        if silent && !replaced {
+            self.evidence.sign_in = previous;
+            return;
+        }
+        if !replaced
+            && account.client == AccountClient::Codex
+            && observed.state == SignInState::Expired
+        {
+            // A later unnamed sign-in cannot establish that the subscription is the same.
+            self.evidence.sign_in = Some(previous.unwrap_or_default());
+            self.evidence.program = self.evidence.program.map(Observation::without_confirmation);
+            return;
+        }
+        let current =
+            SignInScope::of(observed).or_else(|| (claude && replaced).then(SignInScope::default));
+        let unidentified_return = account.client == AccountClient::Codex
+            && account.sign_in.state != SignInState::SignedIn
+            && previous
+                .as_ref()
+                .is_some_and(|scope| scope.identity.is_none())
+            && current.is_some();
+        let changed = replaced
+            || unidentified_return
+            || previous.is_some() && previous != current
+            || matches!(
+                observed.state,
+                SignInState::SignedOut | SignInState::Expired
+            );
+        if changed {
+            // A key, sign-out or expiry already stops a Claude plan start. Retract
+            // the person's no when a new subscription sign-in can use it again.
+            let resets_person = !claude
+                || current
+                    .as_ref()
+                    .is_some_and(|scope| scope.method.as_deref() == Some("claude.ai"));
+            self.reset_sign_in(account, resets_person);
+        }
+        self.evidence.sign_in = current;
+    }
+
+    fn reset_sign_in(&mut self, account: &Account, resets_person: bool) {
+        if resets_person && self.person(account) == AccountOverage::None {
+            self.person = Some(AccountOverage::Unknown);
+        }
+        self.codex_top_up = None;
+        self.contradicted = false;
+        self.evidence.program = None;
+    }
+
+    fn program_overage(&self, answer: ProgramAnswer) -> Option<AccountOverage> {
+        match answer {
+            ProgramAnswer::Possible => Some(AccountOverage::Possible),
+            ProgramAnswer::None => Some(AccountOverage::None),
+            ProgramAnswer::ZeroCredits => {
+                (self.codex_top_up == Some(CodexTopUp::Off)).then_some(AccountOverage::None)
+            }
+        }
+    }
+
+    /// Display only: the last program answer, including an expired one. The failure flag lets
+    /// read-only plan summaries leave out an account whose last check did not confirm its answer.
+    pub(crate) fn last_known_extra_charges(&self) -> Option<LastKnownExtraCharges> {
+        let observation = self.evidence.program?;
+        Some(LastKnownExtraCharges {
+            overage: self.program_overage(observation.answer)?,
+            source: observation.source,
+            checked_at: timestamp(observation.at),
+            check_failed: observation.unconfirmed,
+        })
+    }
+
+    pub(crate) fn reconcile(&self, account: &mut Account, at: i64, fresh_ms: i64) {
+        let person = self.person(account);
+        let observation = self.evidence.program.filter(|one| one.fresh(at, fresh_ms));
+        let program_answer = observation.and_then(|one| self.program_overage(one.answer));
+        let (answer, source) = if account.kind != AccountKind::Subscription {
+            (person, None)
+        } else if person == AccountOverage::Possible || self.codex_top_up == Some(CodexTopUp::On) {
+            (AccountOverage::Possible, Some(ExtraChargeSource::Person))
+        } else if let Some(answer) = program_answer {
+            (answer, observation.map(|one| one.source))
+        } else if self.contradicted {
+            match self.evidence.program {
+                Some(one) if one.answer != ProgramAnswer::Possible => {
+                    (AccountOverage::Unknown, None)
+                }
+                one => (AccountOverage::Possible, one.map(|answer| answer.source)),
+            }
+        } else {
+            (
+                person,
+                (person != AccountOverage::Unknown).then_some(ExtraChargeSource::Person),
+            )
+        };
+        let ask_codex_top_up = answer == AccountOverage::Unknown
+            && self.codex_top_up.is_none()
+            && observation.is_some_and(|one| one.answer == ProgramAnswer::ZeroCredits);
+        account.overage = answer;
+        let last_known = self.last_known_extra_charges();
+        account.extra_charges = (source.is_some()
+            || last_known.is_some()
+            || ask_codex_top_up
+            || self.codex_top_up.is_some())
+        .then(|| ExtraCharges {
+            source,
+            checked_at: observation
+                .filter(|one| Some(one.source) == source)
+                .map(|one| timestamp(one.at)),
+            ask_codex_top_up,
+            codex_top_up: self.codex_top_up,
+            last_known,
+        });
+    }
+}
+
+impl Service {
+    pub(super) fn read_limits_for_press(&self, id: &str, until: Option<Instant>) -> Option<String> {
+        let until = until.unwrap_or_else(|| Instant::now() + PRESSED_CHARGE_WAIT);
+        self.wait_for_pressed_charge_reading(id.into(), until)
+    }
+
+    /// The pressed start can stop waiting without cancelling the account's ordinary quota probe.
+    /// That probe owns the same per-account interval and locks as an explicit account check.
+    pub(crate) fn wait_for_pressed_charge_reading(
+        &self,
+        id: String,
+        until: Instant,
+    ) -> Option<String> {
+        let service = self.self_weak.get().and_then(Weak::upgrade)?;
+        let runtime = self.runtime_handle.get()?;
+        let (done, replied) = mpsc::sync_channel(1);
+        runtime.spawn_blocking(move || {
+            let fresh = if Instant::now() < until {
+                service.read_limits_for_start(&id).ok().flatten()
+            } else {
+                None
+            };
+            let _ = done.send(fresh);
+        });
+        replied
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .ok()
+            .flatten()
+    }
+
+    /// Reuse the quota read and its per-account interval when the money evidence needs renewal.
+    /// Callers do this before committing a launch, outside the store lock.
+    pub(crate) fn extra_charges_need_reading(&self, account: &AccountRecord) -> bool {
+        account.account.kind == AccountKind::Subscription
+            && matches!(
+                account.account.client,
+                AccountClient::ClaudeCode | AccountClient::Codex
+            )
+            && !account
+                .charges
+                .evidence
+                .program
+                .is_some_and(|one| one.fresh(now(), self.accounts.limits.fresh_ms))
+    }
+}

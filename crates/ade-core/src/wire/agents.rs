@@ -771,6 +771,14 @@ pub struct PastSessionRef {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ConfirmFullLimit {
+    pub read_at: Timestamp,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirm_extra_charge: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StartArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<LocalDestination>,
@@ -803,6 +811,8 @@ pub struct StartArgs {
     /// The account the form showed: another one starts nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expect_account_id: Option<Uuid7>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_full_limit: Option<ConfirmFullLimit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -840,6 +850,8 @@ pub struct RelaunchArgs {
     pub by_plan: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expect_account_id: Option<Uuid7>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_full_limit: Option<ConfirmFullLimit>,
     #[serde(
         default,
         deserialize_with = "present_nullable",

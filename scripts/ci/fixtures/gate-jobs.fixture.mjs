@@ -310,12 +310,10 @@ function verifyReceipts(receipts, paths = ui) {
 
 test("all WebKit and Chromium receipts with every test once pass", () => {
   assert.deepEqual(Object.keys(fullReceipts()), [
-    "ade-shard-selection-webkit-1-of-6",
-    "ade-shard-selection-webkit-2-of-6",
-    "ade-shard-selection-webkit-3-of-6",
-    "ade-shard-selection-webkit-4-of-6",
-    "ade-shard-selection-webkit-5-of-6",
-    "ade-shard-selection-webkit-6-of-6",
+    ...shardNumbers("webkit").map(
+      (shard) =>
+        `ade-shard-selection-webkit-${shard}-of-${browserShards.webkit}`,
+    ),
     ...shardNumbers("chromium").map(
       (shard) =>
         `ade-shard-selection-chromium-${shard}-of-${browserShards.chromium}`,
@@ -325,25 +323,26 @@ test("all WebKit and Chromium receipts with every test once pass", () => {
   assert.equal(status, 0, stderr);
   assert.equal(
     stdout,
-    `webkit: 12 test IDs across 6 shards\nchromium: 12 test IDs across ${browserShards.chromium} shards\n`,
+    `webkit: 12 test IDs across ${browserShards.webkit} shards\nchromium: 12 test IDs across ${browserShards.chromium} shards\n`,
   );
 });
 
-const lastWebkit = "ade-shard-selection-webkit-6-of-6";
+const firstWebkit = receiptName("webkit", 1);
+const lastWebkit = receiptName("webkit", browserShards.webkit);
 const firstChromium = receiptName("chromium", 1);
 const lastChromium = receiptName("chromium", browserShards.chromium);
 const extraChromium = receiptName("chromium", browserShards.chromium + 1);
 for (const [description, change, message] of [
   [
-    "a missing sixth WebKit receipt",
+    "a missing last WebKit receipt",
     (receipts) => delete receipts[lastWebkit],
     `Missing browser receipts: ${lastWebkit}`,
   ],
   [
-    // Its tests are all in the other five, so only the count is wrong.
-    "a missing sixth WebKit receipt whose tests ran elsewhere",
+    // Its tests are all in the other shards, so only the count is wrong.
+    "a missing last WebKit receipt whose tests ran elsewhere",
     (receipts) => {
-      const third = receipts["ade-shard-selection-webkit-3-of-6"];
+      const third = receipts[receiptName("webkit", 3)];
       const { selected } = receipts[lastWebkit];
       third.selected = [...third.selected, ...selected].sort();
       delete receipts[lastWebkit];
@@ -383,7 +382,9 @@ for (const [description, change, message] of [
   [
     "a receipt with the wrong total",
     (receipts) => {
-      receipts["ade-shard-selection-webkit-6-of-5"] = receipts[lastWebkit];
+      receipts[
+        `ade-shard-selection-webkit-${browserShards.webkit}-of-${browserShards.webkit - 1}`
+      ] = receipts[lastWebkit];
       delete receipts[lastWebkit];
     },
     `Missing browser receipts: ${lastWebkit}`,
@@ -391,35 +392,37 @@ for (const [description, change, message] of [
   [
     "a test in two WebKit shards",
     (receipts) => {
-      receipts[lastWebkit].selected = ["c", "f", "l"];
+      receipts[lastWebkit].selected = ["c", ...receipts[lastWebkit].selected];
     },
     "Duplicate test ID c",
   ],
   [
     "a test in no WebKit shard",
     (receipts) => {
-      receipts[lastWebkit].selected = ["f"];
+      receipts[firstWebkit].selected = receipts[firstWebkit].selected.filter(
+        (id) => id !== "a",
+      );
     },
-    "Missing test IDs: l",
+    "Missing test IDs: a",
   ],
   [
-    "an empty sixth WebKit shard",
+    "an empty last WebKit shard",
     (receipts) => {
       receipts[lastWebkit].selected = [];
     },
     "Empty browser shard",
   ],
   [
-    "a sixth WebKit runner that found another list",
+    "a last WebKit runner that found another list",
     (receipts) => {
       receipts[lastWebkit].baseline = testIds.toReversed();
     },
     "The runners discovered different unsharded test lists",
   ],
   [
-    "a sixth WebKit shard in another order",
+    "a WebKit shard in another order",
     (receipts) => {
-      receipts[lastWebkit].selected = ["l", "f"];
+      receipts[firstWebkit].selected.reverse();
     },
     "Browser shard changed test order",
   ],
@@ -475,8 +478,8 @@ test("a manual run refuses a shard that its job does not have", () => {
     ],
     [
       "browser-webkit",
-      "7",
-      "Shard 7 does not fit job browser-webkit: it has shards 1 to 6",
+      String(browserShards.webkit + 1),
+      `Shard ${browserShards.webkit + 1} does not fit job browser-webkit: it has shards 1 to ${browserShards.webkit}`,
     ],
   ]) {
     const { status, outputs, stderr } = manualRun(job, shard);
@@ -739,13 +742,13 @@ for (const [description, event, ran, webkit] of [
     "the night run has every test in WebKit",
     "schedule",
     true,
-    "12 test IDs across 6 shards, 2 of them only at night",
+    `12 test IDs across ${browserShards.webkit} shards, 2 of them only at night`,
   ],
   [
     "a branch leaves the night's tests out of WebKit alone",
     "push",
     false,
-    "10 test IDs across 6 shards, 2 left to the night run",
+    `10 test IDs across ${browserShards.webkit} shards, 2 left to the night run`,
   ],
 ])
   test(description, () => {

@@ -21,16 +21,27 @@ export function allows(
   );
 }
 
-export function changesClient(client: CoreClient): ChangesClient {
+export function changesClient(
+  client: CoreClient,
+  background = false,
+  signal?: AbortSignal,
+): ChangesClient {
   const { features } = client.welcome;
+  const reading = { background, read: true, signal };
   return {
     supported: features.includes("tasks") && features.includes("task_diff"),
     allowed: (project, operation) => allows(client, project, operation),
-    list: (args) => client.request("task.list", args),
-    get: (id) => client.request("task.get", { task: { task_id: id } }),
+    list: (args) => client.request("task.list", args, undefined, reading),
+    get: (id) =>
+      client.request("task.get", { task: { task_id: id } }, undefined, reading),
     check: (project_id, id) =>
-      client.request("merge.check", { project_id, task_ids: [id] }),
-    diff: (args) => client.request("task.diff", args),
+      client.request(
+        "merge.check",
+        { project_id, task_ids: [id] },
+        undefined,
+        reading,
+      ),
+    diff: (args) => client.request("task.diff", args, undefined, reading),
     send: ({ expected_task, ...args }) =>
       prepareOperation("mail.send", { ...args, expected_task }).attempt(client),
   };

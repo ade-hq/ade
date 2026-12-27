@@ -1608,6 +1608,12 @@ fn admitted_claude_statuslines_publish_account_verdicts() {
     ];
     let mut duration = 20;
     let actual = cases.each_ref().map(|(case, windows, _)| {
+        if *case == "missing percent" {
+            // Each parser shape is independent of the preceding full window.
+            fx.db()
+                .execute("DELETE FROM account_readings WHERE account_id = ?1", [id])
+                .unwrap();
+        }
         session.payload["cost"]["total_api_duration_ms"] = json!(duration);
         duration += 1;
         session.payload["rate_limits"] = windows.clone();
@@ -2154,6 +2160,7 @@ fn codex_limits_read_uses_a_fresh_exchange_and_maps_buckets() {
     let platform = &fx.core.client;
     let row = AccountRecord {
         account,
+        charges: Default::default(),
         limit_failure: None,
         canonical: platform.paths.canonicalize(&home).unwrap(),
         file_id: platform.paths.file_id(&home).unwrap(),

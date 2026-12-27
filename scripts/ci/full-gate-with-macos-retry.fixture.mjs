@@ -180,7 +180,7 @@ for (const [runId, macOSId] of [
       ["Desktop real-core e2e", "Desktop real-core e2e (${{ matrix.suite }})"],
       [
         "Browser e2e (WebKit)",
-        "Browser e2e (WebKit)${{ (((matrix.shard != 'all') && format(' shard {0}/6', matrix.shard)) || '') }}",
+        `Browser e2e (WebKit)\${{ (((matrix.shard != 'all') && format(' shard {0}/${browserShards.webkit}', matrix.shard)) || '') }}`,
       ],
       [
         "Browser e2e (Chromium)",
@@ -229,7 +229,12 @@ for (const [runId, macOSId] of [
 
   test(`run ${runId}: retry when the plan skipped any browser shard`, () => {
     for (const [engine, shards] of [
-      ["WebKit", ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]],
+      [
+        "WebKit",
+        shardNumbers("webkit").map(
+          (shard) => `${shard}/${browserShards.webkit}`,
+        ),
+      ],
       [
         "Chromium",
         shardNumbers("chromium").map(
@@ -251,6 +256,8 @@ for (const [runId, macOSId] of [
       "Browser e2e (WebKit) shard 5/5",
       "Browser e2e (WebKit) shard 7/6",
       "Browser e2e (WebKit) shard 0/6",
+      `Browser e2e (WebKit) shard ${browserShards.webkit + 1}/${browserShards.webkit}`,
+      `Browser e2e (WebKit) shard 0/${browserShards.webkit}`,
       "Browser e2e (Chromium) shard 5/4",
       "Browser e2e (Chromium) shard 4/4",
       `Browser e2e (Chromium) shard ${browserShards.chromium + 1}/${browserShards.chromium}`,

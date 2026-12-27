@@ -21,7 +21,7 @@ import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
 import { CoreError } from "../ipc/client";
 import type { Common_AdapterRole } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
-import type { Hold } from "../shell/press";
+import { requireFreshEnter, type Hold } from "../shell/press";
 import { shownRoleTitle } from "../team/role-titles";
 import { strings } from "../strings";
 import { ClientSetup } from "../wizard/ClientSetup";
@@ -32,7 +32,8 @@ import {
   signedIn,
 } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
-import { accountName, isSlowed } from "./launch-account";
+import { canAskAboutFullLimit } from "./FullLimitConfirmation";
+import { accountName, chargeCheckHint, isSlowed } from "./launch-account";
 import {
   describeResolution,
   hasBinding,
@@ -53,6 +54,12 @@ import {
   watchPanel,
   type WaitingLaunch,
 } from "./waiting-launch";
+import {
+  createChargeProgress,
+  createEarlyChargeCheck,
+  pressChargeAccount,
+  previewChargeAccounts,
+} from "./launch-charge-check";
 
 /** The role already exists. Ask for an account on its saved client before its first start. */
 export function SavedRoleStart(props: {
@@ -72,7 +79,7 @@ export function SavedRoleStart(props: {
   const [attempt, recheck] = createSignal(0);
   const [slowCheck, setSlowCheck] = createSignal(false);
   const [result, setResult] = createSignal<
-    | { id: string; label: string; shown?: ShownResolution }
+    | { id: string; label: string; shown?: ShownResolution; atFull?: true }
     | { error: unknown }
     | null
   >(null);
@@ -80,6 +87,26 @@ export function SavedRoleStart(props: {
   const [checking, setChecking] = createSignal(false);
   const [defaultOffer, setDefaultOffer] = createSignal(false);
   const [accountChoice, chooseAccount] = createSignal("");
+  const chargeProgress = createChargeProgress(
+    controls.busy,
+    controls.trackChargeCheck,
+  );
+  createEarlyChargeCheck(controls.accounts, () => {
+    if (!props.open || props.role.local) return;
+    const picked = accountChoice();
+    if (picked) return [picked];
+    const preview = launch.preview();
+    return preview ? previewChargeAccounts(preview) : [];
+  });
+  const checksCharges = () =>
+    !accountChoice() &&
+    Boolean(
+      pressChargeAccount(
+        launch.preview(),
+        controls.accounts()?.list(),
+        props.role.client,
+      ),
+    );
   let button: HTMLButtonElement | undefined;
   let pendingRetryButton: HTMLButtonElement | undefined;
   let checkButton: HTMLButtonElement | undefined;
@@ -102,6 +129,7 @@ export function SavedRoleStart(props: {
     card?.focus({ preventScroll: true });
   };
   const actionRef = (element: HTMLButtonElement) => {
+    requireFreshEnter(element);
     button = element;
     restoreFocus();
     onCleanup(() => {
@@ -191,8 +219,21 @@ export function SavedRoleStart(props: {
           });
         return;
       }
+      const refused = (error: unknown) => {
+        const details = error instanceof CoreError ? error.payload.details : {};
+        const id = details.account_id;
+        if (
+          canAskAboutFullLimit(input.connected, error) &&
+          typeof id === "string" &&
+          (request.account_id === id || error === input.plannedRefusal)
+        ) {
+          setResult({ id, label: accountName(accounts, id), atFull: true });
+        } else {
+          setResult({ error });
+        }
+      };
       if (input.plannedRefusal) {
-        setResult({ error: input.plannedRefusal });
+        refused(input.plannedRefusal);
         return;
       }
       if (input.plannedAccount) {
@@ -234,7 +275,7 @@ export function SavedRoleStart(props: {
           if (setup() && !defaultOffer() && signedIn(account)) close();
         },
         (error: unknown) => {
-          if (answered()) setResult({ error });
+          if (answered()) refused(error);
         },
       );
       return () => {
@@ -252,7 +293,10 @@ export function SavedRoleStart(props: {
     const checked = result();
     return checked &&
       "label" in checked &&
-      (accountChoice() || !launch.planned() || launch.account())
+      (checked.atFull ||
+        accountChoice() ||
+        !launch.planned() ||
+        launch.account())
       ? checked
       : null;
   };
@@ -313,7 +357,8 @@ export function SavedRoleStart(props: {
   };
   /** Nothing to set up here: the start waits for the reset. */
   const full = props.hold(() => {
-    const preview = accountChoice() ? undefined : launch.full();
+    const preview =
+      accountChoice() || ready()?.atFull ? undefined : launch.full();
     return (
       preview && {
         line: isSlowed(preview)
@@ -328,7 +373,10 @@ export function SavedRoleStart(props: {
   });
   askAtReset(launch, () => (props.open ? full()?.until : undefined));
   /** Accounts that adehq leaves to the person. */
+  const chargeHint = () =>
+    accountChoice() ? undefined : chargeCheckHint(launch.preview());
   const charged = props.hold(() => {
+    if (chargeHint()) return;
     const preview = launch.refusal();
     const left = leftToPerson(
       preview?.skipped ?? [],
@@ -450,7 +498,7 @@ export function SavedRoleStart(props: {
           label={strings.wizard.core.pickAccount}
           value={accountChoice()}
           options={[
-            charged() || plansNobody(launch.preview())
+            charged() || (plansNobody(launch.preview()) && !chargeHint())
               ? {
                   value: "",
                   label: strings.wizard.core.pickAccount,
@@ -603,7 +651,7 @@ export function SavedRoleStart(props: {
             </>
           )}
         </Match>
-        <Match when={ready()}>
+        <Match when={ready() || chargeHint()}>
           <>
             <Show
               when={legacy()}
@@ -653,21 +701,34 @@ export function SavedRoleStart(props: {
               aria-describedby={
                 [
                   legacyWords() ? accountHintId : undefined,
+                  chargeHint() && !chargeProgress.active()
+                    ? accountHintId
+                    : undefined,
                   empty() ? whyId : undefined,
                 ]
                   .filter(Boolean)
                   .join(" ") || undefined
               }
               onClick={() => {
+                if (controls.busy()) return;
+                const resolved = ready();
+                chargeProgress.begin(checksCharges());
                 launch.start(
-                  accountChoice(),
+                  resolved?.atFull ? resolved.id : accountChoice(),
                   needsModel() ? model().trim() : undefined,
                   legacy(),
                 );
               }}
             >
-              {strings.team.roster.live.startShort}
+              {chargeProgress.active()
+                ? strings.core.launchAccount.checkingCharges
+                : strings.team.roster.live.startShort}
             </button>
+            <Show when={!chargeProgress.active() && chargeHint()}>
+              <p id={accountHintId} class="muted">
+                {chargeHint()}
+              </p>
+            </Show>
             <Show when={empty()}>
               <p id={whyId} class="muted">
                 {strings.core.pickPolicy.chooseModel}

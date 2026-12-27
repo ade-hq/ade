@@ -18,6 +18,12 @@ import {
 import type { JSX } from "@solidjs/web";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { RoleFieldRow } from "./RoleFieldRow";
+import {
+  accountLimitLeft,
+  hasAccountLimitDetail,
+  previewLimitLeft,
+} from "../accounts/limit-left";
+import { createMinuteClock } from "../team/stop";
 import { LocalServerField } from "./LocalServerField";
 import { createClientChoice } from "../clients/ClientChoice";
 import { ClientMark } from "../clients/ClientMark";
@@ -29,7 +35,6 @@ import {
 } from "../clients/ModelPicker";
 import type { Args } from "../ipc/wire";
 import type {
-  Common_Account,
   Common_AccountClient,
   Common_AdapterHandoverFile,
   Common_AdapterHandoverPackPreview,
@@ -37,10 +42,11 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
-import { createPress } from "../shell/press";
+import { createPress, requireFreshEnter } from "../shell/press";
 import { strings } from "../strings";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
+  accountCostHint,
   accountName,
   changedAccount,
   clientAtLimit,
@@ -48,6 +54,8 @@ import {
   createUnnamedPress,
   isPaused,
   launchLine,
+  limitDetails,
+  previewAccountHint,
   overloadedLine,
   planItem,
   planModel,
@@ -59,6 +67,10 @@ import {
   usesAccountLaunchOrder,
   type LaunchPreview,
 } from "./launch-account";
+import {
+  createEarlyChargeCheck,
+  previewChargeAccounts,
+} from "./launch-charge-check";
 import {
   createLegacyResolution,
   describeResolution,
@@ -99,6 +111,7 @@ export type HandoverSubmit = {
   refusal?: unknown;
   resolution?: ShownResolution;
   accountLine?: string;
+  accountCost?: string;
   /** «Остановить и применить сейчас» on a working agent: ask first. */
   interrupts: boolean;
 };
@@ -117,19 +130,6 @@ function isPreview(value: unknown): value is Preview {
     "estimate" in value &&
     value.estimate === true
   );
-}
-
-/** «Лимит: 40%» for an account, from its last reading (accounts.md 4.1). */
-function limitLine(account: Common_Account, now: number): string | undefined {
-  const windows = (account.limits?.windows ?? []).filter(
-    (window) => !window.resets_at || Date.parse(window.resets_at) > now,
-  );
-  if (windows.some((window) => window.reached))
-    return text.limitLine(strings.terminal.role.limitReached);
-  const used = windows.flatMap((window) => window.used_percent ?? []);
-  return used.length
-    ? text.limitLine(strings.percentOf(Math.max(...used)))
-    : undefined;
 }
 
 export function HandoverPanel(props: {
@@ -321,18 +321,22 @@ export function HandoverPanel(props: {
   /** Without a plan that could not be read: that one can name another account. */
   const sole = () =>
     planMode() === "none" ? soleAccount(toName() ?? [], accounts()) : undefined;
+  const limitNow = createMinuteClock(() => !props.sandbox);
   const accountOptions = (): DropdownOption<string>[] => {
-    const now = Date.now();
-    const rows = accounts().map((each) => ({
-      value: each.id,
-      label: each.label,
-      hint: recovering(each.id)
-        ? text.profile.attention
-        : sameClient() && each.id === props.currentAccount()
-          ? [text.now, limitLine(each, now)].filter(Boolean).join(" · ")
-          : limitLine(each, now),
-      disabled: Boolean(recovering(each.id)),
-    }));
+    const now = limitNow();
+    const rows: DropdownOption<string>[] = accounts().map((each) => {
+      const limit = accountLimitLeft(each, model(), now);
+      const unavailable = recovering(each.id);
+      const currentAccount = sameClient() && each.id === props.currentAccount();
+      return {
+        value: each.id,
+        label: each.label,
+        ...(unavailable
+          ? { hint: text.profile.attention }
+          : limitDetails(currentAccount ? `${text.now} · ${limit}` : limit)),
+        disabled: Boolean(unavailable),
+      };
+    });
     const previous = attemptedProfiles().get(account());
     if (previous && !rows.some((option) => option.value === account())) {
       rows.unshift({
@@ -347,6 +351,13 @@ export function HandoverPanel(props: {
         {
           value: "",
           label: planItem(launch.preview(), nameOf, pickedClient()),
+          ...limitDetails(
+            previewAccountHint(
+              launch.preview(),
+              accounts().filter(({ id }) => !recovering(id)),
+              now,
+            ),
+          ),
         },
         ...rows,
       ];
@@ -357,12 +368,18 @@ export function HandoverPanel(props: {
     const keepsOwn =
       sameClient() &&
       rows.some((option) => option.value === props.currentAccount());
+    const next = defaultAccount();
     return keepsOwn
       ? rows
       : [
           {
             value: "",
-            label: text.defaultAccount(defaultAccount()?.label ?? null),
+            label: text.defaultAccount(next?.label ?? null),
+            ...limitDetails(
+              next && !recovering(next.id)
+                ? previewLimitLeft(next, model(), now)
+                : undefined,
+            ),
           },
           ...rows,
         ];
@@ -884,18 +901,32 @@ export function HandoverPanel(props: {
             ...wait,
             ...expectation,
           };
+    const accountId = args.account_id ?? args.expect_account_id;
+    const accountCost = local()
+      ? undefined
+      : (legacyWords()?.cost ??
+        accountCostHint(accounts().find((entry) => entry.id === accountId)));
     props.onSubmit({
       args,
       pack: fresh(),
       interrupts: running() && chosenWhen() === "now",
       resolution,
       accountLine: legacyWords()?.line,
+      accountCost,
       refusal:
         !local() && picked() === undefined
           ? refusedBeforePress(launch.preview(), agent().role_id)
           : undefined,
     });
   };
+
+  createEarlyChargeCheck(props.controls.accounts, () => {
+    if (local() || props.sandbox) return;
+    const id = picked() || (!planned() && account());
+    if (id) return [id];
+    const preview = launch.preview();
+    return preview ? previewChargeAccounts(preview) : [];
+  });
 
   // The estimate's own text, read only when the owner opens it.
   const [pack, setPack] = createSignal<{
@@ -956,7 +987,10 @@ export function HandoverPanel(props: {
     <form
       class="core-form role-tab-settings handover-panel"
       aria-labelledby={ids.title}
-      ref={(element) => props.ref?.(element)}
+      ref={(element) => {
+        props.ref?.(element);
+        requireFreshEnter(element);
+      }}
       onPointerDown={press.begin}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -1045,6 +1079,15 @@ export function HandoverPanel(props: {
                     id={ids.account}
                     class="handover-account"
                     fullValueTitle
+                    showSelectedDescription
+                    describeSelectedOption={(id) =>
+                      !id ||
+                      hasAccountLimitDetail(
+                        accounts().find((row) => row.id === id),
+                        model(),
+                        limitNow(),
+                      )
+                    }
                     describedBy={
                       choiceLine() ? `${ids.account}-hint` : undefined
                     }

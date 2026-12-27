@@ -2,6 +2,8 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
+use serde_json::Value;
+
 use crate::{
     store::{
         StoreError,
@@ -474,6 +476,7 @@ impl Manager {
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
+                limit_check: None,
                 gates: Gates::Strict,
                 codex_rights: None,
             },
@@ -500,40 +503,76 @@ pub(in crate::pty::lifecycle) fn check_resume_limit(
     store: &Store,
     row: &TerminalRecord,
 ) -> Result<()> {
+    check_pressed_resume_limit(service, store, row, crate::accounts::gate::Gates::Strict)
+        .map(|_| ())
+}
+
+pub(in crate::pty::lifecycle) fn check_pressed_resume_limit(
+    service: &Service,
+    store: &Store,
+    row: &TerminalRecord,
+    gates: crate::accounts::gate::Gates,
+) -> Result<Option<Failure>> {
+    use crate::accounts::gate;
     let Some(reset) = store
         .restore_limit(&row.id, row.generation)
         .map_err(store_failure)?
     else {
-        return Ok(());
+        return Ok(None);
     };
-    match reset.as_deref().and_then(parse_limit_timestamp) {
-        Some(reset) if reset <= now() => return Ok(()),
-        None => {
-            let account = match store
-                .claude_account(&row.id, row.generation)
-                .map_err(store_failure)?
-            {
-                Some(binding) => store.account(&binding.account_id).map_err(store_failure)?,
-                None => None,
-            };
-            let reading = account.and_then(|row| row.account.limits);
-            if service
-                .accounts
-                .limits
-                .start_verdict(reading.as_ref(), now())
-                != LimitVerdict::Full
-            {
-                return Ok(());
-            }
-        }
-        _ => {}
+    let at = now();
+    let end = reset.as_deref().and_then(parse_limit_timestamp);
+    if end.is_some_and(|end| end <= at) {
+        return Ok(None);
     }
-    Err(error(
+    let account = match store
+        .claude_account(&row.id, row.generation)
+        .map_err(store_failure)?
+    {
+        Some(binding) => store.account(&binding.account_id).map_err(store_failure)?,
+        None => None,
+    };
+    if end.is_none()
+        && service.accounts.limits.start_verdict(
+            account.as_ref().and_then(|row| row.account.limits.as_ref()),
+            at,
+        ) != LimitVerdict::Full
+    {
+        return Ok(None);
+    }
+    let held = error(
         ErrorCode::AccountUnusable,
         "The restored role is waiting for its account limit to reset",
         false,
         json!({"reason": "restore_limit", "resets_at": reset}),
-    ))
+    );
+    if let Some(account) = &account
+        && matches!(gates, gate::Gates::Pressed | gate::Gates::PressedAtFull(_))
+        && gate::can_offer_full_confirmation(service, store, account, row.project_id.as_deref(), at)
+            .map_err(store_failure)?
+    {
+        // The live account check may allow the press or supply the terms for this restore refusal.
+        return Ok(Some(held));
+    }
+    Err(held)
+}
+
+pub(in crate::pty::lifecycle) fn keep_restore_reason(
+    held: Option<Failure>,
+    mut cause: Failure,
+) -> Failure {
+    if let Some(mut held) = held
+        && cause.code == ErrorCode::AccountUnusable
+        && cause.details.get("reason").and_then(Value::as_str) == Some("vendor_limit_reached")
+    {
+        for key in ["account_id", "client", "confirm_full_limit", "resets_at"] {
+            if let Some(value) = cause.details.remove(key) {
+                held.details.insert(key.into(), value);
+            }
+        }
+        return held;
+    }
+    cause
 }
 
 fn waiting_limit(

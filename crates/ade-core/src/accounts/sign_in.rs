@@ -139,7 +139,7 @@ impl Method {
 }
 
 impl Service {
-    pub(super) fn account_registered(&self, account: Account) {
+    pub(super) fn account_registered(&self, account: &Account) {
         if reads_sign_in(account.client) {
             self.refresh_when(&account.id, After::Registration, reads_sign_in);
         }
@@ -259,7 +259,7 @@ impl Service {
         } else {
             After::Request
         };
-        self.probe_registered(registered, snapshot, principal, after, accept)
+        self.probe_registered(registered, snapshot, principal, after, &mut None, accept)
     }
 
     pub(super) fn refresh_before_launch(
@@ -294,9 +294,26 @@ impl Service {
         principal: Option<&Principal>,
         after: After,
     ) -> Result<AccountResult> {
+        self.probe_sign_in_with_reading(snapshot, principal, after, &mut None)
+    }
+
+    pub(super) fn probe_sign_in_with_reading(
+        &self,
+        snapshot: AccountRecord,
+        principal: Option<&Principal>,
+        after: After,
+        fresh_reading: &mut Option<String>,
+    ) -> Result<AccountResult> {
         let registered = snapshot.clone();
-        self.probe_registered(&registered, snapshot, principal, after, |_| true)?
-            .ok_or_else(internal)
+        self.probe_registered(
+            &registered,
+            snapshot,
+            principal,
+            after,
+            fresh_reading,
+            |_| true,
+        )?
+        .ok_or_else(internal)
     }
 
     /// `snapshot` is `registered`, or the same account with the folder it is about to get. `None`
@@ -307,6 +324,7 @@ impl Service {
         snapshot: AccountRecord,
         principal: Option<&Principal>,
         after: After,
+        fresh_reading: &mut Option<String>,
         accept: impl FnOnce(&AccountSignIn) -> bool,
     ) -> Result<Option<AccountResult>> {
         let rebinds =
@@ -323,6 +341,7 @@ impl Service {
         } else {
             (self.read_sign_in(&snapshot, false, after)?, None)
         };
+        let replied = answer.is_some();
         let sign_in = match answer {
             Some(sign_in) => sign_in,
             // What is stored tells of the former folder.
@@ -418,6 +437,14 @@ impl Service {
                     row.limit_failure,
                     Some((UsageNoneWhy::ClaudePlanUnsupported, _))
                 );
+        let limit_terms = crate::tasks::ended::limit_account_terms(&row);
+        let silent = sign_in.state == SignInState::Unknown
+            && (!replied || client == AccountClient::ClaudeCode);
+        let claude_login = client == AccountClient::ClaudeCode
+            && after == After::SignIn
+            && sign_in.state == SignInState::SignedIn;
+        row.charges
+            .observe_sign_in(&row.account, &sign_in, silent, rebinds || claude_login);
         row.account.sign_in = sign_in;
         // Evidence that credits can be spent past the plan (accounts.md 1.4). It also overrules an
         // owner's `none`: the file says the opposite of what that answer assumed.
@@ -426,7 +453,7 @@ impl Service {
             AccountOverage::Unknown | AccountOverage::None
         ) && agy_usage::credits_on(&row)
         {
-            row.account.overage = AccountOverage::Possible;
+            row.set_person_overage(AccountOverage::Possible);
         }
         self.require_account_home(&row)?;
         if client == AccountClient::Antigravity {
@@ -436,9 +463,13 @@ impl Service {
                     self.accounts
                         .limits
                         .reading(LimitSource::AgyUsage, windows, true, at);
-                store
+                let read_at = reading.read_at.clone();
+                if store
                     .save_limit_answer(&mut row, reading, None, started, at)
-                    .map_err(store_error)?;
+                    .map_err(store_error)?
+                {
+                    *fresh_reading = Some(read_at);
+                }
             } else {
                 store
                     .save_account_limits(&mut row, None, at)
@@ -449,6 +480,8 @@ impl Service {
                 .save_account_limits(&mut row, None, at)
                 .map_err(store_error)?;
         }
+        row.charges
+            .reconcile(&mut row.account, at, self.accounts.limits.fresh_ms);
         row.touch(now());
         store
             .change_accounts(&[Change::PutAccount(&row)])
@@ -457,7 +490,7 @@ impl Service {
             self.accounts.model_catalogs.unbind_api(&row.account.id);
         }
         Ok(Some(AccountResult {
-            account: self.publish_account(row, false),
+            account: self.publish_account_with_limit_answer(&store, row, limit_terms),
         }))
     }
 
@@ -895,6 +928,7 @@ mod tests {
                 kind: AccountKind::Subscription,
                 limit_ceiling_percent: None,
                 overage: AccountOverage::Unknown,
+                extra_charges: None,
                 home: AccountHome {
                     path: home.to_str().unwrap().into(),
                     canonical_path: Some(canonical.as_str().into()),
@@ -914,6 +948,7 @@ mod tests {
                 updated_at: timestamp(MARKED),
             },
             limit_failure: None,
+            charges: Default::default(),
             file_id: platform.paths.file_id(&home).unwrap(),
             canonical,
             sole_writer_confirmed_at: None,

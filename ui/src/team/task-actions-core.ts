@@ -106,10 +106,16 @@ export function createTaskJournalActions(feed: ActionFeed): TaskJournalActions {
   async function readTask(
     client: CoreClient,
     id: string,
+    background = false,
   ): Promise<Common_TaskDetail> {
-    const { task } = await client.request("task.get", {
-      task: { task_id: id },
-    });
+    const { task } = await client.request(
+      "task.get",
+      {
+        task: { task_id: id },
+      },
+      undefined,
+      { background },
+    );
     if (task.project_id !== projectId || task.id !== id)
       throw new TaskActionBlocked("changed");
     return task;
@@ -147,15 +153,16 @@ export function createTaskJournalActions(feed: ActionFeed): TaskJournalActions {
     client: CoreClient,
     id: string,
     observed: string,
+    background = false,
   ): Promise<MergeInspection> {
-    const task = await readTask(client, id);
+    const task = await readTask(client, id, background);
     if (task.state !== "open" || task.board?.archived_at || !task.head)
       throw new TaskActionBlocked("unavailable");
 
     const chain = [task];
     let below = task.stacked_on;
     while (below) {
-      const member = await readTask(client, below);
+      const member = await readTask(client, below, background);
       if (member.state !== "open") break;
       if (chain.length === 10 || chain.some(({ id }) => id === member.id))
         throw new TaskActionBlocked("unavailable");
@@ -170,10 +177,15 @@ export function createTaskJournalActions(feed: ActionFeed): TaskJournalActions {
     )
       throw new TaskActionBlocked("denied");
 
-    const { check } = await client.request("merge.check", {
-      project_id: projectId,
-      task_ids: ids,
-    });
+    const { check } = await client.request(
+      "merge.check",
+      {
+        project_id: projectId,
+        task_ids: ids,
+      },
+      undefined,
+      { background },
+    );
     if (
       check.project_id !== projectId ||
       check.members.length !== chain.length ||
@@ -255,9 +267,9 @@ export function createTaskJournalActions(feed: ActionFeed): TaskJournalActions {
       });
       feed.refresh(id);
     },
-    async checkMerge(id) {
+    async checkMerge(id, background) {
       const { client, observed, confirm } = start(id, "merge.approve");
-      const inspection = await readMerge(client, id, observed);
+      const inspection = await readMerge(client, id, observed, background);
       confirm();
       return inspection;
     },

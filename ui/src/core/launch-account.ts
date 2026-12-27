@@ -4,6 +4,11 @@ import { createEffect, createMemo, createSignal, type Signal } from "solid-js";
 import { modelName } from "../clients/model-name";
 import { clientFacts } from "../accounts/clients";
 import {
+  accountLimitLeft,
+  hasAccountLimitDetail,
+  previewLimitLeft,
+} from "../accounts/limit-left";
+import {
   labelsOf,
   leftReason,
   leftToPerson,
@@ -24,6 +29,10 @@ import type {
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { chosenClientLine, endsWithReset } from "./holds";
+import {
+  createEarlyChargeCheck,
+  previewChargeAccounts,
+} from "./launch-charge-check";
 import { isOwnServerModel } from "./roster-model";
 
 const text = strings.core.launchAccount;
@@ -80,6 +89,8 @@ export function createLaunchPreview(input: {
   args: () => Asked | undefined;
   /** The values that can change the answer without changing the request. */
   version: () => readonly unknown[];
+  /** A start form or menu is open. Previews used only as descriptions make no extra reads. */
+  checkCharges?: () => boolean;
 }) {
   const [answer, setAnswer] = createSignal<{
     key: string;
@@ -121,6 +132,14 @@ export function createLaunchPreview(input: {
     const held = answer();
     return held && held.key === key() ? held : undefined;
   };
+  if (input.checkCharges) {
+    const open = input.checkCharges;
+    createEarlyChargeCheck(input.actions, () => {
+      if (!open()) return;
+      const preview = own()?.preview;
+      return preview ? previewChargeAccounts(preview) : [];
+    });
+  }
   return {
     preview: () => own()?.preview,
     loading: () => key() !== undefined && own() === undefined,
@@ -201,6 +220,7 @@ export function planItem(
   if (!preview) return strings.accounts.plan.title;
   const next = preview.next;
   if (next) return text.byPlan(name(next.account_id));
+  if (chargeCheckHint(preview)) return strings.accounts.plan.title;
   // A sentence is no value of a list: it stands under the field (`chargedHint`).
   return preview.left && !isPaused(preview) && !isOverloaded(preview)
     ? strings.wizard.core.pickAccount
@@ -209,8 +229,21 @@ export function planItem(
 
 /** Under a field that asks for an account: whose it is to start, and why adehq does not choose. */
 export const chargedHint = (preview: LaunchPreview | undefined) =>
-  preview?.left && !preview.next && !isPaused(preview) && !isOverloaded(preview)
+  preview?.left &&
+  !chargeCheckHint(preview) &&
+  !preview.next &&
+  !isPaused(preview) &&
+  !isOverloaded(preview)
     ? `${leftReason(preview.left)}.`
+    : undefined;
+
+export const chargeCheckHint = (preview: LaunchPreview | undefined) =>
+  preview?.charge_check &&
+  !preview.next &&
+  !preview.choice?.applies &&
+  !isPaused(preview) &&
+  !isOverloaded(preview)
+    ? text.byPlanChargeCheck
     : undefined;
 
 function noAccount(
@@ -338,7 +371,7 @@ export const unnamedReason = (
 ) =>
   preview
     ? noAccountLine(preview, chosen)
-    : strings.terminal.single.limitsUnavailable;
+    : strings.terminal.single.limitsNoAnswer;
 
 /** `models`: the list of the account the plan names. It names a model better than its id does. */
 const givenModel = (
@@ -371,6 +404,30 @@ export function planPick(
   );
 }
 
+/** The option keeps its label and exposes the second line as a description. */
+export const limitDetails = (hint: string | undefined) => ({
+  hint,
+  description: hint,
+});
+
+const accountLimitModel = (
+  client: Common_AccountClient,
+  selection?: LaunchPair,
+) => (selection?.client === client ? (selection.model ?? "") : "");
+
+/** The closed control describes a named account's known quota or billing. */
+export const describeAccountLimit = (
+  account: Common_Account | undefined,
+  selection: LaunchPair,
+  now: number,
+) =>
+  !!account &&
+  hasAccountLimitDetail(
+    account,
+    accountLimitModel(account.client, selection),
+    now,
+  );
+
 /**
  * The accounts that a start form offers: the picked client's own, or those of every client under
  * its name while the plan gives the client.
@@ -378,12 +435,32 @@ export function planPick(
 export const accountOptions = (
   listed: readonly Common_Account[],
   everyClient: boolean,
+  selection?: LaunchPair,
+  now = Date.now(),
 ) =>
-  listed.map(({ id, label, client }) => ({
-    value: id,
-    label,
-    ...(everyClient ? { group: strings.accounts.clients[client] } : {}),
-  }));
+  listed.map((account) => {
+    const { id, label, client } = account;
+    const model = accountLimitModel(client, selection);
+    const hint = accountLimitLeft(account, model, now);
+    return {
+      value: id,
+      label,
+      ...limitDetails(hint),
+      ...(everyClient ? { group: strings.accounts.clients[client] } : {}),
+    };
+  });
+
+/** The plan has already named this account and model in the preview. */
+export function previewAccountHint(
+  preview: LaunchPreview | undefined,
+  accounts: readonly Common_Account[] | undefined,
+  now: number,
+) {
+  const next = preview?.next;
+  const account = next && accounts?.find(({ id }) => id === next.account_id);
+  if (!next || !account) return undefined;
+  return previewLimitLeft(account, next.model, now);
+}
 
 export type ModelNames = {
   client: Common_AccountClient;
@@ -526,7 +603,8 @@ export function launchLine(
   const line = accountLine(preview, session, current, name);
   if (isPaused(preview))
     return line === undefined ? noPlan : paused.starts(line);
-  if (line === undefined) return noAccountLine(preview);
+  if (line === undefined)
+    return chargeCheckHint(preview) ?? noAccountLine(preview);
   const starts = !(preview.choice?.applies && preview.choice.reason);
   const overloaded = starts ? overloadedLine(preview) : undefined;
   return overloaded ? `${overloaded} ${line}` : line;

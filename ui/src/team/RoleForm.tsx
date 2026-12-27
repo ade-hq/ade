@@ -2,6 +2,7 @@
 // on «Агенты» and the team step of «Новый проект».
 // Same fields, same plan and cost before «Да»; the caller says where it runs
 // and what «Да» does. The owner's words only: no files, commands or ids.
+import { requireFreshEnter } from "../shell/press";
 import {
   For,
   Show,
@@ -16,9 +17,10 @@ import { ClientName } from "../clients/ClientMark";
 import { modelIdAttributes } from "../clients/model-name";
 import { ModelPicker, demoModelOptions } from "../clients/ModelPicker";
 import { teamClientIcon } from "../clients/marks";
-import { Bar, usageTone } from "../overview/parts";
+import { Bar } from "../overview/parts";
 import { Dropdown } from "../shell/Dropdown";
 import { strings } from "../strings";
+import { quotaRemaining, quotaTone } from "../i18n/quota";
 import {
   emptyDraft,
   forecast,
@@ -89,6 +91,7 @@ export function AccountChoices(props: {
               100,
               account.week + (props.planned.get(account.name) ?? 0),
             );
+          const remaining = () => quotaRemaining(week());
           return (
             <label class="choice role-account">
               <input
@@ -105,17 +108,12 @@ export function AccountChoices(props: {
                 <span class="choice-detail">
                   {text.usage(account.fiveHour, week())}
                 </span>{" "}
-                <Show
-                  when={isExhausted(account)}
-                  fallback={
-                    <span class="choice-detail">{text.left(week())}</span>
-                  }
-                >
+                <Show when={isExhausted(account) && account.reset}>
                   <span class="choice-warning">
                     {text.spent(account.reset ?? null)}
                   </span>
                 </Show>
-                <Bar value={week()} tone={usageTone(week())} />
+                <Bar value={remaining()} tone={quotaTone(remaining())} />
               </span>
             </label>
           );
@@ -296,6 +294,7 @@ function LiveRoleForm(props: LiveRoleFormProps) {
   return (
     <form
       class="role-form role-form-live"
+      ref={requireFreshEnter}
       aria-labelledby={props.labelledBy}
       onSubmit={(event) => {
         event.preventDefault();
@@ -695,8 +694,8 @@ function PlannedRoleForm(props: PlannedRoleFormProps) {
                       </Show>
                     </p>
                     <Bar
-                      value={outlook().after ?? 0}
-                      tone={usageTone(outlook().after ?? 0)}
+                      value={quotaRemaining(outlook().after ?? 100)}
+                      tone={quotaTone(quotaRemaining(outlook().after ?? 100))}
                     />
                   </Show>
                 </div>

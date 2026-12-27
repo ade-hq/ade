@@ -171,12 +171,17 @@ export function openProjectReads(
         queues.lists,
         () =>
           readPages(async (cursor?: string) => {
-            const page = await client.request("proposal.list", {
-              project_id: projectId,
-              state: "open",
-              limit: PROPOSALS,
-              ...(cursor ? { cursor } : {}),
-            });
+            const page = await client.request(
+              "proposal.list",
+              {
+                project_id: projectId,
+                state: "open",
+                limit: PROPOSALS,
+                ...(cursor ? { cursor } : {}),
+              },
+              undefined,
+              { background: true },
+            );
             return { rows: page.proposals, next: page.next_cursor };
           }),
         before?.proposals?.latest().rows,
@@ -187,13 +192,18 @@ export function openProjectReads(
         queues.lists,
         () =>
           readPages(async (before?: string) => {
-            const page = await client.request("mail.list", {
-              project_id: projectId,
-              to_owner: true,
-              unanswered: true,
-              limit: QUESTIONS,
-              ...(before ? { before } : {}),
-            });
+            const page = await client.request(
+              "mail.list",
+              {
+                project_id: projectId,
+                to_owner: true,
+                unanswered: true,
+                limit: QUESTIONS,
+                ...(before ? { before } : {}),
+              },
+              undefined,
+              { background: true },
+            );
             return {
               rows: page.messages.filter((mail) => mail.kind === "question"),
               next: page.next,
@@ -208,12 +218,17 @@ export function openProjectReads(
         async () => {
           try {
             return await readPages(async (before?: string) => {
-              const page = await client.request("mail.list", {
-                project_id: projectId,
-                unread_raised: true,
-                limit: QUESTIONS,
-                ...(before ? { before } : {}),
-              });
+              const page = await client.request(
+                "mail.list",
+                {
+                  project_id: projectId,
+                  unread_raised: true,
+                  limit: QUESTIONS,
+                  ...(before ? { before } : {}),
+                },
+                undefined,
+                { background: true },
+              );
               return {
                 rows: page.messages.filter(
                   (mail) => mail.kind === "notice" && raisedToOwner(mail),
@@ -237,12 +252,17 @@ export function openProjectReads(
         queues.lists,
         async () => {
           const rows = await readPages(async (before?: string) => {
-            const page = await client.request("task.list", {
-              project_id: projectId,
-              state: "open",
-              limit: TASKS,
-              ...(before ? { before } : {}),
-            });
+            const page = await client.request(
+              "task.list",
+              {
+                project_id: projectId,
+                state: "open",
+                limit: TASKS,
+                ...(before ? { before } : {}),
+              },
+              undefined,
+              { background: true },
+            );
             return { rows: page.tasks, next: page.next };
           });
           if (!closed) {
@@ -261,13 +281,18 @@ export function openProjectReads(
           queues.lists,
           () =>
             readPages(async (before?: string) => {
-              const page = await client.request("task.list", {
-                project_id: projectId,
-                state: "all",
-                not_done: true,
-                limit: TASKS,
-                ...(before ? { before } : {}),
-              });
+              const page = await client.request(
+                "task.list",
+                {
+                  project_id: projectId,
+                  state: "all",
+                  not_done: true,
+                  limit: TASKS,
+                  ...(before ? { before } : {}),
+                },
+                undefined,
+                { background: true },
+              );
               return { rows: page.tasks, next: page.next };
             }),
           before?.notDone?.latest().rows,
@@ -279,9 +304,14 @@ export function openProjectReads(
       ? createReader(
           queues.lists,
           async () => {
-            const read = await client.request("strictness.get", {
-              project_id: projectId,
-            });
+            const read = await client.request(
+              "strictness.get",
+              {
+                project_id: projectId,
+              },
+              undefined,
+              { background: true },
+            );
             const places = lostPlaces(read);
             return places.length ? [{ id: projectId, places }] : [];
           },
@@ -320,7 +350,7 @@ export function openProjectReads(
       queues.checks(async () => {
         if (closed || latest.get(task.id)?.of !== of) return;
         try {
-          const { check, receipt } = await merges.checkMerge(task.id);
+          const { check, receipt } = await merges.checkMerge(task.id, true);
           settle(task.id, of, check.ready && !receipt ? "ready" : "waits");
         } catch (error) {
           // A task that moved on meanwhile is checked again by its own event.

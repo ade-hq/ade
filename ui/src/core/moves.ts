@@ -174,6 +174,58 @@ export function moveSkipText(reason: string, until?: string) {
   return text.moveSkipped[reason] ?? text.autoMoveSkipped[reason];
 }
 
+export function returnDelayText(
+  delay: Common_Terminal["account_return_delay"],
+  accountLabel: (id: string) => string,
+  now: number,
+): string | undefined {
+  if (!delay || Date.parse(delay.show_at) > now) return undefined;
+  const account = accountLabel(delay.account_id);
+  const reason = delay.reason;
+  const words = text.returnDelay;
+  switch (reason.kind) {
+    case "working":
+    case "unfinished_task":
+    case "unsent":
+      return text.onSpare(words[reason.kind]);
+    case "no_reading":
+      return text.onSpare(words.noReading(account));
+    case "retry":
+      return text.onSpare(words.retry(account));
+    case "blocked": {
+      const until =
+        reason.until && Date.parse(reason.until) > now
+          ? reason.until
+          : undefined;
+      switch (reason.reason) {
+        case "reading_full":
+          return text.onSpare(words.noRoom(account, until));
+        case "reading_unknown":
+          return text.onSpare(words.noReading(account));
+        case "account_held":
+          return text.onSpare(words.held(account, until));
+        case "billing_route_unknown":
+        case "metered":
+          return text.onSpare(words.billing(account));
+        case "signed_out":
+          return text.onSpare(words.signIn(account));
+        case "home":
+          return text.onSpare(words.home(account));
+        case "left_on_limit":
+          return text.onSpare(words.leftOnLimit(account));
+        case "codex_trust_pending":
+          return text.onSpare(words.codexTrust(account));
+        case "slowed":
+          return text.onSpare(words.slowed(account));
+        case "model_overloaded":
+          return text.onSpare(words.overloaded(account));
+        case "unavailable":
+          return undefined;
+      }
+    }
+  }
+}
+
 /** Where two end at once, the first one here has the words. */
 const passing = [
   "account_held",
@@ -243,8 +295,10 @@ export function blockedByReserve(
 export function stoppedByPlan(terminal: Common_Terminal): string | undefined {
   const bound = boundReached(terminal.agent?.gate_stop?.gate);
   if (bound || terminal.agent?.gate_stop) return bound;
-  // Without a bound or a limit the plan stops only an agent whose account left it.
-  return terminal.account_move_blocked?.evidence?.signal === "slowed"
+  // A version that cannot read limits also reports "slowed" without a gate stop.
+  const block = terminal.account_move_blocked;
+  return block?.evidence?.signal === "slowed" &&
+    !block.skipped.some((skip) => skip.client_version)
     ? strings.team.stop.accountRemoved
     : undefined;
 }
@@ -291,6 +345,22 @@ function silence(terminal: Common_Terminal): string | undefined {
     : text.moveUnanswered(program);
 }
 
+/**
+ * The account whose limits stayed unknown for an hour after its reserve, once
+ * the core looks no more and nothing else ends by itself (accounts.md 5.3). An
+ * agent that still runs has nothing to start.
+ */
+const unreadForGood = (terminal: Common_Terminal) =>
+  terminal.state === "running" ||
+  holdEnded(terminal) ||
+  overloadEnded(terminal) ||
+  blockedBy(terminal) ||
+  silentSkips(terminal).length
+    ? undefined
+    : terminal.account_move_blocked?.skipped.find(
+        (skip) => skip.unread_since && !skip.until,
+      );
+
 /** Whether the line on the agent has to be read to its end. */
 export const waitsForTry = (terminal: Common_Terminal): boolean =>
   (blockedByOverload(terminal) ?? blockedByReserve(terminal)) !== undefined ||
@@ -305,13 +375,16 @@ export const standingSkips = (terminal: Common_Terminal) =>
 
 /**
  * The same without what the line above them says already: an account whose
- * reserve it names, or a program that is asked again, with its time.
+ * reserve or whose unknown limits it names, or a program that is asked again,
+ * with its time.
  */
 export const noticeSkips = (terminal: Common_Terminal) => {
   const first = blockedBy(terminal);
   const said = saidSilent(terminal);
+  const unread = unreadForGood(terminal);
   return standingSkips(terminal).filter(
     ({ account_id, reason, until, unanswered }) =>
+      account_id !== unread?.account_id &&
       !(
         unanswered &&
         unanswered.client === said?.unanswered?.client &&
@@ -410,6 +483,11 @@ export function moveNoticeText(
   }
   const silent = silence(terminal);
   if (silent) return said ? silent : `${text.sentence(stopped)} ${silent}`;
+  const unread = unreadForGood(terminal);
+  if (unread) {
+    const start = text.moveLimitsUnknown(label(unread.account_id));
+    return said ? start : `${text.sentence(stopped)} ${start}`;
+  }
   if (!said) return moveBlockedText(terminal);
   return blockedText(
     terminal,

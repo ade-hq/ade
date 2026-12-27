@@ -27,7 +27,7 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { holdPlace } from "../shell/hold-place";
-import { createPress, type Hold } from "../shell/press";
+import { createPress, requireFreshEnter, type Hold } from "../shell/press";
 import { strings } from "../strings";
 import { AgentRowName, agentShort } from "../team/parts";
 import { keepShown } from "../team/roster-target";
@@ -244,6 +244,11 @@ function RoleRow(props: {
   );
   const managed = () =>
     requestedHere() && controls.managedLaunchFor(props.terminal, true);
+  const showingProgress = () =>
+    running() &&
+    !managed() &&
+    !controls.checkingCharges() &&
+    !controls.awaitingFullLimit();
   const answer = createAnswerView(
     () => refusal() ?? (managed() && controls.action.error()),
     running,
@@ -458,7 +463,9 @@ function RoleRow(props: {
           />
         </div>
       </Show>
-      <Show when={!props.under && (managed() || running() || refusal())}>
+      <Show
+        when={!props.under && (managed() || showingProgress() || refusal())}
+      >
         <div
           class="press-answer"
           onClick={(event) => {
@@ -471,7 +478,7 @@ function RoleRow(props: {
             roster
             answer={answer}
           />
-          <Show when={running() && !managed()}>
+          <Show when={showingProgress()}>
             <Progress
               action={controls.action}
               what={strings.terminal[controls.activity()]}
@@ -646,6 +653,7 @@ function WaitingRow(props: {
             <button
               type="button"
               class="ov-button"
+              ref={requireFreshEnter}
               data-waiting-start={launch.resolved() ? "legacy-account" : ""}
               disabled={props.controls.busy()}
               // The way to the role focuses this button once, maybe before the

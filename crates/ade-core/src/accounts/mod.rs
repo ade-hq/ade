@@ -9,6 +9,7 @@ pub(crate) mod claude_usage;
 pub mod codex;
 pub(crate) mod departure;
 mod detection;
+pub(crate) mod extra_usage;
 pub(crate) mod gate;
 mod generator;
 mod generator_choices;
@@ -417,11 +418,41 @@ impl Service {
         gates: gate::Gates,
         managed_claude: bool,
     ) -> Result<ResolveResult> {
+        self.resolve_account_after_read(args, gates, managed_claude, None)
+    }
+
+    pub(crate) fn resolve_account_after_read(
+        &self,
+        args: &ResolveArgs,
+        gates: gate::Gates,
+        managed_claude: bool,
+        prior_read: Option<gate::StartLimitCheck<'_>>,
+    ) -> Result<ResolveResult> {
         require_launch_available(args.client, "account.resolve")?;
         let store = self.store_handle().ok_or_else(internal)?;
         let account = {
             let store = store.lock().expect("store poisoned");
-            let (id, resolved_by) = select(&store, args)?;
+            let (id, resolved_by) = match select(&store, args) {
+                Ok(selected) => selected,
+                Err(mut refusal) => {
+                    drop(store);
+                    if gates == gate::Gates::Pressed
+                        && refusal.code == ErrorCode::NoAccount
+                        && refusal
+                            .details
+                            .get("reason")
+                            .and_then(serde_json::Value::as_str)
+                            == Some("no_default")
+                    {
+                        self.offer_full_without_default(
+                            args,
+                            &mut refusal,
+                            prior_read.unwrap_or_default(),
+                        )?;
+                    }
+                    return Err(refusal);
+                }
+            };
             let row = get(&store, &id)?;
             if row.account.client != args.client {
                 return Err(invalid("/args/account_id", "client_mismatch"));
@@ -458,9 +489,72 @@ impl Service {
         // named the account, with no fall-through (accounts.md 4.4).
         if gates != gate::Gates::Skipped {
             let project = args.project_id.as_deref();
-            self.check_start_gates(&account.binding.account_id, project, gates)?;
+            let id = account.binding.account_id.as_str();
+            self.check_start_gates_with_read(id, project, gates, prior_read.unwrap_or_default())?;
         }
         Ok(account)
+    }
+
+    /// Where no account was selected, offer a full account only if nothing can start now.
+    fn offer_full_without_default(
+        &self,
+        args: &ResolveArgs,
+        refusal: &mut Error<ErrorCode>,
+        prior_read: gate::StartLimitCheck<'_>,
+    ) -> Result<()> {
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let mut asked = prior_read
+            .account
+            .map(|id| (id.to_owned(), prior_read.fresh.map(str::to_owned)));
+        loop {
+            let store = handle.lock().expect("store poisoned");
+            let at = now();
+            let mut offers = Vec::new();
+            for row in store.registered_accounts().map_err(store_error)? {
+                if row.account.client != args.client
+                    || row.profile_retired
+                    || unusable_reason(&row.account).is_some()
+                    || gate::refuse_held(&store, &row.account.id).is_err()
+                {
+                    continue;
+                }
+                let Some(found) = gate::asked_refusal(
+                    self,
+                    &store,
+                    &row,
+                    args.project_id.as_deref(),
+                    at,
+                    gate::Gates::Pressed,
+                )
+                .map_err(store_error)?
+                else {
+                    return Ok(());
+                };
+                if found.details.contains_key("confirm_full_limit") {
+                    offers.push((row, found));
+                }
+            }
+            match offers.as_mut_slice() {
+                [] => {}
+                [(row, offer)] => {
+                    if asked.is_none() && gate::refresh_full_before_press(self, row, at) {
+                        let id = row.account.id.clone();
+                        drop(store);
+                        let read_at = self.read_limits_for_press(&id, prior_read.until);
+                        asked = Some((id, read_at));
+                        continue;
+                    }
+                    if let Some((id, fresh)) = &asked
+                        && *id == row.account.id
+                    {
+                        gate::mark_full_offer_fresh(offer, fresh.as_deref());
+                    }
+                    gate::copy_full_offer(refusal, args.client, offer);
+                }
+                [(_, first), (_, second), ..] => gate::note_ambiguous_full(refusal, first, second),
+            }
+            return Ok(());
+        }
     }
 
     pub(crate) fn register_account(
@@ -559,7 +653,7 @@ impl Service {
         row.account.projection = projection;
         row.sole_writer_confirmed_at =
             (origin == HomeOrigin::Adopted && projection == Projection::Ade).then_some(at);
-        row.account.overage = args.overage.unwrap_or(AccountOverage::Unknown);
+        row.set_person_overage(args.overage.unwrap_or(AccountOverage::Unknown));
         let registered = store.registered_accounts().map_err(store_error)?;
         row.account.is_default = !registered
             .iter()
@@ -595,7 +689,8 @@ impl Service {
         )?;
         self.added(&row, previous);
         drop(store);
-        self.account_registered(row.account);
+        self.account_registered(&row.account);
+        self.follow_added_limit_account(&row.account.id);
         Ok(result)
     }
 
@@ -670,7 +765,7 @@ impl Service {
         row.account.id = id;
         row.account.home.origin = HomeOrigin::Created;
         row.account.projection = Projection::Ade;
-        row.account.overage = args.overage.unwrap_or(AccountOverage::Unknown);
+        row.set_person_overage(args.overage.unwrap_or(AccountOverage::Unknown));
         row.account.is_default = !live.iter().any(|row| row.account.client == args.client)
             || args.make_default == Some(true);
         let previous = clear_previous(&live, &row, at);
@@ -686,7 +781,8 @@ impl Service {
         )?;
         self.added(&row, previous);
         drop(store);
-        self.account_registered(row.account);
+        self.account_registered(&row.account);
+        self.follow_added_limit_account(&row.account.id);
         Ok(result)
     }
 
@@ -759,6 +855,8 @@ impl Service {
             };
         }
         let original = row.account.clone();
+        let original_charges = row.charges.clone();
+        let limit_terms = crate::tasks::ended::limit_account_terms(&row);
         if let Some(label) = &args.label {
             row.account.label.clone_from(label);
         }
@@ -786,18 +884,34 @@ impl Service {
             row.account.limit_ceiling_percent = None;
         }
         if let Some(overage) = args.overage {
-            row.account.overage = overage;
+            row.set_person_overage(overage);
+        }
+        if let Some(answer) = args.codex_top_up {
+            if row.account.client != AccountClient::Codex
+                || row.account.kind != crate::wire::accounts::AccountKind::Subscription
+            {
+                return Err(invalid("/args/codex_top_up", "not_a_codex_subscription"));
+            }
+            if answer == crate::wire::accounts::CodexTopUp::DontKnow
+                && row.charges.person(&row.account) == AccountOverage::None
+            {
+                row.set_person_overage(AccountOverage::Unknown);
+            }
+            row.charges.codex_top_up = Some(answer);
         }
         // The owner's `none` does not outlast the setting that spends credits (1.4); with the
         // setting off the owner's word stands.
         if row.account.overage == AccountOverage::None && agy_usage::credits_on(&row) {
-            row.account.overage = AccountOverage::Possible;
+            row.set_person_overage(AccountOverage::Possible);
         }
+        row.charges
+            .reconcile(&mut row.account, at, self.accounts.limits.fresh_ms);
         if let Some(projection) = args.projection {
             row.account.projection = projection;
         }
         // A second handover of the same folder changes nothing in the row itself.
         if row.account != original
+            || row.charges != original_charges
             || row.sole_writer_confirmed_at != confirmation
             || adoption.is_some()
         {
@@ -808,6 +922,18 @@ impl Service {
                 .fence
                 .pass(principal)
                 .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+            // An all-accounts project loses this subscription as soon as the write commits.
+            let departing_tabs = if original.kind == AccountKind::Subscription
+                && row.account.kind != AccountKind::Subscription
+            {
+                Some(
+                    self.pty
+                        .limit_tabs_for_account(&store, &row.account.id)
+                        .map_err(store_error)?,
+                )
+            } else {
+                None
+            };
             // A row in ADE mode must always have its baseline. If the SQL write
             // fails, the review stays usable and the next attempt appends a baseline.
             let adoption = adoption
@@ -820,7 +946,13 @@ impl Service {
                 .change_accounts(&[Change::PutAccount(&row)])
                 .map_err(store_error)?;
             let canonical = row.canonical.clone();
-            let mut account = self.publish_account(row, false);
+            let mut account = if let Some(tabs) = departing_tabs {
+                let account = self.publish_account(row, false);
+                self.pty.refresh_limit_tabs(self, &store, &tabs);
+                account
+            } else {
+                self.publish_account_with_limit_answer(&store, row, limit_terms)
+            };
             if adoption.is_some() {
                 self.clear_generator_review(&account.id);
             }
@@ -891,6 +1023,10 @@ impl Service {
             ));
         }
         let projects = store.account_affected_projects(id).map_err(store_error)?;
+        let limit_tabs = self
+            .pty
+            .limit_tabs_for_account(&store, id)
+            .map_err(store_error)?;
         let at = now();
         row.account.is_default = false;
         row.removed_at = Some(at);
@@ -937,6 +1073,7 @@ impl Service {
             self.hub
                 .publish(SubscriptionData::AccountProjectUpdated { settings }, None);
         }
+        self.pty.refresh_limit_tabs(self, &store, &limit_tabs);
         Ok(result)
     }
 
@@ -1051,6 +1188,27 @@ impl Service {
         account
     }
 
+    fn publish_account_with_limit_answer(
+        &self,
+        store: &Store,
+        row: AccountRecord,
+        before: (Option<bool>, bool),
+    ) -> Account {
+        let after = crate::tasks::ended::limit_account_terms(&row);
+        let account = self.publish_account(row, false);
+        if before != after {
+            self.pty.follow_limit_account(self, store, &account.id);
+        }
+        account
+    }
+
+    fn publish_account_after_limit_answer(&self, store: &Store, row: AccountRecord) {
+        let account = self.publish_account(row, false);
+        // The prior answer can age while reading the stored row. Compare the resulting view
+        // with the last one the hub sent, not with a newly reconciled account.
+        self.pty.follow_limit_account(self, store, &account.id);
+    }
+
     fn publish_account(&self, mut row: AccountRecord, added: bool) -> Account {
         let binding = self.check_account_home(&row);
         self.shows_a_key(&mut row);
@@ -1062,6 +1220,13 @@ impl Service {
         );
         self.show_home(&mut account, &row.canonical, binding);
         self.publish_account_snapshot(account, added)
+    }
+
+    fn notify_extra_charges(&self, previous: AccountOverage, account: &Account) {
+        if previous != AccountOverage::Possible && account.overage == AccountOverage::Possible {
+            self.notifications
+                .extra_usage_enabled(self, &account.id, &account.label);
+        }
     }
 
     fn show_home(
@@ -1111,6 +1276,19 @@ impl Service {
             self.publish_account(previous, false);
         }
         self.publish_account(row.clone(), true);
+    }
+
+    // Registration can answer signed out synchronously. Only consider the account
+    // for stopped tabs after that answer has been applied, or the probe had no answer.
+    fn follow_added_limit_account(&self, id: &str) {
+        let Some(store) = self.store_handle() else {
+            return;
+        };
+        let store = store.lock().expect("store poisoned");
+        if get(&store, id).is_ok_and(|row| crate::supervisor::duty::limit_successor_eligible(&row))
+        {
+            self.pty.follow_limit_account(self, &store, id);
+        }
     }
 
     fn finish_account_write(
@@ -1249,6 +1427,7 @@ fn new_account(
             kind,
             limit_ceiling_percent: None,
             overage: AccountOverage::Unknown,
+            extra_charges: None,
             home: AccountHome {
                 path: home.path,
                 canonical_path: Some(home.canonical.as_str().into()),
@@ -1267,6 +1446,7 @@ fn new_account(
             created_at: timestamp(at),
             updated_at: timestamp(at),
         },
+        charges: Default::default(),
         limit_failure: None,
         canonical: home.canonical,
         file_id: home.file_id,

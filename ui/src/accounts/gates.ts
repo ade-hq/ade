@@ -9,17 +9,17 @@ import { standingCeiling } from "./unmeasured";
 const text = strings.accounts.gate;
 
 /**
- * The ceiling as the account shows it (accounts.md 4.4): the percent alone
- * without a reading, the use against it, or why it holds new sessions.
+ * The account's ceiling, the use against it, or why it holds new sessions.
  */
-export function ceilingText(account: Common_Account): string {
+export function ceilingText(account: Common_Account, label = false): string {
   const limit = account.limit_ceiling_percent;
   if (limit == null) return strings.accounts.ceiling.none;
   const standing = standingCeiling(account);
   if (standing !== null && account.ceiling?.state !== "at")
     return strings.accounts.unmeasured.ceiling(standing);
   return (
-    gateLine("ceiling", limit, account.ceiling) ?? strings.percentOf(limit)
+    gateLine("ceiling", limit, account.ceiling) ??
+    (label ? strings.quota.ceiling(limit) : strings.percentOf(limit))
   );
 }
 
@@ -45,7 +45,10 @@ export function gateLine(
     return kind === "ceiling"
       ? text.ceilingUnknown(limit)
       : text.shareUnknown(limit);
-  return kind === "ceiling" ? text.ceilingUsed(limit, gate.percent ?? 0) : null;
+  if (kind !== "ceiling") return null;
+  return gate.percent === null
+    ? text.ceilingUnread(limit)
+    : text.ceilingUsed(limit, gate.percent);
 }
 
 /** A project's share of one account, as Settings lists it. */
@@ -100,12 +103,16 @@ export function roleGateLine(
   stop: Common_AccountGateStop | undefined,
   gates: RoleGate[],
   now: number,
+  goesOn?: boolean,
 ): string | null {
   if (stop && stopShown(stop, now)) {
     if (stop.gate === "overflow_maximum")
       return text.overflowExceeded(stop.limit_percent, stop.resets_at);
-    if (stop.gate === "vendor_limit")
-      return text.vendorLimitReached(stop.resets_at);
+    if (stop.gate === "vendor_limit") {
+      const reason = text.vendorLimitReached(stop.resets_at);
+      if (goesOn !== false) return reason;
+      return `${reason}. ${stop.resets_at ? text.startAfterReset : text.startWhenLimitFree}`;
+    }
     return gateLine(
       stop.gate === "ceiling" ? "ceiling" : "share",
       stop.limit_percent,

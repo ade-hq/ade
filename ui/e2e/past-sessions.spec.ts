@@ -17,6 +17,7 @@ import {
   roles,
   terminals,
 } from "./support/control-core";
+import { heldEnterProof, repeatEnterOn } from "./support/held-enter";
 
 const newest = "49a74f00-4a17-442e-b4ca-d660142e17d2";
 type Locale = "ru" | "en";
@@ -709,6 +710,28 @@ async function openClaudeDialog(page: Page) {
 }
 
 test(
+  "ADE-1010 the past session form requires a new Enter",
+  heldEnterProof,
+  async ({ page }) => {
+    await open(page, "terminals");
+    const dialog = await openClaudeDialog(page);
+    const press = dialog.getByRole("button", {
+      name: "Continue session",
+      exact: true,
+    });
+    await repeatEnterOn(page, press);
+    expect(
+      await page.evaluate(
+        () => (window as Window & { ADE_PAST_CALLS?: Launch[] }).ADE_PAST_CALLS,
+      ),
+      "a repeated Enter submitted the past session form",
+    ).toEqual([]);
+    await press.press("Enter");
+    expect(await launch(page)).toMatchObject({ op: "terminal.create" });
+  },
+);
+
+test(
   "the chevron checks the source and copy target independently of the fresh launch",
   { tag: "@nightly-webkit" },
   async ({ page }) => {
@@ -754,9 +777,9 @@ test(
     await expect(
       form.getByRole("button", { name: /Import markdown.*Home/ }),
     ).toHaveAttribute("aria-pressed", "true");
-    await expect(
-      form.getByText(/project plan would use|only on Home/),
-    ).toHaveCount(0);
+    await expect(form.getByText(/adehq would choose|only on Home/)).toHaveCount(
+      0,
+    );
     await expect(
       form.getByRole("button", { name: /Copy history/ }),
     ).toHaveCount(0);

@@ -319,6 +319,23 @@ impl Notifications {
     /// A sandboxed Claude Code left settings that were not all merged back. They concern this
     /// machine, so only its desktop tells it. The caller may have no runtime to send on.
     pub(crate) fn settings_unmerged(&self, text: String) {
+        self.desktop_notice(text);
+    }
+
+    pub(crate) fn extra_usage_enabled(&self, service: &Service, account: &str, label: &str) {
+        let text = match Language::chosen(service) {
+            Language::English => "Extra charges are on: usage after the limit costs money",
+            Language::Russian => "Доплата включена: после лимита тратятся деньги",
+        };
+        service.platform.trace.emit(
+            account,
+            None,
+            ade_platform::Stage::Core("notifications.extra_usage_enabled"),
+        );
+        self.desktop_notice(format!("{label}: {text}"));
+    }
+
+    fn desktop_notice(&self, text: String) {
         const TITLE: &str = "adehq";
         if !self.status().channels.desktop {
             return;

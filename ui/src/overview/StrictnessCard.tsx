@@ -10,6 +10,7 @@ import {
   createSignal,
   createUniqueId,
   onSettled,
+  untrack,
   useContext,
   type Accessor,
 } from "solid-js";
@@ -33,6 +34,7 @@ import { Dropdown } from "../shell/Dropdown";
 import { ReviewIcon } from "../shell/icons";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
+import { createReadPacer } from "../usage/refresh";
 import { TeamSourceContext } from "../team/team-source";
 import { keepFocus } from "../waiting/WaitingRows";
 import type { CiReadState } from "./overview-source";
@@ -69,33 +71,44 @@ export function createStrictness(
   );
   const [shown, setShown] = createSignal<Common_strictness_get_result>();
   const [failed, setFailed] = createSignal(false);
-  let asked = 0;
-  const read = async () => {
-    if (!source) return;
-    const mine = ++asked;
-    try {
-      const result = await source.read(projectId());
-      if (mine !== asked) return;
-      setShown(() => result);
-      setFailed(false);
-    } catch {
-      if (mine === asked) setFailed(true);
-    }
-  };
+  let reads: ReturnType<typeof createReadPacer> | undefined;
+  let seen: number | undefined;
+  const revision = () => source?.revision(projectId());
   createEffect(
-    () =>
-      open() && source?.offered()
-        ? ([projectId(), source.revision(projectId())] as const)
-        : null,
-    (now) => {
-      if (now) void read();
+    () => (open() && source?.offered() ? projectId() : undefined),
+    (id) => {
+      if (id === undefined || !source) return;
+      const pacer = createReadPacer(0, async (background, signal) => {
+        try {
+          const result = await source.read(id, background, signal);
+          if (signal.aborted) return;
+          setShown(() => result);
+          setFailed(false);
+        } catch {
+          if (!signal.aborted) setFailed(true);
+        }
+      });
+      reads = pacer;
+      seen = untrack(revision);
+      void pacer.poke(false);
+      return () => {
+        reads = undefined;
+        pacer.stop();
+      };
     },
   );
+  createEffect(revision, (value) => {
+    if (value === seen) return;
+    seen = value;
+    void reads?.poke(true);
+  });
   return {
     offered,
     shown,
     failed,
-    read,
+    async read() {
+      await reads?.press();
+    },
     set: (step: Common_StrictnessStep | null, branch?: string) =>
       source
         ? source.set(projectId(), step, branch)

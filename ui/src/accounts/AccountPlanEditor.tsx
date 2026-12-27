@@ -28,6 +28,7 @@ import { createPacer, LIMITS_MS } from "../usage/refresh";
 import { UsageSourceContext } from "../usage/usage-source";
 import {
   accountsOf,
+  automaticCount,
   changed,
   choiceOf,
   chosenIds,
@@ -56,6 +57,7 @@ import {
   projectPlanHasNoAccounts,
 } from "./empty-project-plan";
 import { ExtraChargesDialog } from "./ExtraCharges";
+import { lastNoWithoutCurrentAnswer } from "./extra-charges";
 import { unmeasured, unmeasuredName } from "./unmeasured";
 
 const text = strings.accounts.plan;
@@ -284,6 +286,7 @@ export function AccountPlanEditor(props: {
       accounts(),
       readings(),
       props.actions.shownConnection(),
+      props.actions.catalogueVersions?.(),
     ],
   });
   const automaticAccounts = () => automatic.result()?.automatic_accounts;
@@ -667,16 +670,40 @@ export function AccountPlanEditor(props: {
       : undefined;
   };
 
+  const paused = () =>
+    automaticAccounts()?.some(({ reason }) => reason === "project_paused");
   const few = () => {
     const rows = automaticAccounts();
-    return rows ? chargesLine(accounts(), rows, strings.accounts) : null;
+    return rows && !paused()
+      ? chargesLine(accounts(), rows, strings.accounts)
+      : null;
   };
+  const checkCharges = () =>
+    automaticAccounts()?.some(({ charge_note }) => charge_note === "unchecked");
   const moveHint = () => {
     if (!choice().autoMove) return words.moveOff;
-    const open = accountsOf(choice(), accounts()).filter(
-      (account) => pickable(account) && !heldUntil(account.id),
-    );
-    return open.length > 1 ? words.moveHint : words.nowhere;
+    if (paused()) return null;
+    if (!projectId()) {
+      const listed = accountsOf(choice(), accounts());
+      const open = listed.filter(
+        (account) => pickable(account) && !heldUntil(account.id),
+      );
+      if (open.length > 1) return words.moveHint;
+      return listed.some(lastNoWithoutCurrentAnswer)
+        ? words.nowhereWithDatedAnswer
+        : words.nowhere;
+    }
+    const rows = automaticAccounts();
+    if (!rows) return null;
+    const open = automaticCount(rows);
+    if (open === null) return null;
+    if (open > 1) return words.moveHint;
+    if (rows.some(({ reason }) => reason === "limits_unknown")) return null;
+    const hasDatedNo = rows.some(({ account_id }) => {
+      const account = accountById(account_id);
+      return account && lastNoWithoutCurrentAnswer(account);
+    });
+    return hasDatedNo ? words.nowhereWithDatedAnswer : words.nowhere;
   };
   /** Agents of an old list with two accounts move already, before there is a choice to save. */
   const movesNow = () =>
@@ -871,7 +898,9 @@ export function AccountPlanEditor(props: {
                   <Show when={dirty() && choice().autoMove && !movesNow()}>
                     <span class="muted">{words.moveUnsaved}</span>
                   </Show>
-                  <span class="muted">{moveHint()}</span>
+                  <Show when={moveHint()}>
+                    {(hint) => <span class="muted">{hint()}</span>}
+                  </Show>
                 </span>
                 <input
                   type="checkbox"
@@ -884,26 +913,31 @@ export function AccountPlanEditor(props: {
                   }}
                 />
               </label>
-              <Show when={few()}>
-                {(line) => (
-                  <div class="account-choice-few">
-                    <p>{line()}</p>
-                    {/* An answer changes nothing for a token or where nothing shows who pays. */}
-                    <Show
-                      when={automaticAccounts()?.some(
-                        ({ charge_note }) => charge_note === "unchecked",
-                      )}
-                    >
-                      <button
-                        type="button"
-                        class="ov-button"
-                        onClick={() => setAsking(true)}
-                      >
-                        {strings.accounts.extraCharges.check}
-                      </button>
+              <Show when={few() || checkCharges()}>
+                <div
+                  class={
+                    checkCharges()
+                      ? "account-choice-few account-choice-check"
+                      : "account-choice-few"
+                  }
+                >
+                  <Show when={few()}>{(line) => <p>{line()}</p>}</Show>
+                  {/* An answer changes nothing for a token or where nothing shows who pays. */}
+                  <Show when={checkCharges()}>
+                    <Show when={!few()}>
+                      <span class="account-choice-check-title">
+                        {strings.accounts.extraCharges.title}
+                      </span>
                     </Show>
-                  </div>
-                )}
+                    <button
+                      type="button"
+                      class="ov-button"
+                      onClick={() => setAsking(true)}
+                    >
+                      {strings.accounts.extraCharges.check}
+                    </button>
+                  </Show>
+                </div>
               </Show>
             </Show>
             <Show when={projectId() || !choice().all}>

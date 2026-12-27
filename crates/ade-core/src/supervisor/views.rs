@@ -300,6 +300,7 @@ pub(crate) fn terminal(
         account_move_blocked: None,
         cut_turn_reset_at: None,
         limit_move: None,
+        account_return_delay: None,
         waits: None,
         restore_limit: None,
         return_stop_pending: false,
@@ -308,6 +309,7 @@ pub(crate) fn terminal(
         unread_mail_count: None,
         deaf: false,
         gate_waits_until: None,
+        limit_goes_on: None,
         background: None,
         output_epoch: current.map_or_else(
             || row.id.clone(),

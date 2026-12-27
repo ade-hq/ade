@@ -149,6 +149,7 @@ impl Service {
             &spec,
             Some(Input {
                 frame: REQUEST,
+                sent: None,
                 look: Box::new(|output, _| answered(output).then_some(After::CanRenew(None))),
                 introduces: true,
                 follow: None,

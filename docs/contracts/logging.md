@@ -50,11 +50,14 @@ The number follows from what the file is read for: what a client was refused ove
 | `request failed`                                   | warn                       | `op`, `code`                                                | every error response the core sends (core-ipc 2.9)                                  |
 | `terminal containment`                             | info                       | `mode`: `cgroup` or `session`                               | the Linux platform, once per platform (platform 1.5, 11.7)                          |
 | `core.log not shortened`                           | warn                       | `error`: the system's error, which names no path            | the start of a detached core, straight into `core.log` (2.6)                        |
+| `store write slow`, `store wait slow`              | warn                       | `op`, `ms`, `unsaid`                                        | the store (3.3)                                                                     |
 | `stop event unavailable`                           | warn                       | none                                                        | the Windows platform, when another owner holds the stop event's name (platform 3.3) |
 
 3.1 `exit_status`, `reason` and `code` are their wire forms (core-ipc 2.9, 7.1): an object as JSON, for example `{"kind":"unix_code","code":3}`, and a name bare, for example `exited` or `not_found`.
 
 3.2 Never in an event: file contents, terminal output, command lines and arguments, environment names and values, paths of the owner's files, tokens, request bodies and URLs. A field that could hold one of them is left out rather than cut short.
+
+3.3 `store write slow` is a statement or a transaction that kept the core's writing connection to the store for a second or longer, from its beginning to the end of its commit; every commit waits for the disk. `store wait slow` is a wait of a second or longer for the store's lock, whatever was done under it, measured by the core's look at the mail twice a second, so a lock held for less than a second and a half can pass unseen. `op` names what was written, by kind and table, for example `insert account_moves, insert pick_history`, at most six; for a wait it is the statement that ran before it. It never holds a value: a word that is no table of the store is written as `?`. The line begins with the ready store, so the schema steps and the clean-up of its opening are not covered, and a transaction that is rolled back is no write. Of both together there is at most one line a minute, and `unsaid` counts the slow ones since the last line that got none.
 
 ## 4. Cards
 

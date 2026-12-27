@@ -432,8 +432,8 @@ pub(super) fn read(
     probe: bool,
     requested_cwd: Option<&Path>,
     evidence: Option<(&LaunchDirectory, &mut CatalogueFiles)>,
-) -> Result<(Option<String>, Catalogue)> {
-    let unavailable = |why| (None, Catalogue::local(Err(why), false));
+) -> Result<(Option<String>, Catalogue, bool)> {
+    let unavailable = |why| (None, Catalogue::local(Err(why), false), false);
     if let Err(why) = service.catalogue_access(row) {
         return Ok(unavailable(why));
     }
@@ -462,6 +462,7 @@ pub(super) fn read(
     if service.catalogue_launch_directory(args, requested_cwd)? != directory {
         return Ok(unavailable(Why::Unsupported));
     }
+    let pending_version = matches!(input, Err(ReadFailure::UnobservedVersion));
     let result = {
         let mut scopes = scopes.lock().expect("catalogue scopes poisoned");
         scopes.codex.finish_observed(
@@ -474,6 +475,9 @@ pub(super) fn read(
     };
     let publication = match result {
         Ok(publication) => publication,
+        Err(Why::Unsupported) if pending_version => {
+            return Ok((None, Catalogue::local(Err(Why::Unsupported), false), true));
+        }
         Err(why) => return Ok(unavailable(why)),
     };
     if !service.catalogue_still_selected(args, row)?
@@ -492,7 +496,7 @@ pub(super) fn read(
     }
     let mut catalogue = publication.catalogue;
     catalogue.refreshable &= directory.is_none();
-    Ok((publication.default, catalogue))
+    Ok((publication.default, catalogue, false))
 }
 
 fn read_sources(
@@ -557,7 +561,19 @@ fn read_sources(
                 .versions
                 .observed(paths, CLIENT, &binary.path)
         };
-        let version = catalogue_version(observed(), probe, || {
+        let version = observed();
+        if version.is_none() && !probe {
+            // An absent or unreadable cache is a source error, even before the version is known.
+            let usable = cache_document(paths, &path).is_ok_and(|candidate| {
+                candidate["client_version"].as_str().is_some_and(|claimed| {
+                    codex_snapshot(&candidate, claimed, row.account.kind, now()).is_ok()
+                })
+            });
+            if !usable {
+                return Err(ReadFailure::Project(Why::Unsupported));
+            }
+        }
+        let version = catalogue_version(version, probe, || {
             // A broken or absent cache gives no reason to launch a version probe.
             let candidate = cache_document(paths, &path)?;
             cache_identity(&candidate)?;

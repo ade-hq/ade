@@ -63,6 +63,7 @@ function recordRequest(problem: RequestProblem) {
     operation,
     pending,
     kind: kind === "core_error" ? "untranslated_core_error" : kind,
+    ...(kind === "request_pressure" ? { occupants: problem.occupants } : {}),
   }).catch(() => undefined);
 }
 

@@ -1443,7 +1443,7 @@ test(
         }
       ).ADE_ADD_ROLE_UPDATE_LIMIT(accountId, 21);
     }, mainAccount);
-    await expect(limits.locator(".ov-limit-value").first()).toHaveText("21%");
+    await expect(limits.locator(".ov-limit-value").first()).toHaveText("79%");
     expect(
       await fills.evaluateAll(
         (nodes, before) =>
@@ -1453,6 +1453,52 @@ test(
       ),
       "a new single-agent reading keeps the original fill elements",
     ).toBe(true);
+  },
+);
+
+test(
+  "the single-agent ring gets smaller and changes colour as quota runs out",
+  {
+    tag: ["@chromium", "@nightly-webkit"],
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openProject(page, "en", { single: true, singleOverview: "default" });
+    const window = page
+      .locator('[data-block="agent-limits"] .ov-limit-window')
+      .first();
+    const fill = window.locator(".ov-limit-fill");
+    const value = window.locator(".ov-limit-value");
+    const colours = new Set<string>();
+
+    for (const [used, left, level] of [
+      [0, 100, "calm"],
+      [75, 25, "warn"],
+      [99, 1, "danger"],
+    ] as const) {
+      await page.evaluate(
+        ({ accountId, used }) => {
+          (
+            globalThis as unknown as {
+              ADE_ADD_ROLE_UPDATE_LIMIT: (id: string, percent: number) => void;
+            }
+          ).ADE_ADD_ROLE_UPDATE_LIMIT(accountId, used);
+        },
+        { accountId: mainAccount, used },
+      );
+      await expect(window).toHaveAttribute("data-level", level);
+      await expect(window).toHaveAttribute(
+        "title",
+        new RegExp(`\\b${left}% left\\b`),
+      );
+      await expect(fill).toHaveAttribute("stroke-dasharray", `${left} 100`);
+      await expect(value).toHaveText(`${left}%`);
+      colours.add(
+        await fill.evaluate((circle) => getComputedStyle(circle).stroke),
+      );
+    }
+
+    expect(colours.size).toBe(3);
   },
 );
 
@@ -1527,8 +1573,8 @@ for (const width of [390, 1024, 1200, 1440, 2576]) {
             limits.getByText(accounts[0]!.label, { exact: true }),
           ).toBeVisible();
           await expect(limits.locator(".ov-limit-value")).toHaveText([
-            /20\s*%/,
-            /65\s*%/,
+            /80\s*%/,
+            /35\s*%/,
           ]);
         }
 
@@ -1799,8 +1845,8 @@ for (const language of ["ru", "en"] as const) {
     );
     await expect(limitBlock.locator(".ov-limit-name")).toHaveText(codexLabel);
     await expect(limitBlock.locator(".ov-limit-value")).toHaveText([
-      /34\s*%/,
-      /72\s*%/,
+      /66\s*%/,
+      /28\s*%/,
     ]);
     await team.click();
     await expect(confirmation).toBeVisible();
@@ -1884,14 +1930,14 @@ test(
       name: "Agent program",
       exact: true,
     });
-    await expect(client).toHaveText("By the plan");
+    await expect(client).toHaveText("Automatic");
     await client.click();
     await page
       .getByRole("option", { name: "Claude Code", exact: true })
       .click();
     await expect(client).toHaveText("Claude Code");
     await expect(
-      form.getByText("The plan picks the model: Claude Opus 5.5.", {
+      form.getByText("adehq picks the model: Claude Opus 5.5.", {
         exact: true,
       }),
     ).toBeVisible();

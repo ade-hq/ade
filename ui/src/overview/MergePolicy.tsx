@@ -16,6 +16,7 @@ import { Dropdown } from "../shell/Dropdown";
 import { useNotice } from "../shell/notice";
 import { strings } from "../strings";
 import { settingText } from "../core/settings-registry";
+import { createReadPacer } from "../usage/refresh";
 import {
   TeamSourceContext,
   type Independence,
@@ -70,31 +71,46 @@ export function MergePolicySettings(props: {
   const locked = () => busy() || targetPreparing();
   const [error, setError] = createSignal<{ cause: unknown } | null>(null);
   const answer = createAnswerView(error, busy);
+  let reads: ReturnType<typeof createReadPacer> | undefined;
+  let seen: number | undefined;
+  let saves = 0;
+  const revision = () => source.policyRevision?.(props.projectId);
 
   // The page saves all its choices at once. Read anew when the step changes
   // (strictness.md 3): a new target would else bring the old reviewer back.
   createEffect(
-    () =>
-      props.open
-        ? ([props.projectId, source.policyRevision?.(props.projectId)] as const)
-        : null,
-    (shown) => {
-      if (!shown || !source.getPolicy) return;
-      let active = true;
-      source.getPolicy(shown[0]).then(
-        (read) => {
-          if (active) setPolicy(read);
-        },
-        (cause: unknown) => {
+    () => (props.open ? props.projectId : undefined),
+    (id) => {
+      const getPolicy = source.getPolicy?.bind(source);
+      if (id === undefined || !getPolicy) return;
+      const visit = new AbortController();
+      const { signal } = visit;
+      const pacer = createReadPacer(0, async (background) => {
+        const started = saves;
+        try {
+          const read = await getPolicy(id, background, signal);
+          if (!signal.aborted && started === saves && !untrack(busy))
+            setPolicy(read);
+        } catch (cause) {
           // Nobody pressed for a later read, and what was read stays.
-          if (active && !untrack(policy)) setError({ cause });
-        },
-      );
+          if (!signal.aborted && !untrack(policy)) setError({ cause });
+        }
+      });
+      reads = pacer;
+      seen = untrack(revision);
+      void pacer.poke(false);
       return () => {
-        active = false;
+        reads = undefined;
+        pacer.stop();
+        visit.abort();
       };
     },
   );
+  createEffect(revision, (value) => {
+    if (value === seen) return;
+    seen = value;
+    void reads?.poke(true);
+  });
 
   const save = async (control: string, change: Partial<MergePolicy>) => {
     const current = policy();
@@ -106,6 +122,7 @@ export function MergePolicySettings(props: {
     )
       return;
     answer.pressed(control);
+    saves++;
     setBusy(true);
     setError(null);
     try {
@@ -116,6 +133,7 @@ export function MergePolicySettings(props: {
     } catch (cause) {
       setError({ cause });
     } finally {
+      saves++;
       setBusy(false);
     }
   };

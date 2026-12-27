@@ -380,7 +380,7 @@ export interface TaskJournalActions {
     roleId: string,
     visible: () => boolean,
   ): Promise<void>;
-  checkMerge(taskId: string): Promise<MergeInspection>;
+  checkMerge(taskId: string, background?: boolean): Promise<MergeInspection>;
   approve(
     taskId: string,
     inspection: MergeInspection,

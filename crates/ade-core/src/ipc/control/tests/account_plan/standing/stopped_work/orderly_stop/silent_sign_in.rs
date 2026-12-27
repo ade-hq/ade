@@ -8,6 +8,8 @@ use crate::ipc::control::tests::account_plan::choice::nearly_used;
 
 mod asked_once;
 mod by_name;
+mod one_time;
+mod under_way;
 
 const ASKED_LAST: &str = "notifications.sign_in_unanswered";
 /// A try of the core that found no account.
@@ -88,6 +90,38 @@ fn stays_down(team: &Team, role: &Role, work: &Work) {
     assert_no_launch(&team.core);
 }
 
+/// Run the same block pass as the recovery clock, after the core is ready.
+fn look_for_a_move(core: &Core) {
+    let service = core.service();
+    crate::pty::lifecycle::managed_plan::follow_holds(&service);
+    crate::pty::lifecycle::managed_plan::follow_ends(&service);
+}
+
+/// Observe only this account's affirmative status answer, after checking the silent pass.
+fn watch_for_the_answer(team: &Team) -> usize {
+    let account = &team.pair.second;
+    fs::write(account.home.join("trace-auth-answer"), "").unwrap();
+    team.core.trace.0.lock().unwrap().len()
+}
+
+/// The stand-in's answer precedes the new session.
+#[track_caller]
+fn started_after_the_answer(core: &Core, role: &Role, after: usize) {
+    let tag = format!("{}:2", role.terminal["id"].as_str().unwrap());
+    let all = core.trace.0.lock().unwrap();
+    let trace = &all[after..];
+    let answer = trace
+        .iter()
+        .position(|event| event.stage == Stage::Core("fixture.claude_auth_answered"));
+    let start = trace
+        .iter()
+        .position(|event| event.tag == tag && event.stage == Stage::SpawnBegin);
+    assert!(
+        matches!((answer, start), (Some(answer), Some(start)) if answer < start),
+        "the status answer {answer:?} must precede the session start {start:?}"
+    );
+}
+
 /// Event: the client is silent when the agent stops, and answers when it is asked again, also after
 /// the core has started again in between.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -100,10 +134,13 @@ async fn an_answer_within_the_hour_starts_the_stopped_agent_once() {
         if restarts {
             team.restarts().await;
         }
+        look_for_a_move(&team.core);
         assert_no_launch(&team.core);
+        let after = watch_for_the_answer(&team);
         client_says(&team.pair.second, "claude.ai");
         let launch = last_launch(&team.core);
         assert_resume(&launch, &team.pair.second, &role.launch);
+        started_after_the_answer(&team.core, &role, after);
         let next = json!({"id": role.terminal["id"], "generation": 2});
         let _proof = verified_claude(&team.core, &next, &launch, true).await;
         tokio::time::sleep(Duration::from_secs(5)).await;

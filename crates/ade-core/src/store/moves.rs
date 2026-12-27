@@ -157,7 +157,9 @@ impl Store {
         mut block: AccountMoveBlocked,
     ) -> Result<AccountMoveBlocked, StoreError> {
         let tried_again = |skip: &AccountMoveSkip| {
-            skip.keeps_reserve() && skip.until.is_some() || skip.client_version.is_some()
+            skip.keeps_reserve() && skip.until.is_some()
+                || skip.client_version.is_some()
+                || skip.unread_since.is_some()
         };
         if !block.skipped.iter().any(tried_again) {
             return Ok(block);
@@ -178,6 +180,7 @@ impl Store {
             if skip.keeps_reserve() && !goes_there {
                 skip.until = None;
                 skip.client_version = None;
+                skip.unread_since = None;
             }
         }
         Ok(block)

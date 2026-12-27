@@ -55,6 +55,7 @@ button.primary .icon {
   max-inline-size: 42rem;
   min-inline-size: 0;
   margin-inline-start: var(--space-2);
+  container-type: inline-size;
 }
 
 .topbar-search-field > .icon {
@@ -104,6 +105,18 @@ button.primary .icon {
   font-size: var(--text-xs);
   white-space: nowrap;
   pointer-events: none;
+}
+
+/* Too narrow for the words and the shortcut's hint together, as beside the
+   window's own buttons at 800 px: the words stay, and the keys still work. */
+@container (width < 20rem) {
+  .topbar-search-field {
+    padding: 0 0.5rem 0 2.5rem;
+  }
+
+  .topbar-kbd {
+    display: none;
+  }
 }
 
 .topbar-demo {

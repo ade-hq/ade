@@ -59,6 +59,11 @@ impl Limits {
         let mut good = recorded["good"].take();
         let mut kept = recorded["kept"].take();
         kept[GIVEN] = json!(self.given);
+        // Existing cases use this recording as a quota reply without an extra-charge answer.
+        good["response"]["response"]["rate_limits"]
+            .as_object_mut()
+            .unwrap()
+            .remove("extra_usage");
         self.put(&mut good["response"]["response"]["rate_limits"]);
         self.put(&mut kept["utilization"]);
         (good, kept)

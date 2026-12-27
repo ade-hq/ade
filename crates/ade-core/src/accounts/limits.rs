@@ -50,7 +50,7 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             room_percent: Room::default(),
-            fresh_ms: 300_000,
+            fresh_ms: super::extra_usage::DEFAULT_FRESH_MS,
             min_interval_ms: 60_000,
             probes: Mutex::default(),
             beside: Mutex::default(),
@@ -205,7 +205,11 @@ enum Beside {
 }
 
 impl Service {
-    fn read_opencode_limits(&self, initial: &AccountRecord) -> Result<ReadLimitsResult> {
+    fn read_opencode_limits(
+        &self,
+        initial: &AccountRecord,
+        fresh: &mut Option<String>,
+    ) -> Result<ReadLimitsResult> {
         let id = &initial.account.id;
         let handle = self.store_handle().ok_or_else(internal)?;
         let endpoint = {
@@ -230,11 +234,18 @@ impl Service {
         if row.account.updated_at == initial.account.updated_at
             && row.file_id == initial.file_id
             && let Some(answer) = answer
-            && self
+        {
+            let read_at = match &answer {
+                quota::Answer::Windows(reading) => Some(reading.read_at.clone()),
+                _ => None,
+            };
+            if self
                 .save_opencode_answer(&mut store, &mut row, answer, asked_at, at)
                 .map_err(store_error)?
-        {
-            self.publish_account(row.clone(), false);
+            {
+                *fresh = read_at;
+                self.publish_account(row.clone(), false);
+            }
         }
         Ok(self.limit_result(id, row.account.limits, at))
     }
@@ -274,23 +285,30 @@ impl Service {
     }
 
     pub(crate) fn read_account_limits(&self, id: &str) -> Result<ReadLimitsResult> {
-        self.read_limits(id, Beside::Never)
+        self.read_limits(id, Beside::Never, &mut None)
     }
 
     /// For a role that stands at its limit (4.3): the idle probe also beside a live session, whose
     /// status line reports nothing while it stands. The session's last reading stays when the
     /// probe cannot run or fails, as without a network.
     pub(crate) fn read_limits_beside_session(&self, id: &str) -> Result<ReadLimitsResult> {
-        self.read_limits(id, Beside::Standing)
+        self.read_limits(id, Beside::Standing, &mut None)
     }
 
     /// For a start, or the choice of an account, that has no reading to go by (4.3): the same
     /// probe beside a session that stands idle and reports nothing new.
-    pub(crate) fn read_limits_for_start(&self, id: &str) -> Result<ReadLimitsResult> {
-        self.read_limits(id, Beside::Start)
+    pub(crate) fn read_limits_for_start(&self, id: &str) -> Result<Option<String>> {
+        let mut fresh = None;
+        self.read_limits(id, Beside::Start, &mut fresh)?;
+        Ok(fresh)
     }
 
-    fn read_limits(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
+    fn read_limits(
+        &self,
+        id: &str,
+        beside: Beside,
+        fresh: &mut Option<String>,
+    ) -> Result<ReadLimitsResult> {
         let handle = self.store_handle().ok_or_else(internal)?;
         {
             let store = handle.lock().expect("store poisoned");
@@ -304,9 +322,9 @@ impl Service {
                 }
                 drop(store);
                 return match beside {
-                    Beside::Standing => self.ask_beside_session(id, beside),
-                    Beside::Start if live => self.ask_beside_session(id, beside),
-                    Beside::Start | Beside::Never => self.read_claude_limits(id, false),
+                    Beside::Standing => self.ask_beside_session(id, beside, fresh),
+                    Beside::Start if live => self.ask_beside_session(id, beside, fresh),
+                    Beside::Start | Beside::Never => self.read_claude_limits(id, false, fresh),
                 };
             }
         }
@@ -340,9 +358,16 @@ impl Service {
                     source != LimitSource::OpenCode2Console || !reading.windows.is_empty()
                 })
                 .and_then(|reading| reading.age_ms(at));
-            if failure_age
-                .or(reading_age)
-                .is_some_and(|age| age < self.accounts.limits.min_interval_ms)
+            let failed_start_at = (source == LimitSource::CodexAppServer
+                && beside == Beside::Start)
+                .then_some(row.limit_failure)
+                .flatten()
+                .filter(|(why, _)| *why == UsageNoneWhy::NoReading)
+                .map(|(_, when)| at.saturating_sub(when));
+            if [failure_age, reading_age, failed_start_at]
+                .into_iter()
+                .flatten()
+                .any(|age| age < self.accounts.limits.min_interval_ms)
             {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
@@ -350,12 +375,12 @@ impl Service {
         };
 
         if source == LimitSource::OpenCode2Console {
-            return self.read_opencode_limits(&row);
+            return self.read_opencode_limits(&row, fresh);
         }
         if source == LimitSource::AgyUsage {
             // The one run that checks the sign-in also gives the reading, and both are stored
             // together under the sign-in check's own stale-result rules (accounts.md 1.5, 4.1).
-            let result = self.probe_sign_in(row, None, After::Request)?;
+            let result = self.probe_sign_in_with_reading(row, None, After::Request, fresh)?;
             return Ok(self.limit_result(id, result.account.limits, now()));
         }
         let mut credits = None;
@@ -381,21 +406,48 @@ impl Service {
         // A reading taken across a sign-in change belongs to neither sign-in.
         let same_home = current.file_id == row.file_id
             && current.canonical == row.canonical
-            && current.account.sign_in.state == row.account.sign_in.state
-            && current.account.sign_in.identity == row.account.sign_in.identity;
+            && current.account.kind == row.account.kind
+            && current.account.sign_in == row.account.sign_in;
         if same_home {
+            if windows.is_none()
+                && beside == Beside::Start
+                && super::gate::refresh_full_before_press(self, &current, at)
+            {
+                let saved = current.account.limits.clone();
+                if store
+                    .save_claude_limits(&mut current, saved, Some(UsageNoneWhy::NoReading), at)
+                    .map_err(store_error)?
+                {
+                    self.publish_account(current.clone(), false);
+                }
+                return Ok(self.limit_result(id, current.account.limits, at));
+            }
             let complete = windows.is_some();
             let mut reading =
                 self.accounts
                     .limits
                     .reading(source, windows.unwrap_or_default(), complete, at);
+            let evidence = credits
+                .as_ref()
+                .filter(|_| complete)
+                .and_then(|credits| super::extra_usage::Observation::codex(credits, asked_at));
             reading.codex_credits = credits;
             reading.codex_reset_grants = reset_grants;
+            let read_at = complete.then(|| reading.read_at.clone());
+            let previous = current.account.overage;
             if store
-                .save_limit_answer(&mut current, reading, None, asked_at, at)
+                .save_limit_answer_and_charges(
+                    &mut current,
+                    reading,
+                    None,
+                    (asked_at, at),
+                    evidence,
+                )
                 .map_err(store_error)?
             {
-                self.publish_account(current.clone(), false);
+                *fresh = read_at;
+                self.notify_extra_charges(previous, &current.account);
+                self.publish_account_after_limit_answer(&store, current.clone());
             }
         }
         Ok(self.limit_result(id, current.account.limits, at))
@@ -404,7 +456,12 @@ impl Service {
     /// Starts that come together wait here for one question, and one that failed is not repeated
     /// within the interval. A role that stands at its limit has its own times
     /// (`agents/standing.rs`) and is never held back.
-    fn ask_beside_session(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
+    fn ask_beside_session(
+        &self,
+        id: &str,
+        beside: Beside,
+        fresh: &mut Option<String>,
+    ) -> Result<ReadLimitsResult> {
         let limits = &self.accounts.limits;
         let interval = limits.min_interval_ms;
         let lock = limits.probe_lock(id);
@@ -427,7 +484,7 @@ impl Service {
         if counts {
             limits.note_beside(id, at);
         }
-        self.read_claude_limits(id, true)
+        self.read_claude_limits(id, true, fresh)
     }
 
     pub(super) fn limit_result(
@@ -511,6 +568,7 @@ impl Service {
         Ok(Some(id))
     }
 
+    #[cfg(test)]
     pub(crate) fn record_claude_limits(
         &self,
         store: &mut Store,
@@ -526,6 +584,26 @@ impl Service {
         else {
             return Ok(None);
         };
+        self.record_claude_reported_limits(
+            store,
+            (terminal, generation),
+            rate_limits,
+            (at, None),
+            &mut None,
+        )
+    }
+
+    pub(crate) fn record_claude_reported_limits(
+        &self,
+        store: &mut Store,
+        (terminal, generation): (&str, u64),
+        rate_limits: &serde_json::Map<String, Value>,
+        (at, began_at): (i64, Option<i64>),
+        confirmed_at: &mut Option<i64>,
+    ) -> std::result::Result<Option<String>, StoreError> {
+        if rate_limits.is_empty() {
+            return Ok(None);
+        }
         let Some(binding) = store.claude_account(terminal, generation)? else {
             return Ok(None);
         };
@@ -536,18 +614,97 @@ impl Service {
             return Ok(None);
         }
         let (windows, complete) = claude_windows(rate_limits);
+        let revokes = began_at
+            .zip(*confirmed_at)
+            .is_some_and(|(began, confirmed)| {
+                began >= confirmed && windows.iter().any(|window| full_claude_window(window, at))
+            });
+        if revokes {
+            *confirmed_at = None;
+        }
+        if let Some(kept) = row.account.limits.as_ref()
+            && began_at.is_none()
+            && kept
+                .windows
+                .iter()
+                .any(|window| full_claude_window(window, at))
+            && !windows.iter().any(|window| {
+                full_claude_window(window, at)
+                    && !kept.windows.iter().any(|old| {
+                        full_claude_window(old, at)
+                            && old.name == window.name
+                            && old.resets_at == window.resets_at
+                    })
+            })
+        {
+            // A cached line cannot advance the cutoff for a question or another session's turn.
+            return Ok(None);
+        }
+        if lowers_full_claude_window(&row, &windows, at) {
+            let Some(began_at) = began_at else {
+                return Ok(None);
+            };
+            let Some(sample_at) = row
+                .account
+                .limits
+                .as_ref()
+                .and_then(|reading| parse_limit_timestamp(&reading.read_at))
+            else {
+                return Ok(None);
+            };
+            let cutoff = store
+                .claude_vendor_stop_since(&row.account.id, sample_at)?
+                .unwrap_or(sample_at);
+            if began_at <= cutoff {
+                return Ok(revokes.then_some(row.account.id));
+            }
+        }
         let reading =
             self.accounts
                 .limits
                 .reading(LimitSource::ClaudeStatusline, windows, complete, at);
         if !save_told(store, &mut row, reading, at)? {
-            return Ok(None);
+            return Ok(revokes.then_some(row.account.id));
         }
         let id = row.account.id.clone();
         self.publish_account(row, false);
         // The caller checks the gates of 4.4 for the generations on this account.
         Ok(Some(id))
     }
+}
+
+/// A session can repeat cached figures or omit a window. Keep a full vendor window until
+/// its reset unless a quota answer or a verified later turn establishes newer evidence.
+pub(super) fn lowers_full_claude_window(
+    row: &AccountRecord,
+    windows: &[AccountLimitWindow],
+    at: i64,
+) -> bool {
+    let reset =
+        |window: &AccountLimitWindow| window.resets_at.as_deref().and_then(parse_limit_timestamp);
+    row.account
+        .limits
+        .iter()
+        .flat_map(|one| &one.windows)
+        .any(|kept| {
+            full_claude_window(kept, at)
+                && !windows.iter().any(|next| {
+                    next.name == kept.name
+                        && full_claude_window(next, at)
+                        && reset(kept).is_none_or(|same| reset(next) == Some(same))
+                })
+        })
+}
+
+fn full_claude_window(window: &AccountLimitWindow, at: i64) -> bool {
+    matches!(window.name.as_str(), "five_hour" | "seven_day")
+        && window.model.is_none()
+        && (window.reached || used(window).is_some_and(|value| value >= 100.0))
+        && window
+            .resets_at
+            .as_deref()
+            .and_then(parse_limit_timestamp)
+            .is_none_or(|reset| reset > at)
 }
 
 /// Stores what a session of the account told. It says nothing of the account's plan, so the reason
@@ -585,7 +742,7 @@ impl Service {
         }
         let changed = apply_qwen_effect(&self.accounts.limits, store, &mut row, effect, at)?;
         if changed {
-            self.publish_account(row, false);
+            self.publish_account_after_limit_answer(store, row);
         }
         Ok(())
     }
@@ -765,6 +922,7 @@ mod qwen_tests {
                 kind: AccountKind::Subscription,
                 limit_ceiling_percent: None,
                 overage: AccountOverage::Unknown,
+                extra_charges: None,
                 home: AccountHome {
                     path: home.to_str().unwrap().into(),
                     canonical_path: Some(canonical.as_str().into()),
@@ -784,6 +942,7 @@ mod qwen_tests {
                 updated_at: timestamp(AT),
             },
             limit_failure: None,
+            charges: Default::default(),
             file_id: platform.paths.file_id(&home).unwrap(),
             canonical,
             sole_writer_confirmed_at: None,

@@ -861,6 +861,49 @@ describe("the core-backed team source", () => {
     ]);
   });
 
+  test("a question answered while a reconnect reads does not come back with the older list (ADE-1024)", async () => {
+    const first = new FakeCore();
+    first.tasks = [summary("t1", "ALPHA-1")];
+    const { changes, connect } = await follow(first);
+    await connect(null);
+
+    const second = new FakeCore();
+    const asked = mail("q1", "t1");
+    second.tasks = first.tasks;
+    second.questions = [asked];
+    // The questions of the reconnect are answered at once and shown after the list of tasks.
+    second.holding.add("task.list");
+    await connect(second);
+    second.questions = [];
+    second.mailUpdated(asked);
+    await tick();
+    second.answerHeld("task.list");
+    await tick();
+    expect(lastOf(changes, "ready")?.ready).toBe(true);
+    const shown = lastOf(changes, "questions")?.questions;
+    expect(shown, "the answered question is back").toEqual([]);
+  });
+
+  test("a stream of messages has the questions read one at a time (ADE-1024)", async () => {
+    const core = new FakeCore();
+    core.tasks = [summary("t1", "ALPHA-1")];
+    const { changes } = await follow(core);
+    const before = core.sent("mail.list").length;
+    core.holding.add("mail.list");
+    for (let event = 1; event <= 100; event += 1) {
+      core.questions = [mail(`q${event}`, "t1")];
+      core.mailUpdated(mail(`q${event}`, "t1"));
+    }
+    await tick();
+    while (core.held.length) {
+      core.answerHeld("mail.list");
+      await tick();
+    }
+    const shown = lastOf(changes, "questions")?.questions;
+    expect(shown?.map((item) => item.id)).toEqual(["q100"]);
+    expect(core.sent("mail.list").length - before).toBe(2);
+  });
+
   test("a question that went up comes and goes with its own message and with its task (ADE-523)", async () => {
     const core = new FakeCore();
     const task = summary("t1", "ALPHA-1");
@@ -1019,7 +1062,7 @@ describe("the core-backed team source", () => {
     ]);
   });
 
-  test("a by-key read the client refuses on a live connection can be asked again (review B21)", async () => {
+  test("a by-key read waits for a place on a full live connection (review B21)", async () => {
     const core = new FakeCore();
     core.tasks = [summary("t1", "ALPHA-1")];
     core.details.set("t9", detail(summary("t9", "ALPHA-9")));
@@ -1033,17 +1076,22 @@ describe("the core-backed team source", () => {
     );
     await tick();
     expect(core.held).toHaveLength(welcome.limits.max_inflight);
-    // The client refuses the next one itself and stays open: a failed
-    // read, not a wait for a connection that is not coming.
-    await expect(link.find("ALPHA-9")).rejects.toThrow(
-      "Core request limit reached",
-    );
-
-    // Once the queue drains, the same client reads it.
+    const asked = link.find("ALPHA-9");
+    const byKey = () =>
+      core
+        .sent("task.get")
+        .filter(
+          ({ args }) =>
+            JSON.stringify(args) ===
+            JSON.stringify({ task: { project_id: projectId, key: "ALPHA-9" } }),
+        );
+    await tick();
+    expect(byKey()).toHaveLength(0);
     core.holding.delete("task.get");
     core.answerHeld("task.get");
     await Promise.all(queued);
-    expect(await link.find("ALPHA-9")).toBe(true);
+    expect(await asked).toBe(true);
+    expect(byKey()).toHaveLength(1);
     expect(last(changes, "ALPHA-9")?.title).toBe("ALPHA-9");
   });
 

@@ -136,6 +136,7 @@ function coreBridge({
   catalogState,
   terminalSnapshot,
   worktreeSandbox,
+  limitAnswer,
   build,
   desktop,
 }: FixtureBuild & {
@@ -174,6 +175,7 @@ function coreBridge({
     | "organization";
   terminalSnapshot?: string;
   worktreeSandbox?: boolean;
+  limitAnswer?: boolean;
 }) {
   const core = {
     version: "0.1.0",
@@ -313,8 +315,12 @@ function coreBridge({
               id: number;
               op: string;
               args: object;
+              features?: string[];
             };
             if (frame.t === "hello") {
+              if (limitAnswer && !frame.features?.includes("limit_goes_on")) {
+                throw new Error("the client did not offer limit_goes_on");
+              }
               send({
                 t: "welcome",
                 protocol: 1,
@@ -324,6 +330,7 @@ function coreBridge({
                   "accounts",
                   "account_model_catalog",
                   ...(roles.length ? ["control"] : []),
+                  ...(limitAnswer ? ["limit_goes_on"] : []),
                 ],
                 limits,
                 principal: { kind: "owner", via: "peer" },
@@ -1107,9 +1114,9 @@ for (const width of [390, 1024, 1200, 1440]) {
           await expect(header.locator(".role-tab-facts dd").first()).toHaveText(
             subscription.label,
           );
-          await expect(
-            header.locator(".role-tab-facts dd").last(),
-          ).toContainText("36");
+          await expect(header.locator(".role-tab-facts dd").last()).toHaveText(
+            ru ? /^осталось 64\s*%$/ : "64% left",
+          );
           if (hasStandaloneDialogue) {
             await actionRow
               .getByRole("button", { name: dialogue, exact: true })
@@ -2996,6 +3003,56 @@ test.describe("limit gates", () => {
   test.use({ timezoneId: "UTC" });
   const now = new Date("2026-12-10T10:00:00.000Z");
   const reset = "2026-12-10T14:00:00.000Z";
+
+  test("the stopped role shows a manual start only for an explicit false answer", async ({
+    page,
+  }) => {
+    await page.clock.setFixedTime(now);
+    const stopped: Common_Terminal = {
+      ...terminal,
+      survivors: "none",
+      agent: {
+        ...terminal.agent!,
+        gate_stop: {
+          gate: "vendor_limit",
+          limit_percent: 100,
+          percent: 100,
+          window: "five_hour",
+          resets_at: reset,
+        },
+      },
+    };
+    await addCoreBridge(page, coreBridge, {
+      project,
+      terminal: { ...stopped, limit_goes_on: false },
+      epoch,
+      at,
+      accounts: [subscription],
+      limitAnswer: true,
+    });
+    await page.goto(
+      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
+    );
+    const header = page.getByRole("region", { name: "Агент", exact: true });
+    const line = header.locator(".role-tab-gate");
+    const reason = "Лимит подписки исчерпан, сброс в 14:00";
+    const manual = `${reason}. adehq сам не продолжит: запустите агента после сброса.`;
+    await expect(line).toHaveText(manual);
+
+    // Restore false between the two replies so both must replace the instruction.
+    for (const answer of [true, false, undefined]) {
+      const reply =
+        answer === undefined ? stopped : { ...stopped, limit_goes_on: answer };
+      await page.evaluate((next) => {
+        const update = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
+          terminal: Common_Terminal,
+        ) => void;
+        update(next);
+      }, reply);
+      await expect(line).toHaveText(answer === false ? manual : reason);
+    }
+  });
+
   const projectSettings = {
     project_id: projectId,
     auto_move: false,
@@ -3154,7 +3211,9 @@ test.describe("limit gates", () => {
         block.getByText("Предел проекта 50 % исчерпан, сброс в 14:00"),
       ).toBeVisible();
       await expect(
-        block.getByText("12 % из 50 %", { exact: true }),
+        block.getByText("Израсходовано 12 % при пределе проекта 50 %", {
+          exact: true,
+        }),
       ).toBeVisible();
       await expect(shares).toHaveCount(2);
       await expect(
@@ -6299,7 +6358,7 @@ test("a press that comes after adehq's own start shows the running agent and no 
 for (const [reason, words] of [
   [
     "share_unknown",
-    "Для этого аккаунта задана доля, а его лимиты adehq узнать не может. Снимите долю в плане проекта или выберите другой аккаунт.",
+    "Для этого аккаунта задан предел проекта, а его лимиты adehq узнать не может. Уберите предел в «Настройках» проекта или выберите другой аккаунт.",
   ],
   [
     "ceiling_unknown",

@@ -54,9 +54,16 @@
 
 .account-choice-few {
   gap: var(--space-2) var(--space-4);
+}
+
+.account-choice-check {
   padding: var(--space-3);
   border: 1px solid var(--glass-edge);
   border-radius: var(--radius);
+}
+
+.account-choice-check-title {
+  flex-basis: 100%;
 }
 
 .account-choice-few > p {
