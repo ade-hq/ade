@@ -40,6 +40,9 @@ async fn a_claude_prompt_stop_400_ms_from_the_window_end_can_return_after_reset(
     );
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    // Let the status line settle and install the fractional reading before the move can take it.
+    plan(&core, &pair.project, &accounts, &[], false);
     let (started, launch) = core
         .launch(
             &mut owner,
@@ -51,18 +54,25 @@ async fn a_claude_prompt_stop_400_ms_from_the_window_end_can_return_after_reset(
         .await;
     let tab = &started["terminal"];
     let mut peer = verified_claude(&core, tab, &launch, false).await;
+    let turn = "fixture-turn";
     hook(
         &mut peer,
         tab,
         "UserPromptSubmit",
-        json!({"prompt": "Continue"}),
+        json!({"session_id": launch.session, "prompt_id": turn, "prompt": "Continue"}),
     )
     .await;
-    hook(&mut peer, tab, "StopFailure", json!({"error":"rate_limit"})).await;
+    hook(
+        &mut peer,
+        tab,
+        "StopFailure",
+        json!({"session_id": launch.session, "prompt_id": turn, "error": "rate_limit"}),
+    )
+    .await;
     let reset = now() / 1_000 * 1_000 + 60 * 60_000;
     let line = json!({
         "session_id": launch.session,
-        "prompt_id": "another",
+        "prompt_id": turn,
         "rate_limits": {"five_hour": {"used_percentage": 100, "resets_at": reset / 1_000}},
     });
     peer.send(&json!({"t":"ntf","op":"adapter.report","args":{
@@ -72,8 +82,12 @@ async fn a_claude_prompt_stop_400_ms_from_the_window_end_can_return_after_reset(
     }}))
     .await;
     wait("the prompt's whole-second reset", || {
-        let reset_at = adapter(&core, tab)?["binding"]["limit"]["resets_at"].clone();
-        (parse_limit_timestamp(reset_at.as_str()?) == Some(reset)).then_some(())
+        let adapter = adapter(&core, tab)?;
+        let reset_at = adapter["binding"]["limit"]["resets_at"].as_str()?;
+        (adapter["limit_stop"]["prompt"] == turn
+            && !adapter["limit_stop"]["read_at"].is_null()
+            && parse_limit_timestamp(reset_at) == Some(reset))
+        .then_some(())
     })
     .await;
     let service = core.service();
@@ -82,7 +96,7 @@ async fn a_claude_prompt_stop_400_ms_from_the_window_end_can_return_after_reset(
         let _db = handle.lock().unwrap();
         pair.first.reading(&core, 20, reset + 400);
     }
-    idle(&core, &mut peer, tab, &launch).await;
+    plan(&core, &pair.project, &accounts, &[], true);
     let spare = last_launch(&core);
     assert_resume(&spare, &pair.second, &launch);
     let current = json!({"id":tab["id"],"generation":2});
