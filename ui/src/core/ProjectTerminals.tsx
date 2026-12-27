@@ -16,7 +16,6 @@ import type { CoreActions } from "../data/projects-source";
 import type { Args, Result } from "../ipc/wire";
 import { CoreError, prepareOperation } from "../ipc/client";
 import type {
-  Common_Account,
   Common_AccountClient,
   Common_AccountMove,
   Common_AdapterHandover,
@@ -918,12 +917,13 @@ export function createProjectTerminals(
     if (current) closeTerminal(current);
   }
 
-  const [respawnPrompt, setRespawnPrompt] = createSignal<{
+  type RespawnPrompt = {
     terminal: Common_Terminal;
     choice: TerminalAgentChoice;
     onConsentRoute: () => boolean;
     canConfirm: () => boolean;
-  }>();
+  };
+  const [respawnPrompt, setRespawnPrompt] = createSignal<RespawnPrompt>();
   let respawnIntent = 0;
   const dismissRespawn = () => {
     respawnIntent += 1;
@@ -935,15 +935,15 @@ export function createProjectTerminals(
     void respawn(current);
   }
 
-  function respawn(current: Common_Terminal, confirmed?: TerminalAgentChoice) {
+  function respawn(current: Common_Terminal, confirmed?: RespawnPrompt) {
     if (busy()) return;
     clearRosterAttempt();
     setManagedLaunch(undefined);
     setAttemptedAgent(terminalAgent(current));
     setActivity("launching");
     const from = startPlace();
-    const onConsentRoute = captureConsentRoute();
-    const intent = ++respawnIntent;
+    const onConsentRoute = confirmed?.onConsentRoute ?? captureConsentRoute();
+    const intent = confirmed ? respawnIntent : ++respawnIntent;
     const stillHere = () => {
       const selected = terminal();
       return (
@@ -961,7 +961,7 @@ export function createProjectTerminals(
         binding &&
         connected?.welcome.features.includes("terminal_agent_launch")
       ) {
-        let choice = confirmed;
+        let choice = confirmed?.choice;
         if (!choice) {
           const { account, terminal_terms: terms } = await connected.request(
             "account.resolve",
@@ -1014,12 +1014,14 @@ export function createProjectTerminals(
           throw error;
         }
       } else await core.respawnTerminal(current, track);
-      // The tab is the one it was; a person who left it is not brought back.
-      setStartedAgent(
-        movedOn(from)
-          ? undefined
-          : { id: current.id, generation: current.generation + 1, from },
-      );
+      if (confirmed && (intent !== respawnIntent || !onConsentRoute())) return;
+      // Read focus before closing the question. An event for this restart can
+      // arrive before its reply and update the tab while the question is open.
+      const started = movedOn(from)
+        ? undefined
+        : { id: current.id, generation: current.generation + 1, from };
+      if (confirmed) setRespawnPrompt(undefined);
+      setStartedAgent(started);
     }, "shown");
   }
 
@@ -1230,7 +1232,7 @@ export function createProjectTerminals(
     confirmRespawn: () => {
       const pending = respawnPrompt();
       return pending?.canConfirm()
-        ? respawn(pending.terminal, pending.choice)
+        ? respawn(pending.terminal, pending)
         : undefined;
     },
     createShell: (onCreated: (id: string) => void) =>
@@ -2320,7 +2322,11 @@ export function ProjectTerminals(props: {
   createEffect(
     () => {
       const pending = props.controls.respawnPrompt();
-      return pending && !pending.canConfirm() ? pending : undefined;
+      return pending &&
+        (!pending.onConsentRoute() ||
+          (!action.running() && !pending.canConfirm()))
+        ? pending
+        : undefined;
     },
     (stale) => {
       if (!stale) return;
