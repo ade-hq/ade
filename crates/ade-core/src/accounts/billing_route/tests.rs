@@ -268,6 +268,43 @@ fn an_owned_key_route_omits_the_host_of_an_unreadable_address() {
 }
 
 #[test]
+fn a_claude_owned_key_route_refuses_an_override_to_its_own_vendor_without_naming_the_host() {
+    let files = Files::new();
+    let shown = files.claude(
+        json!({"env": {CLAUDE_ADDRESS: "https://api.anthropic.com"}}).to_string(),
+        false,
+    );
+    let refusal = owned_key_route_error(AccountClient::ClaudeCode, "account", shown.unwrap_err());
+    assert_eq!(refusal.code, ErrorCode::AccountUnusable);
+    assert_eq!(refusal.details["vendor"], json!("Anthropic"));
+    assert!(!refusal.details.contains_key("host"));
+}
+
+#[test]
+fn a_codex_owned_key_route_refuses_overrides_to_its_own_vendor_without_naming_the_host() {
+    let files = Files::new();
+    let cwd = files.path("checkout");
+    fs::create_dir(&cwd).unwrap();
+    for config in [
+        "openai_base_url = 'https://api.openai.com/v1'\n",
+        "model_provider = 'other'\n[model_providers.other]\nbase_url = 'https://api.openai.com/v1'\n",
+    ] {
+        fs::write(files.path("config.toml"), config).unwrap();
+        let shown = owned_key_settings(
+            &files.fs,
+            AccountClient::Codex,
+            files.root.path(),
+            &cwd,
+            &Environment::new(),
+        );
+        let refusal = owned_key_route_error(AccountClient::Codex, "account", shown.unwrap_err());
+        assert_eq!(refusal.code, ErrorCode::AccountUnusable);
+        assert_eq!(refusal.details["vendor"], json!("OpenAI"));
+        assert!(!refusal.details.contains_key("host"));
+    }
+}
+
+#[test]
 fn an_owned_key_route_names_the_config_when_another_provider_has_no_address() {
     let files = Files::new();
     fs::write(files.path("config.toml"), "model_provider = 'other'\n").unwrap();

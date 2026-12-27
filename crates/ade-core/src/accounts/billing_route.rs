@@ -297,16 +297,23 @@ pub(crate) fn require_owned_key_route(
 
 fn owned_key_route_error(client: AccountClient, id: &str, cause: NoPlan) -> Error<ErrorCode> {
     let mut details = json!({"account_id": id, "reason": "key_route"});
-    match client {
-        AccountClient::ClaudeCode => details["vendor"] = json!("Anthropic"),
-        AccountClient::Codex => details["vendor"] = json!("OpenAI"),
-        _ => {}
+    let vendor = match client {
+        AccountClient::ClaudeCode => Some(("Anthropic", "api.anthropic.com")),
+        AccountClient::Codex => Some(("OpenAI", "api.openai.com")),
+        _ => None,
+    };
+    if let Some((name, _)) = vendor {
+        details["vendor"] = json!(name);
     }
     if let NoPlan::Named(named, host) = cause {
         if let Some(path) = named.path.or(named.variable) {
             details["path"] = json!(path);
         }
-        if let Some(host) = host {
+        if let Some(host) = host
+            && vendor.is_none_or(|(_, official)| {
+                !host.trim_end_matches('.').eq_ignore_ascii_case(official)
+            })
+        {
             details["host"] = json!(host);
         }
     }
