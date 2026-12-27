@@ -1608,6 +1608,12 @@ fn admitted_claude_statuslines_publish_account_verdicts() {
     ];
     let mut duration = 20;
     let actual = cases.each_ref().map(|(case, windows, _)| {
+        if *case == "missing percent" {
+            // Each parser shape is independent of the preceding full window.
+            fx.db()
+                .execute("DELETE FROM account_readings WHERE account_id = ?1", [id])
+                .unwrap();
+        }
         session.payload["cost"]["total_api_duration_ms"] = json!(duration);
         duration += 1;
         session.payload["rate_limits"] = windows.clone();

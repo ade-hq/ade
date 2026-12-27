@@ -241,6 +241,122 @@ async fn send_status(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_window_without_a_reset_needs_a_finished_turn_to_show_room() {
+    let core = recovering();
+    let project = core.project("status-room");
+    let mut owner = core.owner().await;
+    let account = Account::register(
+        &core,
+        &mut owner,
+        "claude",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    of_an_organisation(&account, true);
+    let (started, launch) = core
+        .launch(&mut owner, &project, &account.id, "worker", "worker")
+        .await;
+    let terminal = started["terminal"].clone();
+    let peer = verified_claude(&core, &terminal, &launch, false).await;
+    let mut worker = Role {
+        id: started["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    };
+    idle(&core, &mut worker.peer, &worker.terminal, &worker.launch).await;
+
+    let mut events = core.owner().await;
+    ok(&events
+        .req("events.subscribe", json!({"topics":["accounts"]}))
+        .await);
+    send_status(
+        &mut worker.peer,
+        &worker.terminal,
+        &worker.launch,
+        "limit-without-reset",
+        json!({"five_hour":{"used_percentage":100}}),
+    )
+    .await;
+    let full = events.read().await;
+    assert_eq!(full["name"], "account.updated", "{full}");
+    assert_eq!(full["data"]["account"]["id"], account.id, "{full}");
+    let kept = &full["data"]["account"]["limits"];
+    assert_eq!(kept["verdict"], "full", "{full}");
+    assert_eq!(kept["windows"][0]["used_percent"], 100, "{full}");
+    assert!(kept["windows"][0]["resets_at"].is_null(), "{full}");
+
+    let room = json!({"five_hour":{"used_percentage":20}});
+    send_status(
+        &mut worker.peer,
+        &worker.terminal,
+        &worker.launch,
+        "cached-room",
+        room.clone(),
+    )
+    .await;
+    wait("the cached status line arrived", || {
+        let state = adapter(&core, &worker.terminal)?;
+        (state["last_status"][0] == "cached-room").then_some(())
+    })
+    .await;
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    let stored = store
+        .lock()
+        .unwrap()
+        .account(&account.id)
+        .unwrap()
+        .unwrap()
+        .account
+        .limits
+        .unwrap();
+    assert_eq!(
+        stored.windows[0].used_percent,
+        Some(100.into()),
+        "an unproven lower line must keep a full window with no reset time"
+    );
+    assert_eq!(stored.read_at, kept["read_at"].as_str().unwrap());
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), events.read())
+            .await
+            .is_err(),
+        "an unproven lower line must publish no account event"
+    );
+
+    worker
+        .reports(
+            "UserPromptSubmit",
+            json!({"prompt_id":"answered-room","prompt":"Continue working"}),
+        )
+        .await;
+    send_status(
+        &mut worker.peer,
+        &worker.terminal,
+        &worker.launch,
+        "answered-room",
+        room,
+    )
+    .await;
+    wait("the matching line arrived before Stop", || {
+        let state = adapter(&core, &worker.terminal)?;
+        (state["last_status"][0] == "answered-room").then_some(())
+    })
+    .await;
+    worker
+        .reports("Stop", json!({"prompt_id":"answered-room"}))
+        .await;
+    let updated = events.read().await;
+    assert_eq!(updated["name"], "account.updated", "{updated}");
+    assert_eq!(updated["data"]["account"]["id"], account.id, "{updated}");
+    let limits = &updated["data"]["account"]["limits"];
+    assert_eq!(limits["verdict"], "room", "{updated}");
+    assert_eq!(limits["windows"][0]["used_percent"], 20, "{updated}");
+    assert_ne!(limits["read_at"], kept["read_at"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_owner_can_confirm_a_full_account_and_its_next_turn_can_report_room() {
     confirmed_start_at_full(false).await;
 }
