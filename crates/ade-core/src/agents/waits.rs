@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use crate::{
     claude::Generation,
+    pty::lifecycle::limit_handover,
     store::{Store, StoreError},
     supervisor::timestamp,
     wire::{
@@ -179,6 +180,29 @@ pub(crate) fn read_with_mail(
             .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset))
     {
         wait = None;
+    }
+    if tab.binding.client == AccountClient::ClaudeCode
+        && wait
+            .as_ref()
+            .is_some_and(|wait| wait.reason == WaitReason::Limit)
+    {
+        let saved = if adapter.is_none() {
+            store.claude_generation(tab.id, tab.generation)?
+        } else {
+            None
+        };
+        if let Some(adapter) = adapter.or(saved.as_ref())
+            && limit_handover::planned_reset(
+                store,
+                &tab.binding.role_id,
+                tab.id,
+                tab.generation,
+                adapter,
+            )?
+            .is_some()
+        {
+            wait = None;
+        }
     }
     if matches!(
         &wait,

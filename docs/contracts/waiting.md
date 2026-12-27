@@ -68,7 +68,7 @@ A turn that Claude Code began by itself because a background command ended (task
 
 A session that was resumed at its limit keeps the `id` and `since` of its `limit_reset` too: the `id` names the generation that came to the limit. Event: adehq restarts while an agent stands after its reset. ADE-742.
 
-With `limit_reset` two rules join these. A limit in a managed dialogue does not wait when the core knows the reset and will send its line. And from the reset until the core has decided, at most 10 minutes, no new `limit` wait begins, so one reset gives one notice. Its words:
+With `limit_reset` two rules join these. A limit in a managed dialogue does not wait when the core knows the reset and will send its line. The same applies to a restored Claude Code session while its current generation has a planned automatic continuation after the limit reset (ADE-744). And from the reset until the core has decided, at most 10 minutes, no new `limit` wait begins, so one reset gives one notice. Its words:
 
 | Place | Russian | English |
 | --- | --- | --- |

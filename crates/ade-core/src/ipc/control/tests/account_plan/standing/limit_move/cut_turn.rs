@@ -1214,6 +1214,50 @@ async fn switching_the_plan_off_holds_a_restored_cut_even_with_reset_recovery_on
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switching_the_plan_off_shows_and_tells_the_restored_cut_limit_once() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let (pair, mut role, target, _) = setup(&core, &mut owner).await;
+    play(&mut role, "menu_open", in_an_hour()).await;
+    let _ = received(&launches);
+    let _ = assert_brought_back(&core, &role, &pair, &launches, 3).await;
+    let service = core.service();
+    service.notifications.test_capture(&service);
+    let reset = age_cut_limit(&core, &pair, &role, 3);
+    two_looks(&core).await;
+    assert_eq!(
+        shown_cut_reset(&mut owner, &pair, &role).await,
+        timestamp(reset)
+    );
+    assert!(waits(&mut owner, &pair, &role).await.is_null());
+    assert!(service.notifications.test_shown().is_empty());
+
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&target, None), (&pair.second, None)],
+        &[],
+        false,
+    );
+
+    let _ = waits_for(&mut owner, &pair, &role, "limit").await;
+    wait(
+        "the ordinary limit notice after the plan switch is off",
+        || (!service.notifications.test_shown().is_empty()).then_some(()),
+    )
+    .await;
+    two_looks(&core).await;
+    assert_eq!(
+        service.notifications.test_shown(),
+        ["Usage limit reached: the agent waits for you"]
+    );
+    assert!(terminal_generation(&core, &role.terminal, 3).is_some());
+    assert_no_launch(&core);
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restored_cut_requires_a_new_subscription_answer() {
     for method in ["silent", "api_key"] {
         let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -1319,7 +1363,12 @@ async fn a_failed_cut_turn_continuation_tells_the_person_once() {
     after_stop.open();
     let notices = wait("the failed continuation notice", || {
         let shown = service.notifications.test_shown();
-        (!shown.is_empty()).then_some(shown)
+        shown
+            .iter()
+            .any(|text| {
+                text == "worker could not continue after the Claude Code limit reset. Start the agent yourself."
+            })
+            .then_some(shown)
     })
     .await;
     assert_eq!(notices.len(), 1);
