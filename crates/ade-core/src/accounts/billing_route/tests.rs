@@ -1,0 +1,194 @@
+//! What a refusal names: the file or the variable and its kind, and nothing that is written there.
+
+use std::{fs, path::PathBuf, sync::Arc};
+
+use ade_platform::fake::{FakeConfig, platform};
+use serde_json::json;
+
+use super::*;
+
+/// Stands for a key, a token or an address.
+const VALUE: &str = "fixture-value-that-nobody-may-see";
+
+struct Files {
+    root: tempfile::TempDir,
+    fs: StdFs,
+}
+
+impl Files {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let (platform, _) = platform(FakeConfig::new(root.path())).unwrap();
+        let fs = StdFs::new(Arc::clone(&platform.paths));
+        Self { root, fs }
+    }
+
+    fn path(&self, file: &str) -> PathBuf {
+        self.root.path().join(file)
+    }
+
+    fn claude(&self, written: impl AsRef<[u8]>, token: bool) -> Shown {
+        fs::write(self.path("settings.json"), written).unwrap();
+        claude_config(&self.fs, self.root.path(), "settings.json", token)
+    }
+
+    fn codex(&self, written: &str) -> Shown {
+        fs::write(self.path("config.toml"), written).unwrap();
+        codex_config(&self.fs, self.root.path(), "config.toml", &mut Vec::new())
+    }
+
+    #[track_caller]
+    fn names(&self, shown: Shown, file: &str, kind: Kind) {
+        assert_eq!(shown, Err(in_file(kind, &self.path(file))));
+        assert!(!format!("{shown:?}").contains(VALUE), "{shown:?}");
+    }
+}
+
+fn with(name: &str) -> String {
+    json!({"env": {name: VALUE}}).to_string()
+}
+
+#[test]
+fn a_settings_file_is_named_with_what_pays_there() {
+    let files = Files::new();
+    for (name, kind) in [
+        ("ANTHROPIC_API_KEY", Kind::Key),
+        ("anthropic_api_key", Kind::Key),
+        ("ANTHROPIC_BASE_URL", Kind::Address),
+        ("ANTHROPIC_AUTH_TOKEN", Kind::Way),
+        ("ANTHROPIC_PROFILE", Kind::Way),
+        ("ANTHROPIC_CUSTOM_HEADERS", Kind::Way),
+        ("CLAUDE_CODE_USE_BEDROCK", Kind::Way),
+        ("CLAUDE_CODE_USE_MANTLE", Kind::Way),
+        ("CLAUDE_CODE_USE_ANTHROPIC_AWS", Kind::Way),
+        ("CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", Kind::Way),
+        ("ANTHROPIC_FEDERATION_RULE_ID", Kind::Way),
+        ("ANTHROPIC_CONFIG_DIR", Kind::Way),
+    ] {
+        println!("{name}");
+        files.names(files.claude(with(name), true), "settings.json", kind);
+    }
+    let command = json!({"apiKeyHelper": VALUE}).to_string();
+    files.names(
+        files.claude(command, true),
+        "settings.json",
+        Kind::KeyCommand,
+    );
+    // These work only beside a provider, and the last is no name of Claude Code's.
+    for name in [
+        "ANTHROPIC_AWS_WORKSPACE_ID",
+        "ANTHROPIC_MODEL",
+        "MY_ANTHROPIC_API_KEY",
+    ] {
+        assert_eq!(files.claude(with(name), true), Ok(()), "{name}");
+    }
+}
+
+/// `claude setup-token` makes the token of the person's own subscription.
+#[test]
+fn the_token_of_a_subscription_leaves_an_agent_at_work_only_where_it_stands_alone() {
+    let files = Files::new();
+    let alone = with(CLAUDE_TOKEN);
+    assert_eq!(files.claude(&alone, true), Ok(()));
+    files.names(files.claude(&alone, false), "settings.json", Kind::Way);
+
+    let beside = |name: &str| json!({"env": {CLAUDE_TOKEN: VALUE, name: VALUE}}).to_string();
+    for (name, kind) in [
+        (CLAUDE_KEY, Kind::Key),
+        ("ANTHROPIC_AUTH_TOKEN", Kind::Way),
+        (CLAUDE_ADDRESS, Kind::Address),
+    ] {
+        files.names(files.claude(beside(name), true), "settings.json", kind);
+    }
+    let command = json!({"env": {CLAUDE_TOKEN: VALUE}, "apiKeyHelper": VALUE}).to_string();
+    files.names(
+        files.claude(command, true),
+        "settings.json",
+        Kind::KeyCommand,
+    );
+}
+
+/// Where the requests go somewhere else, a key beside the address does not say who pays.
+#[test]
+fn another_address_or_way_to_pay_stands_above_a_key_beside_it() {
+    let files = Files::new();
+    let settings =
+        json!({"apiKeyHelper": VALUE, "env": {CLAUDE_KEY: VALUE, CLAUDE_ADDRESS: VALUE}});
+    files.names(
+        files.claude(settings.to_string(), true),
+        "settings.json",
+        Kind::Address,
+    );
+    let key = || Err(in_file(Kind::Key, &files.path("one.json")));
+    let address = || Err(in_file(Kind::Address, &files.path("two.json")));
+    let unreadable = || Err(in_file(Kind::Unreadable, &files.path("three.json")));
+    assert_eq!(first_of([Ok(()), key(), address()]), address());
+    assert_eq!(first_of([key(), address(), unreadable()]), unreadable());
+    assert_eq!(first_of([Err(NoPlan::Unproven), key()]), key());
+    assert_eq!(first_of([Ok(()), Ok(())]), Ok(()));
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_named_without_a_word_of_it() {
+    let files = Files::new();
+    let cut = format!(r#"{{"env": {{"ANTHROPIC_API_KEY": "{VALUE}"#);
+    let list = format!(r#"["{VALUE}"]"#);
+    let env = json!({"env": VALUE}).to_string();
+    for written in [cut.as_bytes(), list.as_bytes(), env.as_bytes(), b"\xff"] {
+        files.names(
+            files.claude(written, true),
+            "settings.json",
+            Kind::Unreadable,
+        );
+    }
+    let config = format!("openai_base_url = {VALUE}");
+    files.names(files.codex(&config), "config.toml", Kind::Unreadable);
+
+    fs::remove_file(files.path("settings.json")).unwrap();
+    fs::create_dir(files.path("settings.json")).unwrap();
+    let folder = claude_config(&files.fs, files.root.path(), "settings.json", true);
+    files.names(folder, "settings.json", Kind::Unreadable);
+    let absent = claude_config(&files.fs, files.root.path(), "absent.json", true);
+    assert_eq!(absent, Ok(()));
+}
+
+#[test]
+fn a_variable_of_the_environment_is_named_without_its_value() {
+    let mut env = Environment::new();
+    assert_eq!(first_of(claude_environment(&env)), Ok(()));
+    env.set("ANTHROPIC_MODEL", VALUE);
+    assert_eq!(first_of(claude_environment(&env)), Ok(()));
+    for (name, kind) in [
+        (CLAUDE_ADDRESS, Kind::Address),
+        ("CLAUDE_CODE_USE_MANTLE", Kind::Way),
+    ] {
+        env.set(name, VALUE);
+        let shown = first_of(claude_environment(&env));
+        assert_eq!(shown, Err(in_environment(kind, name)));
+        assert!(!format!("{shown:?}").contains(VALUE), "{shown:?}");
+    }
+}
+
+#[test]
+fn a_codex_config_is_named_where_it_sets_another_payer() {
+    let files = Files::new();
+    for written in [
+        format!("model_provider = \"{VALUE}\""),
+        format!("openai_base_url = \"{VALUE}\""),
+        format!("chatgpt_base_url = \"{VALUE}\""),
+        "forced_login_method = \"api\"".into(),
+    ] {
+        files.names(files.codex(&written), "config.toml", Kind::Way);
+    }
+    // A move cannot follow a profile or another store, and neither says who pays.
+    for written in ["profile = \"work\"", "sqlite_home = \"elsewhere\""] {
+        assert_eq!(files.codex(written), Err(NoPlan::Unproven), "{written}");
+    }
+    for written in [
+        "",
+        "model_provider = \"openai\"",
+        "forced_login_method = \"chatgpt\"",
+    ] {
+        assert_eq!(files.codex(written), Ok(()), "{written}");
+    }
+}

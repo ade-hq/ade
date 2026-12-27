@@ -11,6 +11,7 @@ use serde_json::json;
 
 use super::{
     Result,
+    billing_route::NoPlan,
     claude_question::{Live, Start},
     claude_usage,
     gate::Gates,
@@ -305,17 +306,29 @@ impl Service {
         whose: Whose,
     ) -> bool {
         non_metered(row)
-            && self.account_home(row).is_some_and(|home| {
-                super::billing_route::prepare(
-                    self,
-                    row.account.client,
-                    &home,
-                    cwd,
-                    env,
-                    codex_openai_thread,
-                    whose,
-                )
-            })
+            && self
+                .route_shown(row, cwd, env, codex_openai_thread, whose)
+                .is_ok()
+    }
+
+    fn route_shown(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &mut Environment,
+        codex_openai_thread: bool,
+        whose: Whose,
+    ) -> std::result::Result<(), NoPlan> {
+        let home = self.account_home(row).ok_or(NoPlan::Unproven)?;
+        super::billing_route::prepare(
+            self,
+            row.account.client,
+            &home,
+            cwd,
+            env,
+            codex_openai_thread,
+            whose,
+        )
     }
 
     /// The launch applies the shared SQLite directory only for enrolled, intact Codex homes.

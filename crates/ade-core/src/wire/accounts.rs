@@ -82,6 +82,15 @@ wire_enum!(AccountOverage {
     Possible,
     Unknown
 });
+wire_enum!(PaidElsewhereKind {
+    // A key: the account's own, one in a settings file, or one that its client names.
+    Key,
+    KeyCommand,
+    // Another address of the service. Who pays there is not known, nor with the two below.
+    Address,
+    Way,
+    Unreadable
+});
 wire_enum!(HomeLocation {
     ClientDefault,
     Ade,
@@ -347,6 +356,17 @@ pub enum Payer {
     Key,
     /// The client has never said it.
     Untold,
+}
+
+/// What pays for the work on an account in place of its plan, or hides who pays. It names the file or
+/// the variable and never holds a value from there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaidElsewhere {
+    pub kind: PaidElsewhereKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variable: Option<String>,
 }
 
 impl Account {
