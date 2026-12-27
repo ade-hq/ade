@@ -49,6 +49,7 @@ PY
 C=crates/ade-core/src
 P=ipc::control::tests::account_plan
 once=a_start_that_only_a_stored_token_refuses_asks_the_client_once
+session=a_new_session_that_only_a_stored_token_refuses_asks_the_client_once
 other=the_answer_for_one_start_serves_no_other
 two=one_start_puts_one_question_where_two_accounts_stand_so
 more=where_more_than_the_token_refuses_nobody_is_asked
@@ -57,7 +58,7 @@ since=a_sign_in_after_the_answer_stops_the_start_that_it_was_given_for
 late=a_start_whose_time_is_over_puts_no_further_question
 next=an_answer_serves_the_next_agent_only_while_the_same_sign_in_is_there
 read=a_payer_written_between_two_looks_is_no_token
-all="$once $other $two $more $unread $since $late $next $read"
+all="$once $session $other $two $more $unread $since $late $next $read"
 case $PART in
 compile)
   cargo clippy --locked --workspace --all-targets -- -D warnings && cargo clippy --locked -p ade-core --all-targets $F -- -D warnings && echo "CLIPPY clean" || failed=1
@@ -78,9 +79,11 @@ halves)
   M=$C/pty/lifecycle/managed_plan
   only=$all
   change $M/stored_token.rs "if !self.asked && !self.late" "if false && !self.asked && !self.late"
-  half "nobody is asked after the refusal" "$once=no_account" "$other=no_account" "$two=: Plan" "$unread=no_account" "$since=right: \"billing_unverified\""
+  half "nobody is asked after the refusal" "$once=no_account" "$session=no_account" "$other=no_account" "$two=: Plan" "$unread=no_account" "$since=right: \"billing_unverified\""
   change $M/stored_token.rs "if !self.asked && !self.late" "if !self.late"
-  half "a start asks again and again" "$once=the questions of one start" "$other=right: 1" "$two=: Token"
+  half "a start asks again and again" "$once=the questions of one start" "$session=the questions of one session" "$other=right: 1" "$two=: Token"
+  change $M/route.rs "asks_token.then_some(&mut token)" "None"
+  half "a new session asks nobody" "$session=no_account"
   change $M/stored_token.rs "if !self.asked && !self.late" "if !self.asked"
   half "the time of the start does not count" "$late=the account with the stored token"
   change $M/stored_token.rs "&& reasons.all(|reason| reason == UNVERIFIED || unread_gate(reason))" "&& reasons.next().is_some()"
