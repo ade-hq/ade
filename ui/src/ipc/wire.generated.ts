@@ -7286,6 +7286,7 @@ export type Common_RestartObstacle =
   | "background_unknown"
   | "limit_again"
   | "no_reading"
+  | "sign_in_unanswered"
   | "gate"
   | "paused"
   | "refused";

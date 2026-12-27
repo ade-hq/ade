@@ -50,9 +50,11 @@ export function restartObstacle(
   // A dialogue names its payer without an obstacle.
   const paid = wait.reason === "limit_reset" && wait.paid_elsewhere;
   const reason = wait.obstacle ?? (paid ? "metered" : undefined);
-  return reason === "unsupported"
-    ? reasons.unsupported(client && strings.accounts.clients[client])
-    : reason && reasons[reason];
+  if (reason === undefined) return undefined;
+  const words = reasons[reason];
+  return typeof words === "function"
+    ? words(client && strings.accounts.clients[client])
+    : words;
 }
 
 /** adehq went on for room once, and the limit refused again (ADE-987). */

@@ -2851,15 +2851,19 @@ export const en = {
         "it is not known whether background commands are left",
       limit_again: "the account's limit is used up again",
       no_reading: "there is no fresh limit reading",
+      sign_in_unanswered: (program: string | undefined) =>
+        `${program ?? "the agent program"} did not say who is signed in to the account`,
       gate: "the account's ceiling or the project's limit is reached",
       paused: "the project is paused",
       refused: "a start is not allowed right now",
     } satisfies Record<
-      Exclude<Common_RestartObstacle, "unsupported">,
+      Exclude<Common_RestartObstacle, "unsupported" | "sign_in_unanswered">,
       string
-    > & {
-      unsupported: (program: string | undefined) => string;
-    },
+    > &
+      Record<
+        "unsupported" | "sign_in_unanswered",
+        (program: string | undefined) => string
+      >,
     asksAboutHooks: (role: string) =>
       `${role}: Codex asks about ${appName}'s hooks`,
     answerInTerminal: "Answer in the terminal",
@@ -8338,7 +8342,7 @@ export const en = {
         no_account: "the role has no account",
         account_policy: "the account is not allowed here",
         account_removed: "the account was removed",
-        metered: "the account can spend past its plan",
+        metered: "work on this account can cost money",
         sign_in: "the account needs a sign-in",
         checkout: "the worktree is gone",
         identity_mismatch: "another session answered",

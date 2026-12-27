@@ -136,8 +136,8 @@ pub(crate) fn words(
         ),
         "account_removed" => ("the account was removed", "аккаунт удалён"),
         "metered" => (
-            "the account can spend past its plan",
-            "аккаунт может тратить сверх плана",
+            "work on this account can cost money",
+            "работа на этом аккаунте может стоить денег",
         ),
         "sign_in" => ("the account needs a sign-in", "аккаунту нужен вход"),
         "checkout" => ("the worktree is gone", "рабочей копии больше нет"),
