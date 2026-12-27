@@ -3,6 +3,8 @@
 //! with a key outside adehq since. Only the client knows it.
 use super::{all_accounts::works_on_all, failed_answers::agy, *};
 
+mod reopened;
+
 const MINUTE: i64 = 60_000;
 
 /// What stands against a start by the plan.

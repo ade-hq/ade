@@ -298,6 +298,22 @@ const OLD_NUMBERS: &str = "old numbers";
 /// In the account's folder: how this one is signed in, whatever the others answer.
 const CLAUDE_SIGNED_IN_WITH: &str = "claude-signed-in-with";
 
+/// In the account's folder: a byte for each time its client was asked who pays.
+const QUESTIONS: &str = "asked-who-pays";
+
+fn count_question(ctx: &ProcCtx, home: &str) {
+    if let Some(home) = ctx.environment().get(OsStr::new(home)) {
+        let path = Path::new(home).join(QUESTIONS);
+        let mut asked = fs::read(&path).unwrap_or_default();
+        asked.push(b'?');
+        fs::write(path, asked).unwrap();
+    }
+}
+
+fn questions(account: &Account) -> usize {
+    fs::read(account.home.join(QUESTIONS)).map_or(0, |asked| asked.len())
+}
+
 /// A Claude whose sign-in is `answer`.
 fn fake_claude(core: &mut Core, answer: Answer) {
     let (send, launches) = mpsc::channel();
@@ -305,6 +321,9 @@ fn fake_claude(core: &mut Core, answer: Answer) {
     core.machine.register_program(
         core.root.path().canonicalize().unwrap().join("bin/claude"),
         Arc::new(move |ctx: ProcCtx, args| {
+            if claude_answers::asked(&args) {
+                count_question(&ctx, "CLAUDE_CONFIG_DIR");
+            }
             let words: Vec<_> = args.iter().map(String::as_str).collect();
             let told = *answer.lock().unwrap();
             // A client whose limits nobody can read, and which still says who is signed in.
@@ -385,6 +404,9 @@ fn fake_claude(core: &mut Core, answer: Answer) {
 /// either.
 fn codex_that_says(core: &Core, answer: Answer) -> mpsc::Receiver<Launch> {
     fake_codex_with_requests(core, move |ctx, method| {
+        if method == "account/read" {
+            count_question(ctx, "CODEX_HOME");
+        }
         let asked = matches!(method, "account/read" | "account/rateLimits/read");
         if asked && answer.lock().unwrap().is_none() {
             ctx.exit(1);
