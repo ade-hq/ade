@@ -7494,6 +7494,42 @@ export const ru: typeof en = {
       startAfterReset: "adehq сам не продолжит: запустите агента после сброса.",
       startWhenLimitFree:
         "adehq сам не продолжит: запустите агента, когда лимит освободится.",
+      /** ADE-1075: the same after a stop at a bound that the person set. */
+      raiseAndStart: {
+        ceiling: `${appName} сам не продолжит: поднимите или уберите потолок и запустите агента.`,
+        share: `${appName} сам не продолжит: увеличьте или уберите предел и запустите агента.`,
+        overflow: `${appName} сам не продолжит: поднимите или уберите порог и запустите агента.`,
+      },
+      /** A bound of nothing: nothing was reached, and no reset ends it. */
+      nothingStarts: {
+        ceiling: `Потолок ${percentOf(0)}: агенты на этом аккаунте не запускаются. Поднимите или уберите потолок и запустите агента.`,
+        share: `Предел проекта ${percentOf(0)}: агенты проекта на этом аккаунте не запускаются. Увеличьте или уберите предел и запустите агента.`,
+      },
+      boundTimePassed: {
+        ceiling: (limit: number) =>
+          `Агент остановлен на потолке ${percentOf(limit)}, время сброса прошло. Запустите агента сами.`,
+        share: (limit: number) =>
+          `Агент остановлен на пределе проекта ${percentOf(limit)}, время сброса прошло. Запустите агента сами.`,
+        overflow: (limit: number) =>
+          `Агент остановлен на пороге ${percentOf(limit)} для резервного списка, время сброса прошло. Запустите агента сами.`,
+      },
+      boundHasRoom: {
+        ceiling: (limit: number) =>
+          `Расход снова ниже потолка ${percentOf(limit)}. Запустите агента сами.`,
+        share: (limit: number) =>
+          `Расход снова ниже предела проекта ${percentOf(limit)}. Запустите агента сами.`,
+        overflow: (limit: number) =>
+          `Расход снова не выше порога ${percentOf(limit)} для резервного списка. Запустите агента сами.`,
+      },
+      boundLifted: {
+        ceiling: (limit: number) =>
+          `Потолок ${percentOf(limit)}, на котором остановлен агент, больше не действует. Запустите агента сами.`,
+        share: (limit: number) =>
+          `Предел проекта ${percentOf(limit)}, на котором остановлен агент, больше не действует. Запустите агента сами.`,
+        overflow: (limit: number) =>
+          `Порог ${percentOf(limit)} для резервного списка, на котором остановлен агент, больше не действует. Запустите агента сами.`,
+      },
+      signInAndStart: "Войдите в аккаунт снова и запустите агента сами.",
       /** ADE-710: the stop waits for a command that the agent left running. */
       waitsForCommand: (until: string) =>
         `Агент ждёт свою фоновую команду, ${appName} остановит его не позже ${moment(until)}.`,

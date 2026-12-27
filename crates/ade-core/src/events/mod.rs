@@ -38,7 +38,7 @@ struct State {
     journal: VecDeque<Entry>,
     next_connection: ConnectionId,
     connections: BTreeMap<ConnectionId, Outbox>,
-    // The last journaled view of each tab still at a vendor-limit stop.
+    // The last journaled view of each tab still stopped at a limit or a bound.
     stopped_limits: BTreeMap<String, StoppedLimitView>,
 }
 
@@ -47,15 +47,17 @@ struct StoppedLimitView {
     generation: u64,
     answer: Option<bool>,
     room: bool,
+    lifted: bool,
     block: Option<AccountMoveBlocked>,
 }
 
 impl StoppedLimitView {
     fn of(terminal: &Terminal) -> Option<Self> {
-        terminal.stopped_at_vendor_limit().then(|| Self {
+        terminal.stopped_at_gate().then(|| Self {
             generation: terminal.generation,
             answer: terminal.limit_goes_on,
             room: terminal.limit_room,
+            lifted: terminal.bound_lifted,
             block: terminal.account_move_blocked.clone(),
         })
     }

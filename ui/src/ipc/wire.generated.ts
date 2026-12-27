@@ -1926,6 +1926,7 @@ export type Common_Terminal = {
   gate_waits_until?: Common_Timestamp;
   limit_goes_on?: boolean;
   limit_room?: true;
+  bound_lifted?: true;
   background?: Common_Background;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;

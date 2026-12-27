@@ -227,26 +227,28 @@ pub struct Terminal {
     /// time at the latest (accounts.md 4.4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_waits_until: Option<Timestamp>,
-    /// Whether the agent stopped at its subscription limit has a way on without the person.
+    /// Whether the agent that adehq stopped at its subscription limit, or at a bound that the person
+    /// set, has a way on without the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_goes_on: Option<bool>,
-    /// Room on the account was asked for after that stop, so its limit is known to be over. Only
+    /// Room under that limit or bound was asked for after the stop, so it is known to be over. Only
     /// beside `limit_goes_on: false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limit_room: bool,
+    /// The bound that stopped the agent was raised or taken away since. Only beside
+    /// `limit_goes_on: false`, and never for the subscription limit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bound_lifted: bool,
     /// The turn is over, and the agent waits for work of its own and not for the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Background>,
 }
 
 impl Terminal {
-    pub(crate) fn stopped_at_vendor_limit(&self) -> bool {
+    /// The subscription limit or a bound of the person's has stopped the agent.
+    pub(crate) fn stopped_at_gate(&self) -> bool {
         matches!(self.state, State::Exited | State::Lost)
-            && self
-                .agent
-                .as_ref()
-                .and_then(|agent| agent.binding.gate_stop.as_ref())
-                .is_some_and(|stop| stop.gate == super::accounts::LimitGateKind::VendorLimit)
+            && (self.agent.as_ref()).is_some_and(|agent| agent.binding.gate_stop.is_some())
     }
 }
 
@@ -294,7 +296,8 @@ pub struct HandSession {
 
 impl Terminal {
     /// What the connection sees by its features `agents`, `accounts`, `window_close` and
-    /// `unread_wait`, `try_failed_wait` and `limit_goes_on`, which `limit_room` goes with.
+    /// `unread_wait`, `try_failed_wait` and `limit_goes_on`, which `limit_room` and
+    /// `bound_lifted` go with.
     pub(crate) fn filter_features(
         &mut self,
         (agents, accounts, window_close, late): (bool, bool, bool, LateWaits),
@@ -329,6 +332,7 @@ impl Terminal {
         if !agents || !accounts || !late.limit_goes_on {
             self.limit_goes_on = None;
             self.limit_room = false;
+            self.bound_lifted = false;
         }
     }
 }

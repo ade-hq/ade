@@ -7463,6 +7463,43 @@ export const en = {
         "adehq will not go on by itself: start the agent after the reset.",
       startWhenLimitFree:
         "adehq will not go on by itself: start the agent when the limit is free.",
+      /** ADE-1075: the same after a stop at a bound that the person set. */
+      raiseAndStart: {
+        ceiling: `${appName} will not go on by itself: raise or remove the ceiling and start the agent.`,
+        share: `${appName} will not go on by itself: raise or remove the limit and start the agent.`,
+        overflow: `${appName} will not go on by itself: raise or remove the maximum and start the agent.`,
+      },
+      /** A bound of nothing: nothing was reached, and no reset ends it. */
+      nothingStarts: {
+        ceiling: `${percentOf(0)} ceiling: agents do not start on this account. Raise or remove the ceiling and start the agent.`,
+        share: `Project limit ${percentOf(0)}: this project's agents do not start on this account. Raise or remove the limit and start the agent.`,
+      },
+      boundTimePassed: {
+        ceiling: (limit: number) =>
+          `The agent stopped at the ${percentOf(limit)} ceiling, and the reset time has passed. Start the agent yourself.`,
+        share: (limit: number) =>
+          `The agent stopped at the project limit of ${percentOf(limit)}, and the reset time has passed. Start the agent yourself.`,
+        overflow: (limit: number) =>
+          `The agent stopped at the ${percentOf(limit)} overflow maximum, and the reset time has passed. Start the agent yourself.`,
+      },
+      boundHasRoom: {
+        ceiling: (limit: number) =>
+          `Use is below the ${percentOf(limit)} ceiling again. Start the agent yourself.`,
+        share: (limit: number) =>
+          `Use is below the project limit of ${percentOf(limit)} again. Start the agent yourself.`,
+        overflow: (limit: number) =>
+          `Use is no longer above the ${percentOf(limit)} overflow maximum. Start the agent yourself.`,
+      },
+      boundLifted: {
+        ceiling: (limit: number) =>
+          `The ${percentOf(limit)} ceiling that stopped the agent no longer applies. Start the agent yourself.`,
+        share: (limit: number) =>
+          `The project limit of ${percentOf(limit)} that stopped the agent no longer applies. Start the agent yourself.`,
+        overflow: (limit: number) =>
+          `The ${percentOf(limit)} overflow maximum that stopped the agent no longer applies. Start the agent yourself.`,
+      },
+      signInAndStart:
+        "Sign in to the account again and start the agent yourself.",
       /** ADE-710: the stop waits for a command that the agent left running. */
       waitsForCommand: (until: string) =>
         `The agent is waiting for its background command; ${appName} will stop it by ${moment(until)}.`,

@@ -1314,10 +1314,7 @@ impl Manager {
             terminal.accounts = store
                 .claude_account(&terminal.id, terminal.generation)?
                 .map(|binding| vec![binding]);
-            if matches!(terminal.state, State::Exited | State::Lost)
-                && binding.gate_stop.as_ref().is_some_and(|stop| {
-                    stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
-                })
+            if matches!(terminal.state, State::Exited | State::Lost) && binding.gate_stop.is_some()
             {
                 let account = terminal
                     .accounts
@@ -1344,13 +1341,14 @@ impl Manager {
                                 && generation.n == terminal.generation
                         })
                         .and_then(|generation| generation.ended_at);
-                    terminal.limit_room = lifecycle::managed_plan::room_since_stop(
-                        store,
-                        project,
-                        ((&terminal.id, terminal.generation), ended),
-                        stop,
-                        &account.account_id,
-                    )?;
+                    (terminal.limit_room, terminal.bound_lifted) =
+                        lifecycle::managed_plan::over_since_stop(
+                            store,
+                            project,
+                            ((&terminal.id, terminal.generation), ended),
+                            stop,
+                            &account.account_id,
+                        )?;
                 }
             }
             let model_change = adapter
@@ -1893,7 +1891,7 @@ impl Manager {
             return Ok(None);
         }
         let view = self.load_view(service, store, row.clone())?;
-        Ok(view.stopped_at_vendor_limit().then_some(view))
+        Ok(view.stopped_at_gate().then_some(view))
     }
 
     pub(crate) fn publish_limit_answer_change(

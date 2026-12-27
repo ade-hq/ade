@@ -225,10 +225,15 @@ fn limit_billing(account: &crate::store::AccountRecord) -> Option<bool> {
         .then_some(true)
 }
 
-pub(crate) fn limit_account_terms(account: &crate::store::AccountRecord) -> (Option<bool>, bool) {
+/// What of the account itself decides what a stopped tab says. The ceiling can be the bound that
+/// stopped the agent.
+pub(crate) type LimitTerms = (Option<bool>, bool, Option<u8>);
+
+pub(crate) fn limit_account_terms(account: &crate::store::AccountRecord) -> LimitTerms {
     (
         limit_billing(account),
         duty::limit_successor_eligible(account),
+        account.account.limit_ceiling_percent,
     )
 }
 

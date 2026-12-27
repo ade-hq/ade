@@ -2,6 +2,7 @@ import type {
   Common_Account,
   Common_AccountGateStop,
   Common_AccountLimitGate,
+  Common_AccountPlanGate,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { standingCeiling } from "./unmeasured";
@@ -107,6 +108,121 @@ export function limitOverLine(
   if (stop?.gate !== "vendor_limit" || goesOn !== false) return null;
   if (room) return text.limitHasReset;
   return passed(stop.resets_at, now) ? text.resetTimePassed : null;
+}
+
+/** The kinds of bound that a person sets, by the words for them. */
+type Bound = "ceiling" | "share" | "overflow";
+const bounds: Partial<Record<Common_AccountPlanGate["kind"], Bound>> = {
+  ceiling: "ceiling",
+  project_share: "share",
+  five_hour_share: "share",
+  overflow_maximum: "overflow",
+};
+
+type ReachedBound = {
+  kind: Bound;
+  limit: number;
+  resetsAt: string | null | undefined;
+};
+
+/** The bounds of the project's plan that hold the account by `now`. */
+function planBounds(
+  gates: Common_AccountPlanGate[],
+  now: number,
+): ReachedBound[] {
+  return gates.flatMap(({ kind, limit_percent, gate }) => {
+    const bound = bounds[kind];
+    return bound &&
+      limit_percent !== null &&
+      gate.state === "at" &&
+      !passed(gate.resets_at, now)
+      ? [{ kind: bound, limit: limit_percent, resetsAt: gate.resets_at }]
+      : [];
+  });
+}
+
+/** A bound that holds the account, and what the person does about it. */
+function boundHolds({ kind, limit, resetsAt }: ReachedBound): string {
+  if (limit === 0 && kind !== "overflow") return text.nothingStarts[kind];
+  const reset = resetsAt ?? null;
+  const reached = {
+    ceiling: text.ceilingReached,
+    share: text.shareReached,
+    overflow: text.overflowExceeded,
+  }[kind](limit, reset);
+  return `${reached}. ${reset ? text.startAfterReset : text.raiseAndStart[kind]}`;
+}
+
+/** What the tab of a stopped agent knows of its stop and its account. */
+export type StopFacts = {
+  stop: Common_AccountGateStop | undefined;
+  now: number;
+  /** `limit_goes_on`, `limit_room` and `bound_lifted` of the tab. */
+  goesOn: boolean | undefined;
+  room: boolean | undefined;
+  lifted: boolean | undefined;
+  /** The account's ceiling and the project's share, and the bounds of its plan. */
+  gates: RoleGate[];
+  plan: Common_AccountPlanGate[];
+  /** The subscription's own limit refuses a start now, and another line says so. */
+  full: boolean;
+  signedOut: boolean;
+};
+
+/**
+ * What the person has to do where nothing else starts the agent that adehq
+ * stopped at a limit or a bound (core-ipc.md, `limit_goes_on`). A bound that
+ * holds the account now comes first, since the start is refused there.
+ * `signIn`: a sign-in goes before that start. No `line`: another one speaks of
+ * the subscription's limit. Null where `roleGateLine` has the words.
+ */
+export function ownStartLine(
+  facts: StopFacts,
+): { line: string | null; signIn: boolean } | null {
+  const { stop, now, goesOn, room, lifted, full, signedOut } = facts;
+  if (!stop || goesOn !== false) return null;
+  const starts = (line: string) =>
+    signedOut
+      ? { line: text.signInAndStart, signIn: true }
+      : { line, signIn: false };
+  const kind = bounds[stop.gate];
+  if (!kind) {
+    const line = full ? null : limitOverLine(stop, now, goesOn, room);
+    return line === null ? null : starts(line);
+  }
+  const limit = stop.limit_percent;
+  const holding =
+    room || lifted || passed(stop.resets_at, now)
+      ? [
+          ...facts.gates.flatMap((one) =>
+            one.limit != null && holds(one, now)
+              ? [
+                  {
+                    kind: one.kind,
+                    limit: one.limit,
+                    resetsAt: one.gate?.resets_at,
+                  },
+                ]
+              : [],
+          ),
+          ...planBounds(facts.plan, now),
+        ][0]
+      : { kind, limit, resetsAt: stop.resets_at };
+  if (holding) return { line: boundHolds(holding), signIn: false };
+  if (full) return { line: null, signIn: false };
+  // A sign-out takes the numbers away, so an unknown bound is not the reason then.
+  const unknown = facts.gates.find((gate) => gate.gate?.state === "unknown");
+  if (unknown && !signedOut)
+    return {
+      line: gateLine(unknown.kind, unknown.limit, unknown.gate, unknown.never),
+      signIn: false,
+    };
+  const words = lifted
+    ? text.boundLifted
+    : room
+      ? text.boundHasRoom
+      : text.boundTimePassed;
+  return starts(words[kind](limit));
 }
 
 /**

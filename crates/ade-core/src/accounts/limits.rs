@@ -632,7 +632,7 @@ impl Service {
             return Ok(None);
         }
         let id = row.account.id.clone();
-        self.publish_account(row, false);
+        self.publish_account_after_limit_answer(store, row);
         Ok(Some(id))
     }
 

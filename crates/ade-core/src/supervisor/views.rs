@@ -311,6 +311,7 @@ pub(crate) fn terminal(
         gate_waits_until: None,
         limit_goes_on: None,
         limit_room: false,
+        bound_lifted: false,
         background: None,
         output_epoch: current.map_or_else(
             || row.id.clone(),

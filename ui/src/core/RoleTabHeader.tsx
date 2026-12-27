@@ -21,13 +21,14 @@ import {
   supportsFullLimit,
 } from "./FullLimitConfirmation";
 import {
+  SignInLink,
   AccountPlanStatus,
   roleTitle,
   useRoleAccountPlan,
 } from "../accounts/AccountPlanStatus";
 import {
   commandWaitLine,
-  limitOverLine,
+  ownStartLine,
   nextGateReset,
   roleGateLine,
   type RoleGate,
@@ -958,28 +959,53 @@ export function RoleTabHeader(props: {
   };
   // The limit that stopped the role is over and only the person starts it. An account
   // that has reached its next limit since still refuses the start, and its line says so.
-  const limitOver = () =>
-    reachedLimit()
-      ? null
-      : limitOverLine(
-          agent().gate_stop,
-          clock(),
-          props.terminal.limit_goes_on,
-          props.terminal.limit_room,
-        );
+  const ownStart = () => {
+    const account = currentAccount();
+    const planned = accountPlan.enabled()
+      ? accountPlan.preview.result()?.limits
+      : undefined;
+    const signIn = readingAccount()?.sign_in.state;
+    return ownStartLine({
+      stop: agent().gate_stop,
+      now: clock(),
+      goesOn: props.terminal.limit_goes_on,
+      room: props.terminal.limit_room,
+      lifted: props.terminal.bound_lifted,
+      gates: gates(),
+      plan: planned?.find((row) => row.account_id === account)?.gates ?? [],
+      full: reachedLimit() !== undefined,
+      signedOut: signIn === "signed_out" || signIn === "expired",
+    });
+  };
+  /** The account to sign in to, unless the plan's own row below links there. */
+  const signInHere = () => {
+    const account = currentAccount();
+    if (!account || !ownStart()?.signIn) return undefined;
+    const plan = accountPlan.enabled()
+      ? accountPlan.preview.result()
+      : undefined;
+    const linked =
+      plan?.reason === "signed_out" &&
+      plan.skipped.find((row) => row.reason === "signed_out")?.account_id ===
+        account;
+    return linked && !moveNotice() && !noRoomSaid() ? undefined : account;
+  };
   // Why the role stopped, stops at the end of its turn or cannot start.
-  const gateReason = () =>
-    commandWaitLine(
-      limitOver() ??
-        roleGateLine(
-          agent().gate_stop,
-          gates(),
-          clock(),
-          props.terminal.limit_goes_on,
-        ),
+  const gateReason = () => {
+    const own = ownStart();
+    return commandWaitLine(
+      own
+        ? own.line
+        : roleGateLine(
+            agent().gate_stop,
+            gates(),
+            clock(),
+            props.terminal.limit_goes_on,
+          ),
       props.terminal.gate_waits_until,
       clock(),
     );
+  };
   /** The role account's reading, as the core last published it or listed it. */
   const readingAccount = () =>
     liveAccount() ??
@@ -2431,6 +2457,14 @@ export function RoleTabHeader(props: {
         {(reason) => (
           <p class="role-tab-gate" role="status">
             {reason()}
+            <Show when={signInHere()}>
+              {(account) => (
+                <>
+                  {" "}
+                  <SignInLink account={account()} />
+                </>
+              )}
+            </Show>
           </p>
         )}
       </Show>
@@ -3716,7 +3750,8 @@ export function RoleTabHeader(props: {
               props.terminal,
               accountLabel,
               clock(),
-              limitNote()?.limit || limitOver() !== null,
+              limitNote()?.limit,
+              !!ownStart()?.line,
             )}
             <Show when={blockedByHold(props.terminal)}>
               {" "}

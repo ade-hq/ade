@@ -434,17 +434,21 @@ export function moveBlockedText(terminal: Common_Terminal): string {
  * The same in the agent's own tab, which has the room to name the account. While
  * the tab shows what stopped the agent in a line of its own, that is not said
  * twice; without that line, as after the reset, it stands here. `limitShown`: the
- * tab has a line on the limit of the agent's account.
+ * tab has a line on the limit of the agent's account. `boundShown`: its line
+ * names the bound of the stop, or what the person does after it.
  */
 export function moveNoticeText(
   terminal: Common_Terminal,
   label: (account: string) => string,
   now: number,
   limitShown = false,
+  boundShown = false,
 ): string {
   const stopped = stoppedByPlan(terminal);
   const said =
-    stopShown(terminal.agent?.gate_stop, now) || (limitShown && !stopped);
+    boundShown ||
+    stopShown(terminal.agent?.gate_stop, now) ||
+    (limitShown && !stopped);
   const first = blockedBy(terminal);
   if (first?.reason === "slowed") {
     const next = text.moveKeepsReserve(label(first.account), first.until);

@@ -267,8 +267,10 @@ impl Store {
         )
     }
 
-    /// Whether an agent on the account has stopped at the limit of its subscription from `from` on
-    /// and before `to`, with its tab still open. One statement; without `from` any stop counts.
+    /// Whether an open tab of the account can say more after a reading at `to`, where the one before
+    /// was asked for at `from`: its agent has stopped at the limit of the subscription between them,
+    /// or stands stopped at a bound of the person's, which the verdict of a reading does not know.
+    /// One statement; without `from` any stop counts.
     pub(crate) fn stopped_at_limit_between(
         &self,
         account: &str,
@@ -279,9 +281,11 @@ impl Store {
             "SELECT EXISTS (SELECT 1 FROM terminals t JOIN generations g
              ON g.terminal_id = t.id AND g.n = t.generation
              WHERE t.closed_at IS NULL AND t.state IN ('exited', 'lost')
-               AND (?2 IS NULL OR g.ended_at >= ?2) AND g.ended_at < ?3
                AND json_extract(g.launch, '$.account_id') = ?1
-               AND json_extract(g.launch, '$.adapter.binding.gate_stop.gate') = 'vendor_limit')",
+               AND CASE json_extract(g.launch, '$.adapter.binding.gate_stop.gate')
+                   WHEN 'vendor_limit' THEN (?2 IS NULL OR g.ended_at >= ?2) AND g.ended_at < ?3
+                   ELSE json_extract(g.launch, '$.adapter.binding.gate_stop.gate') IS NOT NULL
+                   END)",
             params![account, from, to],
             |row| row.get(0),
         )?)

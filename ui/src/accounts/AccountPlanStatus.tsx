@@ -63,6 +63,17 @@ export function accountSettingsId(accountId: string) {
   return `account-${accountId}`;
 }
 
+/** «Войти в аккаунт»: opens this account in the settings. */
+export function SignInLink(props: { account: string }) {
+  const href = () =>
+    `${settingsHref("accounts")}#${accountSettingsId(props.account)}`;
+  return (
+    <a href={href()} onClick={(event) => followInApp(event, href())}>
+      {text.signIn}
+    </a>
+  );
+}
+
 export function roleTitle(title: string) {
   const worker = /^(?:Worker|Воркер|Исполнитель) (\d+)$/.exec(title);
   return worker?.[1] ? text.worker(worker[1]) : title;

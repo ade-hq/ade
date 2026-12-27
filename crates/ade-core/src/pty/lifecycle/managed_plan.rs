@@ -190,26 +190,30 @@ enum SinceStop {
     Raised,
 }
 
-/// Whether room was asked for on the account of this stopped agent after its stop, at `ended`.
-/// A reading from before that says nothing, so the plan is not read for it.
-pub(crate) fn room_since_stop(
+/// Whether room was asked for on the account of this stopped agent after its stop, at `ended`, and
+/// whether the bound of the stop was raised or taken away since. A reading from before the stop says
+/// nothing of the vendor's limit, so the plan is not read for it.
+pub(crate) fn over_since_stop(
     store: &Store,
     project: &str,
     (stopped, ended): ((&str, u64), Option<i64>),
     stop: &AccountGateStop,
     account: &str,
-) -> std::result::Result<bool, StoreError> {
+) -> std::result::Result<(bool, bool), StoreError> {
     let Some(row) = store.account(account)? else {
-        return Ok(false);
+        return Ok((false, false));
     };
-    let Some(reading) = &row.account.limits else {
-        return Ok(false);
-    };
-    let asked = store.limit_evidence_at(account, reading)?;
-    if asked.zip(ended).is_none_or(|(asked, ended)| asked <= ended) {
-        return Ok(false);
+    if stop.gate == gate::GateKind::VendorLimit {
+        let asked = match &row.account.limits {
+            Some(reading) => store.limit_evidence_at(account, reading)?,
+            None => None,
+        };
+        if asked.zip(ended).is_none_or(|(asked, ended)| asked <= ended) {
+            return Ok((false, false));
+        }
     }
-    Ok(since_stop(store, project, stopped, stop, &row)? == SinceStop::Room)
+    let since = since_stop(store, project, stopped, stop, &row)?;
+    Ok((since == SinceStop::Room, since == SinceStop::Raised))
 }
 
 fn since_stop(

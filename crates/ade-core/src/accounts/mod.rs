@@ -1210,7 +1210,7 @@ impl Service {
         &self,
         store: &Store,
         row: AccountRecord,
-        before: (Option<bool>, bool),
+        before: crate::tasks::ended::LimitTerms,
     ) -> Account {
         let after = crate::tasks::ended::limit_account_terms(&row);
         let account = self.publish_account(row, false);

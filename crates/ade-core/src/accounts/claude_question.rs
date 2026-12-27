@@ -632,7 +632,7 @@ impl Service {
                         .save_account_limits(&mut row, None, at)
                         .map_err(store_error)?
                 {
-                    self.publish_account(row.clone(), false);
+                    self.publish_account_after_limit_answer(&store, row.clone());
                 }
                 return Ok((self.limit_result(id, row.account.limits, at), false));
             }
