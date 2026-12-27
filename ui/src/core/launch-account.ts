@@ -233,7 +233,7 @@ export const chargedHint = (preview: LaunchPreview | undefined) =>
     : undefined;
 
 export const chargeCheckHint = (preview: LaunchPreview | undefined) =>
-  preview?.charge_check_account_id &&
+  preview?.charge_check &&
   !preview.next &&
   !preview.choice?.applies &&
   !isPaused(preview) &&

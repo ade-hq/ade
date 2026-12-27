@@ -217,7 +217,11 @@ pub(super) fn unchecked_account(
 }
 
 const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
-const CHARGE_CHECK_ACCOUNT: &str = "charge_check_account_id";
+const CHARGE_CHECK: &str = "charge_check";
+
+fn charge_check_value(account_id: &str) -> serde_json::Value {
+    json!({ "account_id": account_id })
+}
 
 /// The one charge-check budget for a person's start, including any fallback after a refusal.
 #[derive(Default)]
@@ -1845,7 +1849,7 @@ fn choose_with(
             if let Some(account) = charge_check {
                 failure
                     .details
-                    .insert(CHARGE_CHECK_ACCOUNT.into(), json!(account));
+                    .insert(CHARGE_CHECK.into(), charge_check_value(&account));
             }
             criteria.name_by_hand(service, &store, &asker, &mut failure)?;
             Err(failure)
@@ -2973,7 +2977,7 @@ pub(crate) fn preview(
     if next.is_none()
         && let Some(account) = charge_check
     {
-        answer.insert(CHARGE_CHECK_ACCOUNT.into(), json!(account));
+        answer.insert(CHARGE_CHECK.into(), charge_check_value(&account));
     }
     answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));
     Ok(answer)

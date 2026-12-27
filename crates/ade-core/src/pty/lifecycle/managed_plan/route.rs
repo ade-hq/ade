@@ -750,7 +750,9 @@ impl Press {
         if accounts::moves::metered_refusal(&row).is_some() {
             let mut cause = unusable(id, "metered");
             if preview && self.own_charge_only(service, db, source, &row)? {
-                cause.details.insert(CHARGE_CHECK_ACCOUNT.into(), json!(id));
+                cause
+                    .details
+                    .insert(CHARGE_CHECK.into(), charge_check_value(id));
             }
             return Err(cause);
         }
@@ -980,7 +982,7 @@ impl Press {
                     if !carried {
                         return Err(cause);
                     }
-                    own_charge_check = cause.details.get(CHARGE_CHECK_ACCOUNT).cloned();
+                    own_charge_check = cause.details.get(CHARGE_CHECK).cloned();
                     own = no_room_there(&source.account_id, &cause);
                 }
                 Err(cause) => return Err(cause),
@@ -1032,8 +1034,8 @@ impl Press {
             ) {
                 Ok(pick) => pick,
                 Err(mut cause) => {
-                    if let Some(account) = own_charge_check {
-                        cause.details.insert(CHARGE_CHECK_ACCOUNT.into(), account);
+                    if let Some(check) = own_charge_check {
+                        cause.details.insert(CHARGE_CHECK.into(), check);
                     }
                     return Err(forbidden.unwrap_or(cause));
                 }
@@ -1284,7 +1286,7 @@ pub(super) fn preview_launch(
         Err(cause) if cause.code == ErrorCode::NoAccount || stands_in_the_way(&cause) => {
             slowed = cause.details.get(SLOWED_FROM).cloned();
             skipped = passed_over(&cause);
-            charge_check = cause.details.get(CHARGE_CHECK_ACCOUNT).cloned();
+            charge_check = cause.details.get(CHARGE_CHECK).cloned();
             (None, Some(reason_of(&cause)), until_of(&cause.details))
         }
         Err(cause) => return Err(cause),
@@ -1309,8 +1311,8 @@ pub(super) fn preview_launch(
         "choice": choice,
     }));
     answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));
-    if !paused && let Some(account) = charge_check {
-        answer.insert(CHARGE_CHECK_ACCOUNT.into(), account);
+    if !paused && let Some(check) = charge_check {
+        answer.insert(CHARGE_CHECK.into(), check);
     }
     Ok(answer)
 }
