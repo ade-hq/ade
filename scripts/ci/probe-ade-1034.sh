@@ -108,7 +108,7 @@ shown)
   change $C/accounts/moves.rs "let Some(live) = (row.filter(|row| can_name_a_payer(&row.account)))" "let Some(live) = (row.filter(|_| true))"
   half "an account that the person pays for is held" "the_last_look_holds_no_agent_where_the_person_pays_claude=these agents stay down" "the_last_look_holds_no_agent_where_the_person_pays_codex=these agents stay down"
   change $C/accounts/mod.rs "if time(stored) < time(&again) {" "if time(stored) < time(&again) && false {"
-  half "the newer check is not shown" "an_account_shows_when_its_client_named_the_plan_again_claude=does not show the newer check" "a_check_beside_unreadable_settings_says_so_after_the_plan_was_named_again=assertion failed: parse_time"
+  half "the newer check is not shown" "an_account_shows_when_its_client_named_the_plan_again_claude=does not show the newer check" "an_account_shows_when_its_client_named_the_plan_again_codex=does not show the newer check" "a_check_beside_unreadable_settings_says_so_after_the_plan_was_named_again=assertion failed: parse_time"
   change $C/accounts/sign_in.rs "self.shows_a_key(&mut before);" "let _ = &mut before;"
   half "the check compares what is shown with what is stored" "a_check_beside_unreadable_settings_says_so_after_the_plan_was_named_again=the reason is lost" ;;
 *) echo "no such part: $PART"; failed=1 ;;
