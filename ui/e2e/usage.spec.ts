@@ -5349,6 +5349,12 @@ test.describe("ADE-947 account summary at 390", () => {
       limits: { ...limits, accounts },
       spend: limitsLedger([...withSpend].reverse(), 1234),
     });
+    const chips = page.locator("[data-slowed]:visible");
+    await expect(chips).toHaveCount(5);
+    await expect(chips).toHaveText(Array<string>(5).fill("Замедлен"));
+    await expect(
+      page.locator('[data-account] [data-usage-row][aria-expanded="true"]'),
+    ).toHaveCount(0);
     const unsigned = page.locator('[data-account="' + paceKey + '"]');
     await expect(
       unsigned.getByRole("link", { name: "Войти", exact: true }),
@@ -5358,7 +5364,6 @@ test.describe("ADE-947 account summary at 390", () => {
     );
     await expect(unsigned).not.toContainText("Окон нет");
     await expect(page.locator("[data-account]")).toHaveCount(8);
-    await expect(page.locator("[data-slowed]:visible")).toHaveCount(5);
     const upper = await page
       .locator(".usage-account-summary .usage-name")
       .allTextContents();
