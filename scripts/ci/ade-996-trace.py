@@ -11,7 +11,12 @@ def change(path, edits):
     for before, after in edits:
         assert source.count(before) == 1, (path, before)
         source = source.replace(before, after)
-    path.write_text(source, encoding="utf-8")
+    path.write_text(source, encoding="utf-8", newline="\n")
+
+
+change("ipc/control/tests/account_plan/standing/restart.rs", [
+    ("use ade_platform::Signal;\n", "use ade_platform::Signal;\n\nmod reading_time;\n"),
+])
 
 
 change("accounts/limits.rs", [

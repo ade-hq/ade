@@ -40,7 +40,7 @@ jobs:
           SOURCE_SHA: ${{ matrix.sha }}
         run: |
           git cat-file -e "$SOURCE_SHA^{commit}"
-          git restore --source "$SOURCE_SHA" --worktree -- . ':!scripts/ci/ade-996-trace.py' ':!.github/workflows/probe-ade-996-codex-limit.yml'
+          git restore --source "$SOURCE_SHA" --worktree -- . ':!scripts/ci/ade-996-trace.py' ':!.github/workflows/probe-ade-996-codex-limit.yml' ':!crates/ade-core/src/ipc/control/tests/account_plan/standing/restart/reading_time.rs'
           python -I scripts/ci/ade-996-trace.py
           git diff --check
       - &node
@@ -54,6 +54,26 @@ jobs:
       - &build
         run: bun run build
       - run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+
+      - name: Prove which answers end the standing limit
+        env:
+          TREE: ${{ matrix.tree }}
+        run: |
+          log=ade-996-standing.log
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib standing::restart::reading_time:: -- --nocapture --test-threads=1 > "$log" 2>&1 || status=$?
+          cat "$log"
+          test "$status" = 101
+          grep -q 'running 3 tests' "$log"
+          test "$(grep -cE 'ADE996 (BeforeLimit|AfterLimit|KeptFromOlderBuild) asked=' "$log")" = 3
+          if [ "$TREE" = main ]; then
+            grep -q '0 passed; 3 failed' "$log"
+            test "$(grep -c 'the core must ask again' "$log")" = 2
+            grep -q 'a question after the stop must prove room' "$log"
+          else
+            grep -q '1 passed; 2 failed' "$log"
+            test "$(grep -c 'an answer without a question since the stop must not prove room' "$log")" = 2
+          fi
 
   windows:
     name: Trace the Codex case on Windows (${{ matrix.tree }})
@@ -77,6 +97,7 @@ jobs:
         run: |
           case_name=ipc::control::tests::account_plan::dispatch_wake::codex_keeps_its_unread_task_at_its_own_limit_on_resume
           exe=$(python -I -c 'import json, pathlib; rows = map(json.loads, pathlib.Path("ade-996-build.json").read_text(encoding="utf-8").splitlines()); print(next(r["executable"] for r in rows if r.get("executable") and r["target"]["name"] == "ade_core" and r["profile"]["test"]))')
+          exe=$(cygpath -u "$exe")
           mkdir -p ade-996-logs
           run_case() {
             local label=$1 rc=0
