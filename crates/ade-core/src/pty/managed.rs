@@ -736,6 +736,7 @@ mod tests {
             codex_role: false,
             codex_native: Default::default(),
             sign_in_account: None,
+            owned_key: None,
             generation: 1,
             tag: spec.tag.clone(),
             control: child.control,

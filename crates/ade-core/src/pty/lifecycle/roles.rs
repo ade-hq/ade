@@ -68,6 +68,7 @@ pub(super) struct RoleLaunch {
     pub(super) plan: LaunchPlan,
     trust_project: Option<CanonicalPath>,
     pub(super) account: Option<AccountBinding>,
+    owned_key: Option<crate::pty::account_key::Route>,
     pub(super) task: Option<String>,
     pub(super) task_cause: crate::wire::tasks::TaskEventDataCause,
     pub(super) task_start: Option<TaskStart>,
@@ -3097,6 +3098,7 @@ impl Manager {
             mut plan,
             trust_project,
             account,
+            owned_key,
             task,
             task_cause,
             task_start,
@@ -3644,6 +3646,7 @@ impl Manager {
                 generation,
                 spec,
                 role: Some(plan),
+                owned_key,
                 sandbox: mode,
                 trust_project,
                 sign_in_account: None,
@@ -4317,6 +4320,7 @@ fn plan_launch(
             prompt,
         )?;
     }
+    let mut owned_key = None;
     if matches!(
         role.client,
         AccountClient::ClaudeCode | AccountClient::Codex
@@ -4336,14 +4340,14 @@ fn plan_launch(
                 plan.install_codex_account_key_helper(&forwarder)
             }
             .map_err(|cause| not_launched(role.client, &cause))?;
-            crate::accounts::billing_route::require_owned_key_route(
+            owned_key = Some(crate::pty::account_key::Route::checked(
                 service,
                 role.client,
                 &account.account_id,
                 &home,
                 cwd,
                 &plan.spec.env,
-            )?;
+            )?);
         }
     }
     if let Some(data) = codex_hook_data {
@@ -4425,6 +4429,7 @@ fn plan_launch(
         trust_project: (scenario.is_none() && location.checkout_root)
             .then(|| project.canonical_path.clone()),
         account,
+        owned_key,
         task: location.task,
         task_cause: crate::wire::tasks::TaskEventDataCause::Restart,
         task_start: None,

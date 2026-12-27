@@ -135,6 +135,7 @@ struct Spawn {
     assignment_id: Option<String>,
     unread_dispatch_after_reset: Option<crate::wire::agents::UnreadDispatchAfterReset>,
     sign_in_account: Option<String>,
+    owned_key: Option<super::account_key::Route>,
     handover: Option<handovers::SpawnCommit>,
     recovery: Option<roles::recovery::Admission>,
     account_pick: Option<Arc<managed_plan::Pick>>,
@@ -539,6 +540,7 @@ impl Manager {
                 assignment_id: None,
                 unread_dispatch_after_reset: None,
                 sign_in_account: sign_in.map(|binding| binding.account_id.clone()),
+                owned_key: None,
                 handover: None,
                 recovery: None,
                 account_pick: None,
@@ -568,6 +570,7 @@ impl Manager {
             assignment_id,
             unread_dispatch_after_reset,
             sign_in_account,
+            owned_key,
             mut handover,
             recovery,
             account_pick,
@@ -1135,6 +1138,7 @@ impl Manager {
             gate_pending: false.into(),
             returns: Mutex::default(),
             sign_in_account,
+            owned_key,
         });
         row.state = State::Running;
         row.updated_at = spawned_at;

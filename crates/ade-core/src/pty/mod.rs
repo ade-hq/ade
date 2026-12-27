@@ -1,5 +1,6 @@
 //! Core-owned terminals and their connection-local attachments.
 
+mod account_key;
 mod brought_back;
 mod file;
 pub(crate) use file::find_file;
@@ -162,6 +163,7 @@ struct Running {
     codex_role: bool,
     codex_native: std::sync::OnceLock<crate::homes::codex_process::Recorded>,
     sign_in_account: Option<String>,
+    owned_key: Option<account_key::Route>,
     generation: u64,
     tag: String,
     control: Box<dyn PtyControl>,
@@ -375,6 +377,7 @@ impl Manager {
         let running = session
             .running()
             .filter(|running| running.generation == generation)?;
+        let route = running.owned_key.as_ref()?;
         let same_process =
             || ade_platform::process_facts(pid).is_some_and(|facts| facts.start == started);
         if !same_process() {
@@ -403,10 +406,16 @@ impl Manager {
                 .flatten()?;
             store.account(&binding.account_id).ok().flatten()?
         };
-        if !same_process() {
+        if !route.is_for(&row) || !same_process() {
             return None;
         }
-        let key = service.key_for_launch(&row).ok()?;
+        let key = match route.hand_out(service, || service.key_for_launch(&row).ok()) {
+            Ok(key) => key?,
+            Err(refusal) => {
+                account_key::show_refusal(service, &session, &refusal);
+                return None;
+            }
+        };
         let store = store.lock().expect("store poisoned");
         let current = store.account(&row.account.id).ok().flatten()?;
         let same_key = current.account.key.as_ref()?.slot == row.account.key.as_ref()?.slot;
