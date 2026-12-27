@@ -440,29 +440,81 @@ async fn a_handover_with_credits_switched_on_keeps_the_outgoing_agent_running() 
     assert!(team.vendor.launches.try_recv().is_err());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_handover_keeps_the_proof_through_a_slow_stop_and_pack() {
+async fn handover_after_stop(change_credits: bool) {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
     let team = CrossClient::start(&core, &mut owner).await;
+    plan(
+        &core,
+        &team.project,
+        &[(&team.claude, None), (&team.antigravity, None)],
+        &[],
+        false,
+    );
     let terminal = &team.started["terminal"];
+    let source = transcript(&team.launch);
+    let conversation = fs::read(&source).unwrap();
     let gate = core
         .service()
         .pty
-        .park_restart_of(terminal["id"].as_str().unwrap());
-    team.reaches_limit(&core);
-    let parked = gate.parks_within(BOUND);
-    if parked {
-        tokio::time::sleep(Duration::from_millis(5100)).await;
-    }
-    gate.open();
+        .park_handover_pack_of(terminal["id"].as_str().unwrap());
+    let wait_for_pack = gate.clone();
+    let (reply, (parked, stopped, settings)) = tokio::join!(team.replacement(&mut owner), async {
+        let parked = tokio::task::spawn_blocking(move || wait_for_pack.parks_within(BOUND))
+            .await
+            .unwrap();
+        let stopped = core.machine.identity_of(team.launch.pid).is_none()
+            && terminal_generation(&core, terminal, 1).is_none();
+        let mut settings = Ok(());
+        if parked {
+            team.vendor.silent.store(true, Ordering::Release);
+            if change_credits {
+                settings = fs::write(
+                    team.antigravity.home.join("settings.json"),
+                    r#"{"useG1Credits":true}"#,
+                );
+            } else {
+                // The person's proof lives five seconds. Finishing the pack must carry it
+                // without another question to the now silent program.
+                tokio::time::sleep(Duration::from_millis(5100)).await;
+            }
+        }
+        gate.open();
+        (parked, stopped, settings)
+    });
 
-    assert!(parked, "the handover never reached the stop and pack");
-    team.vendor.pinned();
-    wait("the handover committed the successor", || {
-        terminal_generation(&core, terminal, 2)
-    })
-    .await;
+    assert!(
+        parked && stopped,
+        "the source did not stop before the pack: {reply}"
+    );
+    settings.unwrap();
+    if change_credits {
+        assert_eq!(reply["error"]["details"]["reason"], "metered", "{reply}");
+        assert_eq!(reply["error"]["details"]["account_id"], team.antigravity.id);
+        assert!(team.vendor.launches.try_recv().is_err());
+        assert!(terminal_generation(&core, terminal, 2).is_none());
+        assert_eq!(fs::read(source).unwrap(), conversation);
+    } else {
+        assert_eq!(
+            reply["ok"], true,
+            "handover carries the press proof: {reply}"
+        );
+        team.vendor.pinned();
+        wait("the handover committed the successor", || {
+            terminal_generation(&core, terminal, 2)
+        })
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_keeps_the_proof_through_a_slow_stop_and_pack() {
+    handover_after_stop(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_refuses_changed_credits_after_the_stop_and_keeps_the_conversation() {
+    handover_after_stop(true).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

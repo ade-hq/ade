@@ -1388,6 +1388,10 @@ impl Flow<'_> {
             u64::try_from(now().saturating_sub(self.row.phase_started_at)).unwrap_or_default(),
         );
         let deadline = Instant::now() + limit.saturating_sub(elapsed);
+        #[cfg(test)]
+        self.service
+            .pty
+            .pass_gate(&format!("{}/handover-pack", self.row.terminal_id));
         crate::projects::create::fault::point("handover_building");
         if Instant::now() >= deadline {
             return Err(timeout("build", limit));
