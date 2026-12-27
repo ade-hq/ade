@@ -24,8 +24,12 @@ jobs:
       - name: Check public content and unpatched product
         run: |
           node scripts/check-public.mjs
-          test "$(git rev-parse HEAD^^)" = 9664e97f7149f051227d11a94a33408718ae32a1
-          git diff --exit-code HEAD^^ HEAD -- crates/ade-core/src/accounts
+          base=9664e97f7149f051227d11a94a33408718ae32a1
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --exit-code "$base" HEAD -- . \
+            ':!.github/workflows/ade-1068-live-codex-red.yml' ':!.github/workflows/quick.yml' \
+            ':!crates/ade-core/src/ipc/control/tests/account_plan/extra_usage.rs' \
+            ':!crates/ade-core/src/ipc/control/tests/account_plan/extra_usage/live_codex_scope.rs'
       - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - run: bun install --frozen-lockfile
       - run: bun run build
