@@ -461,6 +461,10 @@ async fn the_sender_reads_that_its_letter_waits_and_why() {
 /// The agent has read its letter, and its turn is over.
 async fn rests(core: &Core, role: &Role) {
     reads(core, role).await;
+    turn_ends(core, role).await;
+}
+
+async fn turn_ends(core: &Core, role: &Role) {
     let service = core.service();
     let terminal = role.terminal["id"].as_str().unwrap();
     let generation = role.terminal["generation"].as_u64().unwrap();
@@ -626,6 +630,31 @@ async fn after_three_seconds_the_letter_says_once_that_adehq_is_asking() {
         assert_eq!(now["kept"], why, "{now}");
         assert_eq!(dialogue.told(), if why.is_null() { 2 } else { 1 });
     }
+}
+
+/// Event: the agent was told of a letter on the plan and has not read it, and the client's last word
+/// grows old. Nobody asks the client for that letter any more, and nothing says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_letter_that_was_told_and_not_read_says_nothing_of_a_question() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = starts(&core, &mut owner, &pair, &dialogue).await;
+    let letter = a_letter(&pair, &role);
+    let sent = owner.mutation("mail.send", letter, Uuid::now_v7()).await;
+    let message = &ok(&sent)["message"];
+    is_told(&dialogue, 1).await;
+    turn_ends(&core, &role).await;
+    let before = asked_who(&vendor);
+    later(&core, 2 * MINUTE);
+    // Longer than a client may take before a letter says so.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let now = listed(&mut owner, &pair, &message["id"]).await;
+    assert_eq!(now["state"], "queued", "the scene: {now}");
+    assert_eq!(now["kept"], Value::Null, "a question nobody asks: {now}");
+    assert_eq!(asked_who(&vendor), before, "questions");
+    assert_eq!(dialogue.told(), 1, "the letter was told twice");
 }
 
 /// Events: the sender's connection is cut while its answer waits for the client, and the sender asks
