@@ -1771,7 +1771,9 @@ for (const language of ["ru", "en"] as const) {
           ...tab,
           state: "running",
           exit: null,
-          ...(tab.agent ? { agent: { ...tab.agent, state: "idle" } } : {}),
+          ...(tab.agent
+            ? { agent: { ...tab.agent, state: "waiting_input" } }
+            : {}),
         };
         await addCoreBridge(page, runBridge, {
           locale: language,
@@ -1780,7 +1782,9 @@ for (const language of ["ru", "en"] as const) {
           bindings: {},
           terminals: [works],
           roles: roles.map((role) =>
-            role.id === reviewerRole ? { ...role, state: "idle" } : role,
+            role.id === reviewerRole
+              ? { ...role, state: "waiting_input" }
+              : role,
           ),
         });
         await page.goto("/?section=settings");
