@@ -2,15 +2,10 @@
 set -euo pipefail
 
 core=crates/ade-core/src
-gate=$core/accounts/gate.rs
 roles=$core/pty/lifecycle/roles.rs
 plan=$core/pty/lifecycle/managed_plan.rs
-base=cd636755ab9078e1bd8afa8e40cbd6699bab03e3
-qwen=an_old_undated_qwen_limit_uses_the_persons_charge_terms
-claude=an_old_undated_unaskable_claude_limit_uses_the_persons_charge_terms
-binding=a_named_full_account_outside_the_plan_can_start_without_saving_a_choice
 move=an_implicit_move_cannot_use_full_consent_from_a_resume
-room=an_unnamed_all_accounts_start_offers_no_full_account_beside_room
+handover=a_full_handover_target_without_a_plan_is_refused_before_the_stop
 by_hand=the_plan_names_the_by_hand_account_instead_of_offering_a_full_one
 work=$(mktemp -d)
 files=()
@@ -65,37 +60,26 @@ red() {
 
 case "${1:?Choose positive or controls}" in
   positive)
-    for case_name in "$qwen" "$claude" "$binding" "$move" "$room" "$by_hand"; do
+    for case_name in "$move" "$handover" "$by_hand"; do
       green lib "$case_name" 1
     done
-    green lib account_plan::window_close:: 9
+    green lib account_plan::window_close:: 10
     green claude_adapter role_tabs::window_close:: 7
     ;;
+
   controls)
-    for case_name in "$qwen" "$claude"; do
-      git restore --source="$base" -- "$gate"
-      files+=("$gate")
-      red "$case_name" 'the stale undated reading must be offered with its original time'
-      replace "$gate" 'if held.is_some() || stale_undated_full(service, row, at) {' 'if held.is_some() {'
-      red "$case_name" 'a known free account must start without confirmation'
-    done
+    remove_move_check() {
+      replace "$roles" $'        if gates == Gates::Pressed\n            && let Some(target) = &moved_to\n        {\n            service.check_full_limit_without_confirmation(target)?;\n        }\n' ''
+    }
+    remove_move_check
+    red "$move" 'the full target must refuse the implicit move before checking its transcript'
 
-    replace "$roles" $'            && args.confirm_full_limit.is_none()\n            && launch.role.local.is_none();' $'            && launch.role.local.is_none();'
-    red "$binding" 'a confirmed start must save no role account'
-
-    replace "$roles" 'if pristine_account.is_some() || args.confirm_full_limit.is_some() {' 'if pristine_account.is_some() {'
-    red "$binding" 'a confirmed relaunch must save no role account'
-
-    replace "$roles" 'if moved || route.as_ref().is_some_and(|route| route.pick.is_some()) {' 'if route.as_ref().is_some_and(|route| route.pick.is_some()) {'
+    remove_move_check
+    replace "$roles" 'if moved_to.is_some() || route.as_ref().is_some_and(|route| route.pick.is_some()) {' 'if route.as_ref().is_some_and(|route| route.pick.is_some()) {'
     red "$move" 'an unconfirmed implicit move must not offer full-limit confirmation'
 
-    replace "$plan" $'            None => {\n                failure.message = "Choose an eligible account for this start".into();\n                failure.details.clear();\n                return Err(failure);\n            }\n' ''
-    red "$room" 'ClaudeCode room candidate must suppress the full offer'
-
-    replace "$plan" $'        Some(wanted) => wanted == client,\n        None => options.iter().any(|option| option.client == client),' $'        Some(wanted) => wanted == client,\n        None => options.iter().any(|option| option.client == client && client == row.account.client),'
-    red "$room" 'Codex room candidate must suppress the full offer'
-
     replace "$plan" $'        if failure.details.contains_key("by_hand") {\n            return Ok(None);\n        }\n' ''
+    replace "$plan" $'            let Some(mut refusal) = refusal else {\n                return Ok(None);\n            };' $'            let Some(mut refusal) = refusal else {\n                continue;\n            };'
     red "$by_hand" 'a by-hand room account must suppress the full offer'
     ;;
   *)

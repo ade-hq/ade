@@ -1260,8 +1260,8 @@ impl Service {
         }
     }
 
-    /// A fresh handover may not stop its outgoing agent for an account known as full.
-    pub(crate) fn check_handover_full_limit(&self, id: &str) -> Result<()> {
+    /// A launch that cannot ask for confirmation must refuse an account known as full.
+    pub(crate) fn check_full_limit_without_confirmation(&self, id: &str) -> Result<()> {
         let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
         let refresh = {
             let store = handle.lock().expect("store poisoned");

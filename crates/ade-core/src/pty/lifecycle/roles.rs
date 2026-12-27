@@ -2236,7 +2236,7 @@ impl Manager {
         // Room alone ended the limit: the line's row then has no reset.
         let mut by_room = false;
         let mut pristine_account = None;
-        let mut moved = false;
+        let mut moved_to = None;
         let mut restore_limit = None;
         let (mut role, row, location, resume, project_record, pristine) = {
             let store = store.lock().expect("store poisoned");
@@ -2303,8 +2303,7 @@ impl Manager {
                             project_id: Some(role.project_id.clone()),
                         },
                     )?;
-                    moved = target != source;
-                    if moved {
+                    if target != source {
                         if matches!(gates, Gates::PressedAtFull(_)) {
                             return Err(invalid("/args/confirm_full_limit"));
                         }
@@ -2318,6 +2317,7 @@ impl Manager {
                         if let Some(refusal) = crate::accounts::moves::metered_refusal(&account) {
                             return Err(refusal);
                         }
+                        moved_to = Some(target);
                     }
                 }
                 if let Some(wait) = &args.go_on {
@@ -2327,7 +2327,7 @@ impl Manager {
                 }
                 // The route has weighed it for the session's own account.
                 if route.is_none() || args.go_on.is_some() {
-                    let gates = if moved {
+                    let gates = if moved_to.is_some() {
                         gates.without_full_confirmation()
                     } else {
                         gates
@@ -2460,11 +2460,17 @@ impl Manager {
                 .check(service, &db, &approval.request, terms)?;
         }
         let relaunch_account = args.account_id.as_ref().or(pristine_account.as_ref());
-        let gates = if moved || route.as_ref().is_some_and(|route| route.pick.is_some()) {
-            gates.without_full_confirmation()
-        } else {
-            gates
-        };
+        if gates == Gates::Pressed
+            && let Some(target) = &moved_to
+        {
+            service.check_full_limit_without_confirmation(target)?;
+        }
+        let gates =
+            if moved_to.is_some() || route.as_ref().is_some_and(|route| route.pick.is_some()) {
+                gates.without_full_confirmation()
+            } else {
+                gates
+            };
         let mut mail_prompt = None;
         let mut launch = plan_launch(
             service,
@@ -2518,7 +2524,7 @@ impl Manager {
         launch.task_start = task_start;
         let asked = route.as_ref().is_some_and(|route| route.asked);
         let payer = launch.ask_payer(service, store, &receipt.request.principal, asked)?;
-        if moved && !asked {
+        if moved_to.is_some() && !asked {
             // No session goes to an account that costs money, and its client may just have said so.
             launch.refuse_metered(&store.lock().expect("store poisoned"))?;
         }
