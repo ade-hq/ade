@@ -30,6 +30,7 @@ mod operations;
 pub(crate) mod owner_pages;
 mod pick;
 mod project_run;
+mod reader;
 mod recovery;
 mod restoration;
 pub(crate) mod search;

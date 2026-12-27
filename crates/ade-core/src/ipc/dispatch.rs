@@ -39,7 +39,7 @@ use crate::{
         agents::{
             AccountClient, AdapterVerification, DialogueUnavailable, REPORT_OP, RoleListResult,
         },
-        common::{CoreState, Error, ErrorCode, Principal, PrincipalKind, Topic},
+        common::{CoreState, Error, ErrorCode, Principal, PrincipalKind, Seq, Topic},
         control::ControlSet,
         envelope::{Failure, Success},
         events::CoreData,
@@ -106,6 +106,8 @@ struct CallTrace {
     caller: &'static str,
     known_op: bool,
     hook_status: bool,
+    /// The event number that the answer carries where its rows were read beside the store's lock.
+    read_at: Option<Seq>,
 }
 
 enum Execution {
@@ -123,6 +125,7 @@ struct ReplyEffects {
     written: Option<Written>,
     closed_tasks: Vec<crate::wire::tasks::TaskSummary>,
     return_stop: bool,
+    read_at: Option<Seq>,
 }
 
 impl Call {
@@ -418,6 +421,7 @@ impl Service {
                 received_at,
                 caller: "outside",
                 hook_status: false,
+                read_at: None,
             },
             args,
             accounts,
@@ -599,6 +603,7 @@ impl Service {
             request,
             &mut effects,
         );
+        call.trace.read_at = effects.read_at;
         // A close's turn ends here, before its answer goes out: the owner's next request runs
         // beside this one and has to find the turn over.
         let active = active.or_else(|| turn.and_then(|turn| turn.done()));
@@ -818,9 +823,9 @@ impl Service {
         result: JsonObject,
         written: Option<Written>,
     ) {
-        let too_large =
-            self.hub
-                .respond_then(connection, id, |ev| Success::new(id, ev, result), written);
+        let at = trace.read_at;
+        let frame = |ev| Success::new(id, at.unwrap_or(ev), result);
+        let too_large = self.hub.respond_then(connection, id, frame, written);
         trace.emit(self, id, None, None, too_large);
     }
 
@@ -836,18 +841,21 @@ impl Service {
             .err()
             .and_then(refusal_reason)
             .map(str::to_owned);
+        let at = trace.read_at;
         let (code, too_large) = match result {
             Ok(Some(result)) => (
                 None,
-                self.hub
-                    .respond(connection, id, |ev| Success::new(id, ev, result)),
+                self.hub.respond(connection, id, |ev| {
+                    Success::new(id, at.unwrap_or(ev), result)
+                }),
             ),
             // Subscribe and attach already queued their responses at the stream cut.
             Ok(None) => (None, false),
             Err(error) => (
                 Some(error.code),
-                self.hub
-                    .respond(connection, id, |ev| Failure::new(id, ev, error)),
+                self.hub.respond(connection, id, |ev| {
+                    Failure::new(id, at.unwrap_or(ev), error)
+                }),
             ),
         };
         trace.emit(self, id, code, reason.as_deref(), too_large);
@@ -1343,13 +1351,12 @@ impl Service {
             Request::AccountDetect(call) => object(self.detect_accounts(&call.args)?),
             Request::AccountProbeHome(call) => object(self.probe_home(&call.args)?),
             Request::AccountMoveGet(call) => {
-                let store = self.store_handle().ok_or_else(internal)?;
-                let moved = store
-                    .lock()
-                    .expect("store poisoned")
-                    .account_move(&call.args.move_id)
-                    .map_err(|_| internal())?
-                    .ok_or_else(|| not_found("account_move", &call.args.move_id))?;
+                let id = &call.args.move_id;
+                let moved = self
+                    .read_rows(&mut effects.read_at, |store| {
+                        store.account_move(id).map_err(|_| internal())
+                    })?
+                    .ok_or_else(|| not_found("account_move", id))?;
                 object(crate::wire::accounts::MoveResult {
                     r#move: moved.view(),
                 })
@@ -1469,9 +1476,9 @@ impl Service {
                 )
             }
             Request::RoleRecoveryHistory(call) => {
-                let store = self.store_handle().ok_or_else(internal)?;
-                let store = store.lock().expect("store poisoned");
-                object(crate::supervisor::duty::history(&store, &call.args)?)
+                object(self.read_rows(&mut effects.read_at, |store| {
+                    crate::supervisor::duty::history(store, &call.args)
+                })?)
             }
             Request::RoleList(call) => {
                 let store = self.store_handle().ok_or_else(internal)?;
@@ -1500,13 +1507,11 @@ impl Service {
                     .as_ref()
                     .map(|key| usage_timestamp(&key.hour, "/args/after/hour"))
                     .transpose()?;
-                let store = self.store_handle().ok_or_else(internal)?;
-                let store = store.lock().expect("store poisoned");
-                object(
+                object(self.read_rows(&mut effects.read_at, |store| {
                     store
                         .usage(args, from, to, after, self.limits.max_frame_bytes)
-                        .map_err(|_| internal())?,
-                )
+                        .map_err(|_| internal())
+                })?)
             }
             Request::UsageLimits(call) => object(self.usage_limits(&call.args)?),
             Request::UsageSpend(call) => object(self.usage_spend(&call.args)?),

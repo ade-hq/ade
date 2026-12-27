@@ -1152,6 +1152,15 @@ impl Manager {
         self.park(&format!("{conversation}/copied"))
     }
 
+    /// Holds the next read beside the store's lock between its rows and its answer.
+    pub(crate) fn park_read(&self) -> Arc<Gate> {
+        self.park("a read")
+    }
+
+    pub(crate) fn pass_read(&self) {
+        self.pass_gate("a read");
+    }
+
     fn park(&self, id: &str) -> Arc<Gate> {
         let gate = Arc::new(Gate::default());
         let mut parked = self.standing.parked.lock().expect("gates poisoned");
