@@ -1,0 +1,56 @@
+name: ADE-1027 round 11 Claude scene
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1027-round11-claude-fixed"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  STORED_TAB_CASES: ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice
+jobs:
+  episode:
+    if: github.repository == 'ade-hq/ade'
+    name: Held Claude recovery writer (Linux, 15 rounds)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults: &bash
+      run:
+        shell: bash
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &linux-setup
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &install
+        run: bun install --frozen-lockfile
+      - &build
+        run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Repeat the Claude stopped-tab case
+        run: |
+          failures=0
+          case_name="$STORED_TAB_CASES::a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer"
+          for round in $(seq 1 15); do
+            echo "::group::Claude episode round $round"
+            log=$(mktemp)
+            set +e
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" -- --exact --nocapture 2>&1 | tee "$log"
+            status=${PIPESTATUS[0]}
+            set -e
+            if ! grep -qE '^running 1 test[[:space:]]*$' "$log"; then exit 2; fi
+            if [ "$status" -ne 0 ]; then failures=$((failures + 1)); fi
+            echo "::endgroup::"
+          done
+          echo "Claude episode failures: $failures of 15"
+          [ "$failures" -eq 0 ]
