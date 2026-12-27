@@ -56,6 +56,16 @@ struct Read {
     changes: u64,
     since: i64,
     word: Option<Word>,
+    /// When an open wait of the agent last found its end held. No letter need be there for that: it
+    /// can be the result of a check, the word of a delivery or the wait's own end.
+    event_held_at: Option<i64>,
+}
+
+impl Read {
+    /// An open wait looks twice a second, so an older mark is of a wait that is gone.
+    fn holds_event(&self) -> bool {
+        (self.event_held_at).is_some_and(|at| (0..LOOK_AGAIN_MS).contains(&(now() - at)))
+    }
 }
 
 /// The person let this session go on, whoever pays for it.
@@ -330,7 +340,7 @@ fn the_word(
 }
 
 /// Why the letters and events for a session wait since its payer changed during the work. `letters`:
-/// some are there. While the client only does not answer, nothing is known to have changed.
+/// some are there. An event is known from the wait that holds it. While the client only does not answer, nothing is known to have changed.
 fn held(
     service: &Service,
     row: Option<&AccountRecord>,
@@ -349,7 +359,8 @@ fn held(
             paid_elsewhere: read.elsewhere.clone(),
         });
     }
-    let row = row.filter(|row| letters && row.account.client == AccountClient::ClaudeCode)?;
+    let waiting = letters || read.holds_event();
+    let row = row.filter(|row| waiting && row.account.client == AccountClient::ClaudeCode)?;
     let goes_on = match &read.word {
         Some(word) => word.signed_in.still_stands(service, Some(row)),
         // It was there from the start.
@@ -365,6 +376,25 @@ fn held(
 }
 
 impl Running {
+    /// Notes whether an open wait of the agent has to hold what it would bring.
+    fn holds_event(&self, held: bool) {
+        let mut read = self.payer.read.lock().expect("payer poisoned");
+        let before = read.holds_event();
+        read.event_held_at = held.then(now);
+        if before != held {
+            self.adapter_dirty.store(true, Ordering::Release);
+        }
+    }
+
+    /// The agent has left a wait that was held, and the tab no longer says so.
+    fn forgets_an_event(&self) {
+        let mut read = self.payer.read.lock().expect("payer poisoned");
+        if read.event_held_at.is_some() && !read.holds_event() {
+            read.event_held_at = None;
+            self.adapter_dirty.store(true, Ordering::Release);
+        }
+    }
+
     /// What kept the letters from this session at the last look.
     pub(super) fn letters_kept(&self) -> Option<PaidElsewhere> {
         let read = self.payer.read.lock().expect("payer poisoned");
@@ -533,7 +563,9 @@ impl Manager {
         };
         match store.claude_generation(terminal, generation) {
             Ok(Some(adapter)) if ends => {
-                may_begin(service, store, terminal, &process, &adapter, true)
+                let may = may_begin(service, store, terminal, &process, &adapter, true);
+                process.holds_event(!may);
+                may
             }
             Ok(Some(adapter)) => {
                 keeps_letters(service, store, terminal, &process, &adapter).is_none()
@@ -572,6 +604,9 @@ impl Manager {
         let Some(store) = service.store_handle() else {
             return;
         };
+        for process in (self.all().into_iter()).filter_map(|session| session.running()) {
+            process.forgets_an_event();
+        }
         let due: Vec<_> = {
             let mut questions = self.questions.0.lock().expect("questions poisoned");
             questions

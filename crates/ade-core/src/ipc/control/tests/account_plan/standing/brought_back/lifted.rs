@@ -12,12 +12,17 @@ async fn window(core: &Core) -> Client {
     core.hello(core.owner_pid, None, &features).await.0
 }
 
-/// Why the tab holds the letters, as the window gets it.
-async fn held(core: &Core, role: &Role) -> Value {
+/// The agent's tab, as the window gets it.
+async fn tab(core: &Core, role: &Role) -> Value {
     let list = window(core).await.req("terminal.list", json!({})).await;
     let tabs = ok(&list)["terminals"].as_array().unwrap();
     let tab = tabs.iter().find(|tab| tab["id"] == role.terminal["id"]);
-    tab.unwrap()["letters_held"].clone()
+    tab.unwrap().clone()
+}
+
+/// Why it holds the letters.
+async fn held(core: &Core, role: &Role) -> Value {
+    tab(core, role).await["letters_held"].clone()
 }
 
 async fn press(core: &Core, role: &Role, held: &Value) -> Value {
@@ -227,4 +232,54 @@ async fn an_open_wait_hands_over_all_in_order_after_the_press() {
         (queued(&core, &role) == 0).then_some(())
     })
     .await;
+}
+
+/// Events: the client does not say who pays, and the agent waits for the word that a message has come.
+/// No letter is there, and the tab still says that something waits, as long as the wait is open. The
+/// person lets the agent go on, and the word comes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_tab_says_that_an_event_waits_without_a_letter() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let role = at_rest(&core, &mut owner, &pair).await;
+    letter(&core, &pair, &role);
+    let (mut agent, _) = core.capability(&role.launch).await;
+    let inbox = agent.req("mail.inbox", json!({})).await;
+    let message = ok(&inbox)["messages"][0]["id"].clone();
+    *vendor.method.lock().unwrap() = Some("silent");
+    later(&core, 2 * MINUTE);
+    let args = json!({"for": [{"kind": "delivered", "message_id": message}], "wait_ms": 20_000});
+    let request = json!({"t": "req", "id": 7, "op": "event.wait", "args": args});
+
+    for lifted in [false, true] {
+        let (mut waiter, _) = core.capability(&role.launch).await;
+        waiter.send(&request).await;
+        let mut now = Value::Null;
+        for _ in 0..40 {
+            now = tab(&core, &role).await;
+            if now["letters_held"].is_object() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        assert_eq!(now["unread_mail"], Value::Null, "a letter is there: {now}");
+        let why = now["letters_held"].clone();
+        assert!(why["id"].is_string(), "nothing says that an event waits");
+        assert_eq!(why["paid_elsewhere"], Value::Null, "{why}");
+        if lifted {
+            ok(&press(&core, &role, &why).await);
+            let answer = waiter.read().await;
+            assert_eq!(ok(&answer)["state"], "met", "after the press: {answer}");
+        } else {
+            drop(waiter);
+        }
+        let mut left = why;
+        for _ in 0..40 {
+            left = held(&core, &role).await;
+            if left.is_null() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        assert_eq!(left, Value::Null, "the line outlived the wait");
+    }
 }
