@@ -334,3 +334,61 @@ async fn a_ceiling_waits_an_hour_at_most_for_the_command_of_an_antigravity_agent
         assert_eq!(cut, !ends, "{told}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_with_no_charge_answer_ends_recovery_as_unchecked() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let agent = Agy::start(&core, &mut owner).await;
+    crate::ipc::control::tests::account_plan::standing::charge_recovery::recovery_repo(&core);
+    let logs = agent
+        .account
+        .home
+        .join("brain")
+        .join(&agent.session)
+        .join(".system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(logs.join("transcript.jsonl"), "").unwrap();
+    agent.reports(&core, "SessionStart", json!({}));
+    wait("the Antigravity session can resume", || {
+        (adapter(&core, &agent.terminal)?["binding"]["session"]["resumable"] == true).then_some(())
+    })
+    .await;
+
+    let binding = adapter(&core, &agent.terminal).unwrap();
+    let role = binding["binding"]["role_id"].as_str().unwrap();
+    ok(&owner
+        .req(
+            "role.recovery.set",
+            json!({
+                "role_id":role, "on_reboot":true, "on_reset":false, "on_crash":false,
+                "authority":"ade", "expect_revision":0,
+            }),
+        )
+        .await);
+    ok(&owner
+        .req(
+            "account.update",
+            json!({
+                "account_id":agent.account.id, "overage":"unknown",
+            }),
+        )
+        .await);
+    core.restart();
+    let _owner = core.owner().await;
+    crate::supervisor::duty::tick(&core.service());
+    let result = store(&core).lock().unwrap().episode_of(role, 1);
+    let result = result
+        .unwrap()
+        .expect("the resumable role has a recovery episode");
+    assert_eq!(
+        result.reason.as_deref(),
+        Some("extra_charges_unchecked"),
+        "a subscription without an answer is unchecked"
+    );
+    assert!(terminal_generation(&core, &agent.terminal, 2).is_none());
+}

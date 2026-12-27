@@ -306,6 +306,41 @@ for (const width of [390, 1440] as const)
       );
 
 test(
+  "ADE-1072 a stopped tab names the program it is waiting for",
+  { tag: "@webkit" },
+  async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "ru"),
+    );
+    await openCore(
+      page,
+      recovery({
+        cause: "reboot",
+        waiting: "extra_charges_unanswered",
+        next_check_at: ahead(1),
+        deadline_at: null,
+      }),
+      `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+    );
+    const header = page.locator(".project-panel-terminals .role-tab-header");
+    const state = header.locator(".role-tab-state");
+    await expect(state).toHaveAttribute("data-comes-back", "waiting");
+    const note = header.locator("[data-comes-back-note]");
+    await expect(note).toBeVisible();
+    await expect(note).toHaveText(
+      "Агент вернётся, когда Claude Code ответит, есть ли доплата.",
+    );
+    expect(await cutWords(note)).toEqual([]);
+    await expectColumns(page);
+    await shot(page, {
+      path: info.outputPath("ade-1072-waiting-for-extra-charges-ru-390.png"),
+      animations: "disabled",
+    });
+  },
+);
+
+test(
   "the account has its separator only beside the state",
   { tag: "@webkit" },
   async ({ page }) => {

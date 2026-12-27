@@ -133,20 +133,30 @@ export function comesBack(
 }
 
 /** «Ждёт сброса лимита», in the words of the role's «Восстановление». */
-function waitsFor(reason: string, account?: string): string | undefined {
+function waitsFor(
+  reason: string,
+  account?: string,
+  client?: Common_AccountClient,
+): string | undefined {
   const words = strings.control.recovery;
   // Nothing is waited for: the words say what the person does.
   if (reason === "try_failed") return words.tryFailed;
-  const known = account ? words.waitingSignIn(account) : words.waiting[reason];
+  if (reason === "extra_charges_unanswered" && client)
+    return words.comesBack.waitingForCharges(clientNames[client]);
+  const known =
+    reason === "sign_in" && account
+      ? words.waitingSignIn(account)
+      : words.waiting[reason];
   return known ? words.waitingFor(known) : undefined;
 }
 
 /** The same from the recovery itself; nothing for a reason without words. */
 export function recoveryWaitsFor(
   recovery: Common_RoleRecovery,
+  client?: Common_AccountClient,
 ): string | undefined {
   return recovery.waiting
-    ? waitsFor(recovery.waiting, waitedAccount(recovery))
+    ? waitsFor(recovery.waiting, waitedAccount(recovery), client)
     : undefined;
 }
 
@@ -155,6 +165,8 @@ export function comesBackLabel(back: ComesBack): string | undefined {
   const words = strings.control.recovery;
   switch (back.kind) {
     case "waiting":
+      if (back.reason === "extra_charges_unanswered")
+        return words.states.waiting;
       return back.at ? words.comesBack.next(back.at) : words.comesBack.later;
     case "held":
       return waitsFor(back.reason, back.account) ?? words.states.waiting;
@@ -174,7 +186,9 @@ export function comesBackShort(back: ComesBack): string | undefined {
     case "starting":
       return strings.shell.card.agentState.starting;
     case "waiting":
-      return strings.control.recovery.comesBack.short;
+      return back.reason === "extra_charges_unanswered"
+        ? strings.control.recovery.states.waiting
+        : strings.control.recovery.comesBack.short;
     default:
       return undefined;
   }
@@ -204,12 +218,14 @@ export function comesBackNote(
     case "starting":
       return undefined;
     case "waiting":
-      return back.reason ? waitsFor(back.reason) : undefined;
+      return back.reason ? waitsFor(back.reason, undefined, client) : undefined;
     case "held":
       return back.account
         ? words.comesBack.signInTo(back.account)
         : act[back.reason];
     default: {
+      if (back.reason === "extra_charges_unchecked")
+        return words.comesBack.chargesUnchecked;
       if (back.reason === "client_not_installed") {
         return words.comesBack.installMissingProgram(
           client && clientNames[client],

@@ -18,7 +18,7 @@ use super::{
 use crate::{
     accounts::{
         gate::{self, Gates},
-        moves::{metered_refusal, no_answer},
+        moves::{metered_refusal, no_answer, unchecked},
         sign_in_mark::Mark,
     },
     agents::{
@@ -533,7 +533,11 @@ impl Manager {
                 (Obstacle::SignInUnanswered, None)
             } else if matches!(reason, Some("billing_route_unknown" | "metered")) {
                 let named = paid_elsewhere(service, &record, Some(&session), cwd.as_path());
-                (Obstacle::Metered, named)
+                if unchecked(&record) && named.as_ref().is_none_or(PaidElsewhere::is_unnamed) {
+                    (Obstacle::ExtraChargesUnchecked, None)
+                } else {
+                    (Obstacle::Metered, named)
+                }
             } else {
                 (Obstacle::Refused, None)
             }
@@ -673,6 +677,18 @@ impl Manager {
             .map_err(store_failure)?
             .ok_or_else(|| not_found("account", account))?;
         if metered_refusal(&record).is_some() {
+            if unchecked(&record) {
+                let cwd = terminal_row(store, terminal)?.cwd_canonical;
+                let named = paid_elsewhere(
+                    service,
+                    &record,
+                    binding.session.id.as_deref(),
+                    cwd.as_path(),
+                );
+                if named.as_ref().is_none_or(PaidElsewhere::is_unnamed) {
+                    return Ok(Some(Obstacle::ExtraChargesUnchecked));
+                }
+            }
             return Ok(Some(Obstacle::Metered));
         }
         if Hold::on(store, account, now())

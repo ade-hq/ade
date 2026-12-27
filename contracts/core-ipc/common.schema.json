@@ -4494,7 +4494,7 @@
     },
     "RestartObstacle": {
       "description": "agents feature: with the wait `limit_reset` in a terminal, why adehq did not restart the role by itself (recovery.md, a role that stands at its limit). Absent in a dialogue.",
-      "enum": ["off", "other_authority", "unsupported", "unverified", "metered", "account_held", "home", "already_restarted", "limit_refused_again", "typed", "unsent", "background", "background_unknown", "limit_again", "no_reading", "sign_in_unanswered", "gate", "paused", "refused"]
+      "enum": ["off", "other_authority", "unsupported", "unverified", "metered", "extra_charges_unchecked", "account_held", "home", "already_restarted", "limit_refused_again", "typed", "unsent", "background", "background_unknown", "limit_again", "no_reading", "sign_in_unanswered", "gate", "paused", "refused"]
     },
     "AccountMoveBlocked": {
       "description": "An automatic move that found no target (accounts.md 5.3). No move starts and no target account exists; the session stays as the client left it.",

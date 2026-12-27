@@ -46,6 +46,7 @@ const labels = {
       unsupported: "Claude Code нельзя перезапустить с сообщением",
       unverified: "сессия не подтверждена",
       metered: "работа на этом аккаунте может стоить денег",
+      extra_charges_unchecked: "не удалось проверить, возможна ли доплата",
       account_held: "аккаунт на паузе",
       home: "папка аккаунта недоступна",
       already_restarted: "после этого сброса его уже перезапускали",
@@ -81,6 +82,8 @@ const labels = {
       unsupported: "Claude Code cannot be restarted with a message",
       unverified: "the session is not confirmed",
       metered: "work on this account can cost money",
+      extra_charges_unchecked:
+        "could not check whether there are extra charges",
       account_held: "the account is on hold",
       home: "the account's folder is not usable",
       already_restarted: "it was already restarted after this reset",

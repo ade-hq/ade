@@ -7,7 +7,10 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -17,6 +20,7 @@ use super::{
     Result,
     claude_usage::{self, Answer, Outcome, PROOF_MS, Said},
     get,
+    limits::LimitRead,
     model_catalog::claude_list,
     sign_in_mark::Mark,
     store_error,
@@ -514,8 +518,13 @@ impl Service {
     }
 
     /// The reading of a Claude Code account from its client (accounts.md 4.1).
-    pub(super) fn read_claude_limits(&self, id: &str, beside: bool) -> Result<ReadLimitsResult> {
-        Ok(self.claude_reading(id, beside, false)?.0)
+    pub(super) fn read_claude_limits(
+        &self,
+        id: &str,
+        beside: bool,
+        reading: &mut LimitRead,
+    ) -> Result<ReadLimitsResult> {
+        Ok(self.claude_reading_with(id, beside, false, reading)?.0)
     }
 
     /// The reading, and whether the client was asked. `for_models`: a person or a form waits for
@@ -525,6 +534,16 @@ impl Service {
         id: &str,
         beside: bool,
         for_models: bool,
+    ) -> Result<(ReadLimitsResult, bool)> {
+        self.claude_reading_with(id, beside, for_models, &mut LimitRead::default())
+    }
+
+    fn claude_reading_with(
+        &self,
+        id: &str,
+        beside: bool,
+        for_models: bool,
+        reading: &mut LimitRead,
     ) -> Result<(ReadLimitsResult, bool)> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let before = get(&handle.lock().expect("store poisoned"), id)?;
@@ -567,15 +586,17 @@ impl Service {
             // repeat that answer, and the core would have to hold it.
             let read = (row.account.limits.as_ref())
                 .and_then(|reading| parse_limit_timestamp(&reading.read_at));
-            let repeats = unavailable.is_none()
+            // The newer numbers cannot answer a question that recovery still needs to put.
+            let repeats = reading.charge_question.is_none()
+                && unavailable.is_none()
                 && read
                     .zip(self.accounts.proofs.given(&row))
                     .is_some_and(|(read, given)| read > given);
-            if repeats
-                || asked.is_some_and(|asked| {
-                    at.saturating_sub(asked) < self.accounts.limits.min_interval_ms
-                })
-            {
+            let interval = self.accounts.limits.min_interval_ms;
+            reading.floor_until = asked
+                .filter(|asked| at.saturating_sub(*asked) < interval)
+                .map(|asked| asked.saturating_add(interval));
+            if repeats || reading.floor_until.is_some() {
                 return Ok((self.limit_result(id, row.account.limits, at), false));
             }
             if let Some(why) = unavailable {
@@ -610,7 +631,13 @@ impl Service {
                 } else {
                     Models::NotAsked
                 };
-                if let Asked::Unable(why, _turn) = self.ask_claude(&row, turn, ask, models)? {
+                if let Asked::Unable(why, _turn) = self.ask_claude_recording(
+                    &row,
+                    turn,
+                    ask,
+                    models,
+                    reading.charge_question.clone(),
+                )? {
                     self.store_claude_answer(&row, Answer::none(why), None, ask, None)?;
                 } else {
                     asked = true;
@@ -629,6 +656,17 @@ impl Service {
         turn: Turn,
         ask: Ask,
         models: Models,
+    ) -> Result<Asked> {
+        self.ask_claude_recording(row, turn, ask, models, None)
+    }
+
+    fn ask_claude_recording(
+        &self,
+        row: &AccountRecord,
+        turn: Turn,
+        ask: Ask,
+        models: Models,
+        charge_question: Option<Arc<AtomicBool>>,
     ) -> Result<Asked> {
         let timeout = self.accounts.vendor_timeout;
         let until = Instant::now() + timeout;
@@ -686,6 +724,9 @@ impl Service {
             let service = self.self_weak.get().cloned();
             let row = row.clone();
             Box::new(move || {
+                if let Some(sent) = charge_question {
+                    sent.store(true, Ordering::Relaxed);
+                }
                 if let Some(service) = service.and_then(|service| service.upgrade()) {
                     service.accounts.proofs.asked_about_charges(&row, asked);
                 }

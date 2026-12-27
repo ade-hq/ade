@@ -2,7 +2,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use chrono::DateTime;
@@ -30,6 +33,13 @@ pub(crate) const CLAUDE_USAGE_VERSION: &str = "2.1.341";
 /// and the managed settings files (usage.md 2.2).
 pub(crate) fn claude_probe_unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     claude_usage::unavailable(row)
+}
+
+#[derive(Default)]
+pub(super) struct LimitRead {
+    pub(super) floor_until: Option<i64>,
+    /// Present only for a recovery that needs the charge answer.
+    pub(super) charge_question: Option<Arc<AtomicBool>>,
 }
 
 pub(crate) struct Policy {
@@ -89,10 +99,12 @@ impl Policy {
             .is_some_and(|last| at.saturating_sub(*last) < self.min_interval_ms)
     }
 
-    fn asked_beside(&self, id: &str, at: i64, within: i64) -> bool {
+    fn beside_floor(&self, id: &str, at: i64, within: i64) -> Option<i64> {
         let beside = self.beside.lock().expect("account probes poisoned");
-        let age = beside.get(id).map(|asked| at.saturating_sub(*asked));
-        age.is_some_and(|age| (0..within).contains(&age))
+        beside
+            .get(id)
+            .filter(|asked| (0..within).contains(&at.saturating_sub(**asked)))
+            .map(|asked| asked.saturating_add(within))
     }
 
     #[cfg(test)]
@@ -290,7 +302,27 @@ impl Service {
         self.read_limits(id, Beside::Start)
     }
 
+    /// Share the reader's interval and report whether the question reached the program.
+    pub(crate) fn read_recovery_charge_limits(&self, id: &str) -> (bool, Option<i64>) {
+        let sent = Arc::new(AtomicBool::new(false));
+        let mut read = LimitRead {
+            charge_question: Some(Arc::clone(&sent)),
+            ..LimitRead::default()
+        };
+        let _ = self.read_limits_with(id, Beside::Start, &mut read);
+        (sent.load(Ordering::Relaxed), read.floor_until)
+    }
+
     fn read_limits(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
+        self.read_limits_with(id, beside, &mut LimitRead::default())
+    }
+
+    fn read_limits_with(
+        &self,
+        id: &str,
+        beside: Beside,
+        read: &mut LimitRead,
+    ) -> Result<ReadLimitsResult> {
         let handle = self.store_handle().ok_or_else(internal)?;
         {
             let store = handle.lock().expect("store poisoned");
@@ -304,9 +336,9 @@ impl Service {
                 }
                 drop(store);
                 return match beside {
-                    Beside::Standing => self.ask_beside_session(id, beside),
-                    Beside::Start if live => self.ask_beside_session(id, beside),
-                    Beside::Start | Beside::Never => self.read_claude_limits(id, false),
+                    Beside::Standing => self.ask_beside_session(id, beside, read),
+                    Beside::Start if live => self.ask_beside_session(id, beside, read),
+                    Beside::Start | Beside::Never => self.read_claude_limits(id, false, read),
                 };
             }
         }
@@ -340,10 +372,9 @@ impl Service {
                     source != LimitSource::OpenCode2Console || !reading.windows.is_empty()
                 })
                 .and_then(|reading| reading.age_ms(at));
-            if failure_age
-                .or(reading_age)
-                .is_some_and(|age| age < self.accounts.limits.min_interval_ms)
-            {
+            let interval = self.accounts.limits.min_interval_ms;
+            if let Some(age) = failure_age.or(reading_age).filter(|age| *age < interval) {
+                read.floor_until = Some(at.saturating_add(interval.saturating_sub(age)));
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
             (row, source)
@@ -362,17 +393,22 @@ impl Service {
         let mut reset_grants = None;
         self.require_account_home(&row)?;
         let asked_at = now();
-        let windows = codex::read_report(&self.platform, &row, self.accounts.vendor_timeout)
-            .and_then(|reading| {
-                let windows = reading.windows;
-                credits = reading.credits;
-                reset_grants = reading.reset_grants;
-                (windows.len() <= 32
-                    && windows.iter().all(|window| {
-                        window.name.chars().count() <= 64 && window.window_minutes != Some(0)
-                    }))
-                .then_some(windows)
-            });
+        let windows = codex::read_report(
+            &self.platform,
+            &row,
+            self.accounts.vendor_timeout,
+            read.charge_question.as_deref(),
+        )
+        .and_then(|reading| {
+            let windows = reading.windows;
+            credits = reading.credits;
+            reset_grants = reading.reset_grants;
+            (windows.len() <= 32
+                && windows.iter().all(|window| {
+                    window.name.chars().count() <= 64 && window.window_minutes != Some(0)
+                }))
+            .then_some(windows)
+        });
         let mut store = handle.lock().expect("store poisoned");
         let mut current = get(&store, id)?;
         self.require_account_home(&row)?;
@@ -416,7 +452,12 @@ impl Service {
     /// Starts that come together wait here for one question, and one that failed is not repeated
     /// within the interval. A role that stands at its limit has its own times
     /// (`agents/standing.rs`) and is never held back.
-    fn ask_beside_session(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
+    fn ask_beside_session(
+        &self,
+        id: &str,
+        beside: Beside,
+        read: &mut LimitRead,
+    ) -> Result<ReadLimitsResult> {
         let limits = &self.accounts.limits;
         let interval = limits.min_interval_ms;
         let lock = limits.probe_lock(id);
@@ -427,19 +468,22 @@ impl Service {
             let row = get(&handle.lock().expect("store poisoned"), id)?;
             // Whether the stored reading is enough is for the caller to say: one that shows room can
             // lack the window that a share needs.
-            if limits.asked_beside(id, at, interval) {
+            if let Some(until) = limits.beside_floor(id, at, interval) {
+                read.floor_until = Some(until);
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
             true
         } else {
             // Such roles can ask one after another. That must not hold a start back for longer
             // than one interval.
-            !limits.asked_beside(id, at, interval.saturating_mul(2))
+            limits
+                .beside_floor(id, at, interval.saturating_mul(2))
+                .is_none()
         };
         if counts {
             limits.note_beside(id, at);
         }
-        self.read_claude_limits(id, true)
+        self.read_claude_limits(id, true, read)
     }
 
     pub(super) fn limit_result(
