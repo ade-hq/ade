@@ -967,7 +967,7 @@ async fn a_reboot_does_not_start_an_antigravity_account_with_an_open_charge_answ
     core.restart();
     let mut owner = core.owner().await;
     let last = wait_recovery(&mut owner, &project, &started, "failed").await;
-    assert_eq!(last["reason"], "metered", "{last}");
+    assert_eq!(last["reason"], "extra_charges_unchecked", "{last}");
     assert!(launches.try_recv().is_err());
     assert!(terminal_generation(&core, &started["terminal"], 2).is_none());
     assert_nobody_is_asked(&mut owner, &project).await;

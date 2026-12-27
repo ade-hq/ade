@@ -9566,7 +9566,7 @@ test(
   { tag: "@nightly-webkit" },
   async ({ page }) => {
     const agy = antigravitySubscription;
-    const role = { ...upperRole, client: agy.client };
+    const role = { ...legacySavedPm, client: agy.client, model: null };
     const text = ru.accounts.extraCharges;
     await open(
       page,
@@ -9581,6 +9581,7 @@ test(
         resolveAntigravity: resolvedLaunch(agy, "role"),
       },
       "agents",
+      false,
     );
     const card = waitingRow(page, "ru", role).row.locator(".saved-role-start");
     await expect(
