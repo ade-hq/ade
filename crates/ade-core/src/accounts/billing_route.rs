@@ -114,7 +114,10 @@ pub(crate) fn codex_saved_openai(service: &Service, id: &str) -> bool {
 /// `None` where the thread or its record cannot be read, or does not name a provider.
 fn codex_saved_by_openai(service: &Service, id: &str) -> Option<bool> {
     let store = service.ensure_codex_store().ok()?;
-    let rollout = crate::dialogue::codex::find(&store.join("sessions"), id)
+    let sessions = store.join("sessions");
+    #[cfg(test)]
+    eprintln!("ADE-1074 lookup thread={id} rollout_root={sessions:?}");
+    let rollout = crate::dialogue::codex::find(&sessions, id)
         .ok()
         .flatten()
         .and_then(|path| crate::dialogue::codex::session_meta(&path))
@@ -217,7 +220,17 @@ pub(super) fn resume_codex_provider(
         return match store {
             CodexResumeStore::Plain => Ok(Some(true)),
             CodexResumeStore::Assigned | CodexResumeStore::Legacy => {
-                Ok(codex_saved_by_openai(service, id))
+                let provider = codex_saved_by_openai(service, id);
+                #[cfg(test)]
+                eprintln!(
+                    "ADE-1074 provider store={} thread={id} account_home={home:?} result={provider:?}",
+                    if matches!(store, CodexResumeStore::Assigned) {
+                        "Assigned"
+                    } else {
+                        "Legacy"
+                    },
+                );
+                Ok(provider)
             }
         };
     };

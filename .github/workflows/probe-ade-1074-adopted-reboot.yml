@@ -1,0 +1,61 @@
+name: ADE-1074 adopted Codex reboot proof
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1074-adopted-reboot"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+defaults:
+  run:
+    shell: bash
+jobs:
+  proof:
+    if: github.repository == 'ade-hq/ade'
+    name: Codex reboot proof (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, features: "test-loopback,sandbox" }
+          - { runner: windows-2025, features: test-loopback }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      FEATURES: ${{ matrix.features }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Run the unchanged control and both adopted-home arms
+        run: |
+          failures=0
+          plan=ipc::control::tests::account_plan
+          cases=(
+            "$plan::reboot_resumes_the_exact_codex_overflow_binding_after_primary_has_room"
+            "$plan::adopted_reboot_probe::adopted_reboot_keeps_its_codex_thread_when_another_account_has_room"
+            "$plan::adopted_reboot_probe::adopted_reboot_keeps_its_codex_thread_without_another_account"
+          )
+          for case_name in "${cases[@]}"; do
+            echo "Running $case_name"
+            cargo test --locked -p ade-core --features "$FEATURES" --lib "$case_name" -- --exact --nocapture || failures=1
+          done
+          exit "$failures"

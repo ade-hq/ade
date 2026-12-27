@@ -53,6 +53,8 @@ impl Notifications {
                 },
             ),
         };
+        #[cfg(test)]
+        eprintln!("ADE-1074 owner notification reason={reason:?} text={text}");
         let project = project.unwrap_or_else(|| "adehq".into());
         let role = role.unwrap_or_else(|| unnamed.into());
         self.deliver(

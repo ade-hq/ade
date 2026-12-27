@@ -1362,7 +1362,11 @@ impl Manager {
         match told {
             Ok(()) => {}
             Err(RouteFailure::Wait(reason)) => return replace(wait(reason, None, false)),
-            Err(RouteFailure::GiveUp(reason)) => return replace(Attempt::GiveUp(reason)),
+            Err(RouteFailure::GiveUp(reason)) => {
+                #[cfg(test)]
+                eprintln!("ADE-1074 exact continuation refused: {}", reason.code());
+                return replace(Attempt::GiveUp(reason));
+            }
         }
         let Ok(turn) = repository_turn(service, store, &project.id) else {
             return Ok(wait("repository", None, false));
