@@ -1,0 +1,71 @@
+name: Limits matrix and Refresh follow-up
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-947-matrix-followup
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: Linux ${{ matrix.engine }} Limits follow-up
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 32
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build the candidate
+        run: |
+          git diff --exit-code f2dbbeaf2a58b71eed1541029c45fba275fd6691 -- ui/src crates ui/e2e-phone
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Verify and capture the candidate
+        run: |
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=2 --retries=0 --reporter=list \
+            ui/e2e/usage.spec.ts --grep 'ADE-947 (captures the compact matrix|keeps long matrix|tells the phone|first phone screen|measures the gallery)|every reading, window and basis'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && matrix.engine == 'webkit' }}
+        with:
+          name: limits-matrix-and-link
+          path: artifacts/browser/**/ade-947-*.png
+          if-no-files-found: error
+          retention-days: 7
+      - name: Prove both new assertions fail without their product changes
+        if: ${{ !cancelled() && matrix.engine == 'webkit' }}
+        run: |
+          git restore --source=e22639f973ed2a5ddf79273bb37d09c1f6a1156b --worktree -- ui/src/usage/usage.css ui/src/usage/LimitsView.tsx
+          bun run build
+          prove() {
+            local pattern="$1" message="$2" log="artifacts/ade-947-control.log"
+            if bun run e2e:browser --project=webkit --workers=1 --retries=0 --reporter=list \
+                ui/e2e/usage.spec.ts --grep "$pattern" > "$log" 2>&1
+            then
+              cat "$log"
+              exit 1
+            fi
+            cat "$log"
+            grep -F "$message" "$log"
+            grep -E '1 failed' "$log"
+          }
+          prove 'ADE-947 keeps long matrix' 'Error: the long account heading fits a compact column'
+          prove 'ADE-947 tells the phone' 'Error: expect(locator).toHaveText(expected) failed'

@@ -5612,3 +5612,86 @@ test("ADE-947 tells the phone user where to refresh Antigravity limits @webkit",
     line.getByRole("button", { name: "Обновить лимиты: gemini-2" }),
   ).toBeEnabled();
 });
+
+test("ADE-947 captures the compact matrix and spend link", async ({
+  context,
+}, info) => {
+  for (const width of [800, 1200]) {
+    const page = await context.newPage();
+    await page.setViewportSize({ width, height: 900 });
+    const fixture = limitsPageFixture();
+    const recorded = fixture.limits.accounts.filter(
+      ({ account_id }) => account_id !== paceKey,
+    );
+    await openCore(page, "section=limits", {
+      ...fixture,
+      spend: limitsLedger(recorded, 1_234_000),
+    });
+    await expectLimitsCoreReady(page);
+    await page.evaluate(() => document.fonts.ready);
+    const matrix = page.locator(".usage-matrix");
+    await expect(matrix.locator("tbody tr")).toHaveCount(1);
+    const metrics = await matrix
+      .locator(".usage-matrix-scroll")
+      .evaluate((scroll) => {
+        const viewport = scroll.getBoundingClientRect();
+        const headers = [
+          ...scroll.querySelectorAll("thead th:nth-child(n + 3)"),
+        ].map((element) => element.getBoundingClientRect());
+        return {
+          columns: headers.length,
+          widths: headers.map(({ width }) => width),
+          complete: headers.filter(
+            (header) => header.right <= viewport.left + scroll.clientWidth,
+          ).length,
+        };
+      });
+    console.log(
+      "ADE-947 MATRIX",
+      info.project.name,
+      width,
+      JSON.stringify(metrics),
+    );
+    expect(metrics.columns).toBe(7);
+    expect(metrics.complete).toBeGreaterThanOrEqual(3);
+    const link = page.getByRole("link", {
+      name: "Расход по моделям, ролям и видам задач",
+    });
+    await expect(link.locator("svg")).toBeVisible();
+    if (info.project.name === "webkit") {
+      await shot(matrix, {
+        path: info.outputPath(`ade-947-matrix-${width}.png`),
+        animations: "disabled",
+      });
+      if (width === 1200)
+        await shot(link, {
+          path: info.outputPath("ade-947-spend-link.png"),
+          animations: "disabled",
+        });
+    }
+    await page.close();
+  }
+});
+
+test("ADE-947 measures the gallery after clarifying the Refresh instruction", async ({
+  context,
+}, info) => {
+  for (const locale of ["ru", "en"] as const) {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1440, height: 2195 });
+    await page.addInitScript((language) => {
+      localStorage.setItem("ade.ui.language.v1", language);
+    }, locale);
+    await open(page, "section=limits");
+    const table = page.locator(".usage-limits-table");
+    await expect(table.locator("[data-account]")).toHaveCount(readings.length);
+    await page.evaluate(() => document.fonts.ready);
+    const bottom = await table.evaluate(
+      (element) => element.getBoundingClientRect().bottom,
+    );
+    console.log("ADE-947 GALLERY", info.project.name, locale, bottom);
+    expect(bottom).toBeLessThanOrEqual(2195);
+    await expect(table).toBeInViewport({ ratio: 1 });
+    await page.close();
+  }
+});
