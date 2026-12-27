@@ -38,6 +38,8 @@ export function watchModelsPlacement(
 
   createEffect(
     () => [projectId(), decision()?.place ?? "below"] as const,
-    ([id, next]) => onPlacement(id, next),
+    ([id, next]) => {
+      onPlacement(id, next);
+    },
   );
 }
