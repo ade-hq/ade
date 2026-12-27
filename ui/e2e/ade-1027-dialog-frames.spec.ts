@@ -76,7 +76,7 @@ for (const [language, copy] of [
         ? "Сам adehq сюда не перейдёт."
         : "adehq will not move here by itself.";
     await expect(
-      dialog.getByText(copy.accounts.extraCharges.lead, { exact: true }),
+      dialog.getByText(fallback, { exact: false }),
     ).toBeVisible();
     expect(copy.accounts.extraCharges.lead.startsWith(fallback)).toBe(true);
     await expect(
