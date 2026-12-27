@@ -4272,6 +4272,135 @@ test.describe("ADE-938 limits card", () => {
         expect(Math.abs(after.height - after.natural)).toBeLessThanOrEqual(1);
       },
     );
+    test(
+      "ADE-993 three working quota rows share the folded strip above Models",
+      layoutTags,
+      async ({ page }) => {
+        await openCard(page, (fixture) => {
+          quotaRows(fixture);
+          fixture.limits.accounts = fixture.limits.accounts.slice(0, 3);
+          for (const row of fixture.limits.accounts) {
+            row.place = "bound";
+            row.projects = [
+              {
+                project_id: projectId,
+                name: fixture.project.name,
+                relations: ["bound"],
+              },
+            ];
+          }
+        });
+        await expect(rows(page).locator(".ov-limit-windows")).toHaveCount(3);
+        const models = await modelsSize(page);
+        const { added, bottom, titleShift } = await section(page).evaluate(
+          (card) => {
+            const grid = card.closest(".ov-grid")!;
+            const heights = () =>
+              ["ci", "worktree", "load"].map(
+                (block) =>
+                  grid
+                    .querySelector(`[data-block="${block}"] > .ov-card`)!
+                    .getBoundingClientRect().height,
+              );
+            const titleOffset = () =>
+              grid
+                .querySelector('[data-block="ci"] .ov-head h3')!
+                .getBoundingClientRect().top -
+              card.querySelector(".ov-head h3")!.getBoundingClientRect().top;
+            const shared = heights();
+            const sharedOffset = titleOffset();
+            const tracks = "data-limit-strip-tracks";
+            const previous = grid.getAttribute(tracks);
+            grid.removeAttribute(tracks);
+            const natural = heights();
+            const naturalOffset = titleOffset();
+            if (previous !== null) grid.setAttribute(tracks, previous);
+            return {
+              added: shared.map((height, index) => height - natural[index]!),
+              titleShift: sharedOffset - naturalOffset,
+              bottom: card.getBoundingClientRect().bottom,
+            };
+          },
+        );
+        expect(Math.min(...added)).toBeGreaterThan(1);
+        expect(Math.max(...added) - Math.min(...added)).toBeLessThanOrEqual(1);
+        expect(
+          Math.abs(titleShift),
+          "CI and Limits titles keep their alignment when the strip is shared",
+        ).toBeLessThanOrEqual(1);
+        expect(Math.abs(models.height - models.natural)).toBeLessThanOrEqual(1);
+        expect(Math.abs(models.bottom - bottom)).toBeLessThanOrEqual(1);
+      },
+    );
+
+    test(
+      "ADE-993 r1 hidden Expense leaves the narrow folded strip empty",
+      layoutTags,
+      async ({ page }) => {
+        await page.addInitScript((key) => {
+          localStorage.setItem(
+            key,
+            JSON.stringify({ order: [], hidden: ["spend"], span: {} }),
+          );
+        }, `ade.ui.overview.v1:${projectId}`);
+        await openCard(page, (fixture) => {
+          quotaRows(fixture);
+          fixture.limits.accounts = fixture.limits.accounts.slice(0, 4);
+          for (const row of fixture.limits.accounts) {
+            row.place = "bound";
+            row.projects = [
+              {
+                project_id: projectId,
+                name: fixture.project.name,
+                relations: ["bound"],
+              },
+            ];
+          }
+        });
+        const grid = page.locator(".ov-grid");
+        await expect(rows(page).locator(".ov-limit-windows")).toHaveCount(4);
+        await expect(section(page)).toHaveAttribute(
+          "data-folded-working-preview",
+          "",
+        );
+        await expect(section(page)).toHaveAttribute(
+          "data-spend-room",
+          "narrow",
+        );
+        await expect(grid).toHaveAttribute("data-limit-strip-tracks", "");
+        await expect(grid.locator(':scope > [data-block="spend"]')).toHaveCount(
+          0,
+        );
+        await page.evaluate(() => document.fonts.ready);
+
+        const added = await grid.evaluate((element) => {
+          const heights = () =>
+            ["ci", "worktree", "load"].map(
+              (block) =>
+                element
+                  .querySelector(`[data-block="${block}"] > .ov-card`)!
+                  .getBoundingClientRect().height,
+            );
+          const actual = heights();
+          element.removeAttribute("data-limit-strip-tracks");
+          const natural = heights();
+          element.setAttribute("data-limit-strip-tracks", "");
+          return actual.map((height, index) =>
+            Math.abs(height - natural[index]!),
+          );
+        });
+        expect(
+          Math.max(...added.slice(1)),
+          "Worktree and Load keep their content height when Expense is hidden",
+        ).toBeLessThanOrEqual(1);
+        expect(added[0]!).toBeLessThanOrEqual(1);
+        const models = await modelsSize(page);
+        const limitsBottom = await section(page).evaluate(
+          (card) => card.getBoundingClientRect().bottom,
+        );
+        expect(limitsBottom - models.bottom).toBeGreaterThan(1);
+      },
+    );
   });
 });
 
