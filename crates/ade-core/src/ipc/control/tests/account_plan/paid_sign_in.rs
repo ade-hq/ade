@@ -306,8 +306,21 @@ const HELD: &str = "held";
 /// In the account's folder: one byte for each time its client was asked who is signed in.
 const ASKED_WHO: &str = "asked-who";
 
+/// In the account's folder: one byte for each time its Claude was asked for the limits.
+const ASKED_LIMITS: &str = "asked-limits";
+
 /// In the account's folder: how this one is signed in, whatever the others answer.
 const CLAUDE_SIGNED_IN_WITH: &str = "claude-signed-in-with";
+
+/// Counts a question in the folder of the Claude that got it.
+fn one_more(ctx: &ProcCtx, questions: &str) {
+    if let Some(home) = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR")) {
+        let asked = Path::new(home).join(questions);
+        let mut all = fs::read(&asked).unwrap_or_default();
+        all.push(b'.');
+        fs::write(asked, all).unwrap();
+    }
+}
 
 /// A Claude whose sign-in is `answer`.
 fn fake_claude(core: &mut Core, answer: Answer) {
@@ -326,16 +339,13 @@ fn fake_claude(core: &mut Core, answer: Answer) {
             } else {
                 0
             };
+            if words != ["mcp", "serve"] && claude_answers::asked(&args) {
+                one_more(&ctx, ASKED_LIMITS);
+            }
             match words.as_slice() {
                 ["--version"] => ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap(),
                 ["auth", "status"] => {
-                    let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
-                    if let Some(home) = home {
-                        let asked = Path::new(home).join(ASKED_WHO);
-                        let mut all = fs::read(&asked).unwrap_or_default();
-                        all.push(b'.');
-                        fs::write(asked, all).unwrap();
-                    }
+                    one_more(&ctx, ASKED_WHO);
                     let says = || *answer.lock().unwrap();
                     while says() == Some(HELD)
                         && matches!(ctx.sleep(Duration::from_millis(10)), Ok(None))
@@ -353,17 +363,22 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                         fs::read_to_string(Path::new(home).join(CLAUDE_SIGNED_IN_WITH)).ok()
                     });
                     let method = of_this.as_deref().unwrap_or(method);
-                    let method = if method == ORGANISATION {
-                        "claude.ai"
-                    } else {
-                        method
+                    let method = match method {
+                        ORGANISATION => "claude.ai",
+                        NOBODY => "none",
+                        method => method,
                     };
                     let status = json!({"authMethod": method,
                                         "configDirectory": home.map(PathBuf::from)});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
+                    if method == "none" {
+                        // So the client says that nobody is signed in.
+                        ctx.exit(1);
+                    }
                 }
                 ["mcp", "serve"] => claude_answers::answer(&ctx),
                 _ if claude_answers::asked(&args) => match told {
+                    Some(NOBODY) => claude_answers::nobody(&ctx),
                     Some(ORGANISATION) => {
                         if let Some(request) = claude_answers::request(&ctx) {
                             let (mut plan, _) = claude_answers::Limits::recorded(now()).told();

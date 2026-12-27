@@ -14,7 +14,7 @@ use ade_platform::{
     TraceSink,
     fake::{self, Event, FakeConfig, FakeContainment, FakeHandle, ProcCtx},
 };
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use uuid::Uuid;
@@ -58,6 +58,8 @@ mod worktree_commits;
 const BOUND: Duration = Duration::from_secs(10);
 /// More than a start has; a core that repeats a step must not fill the log.
 const START_STEPS: usize = 30;
+/// More than the stop of some twenty agents has.
+const STOP_STEPS: usize = 200;
 const FEATURES: &[&str] = &[
     "agents",
     "accounts",
@@ -68,13 +70,21 @@ const FEATURES: &[&str] = &[
     "window_close",
 ];
 
+/// The events, and what the wall clock showed when the core last began to stop.
 #[derive(Default)]
-struct Trace(Mutex<Vec<TraceEvent>>);
+struct Trace(Mutex<Vec<TraceEvent>>, std::sync::atomic::AtomicI64);
 
 impl TraceSink for Trace {
     fn event(&self, event: &TraceEvent) {
+        if event.stage == Stage::Core("core.stopping") {
+            self.1.store(now(), std::sync::atomic::Ordering::Relaxed);
+        }
         self.0.lock().unwrap().push(event.clone());
     }
+}
+
+fn millis(time: Duration) -> i64 {
+    i64::try_from(time.as_millis()).unwrap()
 }
 
 /// The fake machine's own readings, and a disk with room. A core with it can install a package.
@@ -117,6 +127,7 @@ struct Core {
     launches: mpsc::Receiver<Launch>,
     trace: Arc<Trace>,
     root: tempfile::TempDir,
+    store: PathBuf,
     program_files: Option<PathBuf>,
     /// ADE-49: the base environment names no `ProgramFiles`, as no Windows profile block does.
     without_program_files: bool,
@@ -173,6 +184,7 @@ impl Core {
             fs::create_dir_all(config).unwrap();
             fs::write(config.join("config.toml"), contents).unwrap();
         }
+        let store = platform.paths.dirs().state.join("ade.sqlite3");
         // The core asks a client for its version in the person's home.
         fs::create_dir_all(platform.paths.home()).unwrap();
         let bin = path.join("bin");
@@ -298,6 +310,7 @@ impl Core {
             launches,
             trace,
             root,
+            store,
             program_files,
             without_program_files: false,
             roomy_disk: false,
@@ -357,7 +370,8 @@ impl Core {
         &mut self,
         codex_processes: Option<Arc<dyn Procs + Send + Sync>>,
     ) {
-        assert_eq!(self.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
+        let stopped = self.lifetime.stop(BOUND).unwrap();
+        assert_eq!(stopped, Stopped::Graceful, "{}", self.stop_steps());
         self.thread.take().unwrap().join().unwrap().unwrap();
         let bin = self.root.path().canonicalize().unwrap().join("bin");
         let mut platform = self.machine.another_instance();
@@ -431,6 +445,87 @@ impl Core {
             .take(START_STEPS)
             .collect();
         format!("{state}; {}", steps.join(", "))
+    }
+
+    /// What the last stop came through, each step with its time since the core began to stop. The
+    /// trace says how each terminal was closed, and the store when its end was noted there, one
+    /// after another. As above only the core's own markers: whatever ended has a number, not its id.
+    fn stop_steps(&self) -> String {
+        let trace = self.trace.0.lock().unwrap().clone();
+        let last = |step| {
+            trace
+                .iter()
+                .rposition(|event| event.stage == Stage::Core(step))
+        };
+        let begun = last("core.stopping").filter(|begun| last("endpoint.serving") < Some(*begun));
+        let Some(begun) = begun else {
+            return String::from("it did not come to core.stopping");
+        };
+        let zero = trace[begun].at;
+        let mut terminals: Vec<String> = Vec::new();
+        let mut number = |tag: &str| {
+            let known = terminals.iter().position(|known| known == tag);
+            known.unwrap_or_else(|| {
+                terminals.push(tag.into());
+                terminals.len() - 1
+            }) + 1
+        };
+        let mut steps: Vec<(i64, String)> = trace[begun..]
+            .iter()
+            .filter_map(|event| {
+                let at = millis(event.at.saturating_sub(zero));
+                let step = match event.stage {
+                    Stage::Core(step) => return Some((at, step.into())),
+                    Stage::CloseBegin => "close_begin",
+                    Stage::Hangup => "hangup",
+                    Stage::Kill => "kill",
+                    Stage::Exit(_) => "exit",
+                    Stage::CloseEnd { ok: true } => "close_end",
+                    Stage::CloseEnd { ok: false } => "close_end with an error",
+                    _ => return None,
+                };
+                Some((at, format!("{step} of {}", number(&event.tag))))
+            })
+            .collect();
+        let zero = self.trace.1.load(std::sync::atomic::Ordering::Relaxed);
+        let left = match self.ends_since(zero) {
+            Some((ends, open)) => {
+                for (tag, at) in ends {
+                    steps.push((at - zero, format!("end noted of {}", number(&tag))));
+                }
+                format!("{open} without a noted end")
+            }
+            None => String::from("the store said nothing of the ends"),
+        };
+        steps.sort_by_key(|(at, _)| *at);
+        let more = steps.len().saturating_sub(STOP_STEPS);
+        let steps: Vec<_> = steps
+            .iter()
+            .take(STOP_STEPS)
+            .map(|(at, step)| format!("{step} at {at} ms"))
+            .collect();
+        let over = now() - zero;
+        format!(
+            "{}; {more} more; {left}; over at {over} ms",
+            steps.join(", ")
+        )
+    }
+
+    /// The terminals whose end the store has noted since, by the tag that they have in the trace, and
+    /// how many it still holds for running. The service can be gone by now, and its file is still
+    /// there. A stop that hangs can hold the store as well.
+    fn ends_since(&self, at: i64) -> Option<(Vec<(String, i64)>, i64)> {
+        let db = Connection::open_with_flags(&self.store, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        db.busy_timeout(Duration::from_secs(1)).ok()?;
+        let ends = "SELECT terminal_id || ':' || n, ended_at FROM generations WHERE ended_at >= ?1";
+        let mut ends = db.prepare(ends).ok()?;
+        let ends = ends
+            .query_map([at], |row| Ok((row.get(0)?, row.get(1)?)))
+            .ok()?
+            .collect::<Result<_, _>>()
+            .ok()?;
+        let open = "SELECT COUNT(*) FROM generations WHERE ended_at IS NULL";
+        Some((ends, db.query_row(open, [], |row| row.get(0)).ok()?))
     }
 
     async fn hello(&self, pid: u32, auth: Option<Value>, features: &[&str]) -> (Client, Value) {
@@ -578,7 +673,11 @@ impl Drop for Core {
         if let Some(thread) = self.thread.take() {
             if self.lifetime.stop(BOUND).unwrap() == Stopped::Forced {
                 // The stop waited out its whole bound: something still holds the service.
-                assert!(thread::panicking(), "the core did not stop by itself");
+                assert!(
+                    thread::panicking(),
+                    "the core did not stop by itself: {}",
+                    self.stop_steps()
+                );
                 return;
             }
             thread.join().unwrap().unwrap();

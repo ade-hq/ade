@@ -157,6 +157,7 @@ impl Default for Proofs {
         Self {
             since: now(),
             given: Mutex::default(),
+            discarded: Mutex::default(),
             logins: Mutex::default(),
             denied: Mutex::default(),
         }
