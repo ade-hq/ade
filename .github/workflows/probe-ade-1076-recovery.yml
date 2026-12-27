@@ -1,0 +1,263 @@
+name: ADE-1076 recovery outcomes
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1076-recovery"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+defaults:
+  run:
+    shell: bash
+jobs:
+  recovery:
+    if: github.repository == 'ade-hq/ade'
+    name: Clippy and named cases (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, features: "test-loopback,sandbox"}
+          - {runner: windows-2025, features: test-loopback}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      FEATURES: ${{ matrix.features }}
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+          bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Clippy
+        run: |
+          mkdir -p proof-logs
+          cargo clippy --locked -p ade-core --all-targets --features "$FEATURES" -- -D warnings 2>&1 | tee proof-logs/clippy.log
+      - name: Recovery cases, agent text inventory, and notification language
+        run: |
+          result=0
+          for group in ipc::control::tests::account_plan::recovery_letters:: agents::introductions:: notifications::tests::language:: pty::lifecycle::roles::recovery::tests::an_unreadable_conversation
+          do
+            cargo test --locked -p ade-core --features "$FEATURES" --lib "$group" -- --nocapture 2>&1 | tee "proof-logs/${group//::/-}.log" || result=1
+          done
+          exit "$result"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ADE-1076-named-${{ runner.os }}
+          path: proof-logs/
+
+  page:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run test:ui
+
+  core-library:
+    needs: recovery
+    if: github.repository == 'ade-hq/ade'
+    name: Core library (${{ matrix.share }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        share: [library, library-control, library-standing, loopback-library, loopback-tasks, loopback-standing]
+    env:
+      SHARE: ${{ matrix.share }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Run the quick share
+        timeout-minutes: 20
+        run: |
+          mkdir -p proof-logs
+          node scripts/ci/rust-tests.mjs "$SHARE" 2>&1 | tee "proof-logs/$SHARE.log"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ADE-1076-${{ matrix.share }}
+          path: proof-logs/
+
+  controls:
+    needs: recovery
+    if: github.repository == 'ade-hq/ade'
+    name: Control (${{ matrix.rule }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        rule: [fresh-letter, transcript-detail, precedence]
+    env:
+      RULE: ${{ matrix.rule }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Remove the rule under test
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          root = Path("crates/ade-core/src")
+          if os.environ["RULE"] == "fresh-letter":
+              path = root / "supervisor/duty.rs"
+              prefix, function = path.read_text().split("fn outcome_text(", 1)
+              old = "let launch = RecoveryLaunch::from_stored_reason(episode.reason.as_deref());"
+              new = "let launch = Some(RecoveryLaunch::Resume);"
+          else:
+              path = root / "pty/lifecycle/roles/recovery.rs"
+              prefix = ""
+              function = path.read_text()
+              if os.environ["RULE"] == "transcript-detail":
+                  old = "None => otherwise.with_unreadable_conversation(timed.transcript_unavailable),"
+                  new = "None => otherwise,"
+              else:
+                  old = ("Self::GiveUp(\n"
+                       "                RecoveryEndReason::NotResumable | RecoveryEndReason::UnsupportedResume,\n"
+                       "            )")
+                  new = "_"
+          assert function.count(old) == 1, (path, function.count(old))
+          function = function.replace(old, new, 1)
+          if prefix:
+              function = prefix + "fn outcome_text(" + function
+          path.write_text(function)
+          PY
+      - name: Prove the named assertions fail
+        run: |
+          mkdir -p proof-logs
+          letters=ipc::control::tests::account_plan::recovery_letters
+          reasons=pty::lifecycle::roles::recovery::tests
+          case "$RULE" in
+            fresh-letter)
+              prefix=$letters
+              names=(an_unresumable_session_restarts_fresh_and_tells_the_pm a_recovery_that_switches_programs_tells_the_pm_and_the_new_agent)
+              marker='was recovered after a reboot or core restart and resumed its session.'
+              ;;
+            transcript-detail)
+              prefix=$letters
+              names=(a_conversation_missing_at_the_first_handover_read_is_named a_conversation_missing_at_the_second_handover_read_is_named)
+              marker='the unreadable conversation must be named in the recovery outcome'
+              ;;
+            precedence)
+              prefix=$reasons
+              names=(an_unreadable_conversation_keeps_a_billing_refusal an_unreadable_conversation_keeps_the_sign_in_wait an_unreadable_conversation_keeps_the_announced_limit_reset)
+              marker='assertion failed: matches!'
+              ;;
+          esac
+          for name in "${names[@]}"
+          do
+            log="proof-logs/$name.log"
+            status=0
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$prefix::$name" -- --exact --nocapture 2>&1 | tee "$log" || status=$?
+            if [[ $status != 101 ]] || ! grep -F "test $prefix::$name ... FAILED" "$log" || ! grep -F "$marker" "$log"; then
+              echo "::error::Control $name missed its assertion"
+              exit 2
+            fi
+          done
+          echo "Each control reached its named assertion and failed there."
+          exit 1
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ADE-1076-control-${{ matrix.rule }}
+          path: proof-logs/
+
+  main-letter:
+    if: github.repository == 'ade-hq/ade'
+    name: Original recovery letter on main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: 8946c51bd7388f41eef1b275ecaaacbc0a88e6b5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Fit the fixture watch inside the existing wait
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          file = Path("crates/ade-core/src/ipc/control/tests/account_plan/recovery_letters.rs")
+          source = file.read_text()
+          old = 'Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS)'
+          new = 'Core::start_fixture(FakeContainment::Cgroup, "recovery_watch_ms = 200\\n", Some(SAFE_CLAUDE_MANAGED_SETTINGS))'
+          assert source.count(old) == 1
+          file.write_text(source.replace(old, new))
+          PY
+      - name: Prove the old PM letter
+        run: |
+          mkdir -p proof-logs
+          name=ipc::control::tests::account_plan::recovery_letters::an_unresumable_session_restarts_fresh_and_tells_the_pm
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$name" -- --exact --nocapture 2>&1 | tee proof-logs/main.log || status=$?
+          if [[ $status != 101 ]] || ! grep -F "test $name ... FAILED" proof-logs/main.log || ! grep -F 'the PM letter must say that recovery started a new session:' proof-logs/main.log; then
+            echo "::error::The original case did not fail on its letter"
+            exit 2
+          fi
+          exit 1
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ADE-1076-original-letter
+          path: proof-logs/
