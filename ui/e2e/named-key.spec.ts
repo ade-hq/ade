@@ -1,0 +1,216 @@
+// ADE-1034: what the tab says while the program of an agent names a key in the place of the subscription,
+// and of an agent that adehq did not start for one. When a start is held is in the core's cases.
+import { expect, test, type Page } from "@playwright/test";
+import { en } from "../src/i18n/en";
+import { ru } from "../src/i18n/ru";
+import type {
+  Common_Account,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
+import { shot } from "./support/core-build";
+import {
+  accounts,
+  addControlCore,
+  ago,
+  changeAccount,
+  mainAccount,
+  roles,
+  teamId,
+  terminals,
+  workerRole,
+  workerTerminal,
+} from "./support/control-core";
+import { nothingWaits } from "./support/waiting-core";
+
+const catalogs = { ru, en };
+type Language = keyof typeof catalogs;
+
+const source = terminals.find((item) => item.id === workerTerminal)!;
+const works: Common_Terminal = {
+  ...source,
+  agent: { ...source.agent!, state: "running", state_since: ago(5) },
+};
+const NAMED = ago(10);
+const held: Common_Terminal = {
+  ...source,
+  state: "exited",
+  exit: {
+    status: { kind: "unix_code", code: 0 },
+    reason: "closed",
+    forced: false,
+    at: ago(10),
+  },
+  agent: {
+    ...source.agent!,
+    state: "ended",
+    state_since: ago(10),
+    last_error: "payer_key",
+    key_named_at: NAMED,
+    session: {
+      ...source.agent!.session,
+      verification: "verified",
+      resumable: true,
+    },
+  },
+};
+
+const own = accounts.find((item) => item.id === mainAccount)!;
+const account = (
+  method: string,
+  checked_at: string,
+  kind: Common_Account["kind"] = "subscription",
+): Common_Account => ({
+  ...own,
+  kind,
+  overage: "none",
+  sign_in: { ...own.sign_in, method, checked_at },
+});
+
+async function opensTheTab(
+  page: Page,
+  view: { width: number; language: Language },
+  terminal: Common_Terminal,
+  shown: Common_Account,
+) {
+  await page.setViewportSize({
+    width: view.width,
+    height: view.width === 390 ? 844 : 900,
+  });
+  await page.addInitScript(
+    (value) => localStorage.setItem("ade.ui.language.v1", value),
+    view.language,
+  );
+  const setup = nothingWaits();
+  setup.waiting.terminals = [terminal];
+  await addControlCore(page, {
+    available: true,
+    sessions: [],
+    consents: [],
+    accounts: accounts.map((item) => (item.id === shown.id ? shown : item)),
+    roles: roles.map((role) =>
+      role.id === workerRole
+        ? {
+            ...role,
+            state: terminal.agent!.state,
+            control: { ...role.control!, launch: null },
+          }
+        : role,
+    ),
+    ...setup,
+  });
+  await page.goto(
+    `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+  );
+  await expect(page.locator("[data-ui-ready]")).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  return page.locator(".project-panel-terminals");
+}
+
+/** The words stand in the tab once, whole and in sight. */
+async function stands(tab: ReturnType<Page["locator"]>, words: string) {
+  const line = tab.locator(".role-warning > span");
+  await expect(line).toHaveText([words]);
+  await expect(line).toBeInViewport({ ratio: 1 });
+  expect(
+    await line.evaluate(
+      (element) =>
+        element.scrollWidth <= element.clientWidth &&
+        element.scrollHeight <= element.clientHeight,
+    ),
+    "the words are cut",
+  ).toBe(true);
+}
+
+for (const width of [390, 1440])
+  for (const language of ["ru", "en"] as const) {
+    const view = { width, language };
+    const text = catalogs[language].terminal.role;
+    const frame = (page: Page, path: string) =>
+      shot(page, { path, animations: "disabled" });
+
+    test(
+      `the line of a working agent comes with the key and goes with the plan, ${language}, ${String(width)}`,
+      { tag: "@webkit" },
+      async ({ page }, info) => {
+        const words = text.keyReported("Claude Code");
+        const tab = await opensTheTab(
+          page,
+          view,
+          works,
+          account("claude.ai", ago(30)),
+        );
+        const stop = tab.getByRole("button", { name: text.stop, exact: true });
+        await expect(stop).toBeInViewport({ ratio: 1 });
+        await expect(tab.getByText(words)).toHaveCount(0);
+
+        await changeAccount(page, account("api_key", ago(1)));
+        await stands(tab, words);
+        await expect(stop).toBeEnabled();
+        await expect(stop).toBeInViewport({ ratio: 1 });
+        await frame(
+          page,
+          info.outputPath(`ade-1034-reported-${language}-${String(width)}.png`),
+        );
+
+        await changeAccount(page, account("claude.ai", ago(0)));
+        await expect(tab.getByText(words)).toHaveCount(0);
+      },
+    );
+
+    test(
+      `a held agent says when the key was named, and that the plan is back only after a newer check, ${language}, ${String(width)}`,
+      { tag: "@webkit" },
+      async ({ page }, info) => {
+        const then = text.heldByKey(NAMED);
+        const tab = await opensTheTab(
+          page,
+          view,
+          held,
+          account("api_key", NAMED),
+        );
+        await stands(tab, then);
+        await frame(
+          page,
+          info.outputPath(`ade-1034-held-${language}-${String(width)}.png`),
+        );
+
+        // The account shows no key, and no newer check has said so.
+        await changeAccount(page, {
+          ...account("claude.ai", ago(30)),
+          label: "Plan",
+        });
+        await expect(
+          tab.getByText("Plan", { exact: true }).first(),
+        ).toBeAttached();
+        await stands(tab, then);
+
+        await changeAccount(page, account("claude.ai", ago(1)));
+        await stands(tab, `${then} ${text.planAgain}`);
+        await frame(
+          page,
+          info.outputPath(`ade-1034-again-${language}-${String(width)}.png`),
+        );
+      },
+    );
+  }
+
+test(
+  "an account that the person registered with a key gets no line",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const text = ru.terminal.role;
+    const tab = await opensTheTab(
+      page,
+      { width: 390, language: "ru" },
+      works,
+      account("api_key", ago(1), "api_key"),
+    );
+    await expect(
+      tab.getByRole("button", { name: text.stop, exact: true }),
+    ).toBeVisible();
+    await expect(tab.getByText(text.keyReported("Claude Code"))).toHaveCount(0);
+    // The page does hear of the account: as a subscription it has the line.
+    await changeAccount(page, account("api_key", ago(1)));
+    await stands(tab, text.keyReported("Claude Code"));
+  },
+);

@@ -25,6 +25,8 @@ Every vendor fact carries its source in brackets, by the short names of section 
 - Generation. As in core-ipc 4.5: one process run inside the tab, numbered from 1. An agent generation records its launch: client, account, model, effort, session mode and the vendor session id (section 5).
 
   `Terminal.agent.observed_model` optionally displays the model ID from a verified Claude Code status line in the current generation. A new generation, rebind or loss of verification clears the observation. Starts and transitions still use the saved model choice, including an empty choice.
+
+  `Terminal.agent.key_named_at` is there while `last_error` is `payer_key`: the core did not start this agent, since its client had named a key at that time and nobody had pressed ([accounts.md](accounts.md) 4.4).
 - Vendor session. The agent CLI's own conversation, owned by the agent CLI and stored in its home. ADE stores only the id and where it was bound. A resume is a new generation that continues the same vendor session.
 
 ### 1.2 Invariants: no dead tabs

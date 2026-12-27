@@ -1485,6 +1485,13 @@ function controlBridge(setup: BridgeSetup) {
     publish("account.added", { account });
   };
   Object.assign(window, { ADE_CONTROL_ACCOUNT: publishAccount });
+  const publishChangedAccount: AccountProbe = (account) => {
+    setup.accounts = (setup.accounts ?? []).map((item) =>
+      item.id === account.id ? account : item,
+    );
+    publish("account.updated", { account });
+  };
+  Object.assign(window, { ADE_CONTROL_CHANGED_ACCOUNT: publishChangedAccount });
 
   let initialBranchReadHeld = false;
   let branchSubscription: number | undefined;
@@ -2466,6 +2473,17 @@ export function addAccount(page: Page, account: Common_Account) {
       (
         window as unknown as { ADE_CONTROL_ACCOUNT: AccountProbe }
       ).ADE_CONTROL_ACCOUNT(account),
+    account,
+  );
+}
+
+/** The core publishes an account that shows something else now, as after a check. */
+export function changeAccount(page: Page, account: Common_Account) {
+  return page.evaluate(
+    (account) =>
+      (
+        window as unknown as { ADE_CONTROL_CHANGED_ACCOUNT: AccountProbe }
+      ).ADE_CONTROL_CHANGED_ACCOUNT(account),
     account,
   );
 }

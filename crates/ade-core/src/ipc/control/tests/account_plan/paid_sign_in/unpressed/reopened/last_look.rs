@@ -475,6 +475,28 @@ async fn an_account_shows_when_its_client_named_the_plan_again_codex() {
     a_newer_check(AccountClient::Codex).await;
 }
 
+/// Event: the client has named the plan again after a key, and then the person's settings file cannot be
+/// read. The check of the account asks nobody then and says so, though the account shows a newer time
+/// than the stored one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_check_beside_unreadable_settings_says_so_after_the_plan_was_named_again() {
+    let mut case = Case::new(AccountClient::ClaudeCode).await;
+    case.since_the_reading(&case.own, Now::Plan);
+    case.hears_a_key(&case.own).await;
+    says(&case, &case.own, "claude.ai");
+    case.asks_who_pays().await.expect("the plan pays again");
+    let (shown, stored) = checked(&case).await;
+    assert!(parse_time(shown["checked_at"].as_str().unwrap()) > stored);
+    fs::write(case.own.home.join("settings.json"), "{").unwrap();
+    let args = json!({"account_id": case.own.id});
+    let answer = case.owner.req("account.check_sign_in", args).await;
+    let settings = &ok(&answer)["settings"];
+    assert_eq!(
+        settings["reason"], "unreadable",
+        "the reason is lost: {answer}"
+    );
+}
+
 /// Event: adehq is opened again, the client names the plan, and a key becomes known before the agent has
 /// started. The row says why where it is still there, and the tab says it at both looks.
 async fn a_return(client: AccountClient) {

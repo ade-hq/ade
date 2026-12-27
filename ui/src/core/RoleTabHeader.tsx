@@ -2042,7 +2042,12 @@ export function RoleTabHeader(props: {
     deaf() && deafConcerns() === "team" ? text.deafTeamTold : undefined;
   // Follow roleNotes order within a tone. The launch already has its own chip.
   const warnings = createMemo(() => {
-    const lines: { words: string; tone: "danger" | "warn" | "notice" }[] = [];
+    const lines: {
+      words: string;
+      tone: "danger" | "warn" | "notice";
+      /** The words on money stand whole, also in the narrow header. */
+      whole?: true;
+    }[] = [];
     if (!props.compact) return lines;
     const choice = local();
     if (choice && agent().last_error === "local_server_retry")
@@ -2064,7 +2069,7 @@ export function RoleTabHeader(props: {
         tone: back()?.kind === "failed" ? "danger" : "warn",
       });
     const key = keyWords();
-    if (key) lines.push({ words: key, tone: "warn" });
+    if (key) lines.push({ words: key, tone: "warn", whole: true });
     const advice = deafAdvice();
     if (advice) lines.push({ words: advice, tone: "notice" });
     const gate = gateReason();
@@ -2933,6 +2938,7 @@ export function RoleTabHeader(props: {
             type="button"
             class="quiet role-warning"
             data-tone={line().tone}
+            data-whole={line().whole ? "" : undefined}
             title={line().words}
             onClick={openDetails}
           >
