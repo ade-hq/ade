@@ -1,0 +1,208 @@
+import { afterEach, describe, expect, test } from "vitest";
+import type {
+  Common_Account,
+  Common_AccountLimitWindow,
+} from "../ipc/wire.generated";
+import { setLanguage } from "../strings";
+import { accountLimitLeft, previewLimitLeft } from "./limit-left";
+
+const now = new Date(2026, 11, 27, 15, 8).getTime();
+const reset = new Date(2026, 11, 31, 8).toISOString();
+const window = (
+  name: string,
+  used_percent: number | null,
+  options: Partial<Common_AccountLimitWindow> = {},
+): Common_AccountLimitWindow => ({
+  name,
+  used_percent,
+  resets_at: null,
+  window_minutes: null,
+  reached: false,
+  ...options,
+});
+
+const account = (
+  windows: Common_AccountLimitWindow[],
+  options: Partial<Parameters<typeof accountLimitLeft>[0]> = {},
+  time = now,
+) => ({
+  label: "Account B",
+  client: "claude_code" as Common_Account["client"],
+  kind: "subscription" as Common_Account["kind"],
+  limits: {
+    source: "claude_usage_control" as const,
+    verdict: "room" as const,
+    read_at: new Date(time).toISOString(),
+    windows,
+  },
+  ...options,
+});
+
+afterEach(() => setLanguage("en"));
+
+describe("remaining quota in account choices", () => {
+  test("reports both known windows with the week first", () => {
+    setLanguage("en");
+    const reading = account([window("five_hour", 40), window("seven_day", 10)]);
+    expect(accountLimitLeft(reading, "", now)).toBe(
+      "Left: week 90%, 5 hours 60%",
+    );
+    setLanguage("ru");
+    expect(accountLimitLeft(reading, "", now)).toBe(
+      "Осталось: неделя 90\u00a0%, 5 часов 60\u00a0%",
+    );
+  });
+
+  test("reports the single known window and distinguishes one percent from a fraction", () => {
+    setLanguage("en");
+    expect(accountLimitLeft(account([window("seven_day", 99)]), "", now)).toBe(
+      "Left: week 1%",
+    );
+    expect(
+      accountLimitLeft(account([window("five_hour", 99.9)]), "", now),
+    ).toBe("Left: 5 hours less than 1%");
+  });
+
+  test("reports an exhausted window with its reset when known", () => {
+    setLanguage("en");
+    const reading = account([
+      window("five_hour", null, { reached: true, resets_at: reset }),
+    ]);
+    expect(accountLimitLeft(reading, "", now)).toBe(
+      "Limit reached, resets Dec 31 at 08:00",
+    );
+    expect(accountLimitLeft(account([window("seven_day", 100)]), "", now)).toBe(
+      "Limit reached",
+    );
+    setLanguage("ru");
+    expect(accountLimitLeft(reading, "", now)).toBe(
+      "Лимит исчерпан, сброс 31 дек. в 08:00",
+    );
+  });
+
+  test("adds a reset at ten percent and uses the reset of the window that has little left", () => {
+    setLanguage("en");
+    const later = new Date(2027, 0, 2, 8).toISOString();
+    const reading = account([
+      window("seven_day", 89, { resets_at: later }),
+      window("five_hour", 90, { resets_at: reset }),
+    ]);
+    expect(accountLimitLeft(reading, "", now)).toBe(
+      "Left: week 11%, 5 hours 10% (resets Dec 31 at 08:00)",
+    );
+  });
+
+  test("distinguishes missing data, an old reading and billing by key", () => {
+    setLanguage("en");
+    const saved = new Date(2026, 11, 27, 14, 7).getTime();
+    expect(accountLimitLeft(account([], { limits: null }), "", now)).toBe(
+      "Limit unknown",
+    );
+    expect(
+      accountLimitLeft(account([window("five_hour", null)]), "", now),
+    ).toBe("Limit unknown");
+    expect(
+      accountLimitLeft(account([window("five_hour", 40)], {}, saved), "", now),
+    ).toBe("Left: 5 hours 60% · as of 14:07");
+    expect(
+      accountLimitLeft(
+        account([window("five_hour", 100)], { kind: "api_key" }),
+        "",
+        now,
+      ),
+    ).toBe("Paid by API key");
+  });
+
+  test("names the date of a reading from another day", () => {
+    const saved = new Date(2026, 11, 26, 14, 7).getTime();
+    const reading = account([window("seven_day", 99)], {}, saved);
+    setLanguage("en");
+    expect(accountLimitLeft(reading, "", now)).toBe(
+      "Left: week 1% · as of Dec 26, 14:07",
+    );
+    setLanguage("ru");
+    expect(accountLimitLeft(reading, "", now)).toBe(
+      "Осталось: неделя 1\u00a0% · на 26 дек., 14:07",
+    );
+  });
+
+  test("shows the saved quota for prepaid accounts or an unknown limit", () => {
+    setLanguage("en");
+    expect(
+      accountLimitLeft(
+        account([window("seven_day", 10)], { kind: "prepaid" }),
+        "",
+        now,
+      ),
+    ).toBe("Left: week 90%");
+    expect(
+      accountLimitLeft(account([], { kind: "prepaid", limits: null }), "", now),
+    ).toBe("Limit unknown");
+  });
+
+  test("drops the pre-reset usage, including when no current window remains", () => {
+    setLanguage("en");
+    const expired = window("five_hour", 100, {
+      reached: true,
+      resets_at: new Date(now - 1).toISOString(),
+    });
+    expect(
+      accountLimitLeft(account([expired, window("seven_day", 10)]), "", now),
+    ).toBe("Left: week 90%");
+    expect(accountLimitLeft(account([expired]), "", now)).toBe(
+      "The limit has reset, waiting for new numbers",
+    );
+  });
+
+  test("shows the Fable window only for Fable", () => {
+    setLanguage("en");
+    const reading = account([
+      window("seven_day", 10),
+      window("seven_day_scoped.1", 57, { model: "Fable" }),
+    ]);
+    expect(accountLimitLeft(reading, "claude-fable-5-2", now)).toBe(
+      "Left: week 90%, week (Fable) 43%",
+    );
+    expect(accountLimitLeft(reading, "fable", now)).toBe(
+      "Left: week 90%, week (Fable) 43%",
+    );
+    expect(accountLimitLeft(reading, "claude-opus-5-6", now)).toBe(
+      "Left: week 90%",
+    );
+    expect(accountLimitLeft(reading, "", now)).toBe("Left: week 90%");
+  });
+
+  test("shows both named Antigravity groups until the model selects one", () => {
+    setLanguage("en");
+    const reading = account(
+      [
+        window("Gemini Models.weekly", 20),
+        window("Claude and GPT models.weekly", 80),
+      ],
+      { client: "antigravity" },
+    );
+    expect(accountLimitLeft(reading, "", now)).toBe(
+      "Left: week (Gemini) 80%, week (Claude and GPT) 20%",
+    );
+    expect(accountLimitLeft(reading, "gemini-4-neon-high", now)).toBe(
+      "Left: week (Gemini) 80%",
+    );
+    for (const model of ["claude-opus-5-6", "gpt-5.6"]) {
+      expect(accountLimitLeft(reading, model, now)).toBe(
+        "Left: week (Claude and GPT) 20%",
+      );
+    }
+  });
+
+  test("names the account and the amount of its weekly quota in the preview", () => {
+    setLanguage("en");
+    const reading = account([window("seven_day", 10)]);
+    expect(previewLimitLeft(reading, "", now)).toBe(
+      "Now: Account B, 90% of the week left",
+    );
+    setLanguage("ru");
+    expect(previewLimitLeft(reading, "", now)).toBe(
+      "Сейчас: Account B, осталось 90\u00a0% недели",
+    );
+  });
+});

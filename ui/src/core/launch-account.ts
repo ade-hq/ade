@@ -3,6 +3,7 @@
 import { createEffect, createMemo, createSignal, type Signal } from "solid-js";
 import { modelName } from "../clients/model-name";
 import { clientFacts } from "../accounts/clients";
+import { accountLimitLeft, previewLimitLeft } from "../accounts/limit-left";
 import {
   labelsOf,
   leftReason,
@@ -371,6 +372,12 @@ export function planPick(
   );
 }
 
+/** The option keeps its label and exposes the second line as a description. */
+export const limitDetails = (hint: string | undefined) => ({
+  hint,
+  description: hint,
+});
+
 /**
  * The accounts that a start form offers: the picked client's own, or those of every client under
  * its name while the plan gives the client.
@@ -378,12 +385,32 @@ export function planPick(
 export const accountOptions = (
   listed: readonly Common_Account[],
   everyClient: boolean,
+  selection?: LaunchPair,
+  now = Date.now(),
 ) =>
-  listed.map(({ id, label, client }) => ({
-    value: id,
-    label,
-    ...(everyClient ? { group: strings.accounts.clients[client] } : {}),
-  }));
+  listed.map((account) => {
+    const { id, label, client } = account;
+    const model = selection?.client === client ? (selection.model ?? "") : "";
+    const hint = accountLimitLeft(account, model, now);
+    return {
+      value: id,
+      label,
+      ...limitDetails(hint),
+      ...(everyClient ? { group: strings.accounts.clients[client] } : {}),
+    };
+  });
+
+/** The plan has already named this account and model in the preview. */
+export function previewAccountHint(
+  preview: LaunchPreview | undefined,
+  accounts: readonly Common_Account[] | undefined,
+  now: number,
+) {
+  const next = preview?.next;
+  const account = next && accounts?.find(({ id }) => id === next.account_id);
+  if (!next || !account) return undefined;
+  return previewLimitLeft(account, next.model, now);
+}
 
 export type ModelNames = {
   client: Common_AccountClient;

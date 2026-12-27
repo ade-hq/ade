@@ -89,7 +89,7 @@ export const windowGroup = (name: string): string | undefined =>
   limits.groups[name.split(".")[0] ?? ""];
 
 /** «30 дней», «12 часов»: a length without a word of its own. */
-function windowLength(minutes: number): string {
+export function windowLength(minutes: number): string {
   const [value, unit] =
     minutes % 1_440 === 0
       ? [minutes / 1_440, "day"]

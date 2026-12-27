@@ -104,6 +104,9 @@ const {
 
 /** "at 14:00" today, "Dec 12, 14:00" on another day. */
 const at = (iso: string) => (isToday(iso) ? `at ${moment(iso)}` : moment(iso));
+const weeklyQuotaLeft = (week: number, period = "weekly quota") =>
+  `${percentOf(Math.max(0, 100 - week))} of ${period} left`;
+
 /** The same of a `moment` that is ready. */
 const atReady = (time: string) =>
   /^\d{2}:\d{2}$/.test(time) ? `at ${time}` : time;
@@ -1100,6 +1103,27 @@ export const en = {
       vendor_limit_unknown: "The account's current vendor limit is unknown.",
       account_held: "The account is on hold",
     } as Partial<Record<string, string>>,
+    limitLeft: {
+      week: "week",
+      fiveHours: "5 hours",
+      day: "day",
+      month: "month",
+      left: (windows: string) => `Left: ${windows}`,
+      lessThanOne: `less than ${percentOf(1)}`,
+      reached: "Limit reached",
+      reachedWindow: (window: string) => `Limit reached (${window})`,
+      reset: (iso: string, now: number) => {
+        const time = moment(iso, new Date(now));
+        return `resets ${atReady(time.replace(/,? (\d{2}:\d{2})$/, " at $1"))}`;
+      },
+      unknown: "Limit unknown",
+      awaitingReading: "The limit has reset, waiting for new numbers",
+      asOf: (line: string, iso: string, now: number) =>
+        `${line} · as of ${moment(iso, new Date(now))}`,
+      apiKey: "Paid by API key",
+      now: (account: string, line: string) => `Now: ${account}, ${line}`,
+      weekLeft: (used: number) => weeklyQuotaLeft(used, "the week"),
+    },
     /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
     launchAccount: {
       byPlan: (account: string) => `By the project plan: “${account}”`,
@@ -1449,7 +1473,6 @@ export const en = {
     pickAccount: "Choose an account",
     defaultAccount: (label: string | null) =>
       label ? `Default · ${label}` : "Default",
-    limitLine: (value: string) => `Limit: ${value}`,
     context: "Context",
     resume: "Continue this session",
     fresh: "New session with the context handed over",
@@ -4316,8 +4339,7 @@ export const en = {
         "Usage matches Limits and includes the roles already planned for this project.",
       usage: (fiveHour: number, week: number) =>
         `5h: ${percentOf(fiveHour)} · week: ${percentOf(week)}`,
-      left: (week: number) =>
-        `${percentOf(Math.max(0, 100 - week))} of weekly quota left`,
+      left: weeklyQuotaLeft,
       spent: (reset: string | null) =>
         reset ? `limit reached, resets ${atReady(reset)}` : "limit reached",
       noAccounts: (program: string) =>

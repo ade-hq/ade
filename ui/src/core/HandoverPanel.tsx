@@ -18,6 +18,8 @@ import {
 import type { JSX } from "@solidjs/web";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { RoleFieldRow } from "./RoleFieldRow";
+import { accountLimitLeft, previewLimitLeft } from "../accounts/limit-left";
+import { createMinuteClock } from "../team/stop";
 import { LocalServerField } from "./LocalServerField";
 import { createClientChoice } from "../clients/ClientChoice";
 import { ClientMark } from "../clients/ClientMark";
@@ -48,6 +50,8 @@ import {
   createUnnamedPress,
   isPaused,
   launchLine,
+  limitDetails,
+  previewAccountHint,
   overloadedLine,
   planItem,
   planModel,
@@ -117,19 +121,6 @@ function isPreview(value: unknown): value is Preview {
     "estimate" in value &&
     value.estimate === true
   );
-}
-
-/** «Лимит: 40%» for an account, from its last reading (accounts.md 4.1). */
-function limitLine(account: Common_Account, now: number): string | undefined {
-  const windows = (account.limits?.windows ?? []).filter(
-    (window) => !window.resets_at || Date.parse(window.resets_at) > now,
-  );
-  if (windows.some((window) => window.reached))
-    return text.limitLine(strings.terminal.role.limitReached);
-  const used = windows.flatMap((window) => window.used_percent ?? []);
-  return used.length
-    ? text.limitLine(strings.percentOf(Math.max(...used)))
-    : undefined;
 }
 
 export function HandoverPanel(props: {
@@ -321,18 +312,23 @@ export function HandoverPanel(props: {
   /** Without a plan that could not be read: that one can name another account. */
   const sole = () =>
     planMode() === "none" ? soleAccount(toName() ?? [], accounts()) : undefined;
+  const limitNow = createMinuteClock(() => !props.sandbox);
   const accountOptions = (): DropdownOption<string>[] => {
-    const now = Date.now();
-    const rows = accounts().map((each) => ({
-      value: each.id,
-      label: each.label,
-      hint: recovering(each.id)
+    const now = limitNow();
+    const rows: DropdownOption<string>[] = accounts().map((each) => {
+      const limit = accountLimitLeft(each, model(), now);
+      const prefix = recovering(each.id)
         ? text.profile.attention
         : sameClient() && each.id === props.currentAccount()
-          ? [text.now, limitLine(each, now)].filter(Boolean).join(" · ")
-          : limitLine(each, now),
-      disabled: Boolean(recovering(each.id)),
-    }));
+          ? text.now
+          : undefined;
+      return {
+        value: each.id,
+        label: each.label,
+        ...limitDetails(prefix ? `${prefix} · ${limit}` : limit),
+        disabled: Boolean(recovering(each.id)),
+      };
+    });
     const previous = attemptedProfiles().get(account());
     if (previous && !rows.some((option) => option.value === account())) {
       rows.unshift({
@@ -347,6 +343,13 @@ export function HandoverPanel(props: {
         {
           value: "",
           label: planItem(launch.preview(), nameOf, pickedClient()),
+          ...limitDetails(
+            previewAccountHint(
+              launch.preview(),
+              props.controls.accounts()?.list(),
+              now,
+            ),
+          ),
         },
         ...rows,
       ];
@@ -357,12 +360,16 @@ export function HandoverPanel(props: {
     const keepsOwn =
       sameClient() &&
       rows.some((option) => option.value === props.currentAccount());
+    const next = defaultAccount();
     return keepsOwn
       ? rows
       : [
           {
             value: "",
-            label: text.defaultAccount(defaultAccount()?.label ?? null),
+            label: text.defaultAccount(next?.label ?? null),
+            ...limitDetails(
+              next ? previewLimitLeft(next, model(), now) : undefined,
+            ),
           },
           ...rows,
         ];
@@ -1045,6 +1052,7 @@ export function HandoverPanel(props: {
                     id={ids.account}
                     class="handover-account"
                     fullValueTitle
+                    showSelectedDescription
                     describedBy={
                       choiceLine() ? `${ids.account}-hint` : undefined
                     }
