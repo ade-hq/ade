@@ -1,0 +1,127 @@
+name: Replayed 89b core and page proof
+on:
+  push:
+    branches: ["DXVSI/probe-ade-89b-replay-core"]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  PRODUCT_HEAD: ff4610e8305cd838124c68c1430fb5cdbba975e2
+  CARGO_INCREMENTAL: "1"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  library:
+    name: Core library (${{ matrix.os }}, ${{ matrix.form }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        form: [standard, loopback]
+    env:
+      FORM: ${{ matrix.form }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check out the exact integration tree
+        run: git switch --detach "$PRODUCT_HEAD"
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Build core assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          test -f ui/dist/index.html
+          mkdir -p artifacts/group89b
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Run the three quick library groups
+        run: |
+          standing=ipc::control::tests::account_plan::standing::
+          result=0
+          run_group() {
+            local group="$1" status=0
+            shift
+            printf '\n==== %s ====\n' "$group"
+            cargo test --locked -p ade-core --features "$features" --lib -- "$@" 2>&1 |
+              tee "artifacts/group89b/$group.log" || status=$?
+            if ! grep -q '^test result: ' "artifacts/group89b/$group.log" ||
+              grep -q '^test result: ok\. 0 passed;' "artifacts/group89b/$group.log"; then
+              echo "No completed tests for $group"
+              status=1
+            fi
+            if [[ "$status" != 0 ]]; then
+              echo "::error::$group exited $status"
+              result=1
+            fi
+          }
+          if [[ "$FORM" == loopback ]]; then
+            features=test-loopback,sandbox
+            run_group loopback-library --skip tasks:: --skip ipc::control
+            run_group loopback-tasks tasks:: ipc::control --skip "$standing"
+            run_group loopback-standing "$standing"
+          else
+            features=sandbox
+            run_group library --skip ipc::control
+            run_group library-control ipc::control --skip "$standing"
+            run_group library-standing "$standing"
+          fi
+          exit "$result"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: group89b-core-${{ matrix.os }}-${{ matrix.form }}
+          path: artifacts/group89b/
+          if-no-files-found: warn
+  page:
+    name: Strings, pointer focus and ADE-979 routing
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check out the exact integration tree
+        run: git switch --detach "$PRODUCT_HEAD"
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Check ADE-979 policy and routing fixtures
+        run: |
+          node scripts/check-policy.mjs
+          python3 scripts/ci/page-side-route.fixture.py
+          node --test scripts/ci/fixtures/quick-evidence.fixture.mjs
+      - name: Check the two language catalogs
+        run: bun run test:ui ui/src/strings.test.ts
+      - name: Build the page and install WebKit
+        run: |
+          bun run build
+          node node_modules/@playwright/test/cli.js install --with-deps webkit
+      - name: Check Cancel focus after a pointer press
+        run: |
+          node node_modules/@playwright/test/cli.js test ui/e2e/start-account.spec.ts --config=ui/playwright.config.ts --project=webkit --grep 'ADE-1023 a menu New session warning focuses Cancel after a cancelled Stop'
