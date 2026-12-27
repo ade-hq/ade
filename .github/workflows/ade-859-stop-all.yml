@@ -43,14 +43,14 @@ jobs:
         name: Three shutdown cases
         run: |
           mkdir -p artifacts/ade-859
-          log=artifacts/ade-859/shutdown.log
-          cargo test --locked -p ade-core --lib '::drain::ade_859_' -- --test-threads=1 --nocapture 2>&1 | tee "$log"
-          grep -Fx 'running 3 tests' "$log"
           for name in \
             ade_859_ten_agents_get_their_hangup_while_the_store_is_parked \
             ade_859_a_failed_note_rolls_back_its_end_and_the_role_recovers_once \
             ade_859_the_drain_keeps_the_limit_and_recovery_waits_for_reset; do
-            grep -F "$name ... ok" "$log"
+            log="artifacts/ade-859/$name.log"
+            cargo test --locked -p ade-core --lib "::drain::$name" -- --test-threads=1 2>&1 | tee "$log"
+            grep -Fx 'running 1 test' "$log"
+            grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored' "$log"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -86,14 +86,17 @@ jobs:
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
       - *cases
-      - name: Run the existing orderly stop case from the Windows report
+      - name: Existing orderly stop and window-close cases
         if: runner.os == 'Windows'
         run: |
-          name=a_stop_on_record_is_told_anew_only_when_it_ended_with_the_process
-          log="artifacts/ade-859/$name.log"
-          cargo test --locked -p ade-core --lib "$name" -- --test-threads=1 2>&1 | tee "$log"
-          grep -Fx 'running 1 test' "$log"
-          grep -F "$name ... ok" "$log"
+          for name in \
+            a_stop_on_record_is_told_anew_only_when_it_ended_with_the_process \
+            a_client_that_hangs_does_not_keep_the_agents_from_stopping; do
+            log="artifacts/ade-859/$name.log"
+            cargo test --locked -p ade-core --lib "$name" -- --test-threads=1 2>&1 | tee "$log"
+            grep -Fx 'running 1 test' "$log"
+            grep -F 'test result: ok. 1 passed; 0 failed; 0 ignored' "$log"
+          done
       - name: Named stop, synthetic session end and ADE-971 joined publications
         if: runner.os == 'Windows'
         run: |
