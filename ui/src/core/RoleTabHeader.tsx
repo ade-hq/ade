@@ -3083,7 +3083,6 @@ export function RoleTabHeader(props: {
                   const relied = billingUnverified()
                     ? {}
                     : { expect_billing_route_verified: true };
-                  setFailedReads(0);
                   guarded(text.moveApply, (at) =>
                     props.controls.moveAccount(
                       {

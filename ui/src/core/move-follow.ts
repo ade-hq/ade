@@ -8,7 +8,8 @@ const EVERY_MS = 1000;
 
 /**
  * No event tells of a move's steps, so the line asks each second. One read that fails is tried
- * again; the line stops after two in a row, and a new connection takes it up again.
+ * again; the line stops after two in a row. The next connection takes it up again, and the next
+ * move begins anew.
  */
 export function followMove(input: {
   client: () => CoreClient | undefined;
@@ -17,6 +18,7 @@ export function followMove(input: {
 }) {
   const [failure, setFailure] = createSignal<{
     client: CoreClient;
+    move: string;
     reads: number;
   }>();
   createEffect(
@@ -27,16 +29,18 @@ export function followMove(input: {
     }),
     ({ client, current, failure }) => {
       if (!client || !current) return;
-      const failed = failure?.client === client ? failure.reads : 0;
+      const move = current.move_id;
+      const failed =
+        failure?.client === client && failure.move === move ? failure.reads : 0;
       if (!keepsFollowing(current, failed)) return;
       const timer = setTimeout(() => {
         void client
-          .request("account.move.get", { move_id: current.move_id })
+          .request("account.move.get", { move_id: move })
           .then((result) => {
             setFailure(undefined);
             input.told(result.move);
           })
-          .catch(() => setFailure({ client, reads: failed + 1 }));
+          .catch(() => setFailure({ client, move, reads: failed + 1 }));
       }, EVERY_MS);
       return () => clearTimeout(timer);
     },

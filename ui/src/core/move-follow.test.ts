@@ -12,8 +12,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const move = (state: Common_AccountMove["state"]) =>
-  ({ move_id: "m1", role_id: "r1", state }) as Common_AccountMove;
+const move = (state: Common_AccountMove["state"], id = "m1") =>
+  ({ move_id: id, role_id: "r1", state }) as Common_AccountMove;
 
 /** A connection that answers with `state`, or is lost while it is null. */
 function connection(state: () => Common_AccountMove["state"] | null) {
@@ -73,5 +73,29 @@ test("two reads in a row that fail on one connection end the asking", async () =
   flush();
   for (let at = 0; at < 5; at += 1) await second();
   expect(lost.request).toHaveBeenCalledTimes(2);
+  dispose();
+});
+
+test("the next move is read after one whose reads have failed", async () => {
+  const lost = connection(() => null);
+  const { setShown, dispose } = createRoot((dispose) => {
+    const [shown, setShown] = createSignal(move("stopping"));
+    followMove({
+      client: () => lost.client,
+      move: shown,
+      told: () => undefined,
+    });
+    return { setShown, dispose };
+  });
+  flush();
+  for (let at = 0; at < 3; at += 1) await second();
+  expect(lost.request).toHaveBeenCalledTimes(2);
+  setShown(move("stopping", "m2"));
+  flush();
+  await second();
+  expect(
+    lost.request,
+    "the next move is not followed",
+  ).toHaveBeenLastCalledWith("account.move.get", { move_id: "m2" });
   dispose();
 });
