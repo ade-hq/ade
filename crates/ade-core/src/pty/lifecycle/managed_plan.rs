@@ -1455,12 +1455,32 @@ pub(super) fn follow_plan(service: &Service, shared: &SharedStore, project: &str
 }
 
 fn publish_waits(service: &Service, store: &Store, project: &str) -> Result<()> {
-    for reason in [MoveSkipReason::Slowed, MoveSkipReason::ReadingUnknown] {
+    let mut published = BTreeSet::new();
+    for reason in [
+        MoveSkipReason::Slowed,
+        MoveSkipReason::ReadingUnknown,
+        MoveSkipReason::ModelOverloaded,
+    ] {
         for block in store.move_blocks_naming(reason).map_err(store_failure)? {
             let row = super::terminal(store, &block.terminal_id)?;
-            if row.project_id.as_deref() == Some(project)
-                && (block.skipped.iter()).any(|skip| skip.reason == reason && skip.until.is_some())
-            {
+            if row.project_id.as_deref() != Some(project) || published.contains(&row.id) {
+                continue;
+            }
+            let timed = block
+                .skipped
+                .iter()
+                .any(|skip| skip.reason == reason && skip.until.is_some());
+            let limit_retry = (reason == MoveSkipReason::ModelOverloaded && timed
+                || block
+                    .skipped
+                    .iter()
+                    .any(|skip| skip.reason == reason && skip.client_version.is_some()))
+                && service
+                    .pty
+                    .stopped_limit_view(service, store, &row)?
+                    .is_some();
+            if (reason != MoveSkipReason::ModelOverloaded && timed) || limit_retry {
+                published.insert(row.id.clone());
                 service.pty.publish_updated(service, store, row)?;
             }
         }

@@ -583,9 +583,10 @@ impl Service {
         if row.account.client != AccountClient::QwenCode || self.check_account_home(&row).is_err() {
             return Ok(());
         }
+        let limit_billing = crate::tasks::ended::limit_billing(&row);
         let changed = apply_qwen_effect(&self.accounts.limits, store, &mut row, effect, at)?;
         if changed {
-            self.publish_account(row, false);
+            self.publish_account_with_limit_answer(store, row, limit_billing);
         }
         Ok(())
     }

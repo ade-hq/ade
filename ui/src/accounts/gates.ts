@@ -100,12 +100,16 @@ export function roleGateLine(
   stop: Common_AccountGateStop | undefined,
   gates: RoleGate[],
   now: number,
+  goesOn?: boolean,
 ): string | null {
   if (stop && stopShown(stop, now)) {
     if (stop.gate === "overflow_maximum")
       return text.overflowExceeded(stop.limit_percent, stop.resets_at);
-    if (stop.gate === "vendor_limit")
-      return text.vendorLimitReached(stop.resets_at);
+    if (stop.gate === "vendor_limit") {
+      const reason = text.vendorLimitReached(stop.resets_at);
+      if (goesOn !== false) return reason;
+      return `${reason}. ${stop.resets_at ? text.startAfterReset : text.startWhenLimitFree}`;
+    }
     return gateLine(
       stop.gate === "ceiling" ? "ceiling" : "share",
       stop.limit_percent,

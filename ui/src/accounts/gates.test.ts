@@ -4,7 +4,7 @@
 import { describe, expect, test } from "vitest";
 import { en } from "../i18n/en";
 import { ru } from "../i18n/ru";
-import { strings } from "../strings";
+import { language, setLanguage, strings } from "../strings";
 import type { Common_AccountGateStop } from "../ipc/wire.generated";
 import {
   commandWaitLine,
@@ -36,6 +36,43 @@ const reachedShare: RoleGate = {
 };
 
 describe("the role header's gate line", () => {
+  test.each([
+    [
+      "ru",
+      "adehq сам не продолжит: запустите агента после сброса.",
+      "adehq сам не продолжит: запустите агента, когда лимит освободится.",
+    ],
+    [
+      "en",
+      "adehq will not go on by itself: start the agent after the reset.",
+      "adehq will not go on by itself: start the agent when the limit is free.",
+    ],
+  ] as const)(
+    "%s shows a manual start only when the core says it will not continue",
+    (locale, afterReset, whenFree) => {
+      const previous = language();
+      setLanguage(locale);
+      try {
+        const dated = { ...shareStop, gate: "vendor_limit" as const };
+        const undated = { ...dated, resets_at: null };
+        expect(roleGateLine(dated, [], now, false)).toBe(
+          `${text.vendorLimitReached(reset)}. ${afterReset}`,
+        );
+        expect(roleGateLine(undated, [], now, false)).toBe(
+          `${text.vendorLimitReached(null)}. ${whenFree}`,
+        );
+        expect(roleGateLine(dated, [], now, true)).toBe(
+          text.vendorLimitReached(reset),
+        );
+        expect(roleGateLine(dated, [], now)).toBe(
+          text.vendorLimitReached(reset),
+        );
+      } finally {
+        setLanguage(previous);
+      }
+    },
+  );
+
   test("shows the stop the core recorded over an unknown ceiling", () => {
     expect(roleGateLine(shareStop, [unknownCeiling], now)).toBe(
       text.shareReached(50, reset),

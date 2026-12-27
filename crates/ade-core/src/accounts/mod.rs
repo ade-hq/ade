@@ -759,6 +759,7 @@ impl Service {
             };
         }
         let original = row.account.clone();
+        let limit_billing = crate::tasks::ended::limit_billing(&row);
         if let Some(label) = &args.label {
             row.account.label.clone_from(label);
         }
@@ -820,7 +821,7 @@ impl Service {
                 .change_accounts(&[Change::PutAccount(&row)])
                 .map_err(store_error)?;
             let canonical = row.canonical.clone();
-            let mut account = self.publish_account(row, false);
+            let mut account = self.publish_account_with_limit_answer(&store, row, limit_billing);
             if adoption.is_some() {
                 self.clear_generator_review(&account.id);
             }
@@ -1048,6 +1049,19 @@ impl Service {
                 None,
             );
         }
+        account
+    }
+
+    fn publish_account_with_limit_answer(
+        &self,
+        store: &Store,
+        row: AccountRecord,
+        before: Option<bool>,
+    ) -> Account {
+        let after = crate::tasks::ended::limit_billing(&row);
+        let account = self.publish_account(row, false);
+        self.pty
+            .follow_limit_billing(self, store, &account.id, before, after);
         account
     }
 

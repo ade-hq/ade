@@ -7238,6 +7238,10 @@ export const en = {
         reset
           ? `Subscription limit reached, resets ${at(reset)}`
           : "Subscription limit reached",
+      startAfterReset:
+        "adehq will not go on by itself: start the agent after the reset.",
+      startWhenLimitFree:
+        "adehq will not go on by itself: start the agent when the limit is free.",
       /** ADE-710: the stop waits for a command that the agent left running. */
       waitsForCommand: (until: string) =>
         `The agent is waiting for its background command; ${appName} will stop it by ${moment(until)}.`,
