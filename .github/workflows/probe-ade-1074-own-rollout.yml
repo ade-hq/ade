@@ -1,0 +1,72 @@
+name: ADE-1074 adopted Codex rollout
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1074-own-rollout"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+defaults:
+  run:
+    shell: bash
+jobs:
+  proof:
+    if: github.repository == 'ade-hq/ade'
+    name: Codex rollout (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, features: "test-loopback,sandbox" }
+          - { runner: windows-2025, features: test-loopback }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      FEATURES: ${{ matrix.features }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Clippy with the rollout fix
+        id: clippy
+        run: cargo clippy --locked -p ade-core --all-targets --features "$FEATURES" -- -D warnings
+      - name: Nine reboot cases and the created-home control
+        if: steps.clippy.outcome == 'success'
+        run: |
+          failures=0
+          cargo test --locked -p ade-core --features "$FEATURES" --lib ipc::control::tests::account_plan::adopted_codex_recovery:: -- --nocapture || failures=1
+          cargo test --locked -p ade-core --features "$FEATURES" --lib ipc::control::tests::account_plan::reboot_resumes_the_exact_codex_overflow_binding_after_primary_has_room -- --exact --nocapture || failures=1
+          exit "$failures"
+      - name: By-plan relaunch on the probe head
+        if: always() && steps.clippy.outcome == 'success'
+        run: bash scripts/ci/probe-ade-1074-own-rollout.sh current
+      - name: By-plan relaunch on 155863239 with the test only
+        if: always() && steps.clippy.outcome == 'success'
+        run: bash scripts/ci/probe-ade-1074-own-rollout.sh base
+      - name: Control allowing links below the account home
+        if: always() && steps.clippy.outcome == 'success'
+        run: bash scripts/ci/probe-ade-1074-own-rollout.sh links
+      - name: Control ignoring the account database row
+        if: always() && steps.clippy.outcome == 'success'
+        run: bash scripts/ci/probe-ade-1074-own-rollout.sh database
+      - name: Control looking only in the shared store
+        if: always() && steps.clippy.outcome == 'success'
+        run: bash scripts/ci/probe-ade-1074-own-rollout.sh shared
