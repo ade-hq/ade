@@ -97,9 +97,15 @@ for (const language of ["ru", "en"] as const) {
           "the stop button on the line",
         ).toBeVisible();
         await expect(button(text.goOn)).toBeVisible();
-        await shot(page, {
-          path: info.outputPath(`letters-held-${kind}-${language}.png`),
-        });
+        for (const width of [390, 1200]) {
+          await page.setViewportSize({ width, height: 844 });
+          await expect(button(text.goOn)).toBeVisible();
+          await shot(page, {
+            path: info.outputPath(
+              `letters-held-${kind}-${language}-${String(width)}.png`,
+            ),
+          });
+        }
         await button(text.goOn).click();
         await expect(line).toHaveCount(0);
         expect(await controlRequests(page)).toContainEqual({
