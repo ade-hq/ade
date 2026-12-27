@@ -41,7 +41,6 @@ import {
   samePlan,
   toggled,
   chargesLine,
-  uncheckedCharges,
   withAll,
   type AccountChoice,
 } from "./account-choice";
@@ -274,6 +273,20 @@ export function AccountPlanEditor(props: {
       props.core.terminalClient(),
     ],
   });
+  const automatic = usePlanPreview({
+    actions: () => (saved() && !now() && !nobody() ? props.actions : null),
+    projectId,
+    roleId: () => undefined,
+    automaticAccounts: true,
+    plan: sent,
+    version: () => [
+      saved(),
+      accounts(),
+      readings(),
+      props.actions.shownConnection(),
+    ],
+  });
+  const automaticAccounts = () => automatic.result()?.automatic_accounts;
   const status = (id: string) =>
     (dirty() ? preview.result()?.limits : saved()?.limits)?.find(
       (row) => row.account_id === id,
@@ -654,13 +667,10 @@ export function AccountPlanEditor(props: {
       : undefined;
   };
 
-  const charges = createMemo(() =>
-    uncheckedCharges(accountsOf(choice(), accounts())),
-  );
-  const few = () =>
-    now() || !projectId()
-      ? null
-      : chargesLine(accountsOf(choice(), accounts()), strings.accounts);
+  const few = () => {
+    const rows = automaticAccounts();
+    return rows ? chargesLine(accounts(), rows, strings.accounts) : null;
+  };
   const moveHint = () => {
     if (!choice().autoMove) return words.moveOff;
     const open = accountsOf(choice(), accounts()).filter(
@@ -706,6 +716,9 @@ export function AccountPlanEditor(props: {
             heldUntil={heldUntil(row.id)}
             status={status(row.id)}
             known={known(row.id)}
+            automatic={automaticAccounts()?.find(
+              ({ account_id }) => account_id === row.id,
+            )}
             disabled={locked()}
             limitOpen={limitOpen() === row.id}
             onToggle={() => {
@@ -885,7 +898,11 @@ export function AccountPlanEditor(props: {
                   <div class="account-choice-few">
                     <p>{line()}</p>
                     {/* An answer changes nothing for a token or where nothing shows who pays. */}
-                    <Show when={charges().unchecked > 0}>
+                    <Show
+                      when={automaticAccounts()?.some(
+                        ({ charge_note }) => charge_note === "unchecked",
+                      )}
+                    >
                       <button
                         type="button"
                         class="ov-button"

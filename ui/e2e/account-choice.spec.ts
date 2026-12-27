@@ -5,6 +5,7 @@ import { ru } from "../src/i18n/ru";
 import type { Args, ClientFrame, Result } from "../src/ipc/wire";
 import type {
   Common_Account,
+  Common_AccountPlanAutomaticAccount,
   Common_AccountPlan as Plan,
   Common_AdapterRole,
   Common_Project,
@@ -98,6 +99,7 @@ type Setup = FixtureBuild & {
   /** Reading the choice is refused with this code, or gets no answer at all. */
   unread: { code: string; retryable: boolean } | "silent" | null;
   features: string[];
+  automaticRefusals?: Record<string, string>;
 };
 
 function bridge(setup: Setup) {
@@ -306,6 +308,56 @@ function bridge(setup: Setup) {
         seen.planReads++;
         return result(read);
       case "account.plan.preview": {
+        const requested = args as Args<"account.plan.preview">;
+        if (
+          "target" in requested &&
+          requested.target === "automatic_accounts"
+        ) {
+          const plan = requested.plan ?? read.plan;
+          const ids = new Set([
+            ...(plan?.allowed ?? []).map(({ account_id }) => account_id),
+            ...(plan?.overflow ?? []).map(({ account_id }) => account_id),
+          ]);
+          const rows = accounts.flatMap(
+            (account): Common_AccountPlanAutomaticAccount[] => {
+              if (
+                account.kind !== "subscription" ||
+                account.sign_in.method === "api_key" ||
+                (plan?.accounts !== "all" && !ids.has(account.id))
+              )
+                return [];
+              const charge_note =
+                account.overage === "possible"
+                  ? "possible"
+                  : account.sign_in.method === "oauth_token"
+                    ? "token"
+                    : account.client === "antigravity"
+                      ? "payer_unseen"
+                      : account.overage === "unknown"
+                        ? "unchecked"
+                        : null;
+              const reason =
+                setup.automaticRefusals?.[account.id] ??
+                (charge_note === "payer_unseen" || charge_note === "token"
+                  ? "billing_unverified"
+                  : charge_note
+                    ? "metered"
+                    : null);
+              return [{ account_id: account.id, reason, charge_note }];
+            },
+          );
+          return result({
+            outcome: null,
+            active: null,
+            next: null,
+            reason: null,
+            retry_at: null,
+            limits: [],
+            auto_move: true,
+            skipped: [],
+            automatic_accounts: rows,
+          });
+        }
         const { role_id, plan } = args as { role_id: string; plan?: Plan };
         const terminal = setup.terminals.find(
           (one) => one.agent?.role_id === role_id,
@@ -497,6 +549,7 @@ interface Scene {
   /** The same after a reset that no event tells of. */
   afterReset?: { used: Record<string, number>; limits: Read["limits"] };
   unread?: Setup["unread"];
+  automaticRefusals?: Setup["automaticRefusals"];
   size?: { width: number; height: number };
 }
 
@@ -661,6 +714,9 @@ async function prepare(page: Page, scene: Scene) {
     byPerson: scene.byPerson ? team.map(({ id }) => id) : [],
     loseReply: scene.loseReply ?? false,
     unread: scene.unread ?? null,
+    ...(scene.automaticRefusals
+      ? { automaticRefusals: scene.automaticRefusals }
+      : {}),
     features: [
       "agents",
       "accounts",
@@ -978,6 +1034,22 @@ test("@chromium the choice tells of a program that never shows who pays, and of 
     `adehq сам выбирает только 2 из 3 аккаунтов. ${why}`,
   );
   await expect(check).toHaveCount(0);
+});
+
+test("@chromium the account count and the refused row use the core decision", async ({
+  page,
+}) => {
+  const block = await open(page, {
+    plan: all,
+    accounts: [work, studio],
+    automaticRefusals: { [studio.id]: "billing_unverified" },
+  });
+  await expect(block.locator(".account-choice-few p")).toHaveText(
+    "adehq сам выбирает только 1 из 2 аккаунтов.",
+  );
+  await expect(block.locator(`li[data-account="${studio.id}"]`)).toContainText(
+    ru.accounts.plan.billing,
+  );
 });
 
 const seen = (page: Page) =>
