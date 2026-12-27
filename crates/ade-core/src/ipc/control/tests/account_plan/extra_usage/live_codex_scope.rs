@@ -1,7 +1,7 @@
 use super::super::{holds::store, paid_sign_in::trust_hooks};
 use super::*;
 use crate::{
-    accounts::moves::{BillingCheck, TargetRequest},
+    accounts::moves::{BillingCheck, TargetRequest, no_answer},
     wire::common::{Error, ErrorCode},
 };
 
@@ -40,6 +40,7 @@ enum Status {
 #[derive(Clone, Copy, Debug)]
 enum Road {
     Move,
+    MoveByCore,
     Payer,
 }
 
@@ -221,6 +222,22 @@ async fn changed_sign_in(road: Road, previous: ChatGpt, live: Status) {
         check(&core, road, &project, &source, &target)
             .await
             .expect("the same ChatGPT sign-in keeps the answer after silence");
+        if matches!(road, Road::Move) {
+            ok(&owner
+                .req(
+                    "account.update",
+                    json!({"account_id":id,"overage":"unknown"}),
+                )
+                .await);
+            *vendor.status.lock().unwrap() = Status::Silent;
+            let reads_before = vendor.sign_in_reads.load(Ordering::SeqCst);
+            let refused = check(&core, Road::MoveByCore, &project, &source, &target)
+                .await
+                .unwrap_err();
+            assert_eq!(refused.code, ErrorCode::MeteredTarget);
+            assert!(!no_answer(&refused));
+            assert!(vendor.sign_in_reads.load(Ordering::SeqCst) > reads_before);
+        }
         return;
     }
     assert_eq!(
@@ -236,7 +253,7 @@ async fn changed_sign_in(road: Road, previous: ChatGpt, live: Status) {
         assert_eq!(after["sign_in"]["plan"], live.plan);
         match road {
             Road::Payer => assert_eq!(refusal.details["skipped"]["reason"], "metered"),
-            Road::Move => assert_eq!(refusal.code, ErrorCode::MeteredTarget),
+            Road::Move | Road::MoveByCore => assert_eq!(refusal.code, ErrorCode::MeteredTarget),
         }
     } else {
         assert_eq!(saved_sign_in(), signed_in_before);
@@ -320,7 +337,7 @@ async fn check(
         };
         match road {
             Road::Payer => service.check_payer(&row, &cwd, billing),
-            Road::Move => service
+            Road::Move | Road::MoveByCore => service
                 .admit_managed_move_target(&TargetRequest {
                     role_key: "fixture-role",
                     source: &source,
@@ -329,9 +346,9 @@ async fn check(
                     cwd: &cwd,
                     project: Some(&project),
                     confirm_spend: false,
-                    billing: None,
+                    billing: matches!(road, Road::MoveByCore).then_some(billing),
                     permission: crate::wire::agents::RolePermission::default(),
-                    by_hand: true,
+                    by_hand: matches!(road, Road::Move),
                     by_agent: false,
                 })
                 .map(|_| ()),
