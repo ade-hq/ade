@@ -1,0 +1,79 @@
+name: ADE-1060 Windows stop timing
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1060-windows-stop]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-stop:
+    name: Windows rollback stop and lock timing
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the files of the Windows tests on drive D
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Measure until the first blocked lock, at most twenty trials
+        env:
+          ADE_1060_STOP_PROBE: "1"
+        run: |
+          set -euo pipefail
+          case_name=local_models::managed::tests::stop_during_the_way_back_of_an_update_leaves_the_old_version_whole
+          cargo_args=(--locked -p ade-core --features "test-loopback,sandbox" --lib)
+          cargo test "${cargo_args[@]}" --no-run
+          log=$(mktemp)
+          trap 'rm -f "$log"' EXIT
+          for attempt in {1..20}; do
+            echo "::group::ADE1060 trial $attempt"
+            set +e
+            cargo test "${cargo_args[@]}" "$case_name" -- --exact --nocapture 2>&1 | tee "$log"
+            statuses=("${PIPESTATUS[@]}")
+            set -e
+            echo "::endgroup::"
+            test "${statuses[1]}" = 0
+            if grep -q 'ADE1060 PRODUCT_FAULT' "$log"; then
+              echo "::error::ADE1060 trial $attempt had a live fixture process while Stopped"
+              exit 1
+            fi
+            grep -Eq '^running 1 test[[:space:]]*$' "$log"
+            test "$(grep -c 'ADE1060 sample=' "$log")" = 101
+            if grep -Fq 'ADE1060 FIRST_LOOK blocked' "$log"; then
+              test "${statuses[0]}" != 0
+              grep -Eq 'ADE1060 (program|helper)-life was blocked at first look' "$log"
+              grep -Fq 'test result: FAILED. 0 passed; 1 failed' "$log"
+              echo "::error::ADE1060 trial $attempt caught a blocked lock after both fixture processes ended"
+              exit "${statuses[0]}"
+            fi
+            test "${statuses[0]}" = 0
+            grep -Fq 'ADE1060 FIRST_LOOK clear' "$log"
+            grep -Fq 'test result: ok. 1 passed; 0 failed' "$log"
+          done
+          echo 'ADE1060 no blocked first look in 20 trials'

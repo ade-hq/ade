@@ -70,11 +70,15 @@ fn hang_with_a_helper(home: &Path, hang: &Path) {
         }
     };
     if std::env::var_os(HELPER).is_some() {
+        #[cfg(windows)]
+        std::fs::write(home.join("helper-pid"), std::process::id().to_string()).unwrap();
         let life = std::fs::File::create(home.join("helper-life")).unwrap();
         life.lock().unwrap();
         wait();
         return;
     }
+    #[cfg(windows)]
+    std::fs::write(home.join("program-pid"), std::process::id().to_string()).unwrap();
     let life = std::fs::File::create(home.join("program-life")).unwrap();
     life.lock().unwrap();
     let free = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -643,18 +647,151 @@ async fn wait_for_hang(registry: &Registry) {
     assert!(matches!(hanging.transition, Some(Transition::Starting)));
 }
 
+#[cfg(windows)]
+struct StopProbeProcess {
+    name: &'static str,
+    pid: u32,
+    start: u64,
+    life: PathBuf,
+}
+
+#[cfg(windows)]
+impl StopProbeProcess {
+    fn read(name: &'static str, home: &Path) -> Self {
+        let pid = std::fs::read_to_string(home.join(format!("{name}-pid")))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let start = ade_platform::process_facts(pid)
+            .expect("live fixture identity")
+            .start;
+        let process = Self {
+            name,
+            pid,
+            start,
+            life: home.join(format!("{name}-life")),
+        };
+        assert!(
+            process.runs() && process.lock_blocked().unwrap(),
+            "{name} must be alive and holding its lock before Stop"
+        );
+        process
+    }
+
+    fn runs(&self) -> bool {
+        ade_platform::process_runs(self.pid, self.start)
+    }
+
+    fn lock_blocked(&self) -> std::io::Result<bool> {
+        match std::fs::File::open(&self.life)?.try_lock() {
+            Ok(()) => Ok(false),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+            Err(std::fs::TryLockError::Error(error)) => Err(error),
+        }
+    }
+}
+
+#[cfg(windows)]
+async fn trace_stop(
+    registry: &Registry,
+    stopped: &ManagedView,
+    processes: [StopProbeProcess; 2],
+) -> [bool; 2] {
+    let first_at = tokio::time::Instant::now();
+    let mut first_blocked = [false; 2];
+    let mut first_free_ms = [None; 2];
+    let mut product_fault = false;
+    for tick in 0..=100 {
+        let later;
+        let view = if tick == 0 {
+            stopped
+        } else {
+            tokio::time::sleep_until(first_at + Duration::from_millis(tick * 10)).await;
+            later = registry.view().managed.unwrap();
+            &later
+        };
+        // Check both identities before either lock. Only the numeric identities survive Stop.
+        let live = processes.each_ref().map(StopProbeProcess::runs);
+        let locks = processes.each_ref().map(StopProbeProcess::lock_blocked);
+        let elapsed_ms = first_at.elapsed().as_secs_f64() * 1000.0;
+        let [program, helper] = &processes;
+        println!(
+            "ADE1060 sample={tick} elapsed_ms={elapsed_ms:.3} state={:?} settled={} failure={:?} program={}/{} live={} blocked={:?} helper={}/{} live={} blocked={:?}",
+            view.process,
+            view.transition.is_none(),
+            view.failure,
+            program.pid,
+            program.start,
+            live[0],
+            locks[0],
+            helper.pid,
+            helper.start,
+            live[1],
+            locks[1],
+        );
+        if view.process == ProcessState::Stopped
+            && view.transition.is_none()
+            && live.contains(&true)
+        {
+            product_fault = true;
+            println!("ADE1060 PRODUCT_FAULT sample={tick} identity alive while Stopped");
+        }
+        for (index, lock) in locks.into_iter().enumerate() {
+            let blocked = lock.expect("fixture try_lock must return acquired or WouldBlock");
+            if tick == 0 {
+                first_blocked[index] = blocked;
+            } else if first_blocked[index] && !blocked && first_free_ms[index].is_none() {
+                first_free_ms[index] = Some(elapsed_ms);
+            }
+        }
+    }
+    assert!(!product_fault, "fixture identity alive while Stopped");
+    for (index, process) in processes.iter().enumerate() {
+        if first_blocked[index] {
+            match first_free_ms[index] {
+                Some(ms) => println!("ADE1060 {} first_free_ms={ms:.3}", process.name),
+                None => println!(
+                    "ADE1060 {} still blocked at the end of sampling",
+                    process.name
+                ),
+            }
+        }
+    }
+    first_blocked
+}
+
 /// Stops a hanging start, twice as two devices can, and checks that nothing is left of it.
 async fn stop_hanging(registry: &Registry, platform: &Platform) -> ManagedView {
+    let home = registry.managed.as_ref().unwrap().home();
+    #[cfg(windows)]
+    let probe = std::env::var_os("ADE_1060_STOP_PROBE")
+        .map(|_| ["program", "helper"].map(|name| StopProbeProcess::read(name, &home)));
     command(registry, platform, Action::StopManaged);
     command(registry, platform, Action::StopManaged);
     let stopped = wait_for(registry, |view| view.transition.is_none()).await;
-    let home = registry.managed.as_ref().unwrap().home();
-    assert!(!alive(&home.join("program-life")));
-    assert!(!alive(&home.join("helper-life")));
+    #[cfg(windows)]
+    let first_locks = match probe {
+        Some(processes) => Some(trace_stop(registry, &stopped, processes).await),
+        None => None,
+    };
+    #[cfg(not(windows))]
+    let first_locks: Option<[bool; 2]> = None;
     assert_eq!(stopped.process, ProcessState::Stopped);
     assert_eq!(stopped.failure, None);
     assert!(!stopped.can_stop);
     assert!(!registry.view().using_managed);
+    let [program, helper] = first_locks
+        .unwrap_or_else(|| ["program-life", "helper-life"].map(|name| alive(&home.join(name))));
+    if first_locks.is_some() {
+        let outcome = if program || helper {
+            "blocked"
+        } else {
+            "clear"
+        };
+        println!("ADE1060 FIRST_LOOK {outcome}");
+    }
+    assert!(!program, "ADE1060 program-life was blocked at first look");
+    assert!(!helper, "ADE1060 helper-life was blocked at first look");
     stopped
 }
 
