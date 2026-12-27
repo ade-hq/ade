@@ -70,7 +70,9 @@ impl Stays {
                                             "configDirectory": home.map(PathBuf::from)});
                         ctx.write_out(status.to_string().as_bytes()).unwrap();
                     }
-                    ["mcp", "serve"] => claude_answers::answer(&ctx),
+                    ["mcp", "serve"] => {
+                        claude_answers::request_until(&ctx, || double.goes.load(Ordering::SeqCst));
+                    }
                     ["--safe-mode", ..] => double.answers(&ctx),
                     _ => {
                         let session = args

@@ -181,6 +181,11 @@ fn named() -> Value {
 /// says so here, stays until its input is closed as the real one does, and has no question for the
 /// case either.
 pub fn request(ctx: &ProcCtx) -> Option<Value> {
+    request_until(ctx, || false)
+}
+
+/// The same for a case that lets its clients go itself: the introduced one also leaves once `goes`.
+pub fn request_until(ctx: &ProcCtx, goes: impl Fn() -> bool) -> Option<Value> {
     let mut line = Vec::new();
     while !line.contains(&b'\n') {
         match ctx.next_event(true, Duration::from_secs(10)) {
@@ -194,10 +199,12 @@ pub fn request(ctx: &ProcCtx) -> Option<Value> {
         let folder = folder(ctx).map(|folder| real(Path::new(&folder)));
         *introductions().entry(folder).or_default() += 1;
         introduced(ctx, &request);
-        while !matches!(
-            ctx.next_event(true, Duration::from_secs(10)),
-            Ok(Event::Eof | Event::Signal(_)) | Err(_)
-        ) {}
+        while !goes()
+            && !matches!(
+                ctx.next_event(true, Duration::from_millis(20)),
+                Ok(Event::Eof | Event::Signal(_)) | Err(_)
+            )
+        {}
         return None;
     }
     assert_eq!(request["request"]["subtype"], "get_usage", "{request}");
