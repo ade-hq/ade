@@ -3,7 +3,7 @@
 //! core asks for an hour, or once more where the client gets no question but the bare status, and
 //! then tells the person and whoever gave out the work.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::{
@@ -44,13 +44,15 @@ fn since(skip: &AccountMoveSkip) -> Option<i64> {
 
 /// Gives each silent account its next question. `asked`: those whose client said nothing when it
 /// was asked who is signed in, `true` for one that is asked only once more. One whose old reading
-/// could not be renewed, since the client did not answer, is silent too. Whether the last question
-/// has passed, and nothing else brings a try.
+/// could not be renewed, since the client did not answer, is silent too. `keys`: those whose client
+/// named a key, which is an answer. Whether the last question has passed, and nothing else brings a
+/// try.
 pub(in crate::pty::lifecycle) fn mark(
     store: &Store,
     role: &str,
     (terminal, generation): (&str, u64),
     asked: BTreeMap<String, bool>,
+    keys: &BTreeSet<String>,
     skipped: &mut Vec<AccountMoveSkip>,
 ) -> Result<bool> {
     let ended = store
@@ -79,8 +81,27 @@ pub(in crate::pty::lifecycle) fn mark(
     }
     // The one further question ends the wait, whatever it found: its answer let nobody start, or the
     // reading had grown too old for a move, and nobody can ask there for a new one.
+    let mut over = false;
     for known in standing.iter().flat_map(|block| &block.skipped) {
         let id = &known.account_id;
+        if known.unanswered.is_some() && known.until.is_some() && keys.contains(id) {
+            over = true;
+            skipped.retain(|skip| skip.account_id != *id);
+            skipped.push(AccountMoveSkip {
+                account_id: id.clone(),
+                reason: MoveSkipReason::BillingRouteUnknown,
+                until: None,
+                unanswered: None,
+                asked: None,
+                client_version: None,
+            });
+            continue;
+        }
+        let another_version =
+            |skip: &AccountMoveSkip| skip.account_id == *id && skip.client_version.is_some();
+        if skipped.iter().any(another_version) {
+            continue;
+        }
         // An account without a reading gets a time too (`move_skips`), which brings no new one here.
         let waits = |skip: &AccountMoveSkip| {
             skip.account_id == *id
@@ -95,7 +116,6 @@ pub(in crate::pty::lifecycle) fn mark(
         }
     }
     let at = now();
-    let mut over = false;
     skipped.retain(|skip| !silent.contains_key(&skip.account_id));
     for (account_id, once) in silent {
         let Some(row) = store.account(&account_id).map_err(store_failure)? else {
@@ -121,6 +141,7 @@ pub(in crate::pty::lifecycle) fn mark(
                 client: row.account.client,
                 since: timestamp(first),
             }),
+            client_version: None,
         });
     }
     Ok(over && !brings_a_try(skipped))
@@ -143,7 +164,7 @@ pub(super) enum Due {
 
 /// Whether the agent is not the core's to ask for any more: a person has stopped it since, or its
 /// recovery is on by now and asks by itself.
-fn left(store: &Store, block: &AccountMoveBlocked) -> Result<bool> {
+pub(super) fn left(store: &Store, block: &AccountMoveBlocked) -> Result<bool> {
     let row = super::super::terminal(store, &block.terminal_id)?;
     let mark = store
         .recovery_mark(&row.id, row.generation)
@@ -160,8 +181,36 @@ fn left(store: &Store, block: &AccountMoveBlocked) -> Result<bool> {
     }
 }
 
-/// Looks at the times of a block and writes the next ones into it.
-pub(super) fn due(store: &Store, block: &mut AccountMoveBlocked, at: i64) -> Result<Due> {
+/// Whether an account is asked only once more after its first silence.
+fn asked_once(store: &Store, account: &str) -> Result<bool> {
+    let row = store.account(account).map_err(store_failure)?;
+    Ok(row.is_some_and(|row| gets_no_numbers(&row)))
+}
+
+/// The silent accounts that a try for these others leaves out: each question there can cost a
+/// sign-in, and their one more look has a time of its own.
+pub(super) fn asked_later(
+    store: &Store,
+    block: &AccountMoveBlocked,
+    tried: &BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
+    let mut later = BTreeSet::new();
+    for skip in &block.skipped {
+        let id = &skip.account_id;
+        if skip.unanswered.is_some() && !tried.contains(id) && asked_once(store, id)? {
+            later.insert(id.clone());
+        }
+    }
+    Ok(later)
+}
+
+/// Looks at the times of a block and writes the next ones into it. `another`: a try is due already.
+pub(super) fn due(
+    store: &Store,
+    block: &mut AccountMoveBlocked,
+    another: bool,
+    at: i64,
+) -> Result<Due> {
     let waits = |skip: &AccountMoveSkip| skip.unanswered.is_some() && skip.until.is_some();
     if !block.skipped.iter().any(waits) {
         return Ok(Due::Nothing);
@@ -185,6 +234,16 @@ pub(super) fn due(store: &Store, block: &mut AccountMoveBlocked, at: i64) -> Res
             skip.until = None;
             over = true;
         } else if until.is_none_or(|until| until <= at || until > at.saturating_add(LAST_MS)) {
+            // Only a question that was put writes a time after that of the one more look. The core
+            // stopped within it, and the client is not asked a third time.
+            let put = until.is_some_and(|until| until > first.saturating_add(ONCE_MS[0]));
+            if put && asked_once(store, &skip.account_id)? {
+                if !another {
+                    skip.until = None;
+                    over = true;
+                }
+                continue;
+            }
             skip.until = Some(timestamp(at.saturating_add(TRY_MS)));
             asks.push(skip.account_id.clone());
         }
@@ -200,8 +259,8 @@ pub(super) fn due(store: &Store, block: &mut AccountMoveBlocked, at: i64) -> Res
     })
 }
 
-/// The hour is over: one new block says so, and with it the person and whoever gave out the work
-/// hear of it once.
+/// The questions are over: one new block says so, and with it whoever gave out the work hears of it
+/// once, and the person too where the client stayed silent to the end.
 pub(in crate::pty::lifecycle) fn end(
     service: &std::sync::Arc<Service>,
     store: &mut Store,
@@ -214,11 +273,12 @@ pub(in crate::pty::lifecycle) fn end(
     if row.generation != generation || !matches!(row.state, State::Exited | State::Lost) {
         return Ok(());
     }
-    let Some(client) = (skipped.iter())
+    let client = (skipped.iter())
         .find_map(|skip| skip.unanswered.as_ref())
-        .map(|unanswered| unanswered.client)
-    else {
-        return Ok(());
+        .map(|unanswered| unanswered.client);
+    let detail = match client {
+        Some(_) => DETAIL,
+        None => "The client of the account that could take this agent works on a key there",
     };
     let at = now();
     store.clear_move_block(&row.id, at).map_err(store_failure)?;
@@ -230,7 +290,7 @@ pub(in crate::pty::lifecycle) fn end(
         from_account_id: from.into(),
         evidence: AccountMoveEvidence {
             signal: MoveSignal::Slowed,
-            detail: DETAIL.into(),
+            detail: detail.into(),
             reading: None,
         },
         skipped,
@@ -248,7 +308,7 @@ pub(in crate::pty::lifecycle) fn end(
         at,
     )?;
     let project = store.project(&role.project_id).map_err(store_failure)?;
-    if let Some(project) = project {
+    if let (Some(project), Some(client)) = (project, client) {
         service.notifications.sign_in_unanswered(
             service,
             client,

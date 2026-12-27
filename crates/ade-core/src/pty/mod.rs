@@ -114,6 +114,7 @@ pub(crate) struct Manager {
     histories: Mutex<HashMap<String, usize>>,
     standing: crate::agents::standing::Standings,
     unanswered: Mutex<HashMap<String, lifecycle::Unanswered>>,
+    kept_off: Mutex<lifecycle::KeptOff>,
 }
 
 struct Session {
@@ -844,6 +845,7 @@ impl Manager {
             histories: Mutex::default(),
             standing: Default::default(),
             unanswered: Mutex::default(),
+            kept_off: Mutex::default(),
         }
     }
 
