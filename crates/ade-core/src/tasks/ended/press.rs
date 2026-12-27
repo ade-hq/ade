@@ -2,6 +2,7 @@
 //! it runs nowhere now. The stop from before the press is still why it is down.
 use super::*;
 use crate::supervisor::{duty, now};
+use crate::wire::accounts::MoveOutcome;
 use TaskWorkerEndedReason as Reason;
 
 /// What stood on the open work of this tab's agent before the press.
@@ -59,10 +60,16 @@ const fn kept(reason: Reason) -> bool {
 /// reason and the time of the stop, and whoever gave it out hears once of that stop that it stays. A
 /// press that was refused before it started anybody puts no earlier stop back and sends no notice;
 /// the ordinary change of a wait still applies.
-pub(crate) fn failed_press(service: &Service, store: &mut Store, terminal: &str, stood: Stood) {
+pub(crate) fn failed_press(
+    service: &Service,
+    store: &mut Store,
+    terminal: &str,
+    move_id: &str,
+    stood: Stood,
+) {
     // What was promised meanwhile follows first.
     account_follows(service, store, terminal);
-    if stays(service, store, terminal, stood).is_err() {
+    if stays(service, store, terminal, move_id, stood).is_err() {
         service.trace("tasks.failed_press_record_failed");
     }
 }
@@ -71,6 +78,7 @@ fn stays(
     service: &Service,
     store: &mut Store,
     terminal: &str,
+    move_id: &str,
     stood: Stood,
 ) -> Result<(), TaskFault> {
     let row = store.terminal(terminal).map_err(|_| internal())?;
@@ -92,6 +100,7 @@ fn stays(
         return Ok(());
     }
     let goes_on = duty::brings_back(store, &role, &tried).map_err(|_| internal())?;
+    let failed_start = failed_start(store, move_id);
     for (id, assignment, before) in stood.work {
         let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
         let assignments = chain::assignments(store, &task)?;
@@ -132,9 +141,9 @@ fn stays(
         let told = store
             .told_after_a_press(&id, &assignment.id, &ended)
             .map_err(|_| internal())?;
-        // The person knows of a stop of their own, and it is told once.
-        let own = ended.reason == Reason::StoppedByPerson;
-        if own || ended.goes_on == Some(true) || told {
+        let own_without_failed_return =
+            ended.reason == Reason::StoppedByPerson && failed_start.is_none();
+        if own_without_failed_return || ended.goes_on == Some(true) || told {
             write(service, store, &task, assignment, Some(ended))?;
             continue;
         }
@@ -145,8 +154,30 @@ fn stays(
             since,
             overloaded,
             cause: Some(TaskEventDataCause::Move),
+            failed_start: failed_start.as_deref(),
+            move_refusal: None,
         };
         tell_record(service, store, task, &assignments, assignment, told, at)?;
     }
     Ok(())
+}
+
+fn failed_start(store: &Store, move_id: &str) -> Option<String> {
+    let movement = store.account_move(move_id).ok().flatten()?;
+    if movement.outcome != Some(MoveOutcome::OldLost) {
+        return None;
+    }
+    let label = |id, fallback: &str| {
+        store
+            .account(id)
+            .ok()
+            .flatten()
+            .map_or_else(|| fallback.to_owned(), |row| row.account.label)
+    };
+    let target = label(&movement.to_account_id, "the requested account");
+    let previous = label(&movement.from_account_id, "the previous account");
+    Some(format!(
+        "The start on {target} failed, and the agent could not be brought back on {previous}. \
+         It is stopped."
+    ))
 }

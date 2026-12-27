@@ -1,6 +1,6 @@
 use super::{
     TaskFault, chain,
-    stop_text::{StopText, reason_name, subject_ref},
+    stop_text::{NO_ROOM, StopText, move_refusal, reason_name, subject_ref},
 };
 use crate::{
     agents::{
@@ -10,12 +10,12 @@ use crate::{
     },
     ipc::{Caller, internal},
     store::{
-        Change, Millis, Store, StoreError, TerminalRecord,
+        Change, Millis, MoveCoverage, MoveLetter, Store, StoreError, TerminalRecord,
         tasks::{TaskMutation, TaskRecord, TaskWrite, millis},
     },
     supervisor::{Service, timestamp},
     wire::{
-        accounts::{AccountMoveBlocked, LimitGateKind},
+        accounts::{AccountMoveBlocked, AccountMoveSkip, LimitGateKind},
         agents::{AccountClient, AdapterLimitKind, AdapterRole, AdapterState, RecoveryCause},
         common::Timestamp,
         events::SubscriptionData,
@@ -750,17 +750,22 @@ fn tell(
         since: stop.since,
         overloaded: stop.overloaded,
         cause: None,
+        failed_start: None,
+        move_refusal: None,
     };
     tell_record(service, store, task, assignments, assignment, told, at)
 }
 
 /// A record that is told and has its own time. `overloaded` as in `Stop`.
-struct Told {
+struct Told<'a> {
     ended: TaskWorkerEnded,
     since: Millis,
     overloaded: bool,
     /// `move` after a press that failed (`failed_press`).
     cause: Option<TaskEventDataCause>,
+    failed_start: Option<&'a str>,
+    /// None when the letter is reading a previously recorded stop.
+    move_refusal: Option<(&'a [AccountMoveSkip], &'a MoveLetter)>,
 }
 
 fn tell_record(
@@ -769,7 +774,7 @@ fn tell_record(
     mut task: TaskRecord,
     assignments: &[TaskAssignment],
     assignment: &TaskAssignment,
-    told: Told,
+    told: Told<'_>,
     at: Millis,
 ) -> Result<(), TaskFault> {
     let Told {
@@ -777,6 +782,8 @@ fn tell_record(
         since,
         overloaded,
         cause,
+        failed_start,
+        move_refusal,
     } = told;
     let role = match &assignment.holder {
         TaskHolder::Role { role_id } => store.role(role_id).map_err(|_| internal())?,
@@ -790,15 +797,47 @@ fn tell_record(
     } else {
         None
     };
+    let after_press = cause == Some(TaskEventDataCause::Move) && failed_start.is_none();
+    let refusal = if ended.reason == TaskWorkerEndedReason::NoAccount
+        && ended.goes_on != Some(true)
+        && ended.until.is_none()
+        && (cause.is_none() || after_press)
+    {
+        let kept = if after_press {
+            store
+                .stop_move_refusal(&task.summary.id, &assignment.id, &ended)
+                .map_err(|_| internal())?
+        } else {
+            None
+        };
+        match kept {
+            Some(refusal) => Some(refusal),
+            // An ended hold is not the reason a later press could not bring the agent back.
+            None if after_press && ended.wait_over == Some(true) => None,
+            None => refusal_for_stop(store, &ended, move_refusal)?,
+        }
+    } else {
+        None
+    };
     let text = StopText {
         key: &task.summary.key,
         role: role.as_ref().map_or("the worker", |role| &role.key),
         ended: &ended,
         since,
         overloaded,
+        move_refusal: refusal.as_deref(),
         review,
+        failed_start,
     }
     .text();
+    if after_press
+        && ended.reason == TaskWorkerEndedReason::NoAccount
+        && store
+            .told_same_stop(&task.summary.id, &assignment.id, &ended, &text)
+            .map_err(|_| internal())?
+    {
+        return write(service, store, &task, assignment, Some(ended));
+    }
     // The agent has stood since the limit was told, and the windows show that time. The notice above
     // has the time of its own to name a day by.
     if ended.wait_over == Some(true)
@@ -809,7 +848,10 @@ fn tell_record(
         ended.at.clone_from(&limit.at);
     }
     let reason = ended.reason;
-    let mut mutation = TaskMutation::default();
+    let mut mutation = TaskMutation {
+        move_refusal: refusal,
+        ..Default::default()
+    };
     mutation.writes.push(TaskWrite::WorkerEnded(
         assignment.id.clone(),
         Some(ended.clone()),
@@ -846,6 +888,56 @@ fn tell_record(
     Ok(())
 }
 
+fn refusal_for_stop(
+    store: &Store,
+    ended: &TaskWorkerEnded,
+    refusal: Option<(&[AccountMoveSkip], &MoveLetter)>,
+) -> Result<Option<String>, TaskFault> {
+    let text = |skips: &[AccountMoveSkip], letter: &MoveLetter| match letter.coverage {
+        Some(MoveCoverage::NoSpare) => Some(NO_ROOM.into()),
+        Some(MoveCoverage::Unknown) => None,
+        _ if skips.is_empty() => None,
+        _ => Some(move_refusal(skips, &letter.billing, |id| {
+            store
+                .account(id)
+                .ok()
+                .flatten()
+                .map(|row| row.account.label)
+        })),
+    };
+    if let Some((skips, letter)) = refusal {
+        return Ok(text(skips, letter));
+    }
+    let saved = match &ended.wait {
+        Some(id) => store.move_block_for_letter(id).map_err(|_| internal())?,
+        None => None,
+    };
+    if let Some((block, letter)) = &saved
+        && (letter.coverage.is_some() || !block.skipped.is_empty())
+    {
+        return Ok(text(&block.skipped, letter));
+    }
+    // An old block can have no rows. Only say there was no spare if the account
+    // history shows that no other account existed when it was recorded.
+    Ok(saved.and_then(|(block, _)| {
+        let at = millis(&block.created_at).ok()?;
+        let accounts = store.history_accounts().ok()?;
+        accounts
+            .iter()
+            .all(|row| {
+                row.account.id == block.from_account_id
+                    || row.created_at > at
+                    || row.removed_at.is_some_and(|removed| removed <= at)
+            })
+            .then(|| NO_ROOM.to_owned())
+    }))
+}
+
+pub(crate) enum MoveDecision<'a> {
+    Waiting(&'a AccountMoveBlocked, &'a MoveLetter),
+    NoWait(&'a [AccountMoveSkip], &'a MoveLetter),
+}
+
 /// No account can take the agent (waiting.md 1). It is told as the block is written: the core stops
 /// an agent at its limit right after that, and a stopped one is not looked at. The block that a hold
 /// then leaves on the stopped agent is still the same stop. An agent that the plan stopped first has
@@ -856,10 +948,14 @@ pub(crate) fn no_account(
     store: &mut Store,
     role: &str,
     (terminal, generation): (&str, u64),
-    block: Option<&AccountMoveBlocked>,
+    decision: MoveDecision<'_>,
     questions_over: bool,
     at: Millis,
 ) -> Result<(), TaskFault> {
+    let (block, skipped, letter) = match decision {
+        MoveDecision::Waiting(block, letter) => (Some(block), block.skipped.as_slice(), letter),
+        MoveDecision::NoWait(skipped, letter) => (None, skipped, letter),
+    };
     for id in store.task_open_for_role(role).map_err(|_| internal())? {
         let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
         let assignments = chain::assignments(store, &task)?;
@@ -904,7 +1000,17 @@ pub(crate) fn no_account(
                 };
                 write(service, store, &task, assignment, Some(now))?;
             }
-            _ => tell(service, store, task, &assignments, assignment, &stop, at)?,
+            _ => {
+                let told = Told {
+                    ended: stop.record(at),
+                    since: stop.since,
+                    overloaded: stop.overloaded,
+                    cause: None,
+                    failed_start: None,
+                    move_refusal: Some((skipped, letter)),
+                };
+                tell_record(service, store, task, &assignments, assignment, told, at)?;
+            }
         }
     }
     Ok(())
