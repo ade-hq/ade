@@ -67,8 +67,7 @@ async function openMenu(
       .filter(
         ({ client }) =>
           (!options.missingAccount || client !== "open_code2") &&
-          (!options.accountless ||
-            (client !== "claude_code" && client !== "codex")),
+          (!options.accountless || client === "open_code2"),
       )
       .map(({ client, name }, index) => ({
         ...accounts[0]!,
@@ -194,7 +193,9 @@ async function openCodexFromPalette(page: Page) {
   await page.keyboard.press("Control+K");
   const palette = page.getByRole("dialog", { name: "Command palette" });
   await palette.getByRole("combobox").fill("Start Codex");
-  await palette.getByRole("option", { name: "Start Codex", exact: true }).click();
+  await palette
+    .getByRole("option", { name: "Start Codex", exact: true })
+    .click();
 }
 
 async function startAgainFromTab(page: Page) {
@@ -306,6 +307,91 @@ test(
       ]);
   },
 );
+
+const launchRows = [
+  ...programs.map((program) => ({ program, kind: "default account" as const })),
+  ...programs
+    .filter(({ client }) => client === "codex" || client === "qwen_code")
+    .map((program) => ({ program, kind: "paid key" as const })),
+  ...programs
+    .filter(({ client }) => client !== "open_code2")
+    .map((program) => ({ program, kind: "no account" as const })),
+];
+
+for (const { program, kind } of launchRows) {
+  for (const width of [390, 1200]) {
+    test(`one menu press starts one tab for ${program.name}, ${kind}, at ${width} px`, async ({
+      page,
+    }) => {
+      const { client, name } = program;
+      const menu = await openMenu(page, {
+        width,
+        accountless: kind === "no account",
+        key: kind === "paid key" && client === "codex",
+        qwenKey: kind === "paid key" && client === "qwen_code",
+      });
+      const row = menu.getByRole("button", {
+        name: launchButton(name),
+        exact: true,
+      });
+      if (kind === "no account")
+        await expect(row).toHaveAccessibleDescription(
+          "No account. The program will use the folder from your environment.",
+        );
+      else if (client === "antigravity")
+        await expect(row).toHaveAccessibleDescription(/may cost extra/);
+
+      const tabs = page.getByRole("tablist", { name: "Active terminal" });
+      await expect(tabs.getByRole("tab")).toHaveCount(0);
+      expect(await creates(page)).toEqual([]);
+      await row.click();
+
+      const dialog = page.getByRole("dialog", {
+        name: `${launchButton(name)}?`,
+      });
+      const model = client === "open_code2" ? "fixture/model" : undefined;
+      if (model || kind === "paid key") {
+        await expect(dialog).toBeVisible();
+        expect(await creates(page)).toEqual([]);
+        if (model)
+          await dialog.getByRole("textbox", { name: "Model ID" }).fill(model);
+        await dialog
+          .getByRole("button", { name: `Start ${name}`, exact: true })
+          .click();
+      }
+
+      const payer =
+        kind === "paid key"
+          ? "key"
+          : client === "codex" || client === "qwen_code"
+            ? "subscription"
+            : "unknown";
+      const expected =
+        kind === "no account"
+          ? { shell: { program: program.program, args: [] } }
+          : {
+              agent: {
+                client,
+                account_id: `01a254bc-f780-7004-8004-5eed0000100${programs.indexOf(program)}`,
+                terms: {
+                  payer,
+                  overage: client === "antigravity" ? "possible" : "none",
+                },
+                ...(model ? { model } : {}),
+              },
+            };
+      await expect(tabs.getByRole("tab")).toHaveCount(1);
+      await expect(
+        tabs.getByRole("tab", { name: `${name} · 1`, exact: true }),
+      ).toHaveAttribute("data-state", "running");
+      const requests = await creates(page);
+      expect(requests).toMatchObject([{ args: expected }]);
+      if (kind === "no account")
+        expect(requests[0]?.args).not.toHaveProperty("agent");
+      await expect(dialog).toBeHidden();
+    });
+  }
+}
 
 test("@webkit the Russian paid launch leaves the money sentence below the account on a phone", async ({
   page,
@@ -489,30 +575,6 @@ test("a changed payer asks again for the same named account", async ({
     ]);
   await expect(dialog).toBeHidden();
 });
-
-for (const [name, program] of [
-  ["Claude Code", "claude"],
-  ["Codex", "codex"],
-]) {
-  test(`${name} starts as a plain terminal without an account`, async ({
-    page,
-  }) => {
-    const menu = await openMenu(page, { accountless: true });
-    const row = menu.getByRole("button", {
-      name: launchButton(name!),
-      exact: true,
-    });
-    await expect(row).toHaveAccessibleDescription(
-      "No account. The program will use the folder from your environment.",
-    );
-    await row.click();
-    await expect
-      .poll(() => creates(page))
-      .toMatchObject([{ args: { shell: { program, args: [] } } }]);
-    const [request] = await creates(page);
-    expect(request?.args).not.toHaveProperty("agent");
-  });
-}
 
 for (const width of [390, 1200]) {
   test(`a long account name wraps inside the terminal menu at ${width} px`, async ({
