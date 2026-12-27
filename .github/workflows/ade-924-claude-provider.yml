@@ -40,10 +40,12 @@ jobs:
             --output "$dir/$PROBE_VERSION"
           printf '%s  %s\n' "$PROBE_SHA256" "$dir/$PROBE_VERSION" | sha256sum --check --strict
           chmod 700 "$dir/$PROBE_VERSION"
+      - name: Install pinned Bun and core build dependencies
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun build
       - name: Build adehq's actual account-key helper
         shell: bash
         run: |
-          bash scripts/ci/hosted-setup.sh bun build
           bun install --frozen-lockfile
           bun run build
           cargo build --locked -p ade-core --bin ade-core --features test-loopback
