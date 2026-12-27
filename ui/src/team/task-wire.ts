@@ -303,6 +303,7 @@ export function messageOf(
       state: mail.delivery.state,
       reach: mail.delivery.reach,
       failed: mail.delivery.failed,
+      ...(mail.delivery.kept ? { kept: mail.delivery.kept } : {}),
     },
     answered: mail.kind === "question" ? replies.has(mail.id) : undefined,
     ...(raisedToOwner(mail) ? { raisedToOwner: true } : {}),

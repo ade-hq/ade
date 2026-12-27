@@ -4,7 +4,7 @@
 
 use super::{
     Manager, Result, Running, Session,
-    brought_back::{keeps_letters, waits_for_an_answer},
+    brought_back::{self, keeps_letters, waits_for_an_answer},
     mail_wake,
     open_wait::managed,
     rest, store_failure,
@@ -26,9 +26,9 @@ use crate::{
             AccountClient, AdapterRole, AdapterSession, AdapterSessionMode, AdapterState,
             AdapterVerification,
         },
-        common::Principal,
+        common::{Principal, PrincipalKind},
         control::ControlApprovalLetter,
-        tasks::{TaskMail, TaskRaisedTo, TaskUnreadDispatch},
+        tasks::{TaskMail, TaskMailKept, TaskRaisedTo, TaskUnreadDispatch, TaskUnreadDispatchKept},
     },
 };
 
@@ -333,19 +333,27 @@ impl Manager {
             return Ok(DispatchReadiness::Mail);
         };
         let state = adapter.binding.state;
-        if state == AdapterState::Running
-            || reads_now(service, store, &row.id, &process, &adapter, Some(task))
-        {
+        if state == AdapterState::Running {
             return Ok(DispatchReadiness::Mail);
         }
+        let kept = brought_back::kept(service, store, &row.id, &process, &adapter);
         let unread = |resume, resume_by_owner| {
             DispatchReadiness::Unread(TaskUnreadDispatch {
                 role: role.key.clone(),
                 title: role.shown_title().into(),
                 resume,
                 resume_by_owner,
+                kept,
             })
         };
+        // In a dialogue a task is a letter like any other. A person's own task puts the agent to work.
+        let person = matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone);
+        if kept.is_some() && managed(&adapter) && !person {
+            return Ok(unread(false, false));
+        }
+        if reads_now(service, store, &row.id, &process, &adapter, Some(task)) {
+            return Ok(DispatchReadiness::Mail);
+        }
         if matches!(state, AdapterState::AtLimit | AdapterState::WaitingApproval) {
             return Ok(unread(false, false));
         }
@@ -417,6 +425,39 @@ impl Manager {
         let can_resume = resumable
             && grants::check_role_mutation(store, principal, "agent.relaunch", &role.id).is_ok();
         Ok(unread(can_resume, resumable && !can_resume))
+    }
+
+    /// What keeps the letters from this role's agent. A turn that runs can still read them, and where
+    /// nothing would bring them by itself nobody asks who pays.
+    pub(crate) fn letter_kept(
+        &self,
+        service: &Service,
+        store: &Store,
+        role: &str,
+    ) -> Option<TaskMailKept> {
+        let (terminal, generation) = store.live_generation(role).ok().flatten()?;
+        let process = self.get(&terminal)?.running()?;
+        if process.generation != generation || self.turn_runs(store, (&terminal, generation)) {
+            return None;
+        }
+        let adapter = store.claude_generation(&terminal, generation).ok()??;
+        match brought_back::kept(service, store, &terminal, &process, &adapter) {
+            Some(TaskUnreadDispatchKept::Key) => return Some(TaskMailKept::Key),
+            Some(TaskUnreadDispatchKept::Unknown) => return Some(TaskMailKept::Unknown),
+            None => {}
+        }
+        let waits = &service.mail.waits;
+        let begins = match process
+            .managed
+            .lock()
+            .expect("managed transport poisoned")
+            .as_ref()
+        {
+            Some(runtime) => runtime.stands(),
+            None => waits.takes_mail_now(role, &terminal, generation),
+        };
+        (begins && brought_back::asks_first(service, store, &terminal, &process, &adapter))
+            .then_some(TaskMailKept::Asking)
     }
 
     /// How a letter written now reaches this role's agent (control.md 5.2). Asked before the

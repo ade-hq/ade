@@ -778,7 +778,7 @@ impl EventWait {
                         .map_err(|_| internal())?
                         .filter(|message| message.delivery.state != TaskMailDeliveryState::Queued);
                     if let Some(message) = &mut message {
-                        message.delivery.reach = mail::reach(&self.service, store, message);
+                        mail::shows_its_way(&self.service, store, message);
                     }
                     message.is_some()
                 }

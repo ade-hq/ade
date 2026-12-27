@@ -3742,6 +3742,11 @@ export const en = {
           stopped: "agent stopped, will read it after start",
           owner: "for you",
         } satisfies Record<Delivery["reach"], string>,
+        kept: {
+          key: "waiting: the agent’s work may be billed to an API key",
+          unknown: "waiting: it is not known who pays for the agent’s work",
+          asking: "waiting: adehq is asking who pays for the agent’s work",
+        },
         delivered: "delivered",
         acked: "read",
         failed: "not delivered",

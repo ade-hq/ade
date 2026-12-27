@@ -298,7 +298,7 @@ impl Reader {
                         message.delivery.state = TaskMailDeliveryState::Delivered;
                     }
                 }
-                message.delivery.reach = reach(service, store, &message);
+                shows_its_way(service, store, &mut message);
                 message
             })
             .collect();
@@ -421,7 +421,7 @@ fn read(service: &Service, store: &Store, ids: &[String]) -> Result<Vec<TaskMail
                 .mail(id)
                 .map_err(|_| internal())?
                 .ok_or_else(internal)?;
-            message.delivery.reach = reach(service, store, &message);
+            shows_its_way(service, store, &mut message);
             Ok(message)
         })
         .collect()
@@ -437,6 +437,23 @@ fn mailbox_holder(to: &TaskMailbox) -> Option<TaskHolder> {
             session: session.clone(),
         },
     })
+}
+
+/// What only the running core knows of a message: how it can arrive now, and what keeps it.
+pub(crate) fn shows_its_way(service: &Service, store: &Store, message: &mut TaskMail) {
+    message.delivery.reach = reach(service, store, message);
+    message.delivery.kept = kept(service, store, message);
+}
+
+fn kept(service: &Service, store: &Store, message: &TaskMail) -> Option<TaskMailKept> {
+    match &message.to {
+        TaskMailbox::Role { role_id }
+            if message.delivery.state == TaskMailDeliveryState::Queued =>
+        {
+            service.pty.letter_kept(service, store, role_id)
+        }
+        _ => None,
+    }
 }
 
 /// How the recipient can reach this message now (tasks.md 3.3).
@@ -464,6 +481,10 @@ pub(crate) fn reach(service: &Service, store: &Store, message: &TaskMail) -> Tas
         .mail
         .waits
         .takes(&message.project_id, &holder, message)
+        && !matches!(
+            kept(service, store, message),
+            Some(TaskMailKept::Key | TaskMailKept::Unknown)
+        )
     {
         Reach::Waiting
     } else {
@@ -497,7 +518,7 @@ pub(crate) fn publish(service: &Service, store: &Store, mut data: SubscriptionDa
     }
     let mail = matches!(data, SubscriptionData::MailUpdated(_));
     if let SubscriptionData::MailUpdated(update) = &mut data {
-        update.message.delivery.reach = reach(service, store, &update.message);
+        shows_its_way(service, store, &mut update.message);
         if let TaskMailbox::Role { role_id } = &update.message.to {
             service.pty.publish_role_mail(service, store, role_id);
         }
@@ -680,9 +701,10 @@ pub(crate) fn prepare_send(
             acked_at: None,
             nudge: None,
             failed: None,
+            kept: None,
         },
     };
-    message.delivery.reach = reach(service, store, &message);
+    shows_its_way(service, store, &mut message);
     Ok(Outgoing {
         mail,
         answered,
@@ -1187,7 +1209,7 @@ pub(crate) fn list(
     super::project(store, caller, "mail.list", &args.project_id)?;
     let mut result = store.mail_list(args).map_err(|_| internal())?;
     for message in &mut result.messages {
-        message.delivery.reach = reach(service, store, message);
+        shows_its_way(service, store, message);
     }
     Ok(result)
 }

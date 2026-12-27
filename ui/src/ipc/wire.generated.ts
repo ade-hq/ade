@@ -6336,6 +6336,7 @@ export type Common_TaskUnreadDispatch = {
   title: string;
   resume: boolean;
   resume_by_owner: boolean;
+  kept?: "key" | "unknown";
 };
 
 export type Common_TaskCommentBody = string;
@@ -8637,6 +8638,7 @@ export type Common_TaskMailDelivery = {
     result: "confirmed" | "unconfirmed" | "no_source" | "pending";
   } | null;
   failed: "role_removed" | "not_acknowledged" | null;
+  kept?: Common_TaskMailKept;
 };
 
 export type Common_TaskMergeCheckItem = {
@@ -9260,6 +9262,8 @@ export type Common_TaskCiRequirement = {
     labels?: string[];
   };
 };
+
+export type Common_TaskMailKept = "key" | "unknown" | "asking";
 
 export type Pick_policy_option = {
   client: Pick_policy_client;

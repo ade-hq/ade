@@ -127,6 +127,8 @@ export interface Delivery {
   /** The way in that is open now, for a queued message. */
   reach: "waiting" | "nudge" | "on_read" | "stopped" | "owner";
   failed?: "role_removed" | "not_acknowledged" | null;
+  /** What keeps a queued message from its agent (accounts.md 1.7). */
+  kept?: "key" | "unknown" | "asking";
 }
 
 export interface TaskMessage {
