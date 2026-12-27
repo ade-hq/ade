@@ -873,8 +873,6 @@ wire_enum!(TaskMailKept {
     Asking
 });
 
-wire_enum!(TaskUnreadDispatchKept { Key, Unknown });
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskMailDeliveryNudge {
     pub at: Timestamp,
@@ -1602,7 +1600,7 @@ pub struct TaskUnreadDispatch {
     pub resume: bool,
     pub resume_by_owner: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kept: Option<TaskUnreadDispatchKept>,
+    pub kept: Option<TaskMailKept>,
 }
 
 wire_enum!(TaskDispatchQueueState {

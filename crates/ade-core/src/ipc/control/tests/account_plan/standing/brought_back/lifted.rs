@@ -388,6 +388,17 @@ async fn listed(sender: &mut Client, pair: &Pair, letter: &Value) -> Value {
     found.unwrap()["delivery"].clone()
 }
 
+/// A task whose lead this one is.
+async fn led_by(owner: &mut Client, pair: &Pair, lead: &Value) -> Value {
+    let task = json!({"project_id": pair.project, "title": "A page", "kind": "routine"});
+    let created = owner.mutation("task.create", task, Uuid::now_v7()).await;
+    let task = ok(&created)["task"]["id"].clone();
+    let given = json!({"task_id": task, "purpose": "lead",
+        "to": {"kind": "role", "role_id": lead["role"]["id"]}});
+    ok(&owner.mutation("task.dispatch", given, Uuid::now_v7()).await);
+    task
+}
+
 /// Events: another payer comes during the work of an agent, or its client does not say who pays, and a
 /// lead writes to it and gives it a task. The answers and the lead's list say why both wait, and name
 /// neither file nor account. The person lets the agent go on, and nothing waits any more.
@@ -409,12 +420,7 @@ async fn the_sender_reads_that_its_letter_waits_and_why() {
         let role = starts(&core, &mut owner, &pair, &dialogue).await;
         println!("{by:?}");
         let to = json!({"kind": "role", "role_id": role.id});
-        let task = json!({"project_id": pair.project, "title": "A page", "kind": "routine"});
-        let created = owner.mutation("task.create", task, Uuid::now_v7()).await;
-        let task = ok(&created)["task"]["id"].clone();
-        let given = json!({"task_id": task, "purpose": "lead",
-            "to": {"kind": "role", "role_id": lead["role"]["id"]}});
-        ok(&owner.mutation("task.dispatch", given, Uuid::now_v7()).await);
+        let task = led_by(&mut owner, &pair, &lead).await;
         let (mut lead, _) = core.capability(&launch).await;
         let letter = json!({"project_id": pair.project, "to": to, "text": "Read the page"});
         let sent = (lead.mutation("mail.send", letter.clone(), Uuid::now_v7())).await;
@@ -432,11 +438,7 @@ async fn the_sender_reads_that_its_letter_waits_and_why() {
         later(&core, 2 * MINUTE);
         let sent = (lead.mutation("mail.send", letter, Uuid::now_v7())).await;
         let message = ok(&sent)["message"].clone();
-        let first = match by {
-            By::Settings(_) => why,
-            By::SignIn(_) => "asking",
-        };
-        assert_eq!(message["delivery"]["kept"], first, "why the letter waits");
+        assert_eq!(message["delivery"]["kept"], why, "why the letter waits");
         some_looks().await;
         let waiting = listed(&mut lead, &pair, &message["id"]).await;
         assert_eq!(waiting["state"], "queued", "{waiting}");
@@ -477,54 +479,220 @@ async fn rests(core: &Core, role: &Role) {
     .await;
 }
 
+/// The agent has had a letter and stands. Its client has not said for a while who pays.
+async fn stands_unasked(core: &Core, owner: &mut Client, pair: &Pair, dialogue: &Dialogue) -> Role {
+    let role = starts(core, owner, pair, dialogue).await;
+    letter(core, pair, &role);
+    is_told(dialogue, 1).await;
+    rests(core, &role).await;
+    later(core, 2 * MINUTE);
+    role
+}
+
+/// The client takes its time over the question who is signed in, until this is sent.
+fn takes_long(vendor: &Arc<Vendor>) -> mpsc::Sender<Option<&'static str>> {
+    let (holds, held) = mpsc::channel();
+    let (answers, answer) = mpsc::channel();
+    let vendor = vendor.clone();
+    thread::spawn(move || {
+        let mut method = vendor.method.lock().unwrap();
+        holds.send(()).unwrap();
+        if let Ok(says) = answer.recv() {
+            *method = says;
+        }
+    });
+    held.recv().unwrap();
+    answers
+}
+
+fn a_letter(pair: &Pair, role: &Role) -> Value {
+    json!({"project_id": pair.project, "text": "Read the page",
+        "to": {"kind": "role", "role_id": role.id}})
+}
+
+/// Sends the letter and leaves its answer to come.
+async fn sends(client: &mut Client, letter: &Value, op_id: Uuid) -> u32 {
+    client.id += 1;
+    let request = json!({"t": "req", "id": client.id, "op": "mail.send", "op_id": op_id,
+        "args": letter});
+    client.send(&request).await;
+    client.id
+}
+
+async fn watches(core: &Core) -> Client {
+    let mut watcher = window(core).await;
+    let topics = json!({"topics": ["tasks"]});
+    ok(&watcher.req("events.subscribe", topics).await);
+    watcher
+}
+
+/// Adds why each letter waited by what the window hears, up to this.
+async fn hears(watcher: &mut Client, said: &mut Vec<Value>, last: impl Fn(&Value) -> bool) {
+    loop {
+        let event = watcher.read().await;
+        let told = &event["data"]["message"];
+        if event["name"] != "mail.updated" || told["text"] != "Read the page" {
+            continue;
+        }
+        println!("{event}");
+        said.push(told["delivery"]["kept"].clone());
+        if last(&told["delivery"]) {
+            return;
+        }
+    }
+}
+
 /// Event: a letter is written to an agent at rest whose client has not said for a while who pays. The
-/// sender hears at once that adehq is asking. Then the letter goes, or the reason takes that place,
-/// and whoever watches the letters is told so.
+/// client answers at once. The sender hears what became of the letter, and nobody ever hears that
+/// adehq was asking.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_first_answer_says_that_adehq_is_asking_who_pays() {
-    for (method, then) in [
-        ("claude.ai", None),
-        ("api_key", Some("key")),
-        ("silent", Some("unknown")),
+async fn a_quick_answer_shows_nobody_that_adehq_was_asking() {
+    for (method, why) in [
+        ("claude.ai", Value::Null),
+        ("api_key", json!("key")),
+        ("silent", json!("unknown")),
     ] {
         let (core, vendor, mut owner, pair) = fixture().await;
         let Some(dialogue) = Dialogue::install(&core).await else {
             return;
         };
-        let role = starts(&core, &mut owner, &pair, &dialogue).await;
-        letter(&core, &pair, &role);
-        is_told(&dialogue, 1).await;
-        rests(&core, &role).await;
+        let role = stands_unasked(&core, &mut owner, &pair, &dialogue).await;
         println!("{method}");
         *vendor.method.lock().unwrap() = Some(method);
-        later(&core, 2 * MINUTE);
-        let mut watcher = window(&core).await;
-        let topics = json!({"topics": ["tasks"]});
-        ok(&watcher.req("events.subscribe", topics).await);
+        let mut watcher = watches(&core).await;
 
-        let letter = json!({"project_id": pair.project, "text": "Read the page",
-            "to": {"kind": "role", "role_id": role.id}});
+        let letter = a_letter(&pair, &role);
         let sent = (owner.mutation("mail.send", letter, Uuid::now_v7())).await;
-        let message = ok(&sent)["message"].clone();
-        assert_eq!(message["delivery"]["kept"], "asking", "the first answer");
+        let message = &ok(&sent)["message"];
+        assert_eq!(message["delivery"]["kept"], why, "what became of it");
         let mut said = Vec::new();
-        loop {
-            let event = watcher.read().await;
-            let told = &event["data"]["message"];
-            if event["name"] != "mail.updated" || told["id"] != message["id"] {
-                continue;
-            }
-            let (state, kept) = (&told["delivery"]["state"], &told["delivery"]["kept"]);
-            said.push(format!("{state} {kept}"));
-            println!("{event}");
-            match then {
-                None if state != "queued" => break,
-                Some(why) if kept == why => break,
-                _ => assert_eq!(kept, "asking", "before the answer: {said:?}"),
-            }
-        }
-        assert_eq!(dialogue.told(), if then.is_none() { 2 } else { 1 });
+        hears(&mut watcher, &mut said, |delivery| {
+            delivery["state"] != "queued" || !why.is_null() && delivery["kept"] == why
+        })
+        .await;
+        assert!(
+            !said.contains(&json!("asking")),
+            "the line flashed: {said:?}"
+        );
         let now = listed(&mut owner, &pair, &message["id"]).await;
-        assert_eq!(now["kept"], then.map_or(Value::Null, Value::from), "{now}");
+        assert_eq!(now["kept"], why, "{now}");
+        assert_eq!(dialogue.told(), if why.is_null() { 2 } else { 1 });
+    }
+}
+
+/// Events: the same letter, and the client takes its time. The sender's other requests are answered
+/// meanwhile. After three seconds it hears that adehq is asking, and whoever watches the letters hears
+/// it once. Then the client answers, and the letter goes, or the reason takes that place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_three_seconds_the_letter_says_once_that_adehq_is_asking() {
+    for (method, why) in [("claude.ai", Value::Null), ("api_key", json!("key"))] {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let Some(dialogue) = Dialogue::install(&core).await else {
+            return;
+        };
+        let role = stands_unasked(&core, &mut owner, &pair, &dialogue).await;
+        println!("{method}");
+        let mut watcher = watches(&core).await;
+        let answers = takes_long(&vendor);
+
+        let begun = Instant::now();
+        let id = sends(&mut owner, &a_letter(&pair, &role), Uuid::now_v7()).await;
+        // This one reads the next answer, which has to be its own.
+        ok(&owner.req("terminal.list", json!({})).await);
+        let sent = owner.read().await;
+        assert_eq!(sent["id"], id, "{sent}");
+        assert!(begun.elapsed() >= Duration::from_secs(3), "before its time");
+        let message = &ok(&sent)["message"];
+        assert_eq!(message["delivery"]["kept"], "asking", "the answer");
+        let mut said = Vec::new();
+        hears(&mut watcher, &mut said, |delivery| {
+            delivery["kept"] == "asking"
+        })
+        .await;
+        assert_eq!(said[0], Value::Null, "an ordinary letter first: {said:?}");
+
+        some_looks().await;
+        answers.send(Some(method)).unwrap();
+        hears(&mut watcher, &mut said, |delivery| {
+            delivery["state"] != "queued" || !why.is_null() && delivery["kept"] == why
+        })
+        .await;
+        let asking = said.iter().filter(|kept| **kept == "asking").count();
+        assert_eq!(asking, 1, "how often it was said: {said:?}");
+        let now = listed(&mut owner, &pair, &message["id"]).await;
+        assert_eq!(now["kept"], why, "{now}");
+        assert_eq!(dialogue.told(), if why.is_null() { 2 } else { 1 });
+    }
+}
+
+/// Events: the sender's connection is cut while its answer waits for the client, and the sender asks
+/// for the same thing again. The letter is there once and comes once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connection_cut_during_the_question_neither_loses_nor_doubles_the_letter() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = stands_unasked(&core, &mut owner, &pair, &dialogue).await;
+    let answers = takes_long(&vendor);
+    let (letter, op_id) = (a_letter(&pair, &role), Uuid::now_v7());
+    let mut cut = window(&core).await;
+    sends(&mut cut, &letter, op_id).await;
+    wait("the stored letter", || {
+        (queued(&core, &role) == 1).then_some(())
+    })
+    .await;
+    drop(cut);
+
+    let again = owner.mutation("mail.send", letter.clone(), op_id).await;
+    let first = ok(&again)["message"].clone();
+    assert_eq!(first["delivery"]["kept"], "asking", "the second try");
+    assert_eq!(queued(&core, &role), 1, "the letter is there twice");
+    answers.send(None).unwrap();
+    is_told(&dialogue, 2).await;
+    rests(&core, &role).await;
+    let again = owner.mutation("mail.send", letter, op_id).await;
+    assert_eq!(ok(&again)["message"]["id"], first["id"]);
+    some_looks().await;
+    assert_eq!(dialogue.told(), 2, "the letter came twice");
+}
+
+/// Event: a lead gives a task to such an agent. The answer waits for the client in the same way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whoever_gives_a_task_hears_what_became_of_it() {
+    for (method, why) in [
+        (Some("claude.ai"), Value::Null),
+        (Some("api_key"), json!("key")),
+        (None, json!("asking")),
+    ] {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let (lead, launch) = core
+            .launch(&mut owner, &pair.project, &pair.first.id, "lead", "lead")
+            .await;
+        let Some(dialogue) = Dialogue::install(&core).await else {
+            return;
+        };
+        let role = stands_unasked(&core, &mut owner, &pair, &dialogue).await;
+        let task = led_by(&mut owner, &pair, &lead).await;
+        let (mut lead, _) = core.capability(&launch).await;
+        println!("{method:?}");
+        let answers = takes_long(&vendor);
+        if method.is_some() {
+            answers.send(method).unwrap();
+        }
+        let work = json!({"task_id": task, "purpose": "work", "note": "Do it",
+            "to": {"kind": "role", "role_id": role.id}});
+        let given = lead.mutation("task.dispatch", work, Uuid::now_v7()).await;
+        let result = ok(&given);
+        assert_eq!(result["unread_dispatch"]["kept"], why, "why it waits");
+        assert!(result["queued_dispatch"].is_null(), "a start: {given}");
+        assert!(result["assignment_id"].is_string(), "{given}");
+        if why.is_null() {
+            assert!(result["unread_dispatch"].is_null(), "{given}");
+            is_told(&dialogue, 2).await;
+        } else {
+            assert_eq!(dialogue.told(), 1, "something began a turn");
+        }
+        drop(answers);
     }
 }

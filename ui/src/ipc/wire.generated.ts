@@ -6336,7 +6336,7 @@ export type Common_TaskUnreadDispatch = {
   title: string;
   resume: boolean;
   resume_by_owner: boolean;
-  kept?: "key" | "unknown";
+  kept?: Common_TaskMailKept;
 };
 
 export type Common_TaskCommentBody = string;
@@ -8566,6 +8566,8 @@ export type Common_ErrorV1 = Common_Error & {
   Common_TaskDetailsByCode &
   unknown;
 
+export type Common_TaskMailKept = "key" | "unknown" | "asking";
+
 export type Common_SprintOutcome = {
   destination_id: Common_Uuid7 | null;
   tasks: Common_SprintOutcomeTask[];
@@ -9262,8 +9264,6 @@ export type Common_TaskCiRequirement = {
     labels?: string[];
   };
 };
-
-export type Common_TaskMailKept = "key" | "unknown" | "asking";
 
 export type Pick_policy_option = {
   client: Pick_policy_client;

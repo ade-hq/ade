@@ -7,7 +7,7 @@ use std::{
     collections::HashMap,
     path::Path,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -15,7 +15,7 @@ use std::{
 use serde_json::json;
 
 use super::{
-    Manager, Result, Running, enter, input,
+    Manager, Result, Running, Session, enter, input,
     lifecycle::{SharedStore, check_own_account_pays, named_in_settings, paid_elsewhere},
     standing::SignedIn,
     store_failure, terminal,
@@ -32,13 +32,15 @@ use crate::{
         agents::{AdapterState, GoOnArgs, GoOnResult},
         common::{CoreState, ErrorCode, Principal},
         events::SubscriptionData,
-        tasks::{TaskMailUpdatedData, TaskUnreadDispatchKept},
+        tasks::{TaskMailKept, TaskMailUpdatedData},
         terminals::{LettersHeld, Terminal},
     },
 };
 
 /// Until the settings are read again.
 pub(super) const LOOK_AGAIN_MS: i64 = 5_000;
+/// How long a client may take to say who pays before a letter says that it is being asked.
+pub(crate) const ASKING_MS: i64 = 3_000;
 
 /// Who pays for the turns of a session.
 #[derive(Default)]
@@ -456,6 +458,15 @@ pub(super) fn waits_for_an_answer(
         .is_some_and(|held| held.paid_elsewhere.is_none())
 }
 
+/// What becomes of a letter that is there now.
+pub(crate) enum LetterWay {
+    /// adehq keeps it from nobody.
+    Open,
+    /// The client is asked who pays, and has not taken long yet.
+    Asks,
+    Kept(TaskMailKept),
+}
+
 /// Whether a letter that would begin a turn there waits until the client has said who pays. Nobody is
 /// asked for this look.
 pub(super) fn asks_first(
@@ -464,9 +475,18 @@ pub(super) fn asks_first(
     terminal: &str,
     process: &Running,
     adapter: &Generation,
-) -> bool {
-    adapter.binding.client == AccountClient::ClaudeCode
-        && !may_begin(service, store, terminal, process, adapter, false)
+) -> LetterWay {
+    if adapter.binding.client != AccountClient::ClaudeCode
+        || may_begin(service, store, terminal, process, adapter, false)
+    {
+        return LetterWay::Open;
+    }
+    let row = seat(store, terminal, adapter).ok().flatten();
+    if row.is_some_and(|(row, _)| service.pty.asks_long(&row.account.id)) {
+        LetterWay::Kept(TaskMailKept::Asking)
+    } else {
+        LetterWay::Asks
+    }
 }
 
 /// What the sender of a letter for this session hears about why it waits.
@@ -476,13 +496,13 @@ pub(super) fn kept(
     terminal: &str,
     process: &Running,
     adapter: &Generation,
-) -> Option<TaskUnreadDispatchKept> {
+) -> Option<TaskMailKept> {
     use PaidElsewhereKind::{Key, KeyCommand};
     match keeps_letters(service, store, terminal, process, adapter) {
-        Some(payer) if matches!(payer.kind, Key | KeyCommand) => Some(TaskUnreadDispatchKept::Key),
-        Some(_) => Some(TaskUnreadDispatchKept::Unknown),
+        Some(payer) if matches!(payer.kind, Key | KeyCommand) => Some(TaskMailKept::Key),
+        Some(_) => Some(TaskMailKept::Unknown),
         None => waits_for_an_answer(service, store, terminal, process, adapter)
-            .then_some(TaskUnreadDispatchKept::Unknown),
+            .then_some(TaskMailKept::Unknown),
     }
 }
 
@@ -494,6 +514,10 @@ pub(super) struct Questions(Mutex<HashMap<String, Question>>);
 struct Question {
     /// The session whose letter waits for an answer.
     wanted: Option<(String, u64)>,
+    /// Since when a letter has waited for it.
+    wanted_since: Option<i64>,
+    /// Once that is long: whether some letter has said so.
+    said: Option<bool>,
     asked_at: Option<i64>,
     /// The sign-in that was there then.
     about: Option<SignedIn>,
@@ -503,9 +527,32 @@ struct Question {
     silent_since: Option<i64>,
 }
 
+impl Question {
+    fn takes_long(&self) -> bool {
+        (self.wanted_since).is_some_and(|since| now() - since >= ASKING_MS)
+    }
+
+    /// Nobody waits for the client any more. Whether some letter still says that somebody does.
+    fn settles(&mut self) -> bool {
+        self.wanted_since = None;
+        self.said.take() == Some(true)
+    }
+}
+
 /// Whether `at` is no longer ago than one answer serves. A clock that was set back makes it older.
 fn lately(at: i64) -> bool {
     (0..PROOF_MS).contains(&(now() - at))
+}
+
+fn publish_letters(service: &Service, store: &Store, role: &str) {
+    let Ok(letters) = store.role_queued_mail(role) else {
+        service.trace("changed_payer.letters_failed");
+        return;
+    };
+    for message in letters {
+        let data = Box::new(TaskMailUpdatedData { message });
+        mail::publish(service, store, SubscriptionData::MailUpdated(data));
+    }
 }
 
 impl Manager {
@@ -539,6 +586,13 @@ impl Manager {
         let mut questions = self.questions.0.lock().expect("questions poisoned");
         let question = questions.entry(row.account.id.clone()).or_default();
         question.wanted = Some((terminal.into(), adapter.generation));
+        question.wanted_since.get_or_insert_with(now);
+    }
+
+    /// Whether the client of this account has taken so long that a letter says so.
+    fn asks_long(&self, account: &str) -> bool {
+        let questions = self.questions.0.lock().expect("questions poisoned");
+        questions.get(account).is_some_and(Question::takes_long)
     }
 
     /// Why the letters and events for this tab wait since its payer changed.
@@ -696,11 +750,18 @@ impl Manager {
             else {
                 // Nobody was asked, so the next letter there need not wait for its turn.
                 let mut questions = self.questions.0.lock().expect("questions poisoned");
-                questions.entry(account).or_default().asked_at = None;
+                let question = questions.entry(account.clone()).or_default();
+                question.asked_at = None;
+                let said = question.settles();
+                drop(questions);
+                if said {
+                    self.letters_differ(&store, &account);
+                }
                 continue;
             };
             let mut questions = self.questions.0.lock().expect("questions poisoned");
-            let question = questions.entry(account).or_default();
+            let question = questions.entry(account.clone()).or_default();
+            let said = question.settles();
             let silent = about.is_none() && paid.is_none();
             let began = question.silent_since;
             question.silent_since = silent.then(|| began.unwrap_or_else(now));
@@ -712,8 +773,79 @@ impl Manager {
             if turned {
                 self.payers_changed();
             }
+            if said {
+                self.letters_differ(&store, &account);
+            }
         }
         self.letters_say_why(service, &store);
+    }
+
+    /// The letters of a client that takes long say once that it is asked who pays. Called every
+    /// second, beside the pass that waits for the client.
+    pub(crate) fn says_who_is_asked(&self, service: &Service) {
+        if service.status_data().core.state != CoreState::Ready || self.check_stopping().is_err() {
+            return;
+        }
+        let Some(store) = service.store_handle() else {
+            return;
+        };
+        let due: Vec<_> = {
+            let mut questions = self.questions.0.lock().expect("questions poisoned");
+            questions
+                .iter_mut()
+                .filter(|(_, question)| question.said.is_none() && question.takes_long())
+                .map(|(account, question)| {
+                    question.said = Some(false);
+                    account.clone()
+                })
+                .collect()
+        };
+        for account in due {
+            for (session, process) in self.on_account(&store, &account) {
+                let store = store.lock().expect("store poisoned");
+                let adapter = store.claude_generation(&session.id, process.generation);
+                let Ok(Some(adapter)) = adapter else {
+                    continue;
+                };
+                let role = &adapter.binding.role_id;
+                if !matches!(
+                    self.letter_way(service, &store, role),
+                    LetterWay::Kept(TaskMailKept::Asking)
+                ) {
+                    continue;
+                }
+                {
+                    let mut questions = self.questions.0.lock().expect("questions poisoned");
+                    let question = questions.get_mut(&account);
+                    // The answer has come since, and tells them more.
+                    let Some(question) = question.filter(|question| question.takes_long()) else {
+                        continue;
+                    };
+                    question.said = Some(true);
+                }
+                publish_letters(service, &store, role);
+            }
+        }
+    }
+
+    fn on_account(&self, store: &SharedStore, account: &str) -> Vec<(Arc<Session>, Arc<Running>)> {
+        let store = store.lock().expect("store poisoned");
+        let running = self.all().into_iter().filter_map(|session| {
+            let process = session.running()?;
+            Some((session, process))
+        });
+        running
+            .filter(|(session, process)| {
+                let seat = store.claude_account(&session.id, process.generation);
+                seat.is_ok_and(|seat| seat.is_some_and(|seat| seat.account_id == account))
+            })
+            .collect()
+    }
+
+    fn letters_differ(&self, store: &SharedStore, account: &str) {
+        for (_, process) in self.on_account(store, account) {
+            process.payer.letters_differ.store(true, Ordering::Release);
+        }
     }
 
     /// The letters that wait where another payer has come, or gone, say so to whoever reads them.
@@ -730,14 +862,7 @@ impl Manager {
             let Ok(Some(adapter)) = adapter else {
                 continue;
             };
-            let Ok(letters) = store.role_queued_mail(&adapter.binding.role_id) else {
-                service.trace("changed_payer.letters_failed");
-                continue;
-            };
-            for message in letters {
-                let data = Box::new(TaskMailUpdatedData { message });
-                mail::publish(service, &store, SubscriptionData::MailUpdated(data));
-            }
+            publish_letters(service, &store, &adapter.binding.role_id);
         }
     }
 

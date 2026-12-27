@@ -54,6 +54,7 @@ const en = {
     key: "Its work may be billed to an API key, not to the subscription. Decide in the agent’s tab whether it goes on.",
     unknown:
       "It is not known who pays for its work. Decide in the agent’s tab whether it goes on.",
+    asking: "It waits: adehq is asking who pays for the agent’s work.",
   },
   openAgentTab: "Open agent’s tab",
   dispatchExisting: (restart: string) =>
@@ -133,6 +134,7 @@ const ru: typeof en = {
     key: "Его работа может оплачиваться по ключу API, а не подпиской. Решите во вкладке агента, продолжать ли ему.",
     unknown:
       "Неизвестно, кто оплачивает его работу. Решите во вкладке агента, продолжать ли ему.",
+    asking: "Задача ждёт: adehq выясняет, кто оплачивает работу агента.",
   },
   openAgentTab: "Открыть вкладку агента",
   dispatchExisting: (restart) =>
@@ -205,6 +207,8 @@ export function dispatchError(error: Common_Error): string {
 
 export function dispatchUnread(unread: Common_TaskUnreadDispatch): string {
   const words = taskActionCopy();
+  // It still goes by itself where the plan pays.
+  if (unread.kept === "asking") return words.dispatchKept.asking;
   const next = unread.kept
     ? words.dispatchKept[unread.kept]
     : unread.resume

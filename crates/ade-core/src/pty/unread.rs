@@ -4,7 +4,7 @@
 
 use super::{
     Manager, Result, Running, Session,
-    brought_back::{self, keeps_letters, waits_for_an_answer},
+    brought_back::{self, LetterWay, keeps_letters, waits_for_an_answer},
     mail_wake,
     open_wait::managed,
     rest, store_failure,
@@ -28,7 +28,7 @@ use crate::{
         },
         common::{Principal, PrincipalKind},
         control::ControlApprovalLetter,
-        tasks::{TaskMail, TaskMailKept, TaskRaisedTo, TaskUnreadDispatch, TaskUnreadDispatchKept},
+        tasks::{TaskMail, TaskMailKept, TaskRaisedTo, TaskUnreadDispatch},
     },
 };
 
@@ -427,24 +427,35 @@ impl Manager {
         Ok(unread(can_resume, resumable && !can_resume))
     }
 
-    /// What keeps the letters from this role's agent. A turn that runs can still read them, and where
-    /// nothing would bring them by itself nobody asks who pays.
+    /// What keeps the letters from this role's agent.
     pub(crate) fn letter_kept(
         &self,
         service: &Service,
         store: &Store,
         role: &str,
     ) -> Option<TaskMailKept> {
+        match self.letter_way(service, store, role) {
+            LetterWay::Kept(kept) => Some(kept),
+            LetterWay::Open | LetterWay::Asks => None,
+        }
+    }
+
+    /// Whether the letters of this role's agent wait. A turn that runs can still read them, and where
+    /// nothing would bring them by itself nobody asks who pays.
+    pub(crate) fn letter_way(&self, service: &Service, store: &Store, role: &str) -> LetterWay {
+        self.way_now(service, store, role)
+            .unwrap_or(LetterWay::Open)
+    }
+
+    fn way_now(&self, service: &Service, store: &Store, role: &str) -> Option<LetterWay> {
         let (terminal, generation) = store.live_generation(role).ok().flatten()?;
         let process = self.get(&terminal)?.running()?;
         if process.generation != generation || self.turn_runs(store, (&terminal, generation)) {
             return None;
         }
         let adapter = store.claude_generation(&terminal, generation).ok()??;
-        match brought_back::kept(service, store, &terminal, &process, &adapter) {
-            Some(TaskUnreadDispatchKept::Key) => return Some(TaskMailKept::Key),
-            Some(TaskUnreadDispatchKept::Unknown) => return Some(TaskMailKept::Unknown),
-            None => {}
+        if let Some(kept) = brought_back::kept(service, store, &terminal, &process, &adapter) {
+            return Some(LetterWay::Kept(kept));
         }
         let waits = &service.mail.waits;
         let begins = match process
@@ -456,8 +467,7 @@ impl Manager {
             Some(runtime) => runtime.stands(),
             None => waits.takes_mail_now(role, &terminal, generation),
         };
-        (begins && brought_back::asks_first(service, store, &terminal, &process, &adapter))
-            .then_some(TaskMailKept::Asking)
+        begins.then(|| brought_back::asks_first(service, store, &terminal, &process, &adapter))
     }
 
     /// How a letter written now reaches this role's agent (control.md 5.2). Asked before the

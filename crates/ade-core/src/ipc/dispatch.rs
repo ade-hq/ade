@@ -748,6 +748,23 @@ impl Service {
                 Err(error)
             }
         };
+        let outcome = match &result {
+            Ok(Some(answer)) => crate::tasks::outcome::Outcome::of(self, request, answer),
+            _ => None,
+        };
+        let result = match (outcome, result) {
+            (Some(outcome), Ok(Some(answer))) => {
+                let service = self.clone();
+                let trace = call.trace;
+                tokio::spawn(async move {
+                    let _active = active;
+                    let answer = outcome.finish(answer).await;
+                    service.finish_call(connection, id, trace, Ok(Some(answer)));
+                });
+                return;
+            }
+            (_, result) => result,
+        };
         if effects.return_stop && matches!(result, Ok(Some(_))) {
             let (written, response) = tokio::sync::oneshot::channel();
             effects.written = Some(Box::new(move || {

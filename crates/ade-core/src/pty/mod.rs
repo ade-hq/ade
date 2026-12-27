@@ -1,6 +1,7 @@
 //! Core-owned terminals and their connection-local attachments.
 
 mod brought_back;
+pub(crate) use brought_back::{ASKING_MS, LetterWay};
 mod file;
 pub(crate) use file::find_file;
 mod hand_session;
