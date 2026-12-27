@@ -647,21 +647,12 @@ async fn a_queued_review_with_approved_strictness_still_asks_the_antigravity_pay
             Uuid::now_v7(),
         )
         .await;
-    let task = &ok(&created)["task"]["id"];
-    let delegated = owner
-        .mutation(
-            "task.dispatch",
-            json!({
-                "task_id":task,"to":{"kind":"role","role_id":lead["role"]["id"]},"purpose":"lead"
-            }),
-            Uuid::now_v7(),
-        )
-        .await;
-    let delegation = ok(&delegated);
+    let task = &ok(&created)["task"];
     assert_eq!(
-        delegation["task"]["holder"]["holder"]["role_id"], lead["role"]["id"],
-        "{delegated}"
+        task["holder"]["holder"]["role_id"], lead["role"]["id"],
+        "{created}"
     );
+    let task = &task["id"];
     let assigned = lead_peer
         .mutation(
             "task.dispatch",
