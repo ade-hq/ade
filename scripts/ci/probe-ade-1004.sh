@@ -79,11 +79,7 @@ half-1)
   change $W "Some((opening, entry)) => self.settle_return(store, &opening, &entry, Line::None)?," "Some(_) => {}"
   half "the start leaves the row of a silent client" \
     "a_start_from_a_silent_row_ends_the_row_at_once=right: None" \
-    "a_client_that_names_nobody_just_after_the_persons_press_leaves_no_row=the row still waits for the client"
-  only="the_look_at_the_rows_takes_no_agent_away a_start_from_a_silent_row"
-  change $W "Some((_, entry)) if self.is_returning(&entry) => {}" "Some((_, entry)) if false && self.is_returning(&entry) => {}"
-  half "adehq's own start ends the row too" \
-    'the_look_at_the_rows_takes_no_agent_away_that_adehq_brings_back=right: Some("checking_payer")' ;;
+    "a_client_that_names_nobody_just_after_the_persons_press_leaves_no_row=the row still waits for the client" ;;
 half-2)
   only=a_client_that_is_silent_after
   silent="the row never says payer_silent"
@@ -128,6 +124,20 @@ half-4)
   change $W "Heard::Nothing if has_read(PayerSeen::Silent) =>" "Heard::Nothing if args.payer_seen.is_none() =>"
   half "the silent row is no consent" "a_press_on_a_silent_row_starts_at_once_and_asks_nobody_claude=these agents stay down" \
     "a_press_on_a_silent_row_starts_at_once_and_asks_nobody_codex=these agents stay down" ;;
+half-5)
+  # adehq's own start ends the row at once, past the stop of the tests in settle_return: that stop is for
+  # the outcome that comes after. The stop ends by itself here, or a case that falls would never end.
+  only="the_look_at_the_rows_takes_no_agent_away a_start_from_a_silent_row"
+  change $W "Some((_, entry)) if self.is_returning(&entry) => {}" "Some((opening, entry)) if self.is_returning(&entry) => {
+                let ended = (store.lock().expect(\"store poisoned\")).settle_restore(&opening, &entry, None)?;
+                if ended {
+                    self.publish_reopened();
+                }
+            }"
+  change $W "        while !self.released.load(Ordering::SeqCst) {" "        let until = Instant::now() + Duration::from_secs(20);
+        while !self.released.load(Ordering::SeqCst) && Instant::now() < until {"
+  half "adehq's own start ends the row too" \
+    'the_look_at_the_rows_takes_no_agent_away_that_adehq_brings_back=right: Some("checking_payer")' ;;
 page)
   echo "=== THE PAGE"; bun x vitest run --config ui/vite.config.ts src/data src/ipc src/core src/i18n src/accounts > run.log 2>&1 || failed=1
   sed -E 's/\x1b\[[0-9;]*m//g' run.log | grep -aE "Tests |Test Files |^ *(×|FAIL)" | cut -c1-300
