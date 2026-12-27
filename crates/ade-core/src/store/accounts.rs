@@ -359,11 +359,13 @@ impl Store {
         row: &AccountRecord,
         wait: Option<crate::accounts::extra_usage::RecoveryWait>,
     ) -> Result<(), StoreError> {
-        let mut evidence = row.charges.evidence.clone();
-        evidence.recovery_wait = wait;
+        let wait = wait.as_ref().map(to_json).transpose()?;
         self.connection.execute(
-            "UPDATE accounts SET extra_charge_evidence = ?2 WHERE id = ?1",
-            params![row.account.id, to_json(&evidence)?],
+            "UPDATE accounts SET extra_charge_evidence = CASE
+              WHEN ?2 IS NULL THEN json_remove(extra_charge_evidence, '$.recovery_wait')
+              ELSE json_set(COALESCE(extra_charge_evidence, '{}'), '$.recovery_wait', json(?2))
+            END WHERE id = ?1",
+            params![row.account.id, wait],
         )?;
         Ok(())
     }
@@ -1003,10 +1005,8 @@ fn write_charge_evidence(
     connection.execute(
         "UPDATE accounts SET updated_at = MAX(updated_at, ?2),
             extra_charge_contradicted = ?3,
-            extra_charge_evidence = CASE
-              WHEN json_type(extra_charge_evidence, '$.undated_limit_wait') = 'object'
-              THEN json_set(?4, '$.undated_limit_wait', json_extract(extra_charge_evidence, '$.undated_limit_wait'))
-              ELSE json_remove(?4, '$.undated_limit_wait') END
+            extra_charge_evidence = json_set(COALESCE(extra_charge_evidence, ?4),
+                '$.program', json_extract(?4, '$.program'))
          WHERE id = ?1",
         params![id, at, contradicted, to_json(evidence)?],
     )?;

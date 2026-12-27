@@ -1115,6 +1115,56 @@ mod qwen_tests {
         assert!(!fx.store.undated_limit_handed_off(&id).unwrap());
     }
 
+    #[test]
+    fn quota_and_charge_recovery_waits_keep_each_others_evidence() {
+        use crate::accounts::extra_usage::RecoveryWait;
+
+        let mut fx = account_fixture(AccountClient::Codex);
+        let id = fx.row.account.id.clone();
+        let due = AT + 30 * 60_000;
+        let charge = RecoveryWait {
+            home: fx.row.canonical.clone(),
+            file_id: fx.row.file_id.clone(),
+            started_at: AT,
+            asked_at: AT + 1,
+            next_at: AT + 60_000,
+            floor_until: None,
+            notified: false,
+        };
+        fx.store
+            .claim_undated_limit_read(&id, AT, Some(due))
+            .unwrap();
+        // Recovery planned from a row read before the quota claim.
+        fx.store
+            .save_extra_charge_recovery_wait(&fx.row, Some(charge.clone()))
+            .unwrap();
+        assert_eq!(fx.store.undated_limit_due(&id).unwrap(), Some(due));
+
+        fx.store
+            .claim_undated_limit_read(&id, due, Some(due + 1))
+            .unwrap();
+        let answer = Policy::default().reading(LimitSource::CodexAppServer, vec![], false, due);
+        fx.store
+            .save_limit_answer(&mut fx.row, answer, None, due, due)
+            .unwrap();
+        let saved = fx.store.account(&id).unwrap().unwrap();
+        assert_eq!(saved.charges.evidence.recovery_wait.as_ref(), Some(&charge));
+        assert_eq!(fx.store.undated_limit_due(&id).unwrap(), Some(due + 1));
+
+        fx.store.clear_undated_limit_account(&id).unwrap();
+        let saved = fx.store.account(&id).unwrap().unwrap();
+        assert_eq!(saved.charges.evidence.recovery_wait.as_ref(), Some(&charge));
+        fx.store
+            .claim_undated_limit_read(&id, due, Some(due + 2))
+            .unwrap();
+        fx.store
+            .save_extra_charge_recovery_wait(&fx.row, None)
+            .unwrap();
+        let saved = fx.store.account(&id).unwrap().unwrap();
+        assert_eq!(saved.charges.evidence.recovery_wait, None);
+        assert_eq!(fx.store.undated_limit_due(&id).unwrap(), Some(due + 2));
+    }
+
     /// Event: another program holds the store for a moment, and the quota answer comes then. The
     /// reading is stored by a transaction that reads first, for which SQLite waits only when the
     /// write lock is taken at its beginning.
