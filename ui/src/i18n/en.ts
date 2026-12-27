@@ -52,6 +52,7 @@ import type { Dimension, Period, ResourcePart } from "../usage/address";
 import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
+import { createQuotaText, quotaRemaining } from "./quota";
 import { introductions } from "./introductions/en";
 import type { RestoreCounts } from "../core/RestoreSummary";
 
@@ -104,8 +105,29 @@ const {
 
 /** "at 14:00" today, "Dec 12, 14:00" on another day. */
 const at = (iso: string) => (isToday(iso) ? `at ${moment(iso)}` : moment(iso));
-const weeklyQuotaLeft = (week: number, period = "weekly quota") =>
-  `${percentOf(Math.max(0, 100 - week))} of ${period} left`;
+const quota = createQuotaText(percentOf, {
+  left: (amount) => `${amount} left`,
+  used: (amount) => `${amount} used`,
+  lessThan: (amount) => `less than ${amount}`,
+  reached: "Limit reached",
+});
+const projectUsed = (
+  value: number,
+  cap: number | null,
+  period: string | null,
+  weekly = false,
+) => {
+  const scope = period ? ` (${period === "Week" ? "week" : period})` : "";
+  if (cap !== null)
+    return `${quota.used(value)} against the project's ${percentOf(cap)} limit${scope}`;
+  return weekly && period?.toLowerCase() === "week"
+    ? `This project used ${percentOf(value)} of the account's weekly limit`
+    : `This project used ${percentOf(value)} of the account's limit${scope}`;
+};
+const weeklyQuotaLeft = (week: number, period = "weekly quota") => {
+  const amount = quota.amount(quotaRemaining(week));
+  return amount === null ? "Limit reached" : `${amount} of ${period} left`;
+};
 
 /** The same of a `moment` that is ready. */
 const atReady = (time: string) =>
@@ -243,6 +265,10 @@ export const en = {
   skipToList: "Skip to the project list",
   number: (value: number) => numbers.format(value),
   percentOf,
+  quota: {
+    ...quota,
+    projectUsed,
+  },
   money,
   moneyShort,
   portion,

@@ -51,6 +51,7 @@ import type { Dimension, Period, ResourcePart } from "../usage/address";
 import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
+import { createQuotaText, quotaRemaining } from "./quota";
 import { introductions } from "./introductions/en";
 import type { RestoreCounts } from "../core/RestoreSummary";
 import type { en } from "./en";
@@ -112,8 +113,29 @@ const tokenCount = (count: number) =>
 
 /** «в 14:00» today, «12 дек., 14:00» on another day. */
 const at = (iso: string) => (isToday(iso) ? `в ${moment(iso)}` : moment(iso));
-const weeklyQuotaLeft = (week: number) =>
-  `осталось ${percentOf(Math.max(0, 100 - week))} недели`;
+const quota = createQuotaText(percentOf, {
+  left: (amount) => `осталось ${amount}`,
+  used: (amount) => `израсходовано ${amount}`,
+  lessThan: (amount) => `меньше ${amount}`,
+  reached: "Лимит исчерпан",
+});
+const projectUsed = (
+  value: number,
+  cap: number | null,
+  period: string | null,
+  weekly = false,
+) => {
+  const scope = period ? ` (${period === "Неделя" ? "неделя" : period})` : "";
+  if (cap !== null)
+    return `Израсходовано ${percentOf(value)} при пределе проекта ${percentOf(cap)}${scope}`;
+  return weekly && period?.toLowerCase() === "неделя"
+    ? `Этот проект израсходовал ${percentOf(value)} недельного лимита аккаунта`
+    : `Этот проект израсходовал ${percentOf(value)} лимита аккаунта${scope}`;
+};
+const weeklyQuotaLeft = (week: number) => {
+  const amount = quota.amount(quotaRemaining(week));
+  return amount === null ? "Лимит исчерпан" : `осталось ${amount} недели`;
+};
 
 /** The same of a `moment` that is ready. */
 const atReady = (time: string) =>
@@ -250,6 +272,10 @@ export const ru: typeof en = {
   skipToList: "К списку проектов",
   number: (value: number) => numbers.format(value),
   percentOf,
+  quota: {
+    ...quota,
+    projectUsed,
+  },
   money,
   moneyShort,
   portion,
