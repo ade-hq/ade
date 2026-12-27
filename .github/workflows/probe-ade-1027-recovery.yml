@@ -1,0 +1,242 @@
+name: Probe ADE-1027 sign-in and recovery cases
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1027-recovery"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  diagnostics:
+    name: Review and recovery cases (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Clippy
+        id: clippy
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Run the new cases and previously failing cases by full name
+        run: |
+          run_case() {
+            local target=$1 case_name=$2
+            shift 2
+            local log status=0
+            log=$(mktemp)
+            cargo test --locked -p ade-core --features test-loopback,sandbox "$target" "$@" "$case_name" -- --exact --nocapture | tee "$log" || status=$?
+            if ! grep -qE '^running 1 test[[:space:]]*$' "$log"; then
+              printf 'The exact case did not run: %s\n' "$case_name" >&2
+              status=1
+            fi
+            rm "$log"
+            return "$status"
+          }
+          status=0
+          for case_name in \
+            ipc::control::tests::account_plan::extra_usage::review::claude_keeps_the_persons_no_until_a_different_subscription_sign_in \
+            ipc::control::tests::account_plan::standing::goes_on::a_late_client_answer_during_an_orderly_stop_leaves_the_episode_open \
+            ipc::control::tests::account_plan::standing::goes_on::an_agent_whose_account_would_now_pay_does_not_come_back \
+            ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::a_key_is_no_way_back_by_the_time \
+            ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::a_new_core_starts_no_key_by_the_time \
+            ipc::control::tests::account_plan::extra_usage::review::claudes_old_no_does_not_return_after_a_new_sign_in \
+            ipc::control::tests::account_plan::extra_usage::review::codex_expiry_keeps_top_up_for_the_same_identified_sign_in \
+            ipc::control::tests::account_plan::extra_usage::review::codex_dont_know_retracts_a_saved_no \
+            ipc::control::tests::account_plan::extra_usage::review::the_charge_note_distinguishes_a_person_a_fresh_reading_and_an_old_sign_in \
+            ipc::control::tests::account_plan::extra_usage::review::two_stale_accounts_share_the_five_second_wait_of_one_press \
+            ipc::control::tests::account_plan::extra_usage::review::codex_expiry_needs_a_new_top_up_answer_when_the_returning_identity_is_unclear \
+            ipc::control::tests::account_plan::standing::beside::a_pressed_resume_renews_expired_charge_evidence_on_its_own_account \
+            ipc::control::tests::account_plan::standing::extra_usage::an_unpressed_plan_does_not_read_held_signed_out_or_personally_chargeable_accounts \
+            ipc::control::tests::account_plan::extra_usage::review::fresh_claude_limits_without_charges_do_not_skip_an_unattended_payer_read \
+            ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::an_askable_spare_does_not_inherit_the_left_accounts_announced_reset \
+            ipc::control::tests::account_plan::standing::beside::an_unpressed_resume_goes_to_the_spare_after_the_last_payer_read_turns_on \
+            ipc::control::tests::account_plan::extra_usage::review::a_silent_pressed_start_checks_the_ceiling_or_first_reading_without_a_second_wait \
+            ipc::control::tests::account_plan::extra_usage::review::an_unidentified_codex_return_asks_again_about_top_up \
+            ipc::control::tests::account_plan::standing::extra_usage::recovery_renews_an_expired_extra_charge_refusal_before_ending_the_try \
+            ipc::control::tests::account_plan::standing::extra_usage::the_preview_names_a_due_charge_read_only_if_it_alone_blocks_the_plan \
+            ipc::control::tests::account_plan::standing::beside::a_beside_charge_answer_with_old_numbers_cannot_confirm_no_extra_charges \
+            ipc::control::tests::account_plan::standing::beside::a_fresh_charge_answer_beside_a_newer_live_reading_keeps_the_live_numbers \
+            store::database::tests::extra_usage::upgrading_schema_41_keeps_a_codex_subscription_with_a_saved_no_in_its_plan \
+            ipc::control::tests::account_plan::standing::beside::a_start_by_the_plan_that_needs_the_week_asks_beside_such_a_session_too \
+            ipc::control::tests::account_plan::standing::limit_move::another_answer_right_after_the_second_choice_leaves_the_account_to_the_next_try \
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::an_old_claude_code_is_told_once_and_a_new_one_brings_the_next_try \
+            ipc::control::tests::account_plan::standing::failback::a_return_waits_for_a_silent_client_and_keeps_the_conversation \
+            ipc::control::tests::account_plan::room_wakes::a_wait_goes_on_when_another_account_of_its_plan_gets_room \
+            accounts::home_settle_tests::a_restored_folder_with_the_same_person_comes_back_by_itself \
+            accounts::home_settle_tests::a_check_that_cannot_be_done_leaves_the_account_to_the_press \
+            accounts::profile_recovery::tests::single_account_and_durable_replay_keep_the_historical_default \
+            store::database::tests::version_18_rebuild_preserves_accounts_roles_and_account_cleanup
+          do
+            run_case --lib "$case_name" || status=$?
+          done
+          run_case --test 'role_tabs::role_recovery::an_older_store_migrates_with_every_role_off' claude_adapter || status=$?
+          run_case --test 'agents_integration::fresh_and_v2_stores_install_the_agents_schema' conformance || status=$?
+          exit "$status"
+      - name: Run the full account plan, store and handover suites
+        if: runner.os == 'Linux' && steps.clippy.outcome == 'success' && !cancelled()
+        run: |
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::control::tests::account_plan:: || status=$?
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib store:: || status=$?
+          for suite in store_control store_creations store_database store_handovers store_records store_tasks handover_flow; do
+            cargo test --locked -p ade-core --features test-loopback,sandbox --test "$suite" || status=$?
+          done
+          exit "$status"
+
+  without:
+    name: Without ${{ matrix.repair }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        repair: ["fresh proof","spare reset","final payer","one pressed wait","unidentified return","stored refusal"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Clippy on the fixed tree
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Restore only the earlier behavior
+        env:
+          REMOVED_REPAIR: ${{ matrix.repair }}
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const repairs = {
+            "fresh proof": {
+              "file": "crates/ade-core/src/accounts/claude_question.rs",
+              "old": "            && self.claude_proved(&current)\n            && (!matches!(start, Start::Automatic | Start::Unpressed)\n                || !self.extra_charges_need_reading(&current));",
+              "replacement": "            && self.claude_proved(&current);",
+              "test": "ipc::control::tests::account_plan::extra_usage::review::fresh_claude_limits_without_charges_do_not_skip_an_unattended_payer_read"
+            },
+            "spare reset": {
+              "file": "crates/ade-core/src/pty/lifecycle/roles/recovery.rs",
+              "old": "let on_time = proven || duty::cannot_be_asked(&account);",
+              "replacement": "let on_time = proven || spare.is_some() && by_time.is_some() || duty::cannot_be_asked(&account);",
+              "test": "ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::an_askable_spare_does_not_inherit_the_left_accounts_announced_reset"
+            },
+            "final payer": {
+              "file": "crates/ade-core/src/pty/lifecycle/managed_plan/route.rs",
+              "old": "        if !preview {\n            let store = db.lock().expect(\"store poisoned\");\n            let current = store\n                .account(id)\n                .map_err(store_failure)?\n                .ok_or_else(changed)?;\n            if key(&current) {\n                return Err(unusable(id, \"billing_unverified\"));\n            }\n            if accounts::moves::metered_refusal(&current).is_some() {\n                return Err(unusable(id, \"metered\"));\n            }\n        }",
+              "replacement": "",
+              "test": "ipc::control::tests::account_plan::standing::beside::an_unpressed_resume_goes_to_the_spare_after_the_last_payer_read_turns_on"
+            },
+            "one pressed wait": {
+              "file": "crates/ade-core/src/accounts/gate.rs",
+              "old": "let mut first = !already_asked;",
+              "replacement": "let mut first = true;",
+              "test": "ipc::control::tests::account_plan::extra_usage::review::a_silent_pressed_start_checks_the_ceiling_or_first_reading_without_a_second_wait"
+            },
+            "unidentified return": {
+              "file": "crates/ade-core/src/accounts/extra_usage.rs",
+              "old": "self.evidence.sign_in = Some(previous.unwrap_or_default());",
+              "replacement": "self.evidence.sign_in = previous;",
+              "test": "ipc::control::tests::account_plan::extra_usage::review::an_unidentified_codex_return_asks_again_about_top_up"
+            },
+            "stored refusal": {
+              "file": "crates/ade-core/src/pty/lifecycle/roles/recovery.rs",
+              "old": "            && let Some(reason) = refusal.as_ref()\n            && !matches!(reason, RecoveryEndReason::Metered)",
+              "replacement": "            && let Some(reason) = refusal.as_ref()",
+              "test": "ipc::control::tests::account_plan::standing::extra_usage::recovery_renews_an_expired_extra_charge_refusal_before_ending_the_try"
+            }
+          };
+          const repair = repairs[process.env.REMOVED_REPAIR];
+          const text = fs.readFileSync(repair.file, 'utf8');
+          if (text.split(repair.old).length !== 2) throw Error(`Could not isolate ${repair.file}`);
+          fs.writeFileSync(repair.file, text.replace(repair.old, repair.replacement));
+          fs.appendFileSync(process.env.GITHUB_ENV, `REVIEW_CASE=${repair.test}\n`);
+          NODE
+      - name: Run the one case, expected to fail
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$REVIEW_CASE" -- --exact --nocapture
+
+  page:
+    name: Page (${{ matrix.engine }})
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      ADE_BROWSER_NIGHT: "true"
+      PROBE_BROWSER: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Check the charge display unit cases
+        if: matrix.engine == 'chromium'
+        run: bun run test:ui ui/src/accounts/extra-charge-display.test.ts
+      - name: Check the four named page cases
+        run: |
+          set -o pipefail
+          if [ "$PROBE_BROWSER" = webkit ]; then
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const path = "ui/playwright.config.ts";
+          const config = readFileSync(path, "utf8");
+          const exclude = "      grepInvert: /@chromium\\b/,\n";
+          if (config.split(exclude).length !== 2) {
+            throw new Error("Expected one Chromium-only exclusion for WebKit");
+          }
+          writeFileSync(path, config.replace(exclude, ""));
+          JS
+          fi
+          log="$(mktemp)"
+          bun run e2e:browser --project="$PROBE_BROWSER" --workers=1 --reporter=list \
+            roster-start.spec.ts account-choice.spec.ts \
+            --grep 'the restart menu (checks old charge evidence|leaves a fresh charge reading)|a spare account keeps its limit beside a dated charge reading|a stopped tab names the charge check' 2>&1 | tee "$log"
+          grep -Eq '^[[:space:]]*4 passed' "$log"
