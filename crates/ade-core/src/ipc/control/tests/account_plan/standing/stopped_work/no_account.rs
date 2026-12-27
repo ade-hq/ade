@@ -331,6 +331,14 @@ async fn limit_tab_answers(window: &mut Client, worker: &Worker) -> Vec<Value> {
 }
 
 async fn limit_answers_for(window: &mut Client, terminal: &Value) -> Vec<Value> {
+    limit_updates_for(window, terminal)
+        .await
+        .into_iter()
+        .map(|tab| tab["limit_goes_on"].clone())
+        .collect()
+}
+
+async fn limit_updates_for(window: &mut Client, terminal: &Value) -> Vec<Value> {
     // The outbox sends queued events before the reply to this request. This also
     // lets us check that a write published no new answer.
     window.id += 1;
@@ -347,7 +355,7 @@ async fn limit_answers_for(window: &mut Client, terminal: &Value) -> Vec<Value> 
         }
         let tab = &frame["data"]["terminal"];
         if frame["name"] == "terminal.updated" && tab["id"] == terminal["id"] {
-            answers.push(tab["limit_goes_on"].clone());
+            answers.push(tab.clone());
         }
     }
 }
@@ -886,11 +894,34 @@ async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
     service
         .pty
         .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
-    assert_eq!(
-        limit_tab_answers(&mut events, &worker).await,
-        vec![json!(true)],
-        "switching on moves sends the stopped tab with its known successor"
+    let updates = limit_updates_for(&mut events, &worker.started["terminal"]).await;
+    assert!(
+        updates.len() <= 2,
+        "expected at most two stopped-tab updates: {updates:?}"
     );
+    let last = updates
+        .last()
+        .expect("switching on moves sends the stopped tab with its known successor");
+    assert!(updates.iter().all(|tab| tab["limit_goes_on"] == true));
+    assert!(updates.windows(2).all(|pair| pair[0] != pair[1]));
+    for tab in &updates {
+        assert!(
+            tab["account_move_blocked"]["skipped"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|skip| skip["account_id"] == pair.second.id),
+            "each stopped-tab update names the successor: {tab}"
+        );
+    }
+    let successor = last["account_move_blocked"]["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|skip| skip["account_id"] == pair.second.id)
+        .expect("the stopped tab names its successor");
+    assert!(successor["until"].is_null());
+    assert_eq!(successor["client_version"], "too_old");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
