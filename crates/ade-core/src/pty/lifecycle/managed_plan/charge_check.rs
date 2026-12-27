@@ -1,8 +1,9 @@
 //! Read-only move notices for subscriptions blocked by extra charges.
 
+use super::super::moves::can_resume_on;
 use super::{
-    AccountKind, AccountOverage, AccountRecord, ExtraChargeSource, Path, Payer, Result, Service,
-    SignInState, charge_check_value, charge_route_verified, json, pick, route,
+    AccountKind, AccountOverage, AccountRecord, BTreeSet, ExtraChargeSource, Path, Payer, Result,
+    Service, SignInState, charge_check_value, charge_route_verified, json, pick, route,
 };
 
 /// A measured candidate which all the other checks would allow.
@@ -61,15 +62,31 @@ pub(super) fn can_move(
     candidate: &pick::Candidate,
     target: &AccountRecord,
     source: Option<(&AccountRecord, &crate::claude::Generation)>,
+    needs_person: &BTreeSet<String>,
 ) -> bool {
-    !service.codex_needs_person(target)
-        && (candidate.session != pick::SessionUse::Move
-            || source.is_some_and(|(from, adapter)| {
-                adapter.binding.session.resumable
-                    && adapter.binding.session.id.as_deref().is_some_and(|id| {
-                        route::carries_between(service, adapter, id, from, target)
-                    })
-            }))
+    if needs_person.contains(&target.account.id) {
+        return false;
+    }
+    #[cfg(test)]
+    eprintln!(
+        "charge preview candidate.session={:?} session.resumable={:?}",
+        candidate.session,
+        source.map(|(_, adapter)| adapter.binding.session.resumable),
+    );
+    // A same-client move tries the live session before considering a fresh
+    // start, even if the picker's candidate does not say Move.
+    let Some((from, adapter)) = source else {
+        return candidate.session != pick::SessionUse::Move;
+    };
+    if !can_resume_on(&adapter.binding.session, candidate.tuple.client) {
+        return true;
+    }
+    adapter
+        .binding
+        .session
+        .id
+        .as_deref()
+        .is_some_and(|id| route::carries_between(service, adapter, id, from, target))
 }
 
 /// Certify the amount on a skipped subscription only when its known charge alone bars the move.
