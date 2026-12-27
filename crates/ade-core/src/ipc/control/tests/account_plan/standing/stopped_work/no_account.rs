@@ -558,6 +558,179 @@ async fn the_limit_tab_follows_the_last_successor_leaving_the_plan() {
     );
 }
 
+async fn all_accounts_limit_team() -> (Core, Client, Pair, Worker) {
+    // Drive recovery explicitly so background passes cannot supply the account event under test.
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    crate::ipc::control::tests::account_plan::all_accounts::works_on_all(&core, &pair.project);
+    recovers(&core, &mut owner, &worker, true).await;
+    (core, owner, pair, worker)
+}
+
+async fn wait_at_all_accounts_limit(core: &Core, owner: &mut Client, pair: &Pair, worker: &Worker) {
+    pair.second.reading(core, 100, now() + 2 * HOUR);
+    pair.first.reading(core, 100, now() + 3 * HOUR);
+    let service = core.service();
+    service
+        .pty
+        .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
+    stopped(core, &worker.started["terminal"]).await;
+    crate::supervisor::duty::tick(&service);
+    waits_for(core, "limit").await;
+    let overage = json!({"account_id": pair.first.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_follows_a_subscription_becoming_a_key() {
+    let (core, mut owner, pair, worker) = all_accounts_limit_team().await;
+    wait_at_all_accounts_limit(&core, &mut owner, &pair, &worker).await;
+    let mut window = limit_tab_events(&core).await;
+    assert!(tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"].is_null());
+
+    let update = json!({"account_id": pair.second.id, "kind": "api_key"});
+    core.db()
+        .execute_batch(
+            "CREATE TRIGGER deny_key BEFORE UPDATE OF kind ON accounts
+             WHEN NEW.kind = 'api_key' BEGIN SELECT RAISE(ABORT, 'fixture write failure'); END;",
+        )
+        .unwrap();
+    let failed = owner.req("account.update", update.clone()).await;
+    assert_eq!(failed["error"]["code"], "internal", "{failed}");
+    assert!(limit_tab_answers(&mut window, &worker).await.is_empty());
+    assert!(tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"].is_null());
+    core.db().execute_batch("DROP TRIGGER deny_key").unwrap();
+
+    ok(&owner.req("account.update", update).await);
+    let answers = limit_tab_answers(&mut window, &worker).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        false
+    );
+    assert_eq!(
+        answers,
+        vec![json!(false)],
+        "ADE-1032 kind change sends one manual-start answer"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_follows_a_retired_profile() {
+    use crate::wire::accounts::{
+        FEATURE, MODEL_CATALOG_FEATURE, PROFILE_RECOVERY_FEATURE, PROFILE_STATUS_FEATURE,
+    };
+
+    let (core, mut owner, pair, worker) = all_accounts_limit_team().await;
+    let _codex = fake_codex(&core);
+    let old = Account::register(&core, &mut owner, "old-codex", AccountClient::Codex, false).await;
+    old.reading(&core, 100, now() + 2 * HOUR);
+    let overage = json!({"account_id": pair.second.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    wait_at_all_accounts_limit(&core, &mut owner, &pair, &worker).await;
+
+    // As in the profile recovery fixtures, the fake can report the same ID for a path
+    // after replacement. Seed the identity from the previous directory.
+    core.db()
+        .execute(
+            "UPDATE accounts SET home_file_id = ?1 WHERE id = ?2",
+            params!["fixture-prior-home-id", old.id],
+        )
+        .unwrap();
+    let features = [
+        FEATURE,
+        MODEL_CATALOG_FEATURE,
+        PROFILE_STATUS_FEATURE,
+        PROFILE_RECOVERY_FEATURE,
+    ];
+    let (mut profile_owner, welcome) = core.hello(core.owner_pid, None, &features).await;
+    assert!(
+        welcome["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(PROFILE_RECOVERY_FEATURE)),
+        "{welcome}"
+    );
+    let review = profile_owner
+        .req("account.profile.review", json!({"account_id": old.id}))
+        .await;
+    let confirm = json!({
+        "review_id": ok(&review)["review_id"],
+        "accept_new_registration": true
+    });
+    let mut window = limit_tab_events(&core).await;
+    assert!(tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"].is_null());
+
+    let op_id = Uuid::now_v7();
+    ok(&profile_owner
+        .mutation("account.profile.confirm", confirm.clone(), op_id)
+        .await);
+    let answers = limit_tab_answers(&mut window, &worker).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        false
+    );
+    assert_eq!(
+        answers,
+        vec![json!(false)],
+        "ADE-1032 profile retirement sends one manual-start answer"
+    );
+    ok(&profile_owner
+        .mutation("account.profile.confirm", confirm, op_id)
+        .await);
+    assert!(limit_tab_answers(&mut window, &worker).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_follows_a_new_subscription_without_a_sign_in_answer() {
+    let (core, mut owner, pair, worker) = all_accounts_limit_team().await;
+    let overage = json!({"account_id": pair.second.id, "overage": "possible"});
+    ok(&owner.req("account.update", overage).await);
+    wait_at_all_accounts_limit(&core, &mut owner, &pair, &worker).await;
+    let mut window = limit_tab_events(&core).await;
+    assert_eq!(
+        tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
+        false
+    );
+
+    let home = core.root.path().join("new-subscription");
+    fs::create_dir(&home).unwrap();
+    fs::write(home.join("auth-method"), "silent").unwrap();
+    Account::register(
+        &core,
+        &mut owner,
+        "new-subscription",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let answers = limit_tab_answers(&mut window, &worker).await;
+    assert!(
+        tab_after_limit(&mut window, &pair, &worker)
+            .await
+            .get("limit_goes_on")
+            .is_none()
+    );
+    assert_eq!(
+        answers,
+        vec![Value::Null],
+        "ADE-1032 new subscription clears the manual-start answer once"
+    );
+
+    let request = json!({
+        "client": "claude_code", "kind": "subscription", "label": "another", "overage": "none"
+    });
+    ok(&owner
+        .mutation("account.create", request, Uuid::now_v7())
+        .await);
+    assert!(limit_tab_answers(&mut window, &worker).await.is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
     let (core, mut owner, pair, worker) = team().await;
