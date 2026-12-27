@@ -10,6 +10,7 @@ use std::{
 use crate::{
     accounts::{gate, moves::metered_refusal},
     agents::turn_end::holds_until,
+    claude::Generation,
     notifications::Stopped,
     pty::same_codex_binding,
     store::AccountRecord,
@@ -186,9 +187,19 @@ fn allows_a_turn(checks: &[gate::Check]) -> bool {
 }
 
 /// Whether a stop or a return of the core's may wait for a command of the agent's own: each wait ends
-/// with another turn, so only on an account where that costs no money.
-fn turn_is_free(account: Option<&AccountRecord>) -> bool {
-    account.is_some_and(|account| metered_refusal(account).is_none())
+/// with another turn, so only on an account where that costs no money. The settings of the account
+/// and of the project are read for it, so it is asked only where a command could be waited for.
+fn turn_is_free(
+    service: &Service,
+    account: Option<&AccountRecord>,
+    adapter: &Generation,
+    cwd: &Path,
+) -> bool {
+    let session = adapter.binding.session.id.as_deref();
+    account.is_some_and(|account| {
+        metered_refusal(account).is_none()
+            && super::moves::paid_elsewhere(service, account, session, cwd).is_none()
+    })
 }
 
 impl Manager {
@@ -570,11 +581,7 @@ impl Manager {
             }
             // An unknown gate never stops a running generation (accounts.md 4.4).
             let unknown = checks.iter().find_map(gate::Check::reason);
-            let free = turn_is_free(account.as_ref());
-            // Taking the account out of the plan is the person's own act and waits for nothing. There
-            // and where a turn is not free the command is asked after for the notice alone.
-            let holds = !removed && free;
-            let asks = !holds || allows_a_turn(&checks);
+            let allows = allows_a_turn(&checks);
             match (removed, gate::stopping(checks)) {
                 (false, None) => unknown.map_or(Decision::Clear, Decision::Unknown),
                 (removed, check) => {
@@ -607,9 +614,23 @@ impl Manager {
                         .max(session.ring.last_output())
                         .map(|at| at.saturating_add(QUIET_MS))
                         .filter(|quiet_at| *quiet_at > now());
-                    let command = adapter
+                    let at_rest = adapter
                         .as_ref()
-                        .filter(|_| asks && turn_ended && quiet_at.is_none())
+                        .filter(|_| turn_ended && quiet_at.is_none());
+                    let free = match at_rest {
+                        Some(adapter) => {
+                            let tab = terminal(&store, &session.id)?;
+                            let cwd = tab.cwd_canonical.as_path();
+                            turn_is_free(service, account.as_ref(), adapter, cwd)
+                        }
+                        None => false,
+                    };
+                    // Taking the account out of the plan is the person's own act and waits for
+                    // nothing. There and where a turn is not free the command is asked after for the
+                    // notice alone.
+                    let holds = !removed && free;
+                    let command = at_rest
+                        .filter(|_| !holds || allows)
                         .and_then(|adapter| process.work_since(service, adapter, &session.id));
                     held = command
                         .filter(|_| holds)
@@ -931,11 +952,17 @@ impl Manager {
             };
             // Nobody asked for this return, so it waits for a command as a ceiling does.
             let here = db.account(account).map_err(store_failure)?;
-            if turn_is_free(here.as_ref())
-                && process
-                    .work_since(service, &adapter, &session.id)
-                    .and_then(|since| holds_until(since, now()))
-                    .is_some()
+            let tab = terminal(&db, &session.id)?;
+            if process
+                .work_since(service, &adapter, &session.id)
+                .and_then(|since| holds_until(since, now()))
+                .is_some()
+                && turn_is_free(
+                    service,
+                    here.as_ref(),
+                    &adapter,
+                    tab.cwd_canonical.as_path(),
+                )
             {
                 return Ok(());
             }
