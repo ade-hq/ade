@@ -5,6 +5,7 @@ use super::super::super::resumed::{is_proved, resumed, stopped, used_up};
 use super::*;
 
 mod by_person;
+mod in_settings;
 
 const STOPPED: &str = "The person stopped it.";
 const STOPPED_AT_LIMIT: &str = "The person stopped it. Its usage limit was used up.";

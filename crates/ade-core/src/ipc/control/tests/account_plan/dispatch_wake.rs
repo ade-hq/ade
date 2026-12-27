@@ -3,6 +3,8 @@ use std::io::Write as _;
 
 use super::*;
 
+mod in_settings;
+
 const BRIEF: &str = "Check the example and write the findings";
 
 struct Team {

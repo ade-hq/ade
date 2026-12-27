@@ -2,6 +2,8 @@
 //! (docs/contracts/core-ipc.md 4.10).
 use super::*;
 
+mod brought_back;
+
 /// The close lets the requests under way go on for two seconds before it stops the agents.
 const NOT_YET: Duration = Duration::from_secs(1);
 
