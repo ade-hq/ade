@@ -1069,7 +1069,7 @@ impl Service {
         let timeout = self.accounts.vendor_timeout;
         let live = super::codex::sign_in_at(&self.platform, row, cwd, timeout, now())?;
         if live.state != SignInState::Unknown {
-            self.client_told(row, &live);
+            self.client_told(row, &live, None);
         }
         Some(live)
     }

@@ -39,6 +39,7 @@ pub mod scan;
 use home_binding::HomeBindingError;
 use probe::vendor_output;
 mod sign_in;
+pub(crate) mod sign_in_mark;
 mod versions;
 pub(crate) mod whole_run;
 pub(crate) use sign_in::{SIGN_IN_MARK, is_account_login};
