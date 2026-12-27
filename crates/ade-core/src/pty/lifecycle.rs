@@ -1,6 +1,7 @@
 //! Reserve terminal holders durably before spawning. End a generation only
 //! after fencing its output and recording the platform's survivor evidence.
 
+mod agent_tab;
 mod client_prompts;
 mod codex_rights;
 mod gates;
@@ -66,8 +67,8 @@ use crate::{
         common::{ErrorCode, Size},
         events::{StreamEndReason, SubscriptionData},
         terminals::{
-            CloseArgs, CloseOutcome, CloseResult, CreateArgs, Cwd, EnvEntry, RespawnArgs, Shell,
-            ShellArgs, State, Survivors, TerminalResult,
+            AgentLaunchArgs, CloseArgs, CloseOutcome, CloseResult, CreateArgs, Cwd, EnvEntry,
+            RespawnArgs, Shell, ShellArgs, State, Survivors, TerminalResult,
         },
         worktrees,
     },
@@ -107,6 +108,7 @@ struct Start<'a> {
 }
 
 enum Accounts {
+    Agent(AgentLaunchArgs),
     Past(Box<past::Selection>),
     Disabled,
     Shell(Option<Vec<AccountBinding>>),
@@ -150,6 +152,33 @@ impl Manager {
         args: &CreateArgs,
         accounts: bool,
     ) -> Result<JsonObject> {
+        if let Some(agent) = &args.agent {
+            if args.shell.is_some()
+                || args.env.is_some()
+                || args.accounts.is_some()
+                || args.resume_past.is_some()
+                || args.target_account_id.is_some()
+                || matches!(args.cwd, Cwd::Path { .. })
+            {
+                return Err(invalid("/args/agent"));
+            }
+            return self.start(
+                service,
+                store,
+                receipt,
+                Start {
+                    cwd: args.cwd.clone(),
+                    shell: None,
+                    env: Vec::new(),
+                    accounts: Accounts::Agent(agent.clone()),
+                    project_run: None,
+                    target: Target::New {
+                        title: args.title.clone(),
+                        size: args.size.unwrap_or(DEFAULT_SIZE),
+                    },
+                },
+            );
+        }
         if let Some(source) = &args.resume_past {
             return self.create_past(service, store, receipt, args, source);
         }
@@ -222,7 +251,7 @@ impl Manager {
         };
         let session = self.session(&row)?;
         moves::refuse_moving(&session)?;
-        let row = {
+        let (row, agent) = {
             let store = store.lock().expect("store poisoned");
             refuse_role_tab(&store, &args.terminal_id, agents, "agent.relaunch")?;
             if store
@@ -237,7 +266,17 @@ impl Manager {
                     json!({"reason":"project_run_tab"}),
                 ));
             }
-            terminal(&store, &args.terminal_id)?
+            let row = terminal(&store, &args.terminal_id)?;
+            let agent = agent_tab::previous(&store, &row)?;
+            (row, agent)
+        };
+        let bindings = if let Some(agent) = agent {
+            if args.accounts.is_some() || args.env.is_some() {
+                return Err(invalid("/args"));
+            }
+            Accounts::Agent(agent)
+        } else {
+            shell_accounts(accounts, args.accounts.as_ref())?
         };
         self.start(
             service,
@@ -250,7 +289,7 @@ impl Manager {
                     args: Some(row.shell.args),
                 }),
                 env: args.env.clone().unwrap_or_default(),
-                accounts: shell_accounts(accounts, args.accounts.as_ref())?,
+                accounts: bindings,
                 project_run: None,
                 target: Target::Respawn {
                     id: args.terminal_id.clone(),
@@ -321,13 +360,33 @@ impl Manager {
             Accounts::SignIn(binding) => Some(binding),
             _ => None,
         };
-        let (shell, mut spec) = launch_spec(service, start.shell, sign_in)?;
+        let agent = match &start.accounts {
+            Accounts::Agent(launch) => {
+                let location = {
+                    let store = store.lock().expect("store poisoned");
+                    if let Some(result) = receipt.check(&*store)? {
+                        return Ok(result);
+                    }
+                    resolve_location(service, &store, &start.cwd)?
+                };
+                Some(agent_tab::prepare(service, launch, location)?)
+            }
+            _ => None,
+        };
+        let (shell, mut spec) = if let Some(agent) = &agent {
+            agent.launch_spec()
+        } else {
+            launch_spec(service, start.shell, sign_in)?
+        };
         let (mut row, task, bindings, common_dir) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
             let location = resolve_location(service, &store, &start.cwd)?;
+            if let Some(agent) = &agent {
+                agent.check_location(&location)?;
+            }
             let at = now();
             let (mut row, prior_bindings) = match start.target {
                 Target::New { title, size } => (
@@ -366,6 +425,9 @@ impl Manager {
                         ));
                     }
                     row.generation += 1;
+                    if agent.is_some() {
+                        row.shell = shell;
+                    }
                     (row, Some(previous))
                 }
             };
@@ -378,9 +440,13 @@ impl Manager {
             if sign_in.is_some() {
                 row.env_names.push(SIGN_IN_MARK.into());
             }
+            if agent.is_some() {
+                row.env_names.push(agent_tab::MARK.into());
+            }
             row.state = State::Starting;
             row.updated_at = at;
             let bindings = match &start.accounts {
+                Accounts::Agent(launch) => vec![agent_tab::binding(launch)],
                 Accounts::Past(selection) => selection.bindings(),
                 Accounts::Disabled => Vec::new(),
                 Accounts::Shell(explicit) => service.shell_bindings(
@@ -395,7 +461,7 @@ impl Manager {
         };
         let signing_in = sign_in.is_some();
         let new_tab = row.generation == 1;
-        if !signing_in {
+        if !signing_in && agent.is_none() {
             service.refresh_shell_bindings(
                 store,
                 &spec.env,
@@ -472,7 +538,12 @@ impl Manager {
                     }
                 }
             }
-            let bindings = service.apply_bindings(&store, &mut spec.env, bindings, signing_in)?;
+            let bindings = if let Some(agent) = &agent {
+                agent.admit(service, &store, &row, &mut spec.env)?;
+                bindings
+            } else {
+                service.apply_bindings(&store, &mut spec.env, bindings, signing_in)?
+            };
             if let Accounts::Past(selection) = &start.accounts {
                 selection.check_shell(service, &store, &row, &mut spec.env)?;
             } else if let Some(session) = saved_session(&row.shell) {

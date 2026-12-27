@@ -246,6 +246,13 @@ impl Switches {
         model: None,
     };
 
+    pub(crate) fn for_model(model: &Model) -> Self {
+        Self {
+            free: model.own(),
+            model: Some(model.name.clone()),
+        }
+    }
+
     /// Put the pick and what is off into `content`, the strongest settings of the person's
     /// environment: a project's file is stronger than ADE's own, and could name another model or
     /// turn a tool back on. Returns the content to pass, and `None` when the person's cannot be

@@ -132,10 +132,21 @@
         "can_move_to_plan": { "type": "boolean" }
       }
     },
+    "AgentLaunchArgs": {
+      "type": "object",
+      "required": ["client", "account_id"],
+      "properties": {
+        "client": { "$ref": "common.schema.json#/$defs/AccountClient" },
+        "account_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
+        "model": { "type": "string", "minLength": 1, "maxLength": 200 }
+      },
+      "additionalProperties": false
+    },
     "create_args": {
       "type": "object",
       "required": ["cwd"],
       "properties": {
+        "agent": { "$ref": "#/$defs/AgentLaunchArgs" },
         "resume_past": { "$ref": "common.schema.json#/$defs/PastSessionRef" },
         "target_account_id": { "$ref": "common.schema.json#/$defs/Uuid7" },
         "cwd": { "$ref": "#/$defs/Cwd" },

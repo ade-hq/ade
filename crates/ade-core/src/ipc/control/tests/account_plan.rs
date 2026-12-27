@@ -38,6 +38,7 @@ mod room_wakes;
 mod slowdown;
 mod standing;
 mod team_dialogue;
+mod terminal_agent;
 mod unknown_cost;
 mod unread_wait;
 mod unseen_payer;

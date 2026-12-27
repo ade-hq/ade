@@ -2230,6 +2230,7 @@ export type Terminals_PastSession = {
 export type Common_AdapterVendorSessionId = string;
 
 export type Terminals_create_args = {
+  agent?: Terminals_AgentLaunchArgs;
   resume_past?: Common_PastSessionRef;
   target_account_id?: Common_Uuid7;
   cwd: Terminals_Cwd;
@@ -4735,6 +4736,12 @@ export type Common_WorktreeChange = {
   omitted:
     "key_name" | "outside" | "repository" | "folder" | "unreadable" | null;
   count: number | null;
+};
+
+export type Terminals_AgentLaunchArgs = {
+  client: Common_AccountClient;
+  account_id: Common_Uuid7;
+  model?: string;
 };
 
 export type Common_PastSessionRef = {
