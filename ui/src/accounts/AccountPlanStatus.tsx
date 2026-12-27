@@ -33,7 +33,9 @@ import type {
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import { createPacer, LIMITS_MS } from "../usage/refresh";
+import { moveChargeCheck } from "./extra-charges";
 import { windowLabel } from "./limit-left";
+import { isCodexApiKey } from "./paid-billing";
 import { modelLine, switchLine } from "./switch-line";
 import { notCounted } from "./unmeasured";
 import "./account-plan.css";
@@ -69,11 +71,25 @@ export function roleTitle(title: string) {
 }
 
 /** `client`: whose account it is, for a reason that names the client. */
-export function planReason(reason: string, client?: Common_AccountClient) {
-  return commonPlanReason(reason, client) ?? text.noCandidate;
+export function planReason(
+  reason: string,
+  client?: Common_AccountClient,
+  account?: Common_Account,
+) {
+  return commonPlanReason(reason, client, account) ?? text.noCandidate;
 }
 
-function commonPlanReason(reason: string, client?: Common_AccountClient) {
+function commonPlanReason(
+  reason: string,
+  client?: Common_AccountClient,
+  account?: Common_Account,
+) {
+  if (
+    (reason === "billing_unverified" || reason === "metered") &&
+    account &&
+    isCodexApiKey(account)
+  )
+    return strings.accounts.kind.api_key;
   switch (reason) {
     case "primary_available":
       return text.primaryAvailable;
@@ -160,20 +176,28 @@ export function accountPlanReason(
 
 /** The client that the reason of the whole plan speaks of: it is the reason of one of its accounts. */
 export function reasonClient(
+  preview: Pick<Result<"account.plan.preview">, "reason" | "skipped">,
+  accounts: readonly Pick<Common_Account, "id" | "client">[],
+) {
+  return reasonAccount(preview, accounts)?.client;
+}
+
+function reasonAccount<T extends Pick<Common_Account, "id">>(
   {
     reason,
     skipped,
   }: Pick<Result<"account.plan.preview">, "reason" | "skipped">,
-  accounts: readonly Pick<Common_Account, "id" | "client">[],
+  accounts: readonly T[],
 ) {
   const id = skipped.find((row) => row.reason === reason)?.account_id;
-  return accounts.find((account) => account.id === id)?.client;
+  return accounts.find((account) => account.id === id);
 }
 
 export function usePlanPreview(input: {
   actions: () => AccountActions | null;
   projectId: () => string | undefined;
   roleId: () => string | undefined;
+  otherRoles?: () => readonly string[];
   automaticAccounts?: boolean;
   plan?: () => Plan | undefined;
   version: () => readonly unknown[];
@@ -190,6 +214,7 @@ export function usePlanPreview(input: {
         input.roleId(),
         plan,
         plan && actions?.list(),
+        input.otherRoles?.(),
       ] as const;
     },
     { equals: sameStamp },
@@ -206,6 +231,14 @@ export function usePlanPreview(input: {
   };
   const result = () => current()?.result;
   const error = () => current()?.error;
+  const [otherAnswered, setOtherAnswered] = createSignal<{
+    subject: ReturnType<typeof subject>;
+    result?: Result<"account.plan.preview">;
+  }>();
+  const otherResult = () => {
+    const held = otherAnswered();
+    return held?.subject === subject() ? held.result : undefined;
+  };
   const inputs = createMemo(() => [subject(), ...input.version()] as const, {
     equals: sameStamp,
   });
@@ -216,13 +249,13 @@ export function usePlanPreview(input: {
     if (retry !== undefined) return;
     const asked = untrack(inputs);
     const [about] = asked;
-    const [actions, project_id, role_id, plan] = about;
+    const [actions, project_id, role_id, plan, , otherRoles] = about;
     if (!actions || !project_id || (!role_id && !input.automaticAccounts))
       return;
     const stillWanted = () => active && untrack(subject) === about;
     setLoading(true);
+    const draft = plan ? { plan } : {};
     try {
-      const draft = plan ? { plan } : {};
       const reply = await actions.previewPlan(
         role_id
           ? { project_id, role_id, ...draft }
@@ -240,6 +273,24 @@ export function usePlanPreview(input: {
       skippedDirtyReply = false;
       setAnswered({ subject: about, result: reply });
       setLoading(false);
+      if (!otherRoles?.length || moveChargeCheck(reply, actions.list())) {
+        setOtherAnswered(undefined);
+        return;
+      }
+      // An older running role may already have somewhere to move. A later one can
+      // still have a named charge check. Stop once the plan has one to show.
+      for (const role_id of otherRoles) {
+        if (!stillWanted() || untrack(inputs) !== asked) return;
+        const next = await actions
+          .previewPlan({ project_id, role_id, ...draft })
+          .catch(() => undefined);
+        if (!stillWanted() || untrack(inputs) !== asked) return;
+        if (moveChargeCheck(next, actions.list())) {
+          setOtherAnswered({ subject: about, result: next });
+          return;
+        }
+      }
+      setOtherAnswered(undefined);
     } catch (problem) {
       if (!stillWanted() || notConnected(problem)) return;
       const refusal = problem instanceof CoreError ? problem : undefined;
@@ -275,7 +326,7 @@ export function usePlanPreview(input: {
     pacer.stop();
   });
   const accounts = () => input.actions()?.list() ?? [];
-  return { result, error, loading, accounts };
+  return { result, otherResult, error, loading, accounts };
 }
 
 export function AccountPlanStatus(props: {
@@ -314,6 +365,8 @@ export function AccountPlanStatus(props: {
               activeLimit()?.gates.some((gate) => gate.gate.state === "at"))
               ? value().reason
               : undefined;
+          const blockedAccount = () =>
+            reasonAccount(value(), props.preview.accounts());
           const actionHref = () => {
             if (reason() === "account_held") return holdsHref();
             if (reason() !== "signed_out") return props.editHref;
@@ -394,7 +447,8 @@ export function AccountPlanStatus(props: {
                       props.role,
                       planReason(
                         reason(),
-                        reasonClient(value(), props.preview.accounts()),
+                        blockedAccount()?.client,
+                        blockedAccount(),
                       ),
                     )}
                     {/* An overloaded model has no reset to name. */}

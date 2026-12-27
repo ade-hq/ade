@@ -2,6 +2,7 @@
 // newest the core has told, and the line for a refused request.
 import { paidByKey } from "../accounts/clients";
 import { stopShown } from "../accounts/gates";
+import { isCodexApiKey } from "../accounts/paid-billing";
 import { usageTotal } from "../actions/reasons/role";
 import type { PageRead } from "../data/page-read";
 import type {
@@ -166,7 +167,17 @@ export function noTargetText(
     : text.moveNoTarget;
 }
 
-export function moveSkipText(reason: string, until?: string) {
+export function moveSkipText(
+  reason: string,
+  until?: string,
+  account?: Common_Account,
+) {
+  if (
+    (reason === "billing_route_unknown" || reason === "metered") &&
+    account &&
+    isCodexApiKey(account)
+  )
+    return strings.accounts.kind.api_key;
   if (until && reason === "account_held") return text.moveSkippedHeld(until);
   if (until && reason === "slowed") return text.moveSkippedSlowed(until);
   if (until && reason === "model_overloaded")

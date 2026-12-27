@@ -752,6 +752,30 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   nameAccounts(
     (id) => store.accounts().find((account) => account.id === id)?.label,
   );
+  const pendingRolePreviews = new WeakMap<
+    CoreClient,
+    Map<string, Promise<Result<"account.plan.preview">>>
+  >();
+  async function previewPlan(args: Args<"account.plan.preview">) {
+    const connected = live();
+    if (!args.role_id || args.plan || "session" in args)
+      return connected.request("account.plan.preview", args);
+    let pending = pendingRolePreviews.get(connected);
+    if (!pending) {
+      pending = new Map();
+      pendingRolePreviews.set(connected, pending);
+    }
+    const key = `${args.project_id}:${args.role_id}`;
+    const asked = pending.get(key);
+    if (asked) return asked;
+    const reply = connected.request("account.plan.preview", args);
+    pending.set(key, reply);
+    try {
+      return await reply;
+    } finally {
+      pending.delete(key);
+    }
+  }
   const accounts: AccountActions = {
     localServerClient: () => core.terminalClient(),
     list: () => store.accounts(),
@@ -913,7 +937,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     getPlan: (projectId) =>
       ask("account.plan.get", projectId ? { project_id: projectId } : {}),
     savePlan: (args) => ask("account.plan.set", args),
-    previewPlan: (args) => ask("account.plan.preview", args),
+    previewPlan,
     pageReads: {
       from: asked,
       getPlan: (project_id) =>
