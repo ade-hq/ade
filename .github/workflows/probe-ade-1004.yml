@@ -78,6 +78,9 @@ jobs:
       matrix:
         include:
           - {part: cases, runner: ubuntu-24.04}
+          - {part: older-lib, runner: ubuntu-24.04}
+          - {part: older-bins, runner: ubuntu-24.04}
+          - {part: page, runner: ubuntu-24.04}
     defaults:
       run:
         shell: bash

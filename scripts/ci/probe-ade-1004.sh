@@ -17,6 +17,12 @@ compile)
   cargo clippy --locked --workspace --all-targets -- -D warnings && cargo clippy --locked -p ade-core --all-targets $F -- -D warnings && echo "CLIPPY clean" || failed=1 ;;
 cases)
   run --no-fail-fast --lib -- unpressed::reopened:: --nocapture; told ;;
+older-lib)
+  run --no-fail-fast --lib -- window_close brought_back return_dispatch orderly_stop announced_reset unseen_payer unpressed paid_sign_in recovery duty ;;
+older-bins)
+  run --no-fail-fast --tests -- window_close window restore role_tabs close recovery ;;
+page)
+  bunx vitest run --config ui/vite.config.ts src/data src/ipc src/core || failed=1 ;;
 *) echo "no such part: $PART"; failed=1 ;;
 esac
 exit "$failed"
