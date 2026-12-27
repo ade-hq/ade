@@ -12,12 +12,12 @@ index 05d402e5e..fde8feaf9 100644
  
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed/one_after_another.rs b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed/one_after_another.rs
 new file mode 100644
-index 000000000..e936c08b6
+index 000000000..bb3549814
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed/one_after_another.rs
 @@ -0,0 +1,137 @@
 +//! The client of one account does not say for long who is signed in, and an agent waits for it. The
-+//! other starts of the project do not wait with it (docs/contracts/accounts.md 5.3).
++//! other starts of the project do not wait with it (docs/contracts/accounts.md 3.4).
 +use super::*;
 +
 +/// An agent has asked for a start, and the client of its account is asked and stays silent.
@@ -553,11 +553,11 @@ index bb30bab4d..995735237 100644
              }
 diff --git a/crates/ade-core/src/pty/lifecycle/roles/order.rs b/crates/ade-core/src/pty/lifecycle/roles/order.rs
 new file mode 100644
-index 000000000..563b3911c
+index 000000000..749705e61
 --- /dev/null
 +++ b/crates/ade-core/src/pty/lifecycle/roles/order.rs
 @@ -0,0 +1,117 @@
-+//! Starts one after another (accounts.md 5.3). A client that is asked can stay silent for a long
++//! Starts one after another (accounts.md 3.4). A client that is asked can stay silent for a long
 +//! time, so a start asks it without the project's order and keeps only the turn of its own agent.
 +//! With the order again it goes on only if what it had read still stands.
 +use super::*;
@@ -706,3 +706,244 @@ index 7688a92fa..f028517b3 100644
              replaced: Mutex::default(),
              wait_changed: self.wait_changed.clone(),
          })
+diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
+index 4c62eb6f8..55215af5e 100644
+--- a/docs/contracts/accounts.md
++++ b/docs/contracts/accounts.md
+@@ -446,6 +446,14 @@ Schema v41 adds `project_account_settings.all_accounts`. A managed plan with `ac
+ 
+ An implicit managed role start uses the per-kind model, effort and account selected by [the native picker](pick.md). A model or an effort that the start names stays as named ([pick.md](pick.md#a-start-that-names-a-model)), and so does a client that somebody chose ([pick.md](pick.md#a-start-on-a-chosen-client)). It ranks all primary tuples before overflow and uses saved account order to break ties within a tuple. The running account belongs to the generation. Managed selection leaves the saved per-client preferences available to legacy starts.
+ 
++**Starts one after another (ADE-1008).** The starts and restarts of a project go one after another, but none of them waits for the client of another's account. A client that is asked who is signed in, or for its limits, can stay silent for a minute and more. Meanwhile the start keeps only the turn of its own agent, so a second press for the same agent waits and starts nobody more. After the answer the core reads the agent once more:
++
++- it was stopped meanwhile: the start ends with `interrupted`; it was removed: with `not_found`;
++- what the start had read of it has changed (its account, client, model, effort, permission, folder, title, place or session): the core chooses and asks again. In the task queue the next pass does so, and a promotion is refused with `conflict`, which can be tried again;
++- its use, its mail and the state of its session change all the time and do not count.
++
++The check of the billing right before the process starts stays as it is. The page says after 2 s that the start goes on by itself.
++
+ #### Which account a role starts on in a project with a plan
+ 
+ A start, a relaunch and a replacement that someone asks for take the first of these:
+diff --git a/ui/e2e/roster-start.spec.ts b/ui/e2e/roster-start.spec.ts
+index 78908fa7e..7149765a1 100644
+--- a/ui/e2e/roster-start.spec.ts
++++ b/ui/e2e/roster-start.spec.ts
+@@ -1708,3 +1708,45 @@ test(
+     await expect(tabHint).toContainText(hint);
+   },
+ );
++
++for (const width of [390, 1200])
++  test(
++    `ADE-1008 a start that takes long says that it goes on by itself, ${width}`,
++    { tag: "@chromium" },
++    async ({ page }, info) => {
++      await page.setViewportSize({ width, height: 844 });
++      await page.clock.install();
++      const tab = stopped(1, "Разработчик");
++      await open(page, [tab], { launches: ["started"], holdRelaunch: true });
++      await expect(start(page, tab)).toBeEnabled();
++      await page.clock.pauseAt(
++        (await page.evaluate(() => Date.now())) + 60_000,
++      );
++      const line = row(page, tab).locator(".core-progress");
++
++      await start(page, tab).click();
++      await expect(line).toHaveText(ru.terminal.startingRole);
++      await page.clock.runFor(1_900);
++      await expect(line).toHaveText(ru.terminal.startingRole);
++      await page.clock.runFor(200);
++      await expect(line).toContainText(ru.terminal.startLate);
++      await expect(line).toBeInViewport({ ratio: 1 });
++      expect(
++        await page.evaluate(
++          () => document.documentElement.scrollWidth - window.innerWidth,
++        ),
++        "the line makes the page no wider",
++      ).toBeLessThanOrEqual(0);
++      await shot(page, { path: info.outputPath(`start-late-${width}.png`) });
++
++      await start(page, tab).dispatchEvent("click");
++      await page.clock.resume();
++      expect(
++        await heldRelaunches(page, true),
++        "a press while the start is prepared sends nothing",
++      ).toBe(1);
++      await expect(start(page, tab)).toHaveCount(0);
++      await expect(line).toHaveCount(0);
++      expect(await starts(page)).toHaveLength(1);
++    },
++  );
+diff --git a/ui/src/core/CoreRoleForm.tsx b/ui/src/core/CoreRoleForm.tsx
+index e6355535d..62025cb31 100644
+--- a/ui/src/core/CoreRoleForm.tsx
++++ b/ui/src/core/CoreRoleForm.tsx
+@@ -1054,6 +1054,7 @@ export function CoreRoleForm(props: {
+           <Progress
+             action={props.controls.action}
+             what={strings.team.roster.live.starting}
++            late={props.controls.startLate()}
+           />
+         </Show>
+         <Show when={!lacking() && props.controls.operationError()}>
+diff --git a/ui/src/core/CoreRoster.tsx b/ui/src/core/CoreRoster.tsx
+index eceb10b05..30b096dc2 100644
+--- a/ui/src/core/CoreRoster.tsx
++++ b/ui/src/core/CoreRoster.tsx
+@@ -475,6 +475,7 @@ function RoleRow(props: {
+             <Progress
+               action={controls.action}
+               what={strings.terminal[controls.activity()]}
++              late={controls.startLate()}
+             />
+           </Show>
+           <Show when={!managed() && refusal()}>
+diff --git a/ui/src/core/ProjectTerminals.tsx b/ui/src/core/ProjectTerminals.tsx
+index b8204ba03..f0af73f19 100644
+--- a/ui/src/core/ProjectTerminals.tsx
++++ b/ui/src/core/ProjectTerminals.tsx
+@@ -93,6 +93,8 @@ const TerminalTranscript = lazy(async () => ({
+   default: (await import("../terminal/Transcript")).TerminalTranscript,
+ }));
+ const text = strings.terminal;
++/** From when a start is said to go on by itself. */
++const START_LATE_MS = 2_000;
+ 
+ function stoppedRoleLabel(terminal: Common_Terminal) {
+   const exit = terminal.exit;
+@@ -515,6 +517,18 @@ export function createProjectTerminals(
+   }
+ 
+   const managedPreparing = () => Boolean(managedLaunch()) && action.running();
++  // ADE-1008: a client that is asked who pays can stay silent for a while, and the start then goes on
++  // by itself. Said only when it takes long: most start at once.
++  const [startLate, setStartLate] = createSignal(false);
++  createEffect(
++    () => (action.running() ? attemptedLaunch() : undefined),
++    (launch) => {
++      setStartLate(false);
++      if (!launch) return;
++      const timer = setTimeout(() => setStartLate(true), START_LATE_MS);
++      return () => clearTimeout(timer);
++    },
++  );
+   /** The same error object: any later operation's end takes its place. */
+   const goOnRefusal = (roleId?: string) => {
+     const refused = goOnRefused();
+@@ -949,6 +963,9 @@ export function createProjectTerminals(
+         : undefined;
+     },
+     activity,
++    /** What the page adds once a start takes long. */
++    startLate: () =>
++      startLate() && action.running() ? strings.terminal.startLate : undefined,
+     attemptedAgent,
+     attemptedLaunch,
+     launchResolutionRetry,
+@@ -1554,7 +1571,11 @@ export function ProjectTerminals(props: {
+     <>
+       <ManagedLaunchNotice controls={props.controls} answer={barAnswer} />
+       <Show when={!props.controls.managedPreparing()}>
+-        <Progress action={action} what={text[props.controls.activity()]} />
++        <Progress
++          action={action}
++          what={text[props.controls.activity()]}
++          late={props.controls.startLate()}
++        />
+       </Show>
+       <Show when={!stoppedRefusal()}>{operationError(barAnswer.place)}</Show>
+     </>
+diff --git a/ui/src/core/SingleAgent.tsx b/ui/src/core/SingleAgent.tsx
+index 2420d5df4..88215a422 100644
+--- a/ui/src/core/SingleAgent.tsx
++++ b/ui/src/core/SingleAgent.tsx
+@@ -321,6 +321,7 @@ export function SingleAgent(props: {
+             <Progress
+               action={action}
+               what={strings.terminal[props.controls.activity()]}
++              late={props.controls.startLate()}
+             />
+           </Show>
+           <Show when={refusal()}>
+diff --git a/ui/src/core/core.css b/ui/src/core/core.css
+index db6c762de..85f6a357b 100644
+--- a/ui/src/core/core.css
++++ b/ui/src/core/core.css
+@@ -150,6 +150,10 @@
+   font-size: var(--text-sm);
+ }
+ 
++.core-progress-late {
++  display: block;
++}
++
+ .first-run {
+   display: grid;
+   gap: var(--space-2);
+diff --git a/ui/src/core/parts.tsx b/ui/src/core/parts.tsx
+index f557956d6..6ec504a40 100644
+--- a/ui/src/core/parts.tsx
++++ b/ui/src/core/parts.tsx
+@@ -154,7 +154,12 @@ export function ErrorMessage(props: {
+  * «Создаём worktree, этап: …» while the action runs. The line ends in its own
+  * ellipsis, so one in `what` is dropped.
+  */
+-export function Progress(props: { action: Action; what: string }) {
++export function Progress(props: {
++  action: Action;
++  what: string;
++  /** Said under the line once the action takes long. */
++  late?: string;
++}) {
+   return (
+     <Show when={props.action.running()}>
+       <p class="core-progress" role="status">
+@@ -162,6 +167,9 @@ export function Progress(props: { action: Action; what: string }) {
+           props.what.replace(/…$/, ""),
+           props.action.phase(),
+         )}
++        <Show when={props.late}>
++          {(late) => <span class="core-progress-late">{late()}</span>}
++        </Show>
+       </p>
+     </Show>
+   );
+diff --git a/ui/src/i18n/en.ts b/ui/src/i18n/en.ts
+index 827a75308..2c3e81c5e 100644
+--- a/ui/src/i18n/en.ts
++++ b/ui/src/i18n/en.ts
+@@ -1879,6 +1879,8 @@ export const en = {
+   terminal: {
+     changingRole: "Updating the agent session…",
+     startingRole: "Starting the agent…",
++    startLate:
++      "The start is still being prepared and goes on by itself. No need to press again.",
+     role: {
+       title: "Agent",
+       resume: "Resume",
+diff --git a/ui/src/i18n/ru.ts b/ui/src/i18n/ru.ts
+index a97f161a6..ec50623b7 100644
+--- a/ui/src/i18n/ru.ts
++++ b/ui/src/i18n/ru.ts
+@@ -1875,6 +1875,8 @@ export const ru: typeof en = {
+   terminal: {
+     changingRole: "Меняем сессию агента…",
+     startingRole: "Запускаем агента…",
++    startLate:
++      "Запуск ещё готовится и продолжится сам, нажимать снова не нужно.",
+     role: {
+       title: "Агент",
+       resume: "Продолжить",
+diff --git a/ui/src/team/GlobalRosterActions.tsx b/ui/src/team/GlobalRosterActions.tsx
+index 6a65691af..ea65dd550 100644
+--- a/ui/src/team/GlobalRosterActions.tsx
++++ b/ui/src/team/GlobalRosterActions.tsx
+@@ -89,6 +89,7 @@ export function RosterOperation(props: { controls: ProjectTerminalActions }) {
+         <Progress
+           action={props.controls.action}
+           what={strings.terminal[props.controls.activity()]}
++          late={props.controls.startLate()}
+         />
+       </Show>
+       <Show when={!inRow() && props.controls.operationError()}>
