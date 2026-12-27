@@ -469,6 +469,11 @@
   margin: 0;
 }
 
+.saved-role-account-check:has(> button) {
+  /* An answered card has a text line, the row gap and an action. */
+  min-block-size: calc(1lh + var(--space-2) + var(--touch-target));
+}
+
 .saved-role-account-check > button {
   flex: none;
 }
