@@ -3110,7 +3110,13 @@ test.describe("limit gates", () => {
           ) => void;
           send(value);
         }, next);
-      const line = page.locator(".role-tab-header .role-tab-gate");
+      // The project's overview, not shown here, has the same header.
+      const line = page
+        .getByRole("tabpanel", {
+          name: { ru: "Терминалы", en: "Terminals" }[language],
+          exact: true,
+        })
+        .locator(".role-tab-header .role-tab-gate");
       for (const width of [390, 1200]) {
         await page.setViewportSize({
           width,
@@ -3193,7 +3199,9 @@ test.describe("limit gates", () => {
     await page.goto(
       `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
     );
-    const header = page.locator(".role-tab-header");
+    const header = page
+      .getByRole("tabpanel", { name: "Терминалы", exact: true })
+      .locator(".role-tab-header");
     await expect(header.locator(".role-tab-limit p")).toBeVisible();
     await expect(header.getByText("Запустите агента сами")).toHaveCount(0);
   });
