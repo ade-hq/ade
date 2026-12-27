@@ -7,7 +7,7 @@ use super::Notifications;
 use crate::{
     remote,
     supervisor::Service,
-    wire::terminals::{WaitReason, Waits},
+    wire::terminals::{RestartObstacle, WaitReason, Waits},
 };
 
 #[derive(Clone, Copy)]
@@ -21,6 +21,9 @@ pub(crate) enum Asks {
     StartUnconfirmed,
     ResumedIdle,
     LimitReset,
+    /// Room ended the limit with no reset over, and the agent stands.
+    LimitRoom,
+    LimitRefused,
     /// The one try after a reset failed. Only a tab that does not run waits with it, so no notice is
     /// raised: the list of what waits has the same words.
     TryFailed,
@@ -75,6 +78,17 @@ impl Language {
 }
 
 impl Asks {
+    /// What a wait asks. After room nothing was reset, so it has words of its own.
+    pub(super) fn of(wait: &Waits) -> Self {
+        match wait.reason {
+            WaitReason::LimitReset if wait.obstacle == Some(RestartObstacle::LimitRefusedAgain) => {
+                Self::LimitRefused
+            }
+            WaitReason::LimitReset if wait.by_room => Self::LimitRoom,
+            reason => reason.into(),
+        }
+    }
+
     /// What the notice says, and the words of its link.
     pub(super) fn words(self, language: Language) -> (&'static str, &'static str) {
         match (self, language) {
@@ -133,6 +147,21 @@ impl Asks {
                 "Лимит сброшен, но агент не продолжил: напишите ему",
                 "Открыть в «Обзоре»",
             ),
+            (Self::LimitRoom, Language::English) => (
+                "The limit has room again, but the agent did not go on: write to it",
+                "Open in Overview",
+            ),
+            (Self::LimitRoom, Language::Russian) => (
+                "Лимит снова свободен, но агент не продолжил: напишите ему",
+                "Открыть в «Обзоре»",
+            ),
+            (Self::LimitRefused, Language::English) => (
+                "The limit refused again, write to the agent",
+                "Open in Overview",
+            ),
+            (Self::LimitRefused, Language::Russian) => {
+                ("Лимит отказал снова, напишите агенту", "Открыть в «Обзоре»")
+            }
             (Self::TryFailed, Language::English) => {
                 ("The try failed, start the agent", "Open in Overview")
             }
@@ -175,6 +204,9 @@ impl Asks {
             Self::StartUnconfirmed => "notifications.owner_start_unconfirmed",
             Self::ResumedIdle => "notifications.owner_resumed_idle",
             Self::LimitReset => "notifications.owner_limit_reset",
+            // The same one notice of a limit that ended, whichever ended it.
+            Self::LimitRoom => "notifications.owner_limit_reset",
+            Self::LimitRefused => "notifications.owner_limit_reset",
             Self::TryFailed => "notifications.owner_try_failed",
             Self::Unread => "notifications.owner_unread",
             Self::IdleUnread => "notifications.owner_idle_unread",
@@ -208,7 +240,7 @@ impl Notifications {
     ) {
         let link = service.remote.wait_link(terminal, &wait.id);
         let address = remote::wait_address(terminal, &wait.id);
-        self.tell(service, wait.reason.into(), who, link, address);
+        self.tell(service, Asks::of(wait), who, link, address);
     }
 
     /// The answer to the person's own message is there; nothing waits, so it opens the tab.

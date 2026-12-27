@@ -54,6 +54,8 @@ pub(crate) struct Asked {
     pub obstacle: Option<RestartObstacle>,
     /// What pays there in place of the plan, where that was why.
     pub paid_elsewhere: Option<PaidElsewhere>,
+    /// No announced reset is over: the account's own answer showed room.
+    pub by_room: bool,
     /// The earlier generation that came to this limit, when the session was resumed at it.
     pub limit_of: Option<u64>,
     /// The start of the state in which it stands idle with mail and nothing wakes it.
@@ -141,6 +143,7 @@ pub(crate) fn read_with_mail(
                 since: timestamp(said.at),
                 obstacle: None,
                 paid_elsewhere: None,
+                by_room: false,
             }
             .into(),
         ));
@@ -268,6 +271,7 @@ fn unread(
             since: timestamp(since),
             obstacle: None,
             paid_elsewhere: tab.asked.letters_kept.clone(),
+            by_room: false,
         },
         queued,
     }))
@@ -316,6 +320,7 @@ fn stands_resumed(tab: &Tab, (at, reason): (i64, &str), began: bool) -> Option<W
         since: timestamp(at),
         obstacle: None,
         paid_elsewhere: None,
+        by_room: false,
     })
 }
 
@@ -367,6 +372,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
         since: timestamp(since),
         obstacle: None,
         paid_elsewhere: None,
+        by_room: false,
     };
     let runs = tab.state == State::Running;
     let pending = binding.session.verification == AdapterVerification::Pending;
@@ -388,6 +394,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
                 since: timestamp(since),
                 obstacle: None,
                 paid_elsewhere: None,
+                by_room: false,
             });
         }
         AdapterState::Starting | AdapterState::Unknown
@@ -412,6 +419,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
             since: timestamp(since),
             obstacle: tab.asked.obstacle,
             paid_elsewhere: tab.asked.paid_elsewhere.clone(),
+            by_room: tab.asked.by_room,
         });
     }
     if let Some((id, at)) = &moves.blocked {
@@ -421,6 +429,7 @@ fn rule(tab: &Tab, moves: &Moves, now: i64) -> Option<Waits> {
             since: at.clone(),
             obstacle: None,
             paid_elsewhere: None,
+            by_room: false,
         });
     }
     let own_move = if moves.automatic { OWN_MOVE_BOUND } else { 0 };

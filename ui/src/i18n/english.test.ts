@@ -45,6 +45,8 @@ test("self-restart: each reason why adehq did not restart a role", () => {
     account_held: "the account is on hold",
     home: "the account's folder is not usable",
     already_restarted: "it was already restarted after this reset",
+    limit_refused_again:
+      "the limit refused again although the account shows room",
     typed: "someone typed in the terminal after the agent stopped",
     unsent: "the terminal may hold unsent text or a queued message",
     background: "the agent's background command is still running",

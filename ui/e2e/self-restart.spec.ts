@@ -97,7 +97,13 @@ const labels = {
   },
 } satisfies Record<
   string,
-  { reasons: Record<Common_RestartObstacle, string> } & Record<string, unknown>
+  // That the limit refused again is a whole line of its own, not a reason after the general one.
+  {
+    reasons: Record<
+      Exclude<Common_RestartObstacle, "limit_refused_again">,
+      string
+    >;
+  } & Record<string, unknown>
 >;
 
 /** The worker's tab, which stands after its limit has reset. */

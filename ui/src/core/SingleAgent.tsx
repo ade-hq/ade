@@ -33,7 +33,7 @@ import {
 import type { JSX } from "@solidjs/web";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { moveBlockedText } from "./moves";
-import { waitSentence } from "../waiting/agent-wait";
+import { refusedAgain, waitSentence } from "../waiting/agent-wait";
 import { PastSessions, createPastSessions } from "./PastSessions";
 import {
   accountChoice,
@@ -805,6 +805,9 @@ function waitText(terminal: Common_Terminal, wait: Common_Waits): string {
     // The core gives it to a team's role alone, so this page has no words for it.
     case "unread":
       return waitSentence(terminal, wait);
+    case "limit_reset":
+      if (refusedAgain(wait)) return text.waiting.limit_refused;
+      return wait.by_room ? text.waiting.limit_room : text.waiting.limit_reset;
     default:
       return text.waiting[wait.reason];
   }

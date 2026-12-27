@@ -538,6 +538,16 @@ impl Generation {
             .map(|end| end.at)
     }
 
+    /// When the last turn that ended by itself did; a later one that was cut does not hide it.
+    /// For a client that adehq restarts: Claude Code reports `Stop`, and Codex's record says which
+    /// turn was done.
+    pub(crate) fn ended_well_at(&self) -> Option<i64> {
+        match self.binding.client {
+            AccountClient::Codex => self.turn.done_at,
+            _ => self.last_stop,
+        }
+    }
+
     /// Whether the client reported a message or a turn of this generation. Codex reports its
     /// start only with the first message.
     pub(crate) fn began_turn(&self) -> bool {

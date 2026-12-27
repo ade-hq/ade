@@ -745,3 +745,59 @@ async fn read_dispatch_once(core: &Core, launch: &Launch, work: Work) {
     let inbox = receiver.req("mail.inbox", query).await;
     assert_eq!(ok(&inbox)["messages"], json!([]), "{inbox}");
 }
+
+/// Event: the account shows room before the reset that the stop names, or where it names none
+/// (ADE-987). Until the wait begins, the time of that answer must not be told as the reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn room_before_the_named_reset_is_never_told_as_the_reset() {
+    for named in [true, false] {
+        let mut team = team().await;
+        let (role, work) = if named {
+            let (role, work, _) = at_its_limit(&mut team, "worker").await;
+            (role, work)
+        } else {
+            // A usage limit that never named a reset: its record never had one to keep.
+            let (started, launch, work) = team.given("worker").await;
+            let role = Role::reaches_its_limit(&team.core, &started, launch).await;
+            under_lock(&team.core, || {
+                let undated = "UPDATE generations SET launch =
+                        json_set(launch, '$.adapter.binding.limit.kind', 'usage_limit')
+                     WHERE terminal_id = ?1 AND n = 1";
+                let terminal = role.terminal["id"].as_str();
+                let changed = team.core.db().execute(undated, params![terminal]);
+                assert_eq!(changed.unwrap(), 1);
+            });
+            wait("the limit on the work", || {
+                (work.told(&team.core).len() == 1).then_some(())
+            })
+            .await;
+            (role, work)
+        };
+        let terminal = role.terminal["id"].as_str().unwrap();
+        let record = work.ended(&team.core);
+        assert_eq!(record["reason"], "at_limit", "named: {named}: {record}");
+        assert_eq!(record["until"].is_null(), !named, "{record}");
+        let proved = traced(&team.core, PROVED);
+        let room = (2, now() + 300 * MINUTE);
+        five_hour(&team.core, &team.pair.first, room, now());
+        wait("room", || {
+            (traced(&team.core, PROVED) > proved).then_some(())
+        })
+        .await;
+        let service = team.core.service();
+        service
+            .pty
+            .test_observe_task_turn(&service, terminal, now());
+        assert_eq!(work.ended(&team.core), record, "named: {named}");
+        assert_eq!(work.told(&team.core).len(), 1, "one limit is told once");
+
+        service.pty.age_reset_proofs(MINUTE);
+        let shown = waits_for(&mut team.owner, &team.pair, &role, "limit_reset").await;
+        assert_eq!(shown["by_room"], true, "{shown}");
+        wait("the record of the wait", || {
+            (work.ended(&team.core)["reason"] == "limit_reset").then_some(())
+        })
+        .await;
+        assert_eq!(work.ended(&team.core)["until"], Value::Null);
+    }
+}

@@ -85,6 +85,7 @@ fn wait_over() -> Failure {
 /// A running role whose client is in `at_limit`.
 struct AtLimit {
     terminal: String,
+    role_id: String,
     generation: u64,
     since: i64,
     account: String,
@@ -105,6 +106,22 @@ impl AtLimit {
     fn by_person(&self) -> bool {
         self.carried.as_ref().is_some_and(|one| one.by_person)
     }
+}
+
+/// Whether adehq went on for room before, and no turn of the role has ended well since.
+fn spent(store: &Store, role: &AtLimit) -> std::result::Result<bool, StoreError> {
+    let Some((at, from)) = store.went_on_for_room(&role.role_id)? else {
+        return Ok(false);
+    };
+    for generation in from.min(role.generation)..=role.generation {
+        let ended = store
+            .claude_generation(&role.terminal, generation)?
+            .and_then(|one| one.ended_well_at());
+        if ended.is_some_and(|end| end > at) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn put(store: &mut Store, row: HistoryRow) -> std::result::Result<(), StoreError> {
@@ -136,6 +153,7 @@ impl Manager {
                     || store.unfinished_handover(&binding.role_id)?.is_some();
                 found.push(AtLimit {
                     terminal: session.id.clone(),
+                    role_id: binding.role_id.clone(),
                     generation: process.generation,
                     since,
                     account: account.account_id,
@@ -203,17 +221,26 @@ impl Manager {
         store: &SharedStore,
         role: &AtLimit,
     ) -> Result<()> {
-        let (reading, held) = {
+        // Retained only for the same generation and limit, so what is there is this role's.
+        let new = !self
+            .standing
+            .roles
+            .lock()
+            .expect("standing roles poisoned")
+            .contains_key(&role.terminal);
+        let (reading, held, spent) = {
             let store = store.lock().expect("store poisoned");
             let reading = store
                 .account(&role.account)
                 .map_err(store_failure)?
                 .and_then(|account| account.account.limits);
             let hold = Hold::on(&store, &role.account, now()).map_err(store_failure)?;
-            (reading, hold.is_some())
+            let spent = new && spent(&store, role).map_err(store_failure)?;
+            (reading, hold.is_some(), spent)
         };
         let (mut read, proved, stands, undecided) = self.with_standing(role, |one| {
             let at = now();
+            one.spent |= spent;
             let before = one.proved();
             let read = one.look(reading.as_ref(), at);
             let stands = one.still_stands(role.busy, at);
@@ -536,6 +563,16 @@ impl Manager {
         if service.require_account_home(&record).is_err() {
             return Ok(Some(Obstacle::Home));
         }
+        let refused_again = self
+            .standing
+            .roles
+            .lock()
+            .expect("standing roles poisoned")
+            .get(terminal)
+            .is_some_and(|one| one.generation == generation && one.refused_again());
+        if refused_again {
+            return Ok(Some(Obstacle::LimitRefusedAgain));
+        }
         if store
             .restarted_after(&binding.role_id, reset)
             .map_err(store_failure)?
@@ -636,9 +673,11 @@ impl Manager {
                 .map_err(store_failure)?
                 .is_some_and(|policy| policy.writes_after(RecoveryCause::Reset));
         let told = guard.told_reset(&binding.role_id).map_err(store_failure)?;
+        let (by_room, refused_again) =
+            self.with_standing(role, |one| (one.by_room(), one.refused_again()));
         let kept = if !allowed {
             Some("policy")
-        } else if told.is_some_and(|told| told >= resets_at) {
+        } else if refused_again || told.is_some_and(|told| told >= resets_at) {
             Some("already_sent")
         } else if binding.session.verification != AdapterVerification::Verified
             || service
@@ -686,7 +725,7 @@ impl Manager {
             to_generation: Some(role.generation),
             account_id: Some(role.account.clone()),
             reason: Some(reason.into()),
-            due_at: Some(resets_at),
+            due_at: (!by_room).then_some(resets_at),
             op_id: turn.map(|turn| turn.to_string()),
         };
         let turn = Uuid::now_v7();
@@ -921,6 +960,14 @@ impl Manager {
         })
     }
 
+    /// Whether room alone ended the limit this generation stands at.
+    pub(super) fn by_room(&self, terminal: &str, generation: u64) -> bool {
+        let roles = self.standing.roles.lock().expect("standing roles poisoned");
+        roles
+            .get(terminal)
+            .is_some_and(|one| one.generation == generation && one.by_room())
+    }
+
     /// Why the core did not restart this generation after its reset.
     pub(super) fn obstacle(
         &self,
@@ -1089,6 +1136,11 @@ impl Manager {
         if let Some(gate) = gate {
             gate.park();
         }
+    }
+
+    pub(crate) fn age_reset_asks(&self, by: i64) {
+        let mut roles = self.standing.roles.lock().expect("standing roles poisoned");
+        roles.values_mut().for_each(|one| one.age_asks(by));
     }
 
     pub(crate) fn age_reset_proofs(&self, by: i64) {

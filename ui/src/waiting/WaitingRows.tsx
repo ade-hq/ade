@@ -41,7 +41,7 @@ import { ProposalCard } from "../team/ProposalCard";
 import { KeyText } from "../team/parts";
 import "../team/owner-pages.css";
 import { moveBlockedText, waitsForTry } from "../core/moves";
-import { waitReason, waitTitle } from "./agent-wait";
+import { refusedAgain, waitReason, waitTitle } from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
 import type { LostProvider } from "./project-reads";
 import { raisedToOwner, saysHowLong, type UnreadCase } from "./raised";
@@ -392,7 +392,10 @@ export function AgentRow(props: AgentRowProps & { wait: Common_Waits }) {
           whole={props.wait.reason === "unread"}
           where={[
             props.project,
-            waitReason(props.wait, props.terminal.agent?.client),
+            // Where the title says it, no reason under it says it again.
+            refusedAgain(props.wait)
+              ? undefined
+              : waitReason(props.wait, props.terminal.agent?.client),
           ]}
           wide={Boolean(props.wait.paid_elsewhere)}
           at={props.wait.since}
