@@ -12,6 +12,7 @@ import {
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
   emptyProjectPlanText,
+  planAccountIds,
   projectPlanHasNoAccounts,
 } from "../accounts/empty-project-plan";
 import { ProjectsSourceContext } from "../data/projects-source";
@@ -130,14 +131,10 @@ export function LimitsCard(props: {
   const emptyPlan = () => lastPlan()?.empty ?? false;
   const planAccounts = createMemo(() => {
     const current = projectPlan();
-    return current?.mode === "managed"
-      ? new Set(
-          [
-            ...(current.plan?.allowed ?? []),
-            ...(current.plan?.overflow ?? []),
-          ].map(({ account_id }) => account_id),
-        )
-      : null;
+    if (current?.mode !== "managed") return null;
+    return new Set(
+      current.plan ? planAccountIds(current.plan, actions()?.list() ?? []) : [],
+    );
   });
   const isPreferred = (account: LimitsAccount) =>
     account.place === "allowed" ||

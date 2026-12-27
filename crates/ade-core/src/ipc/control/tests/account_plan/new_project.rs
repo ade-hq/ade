@@ -1,5 +1,8 @@
 //! The accounts that the wizard of a new project asks before «Создать» (projects.md 2.1).
-use super::{all_accounts::unchecked, *};
+use super::{
+    all_accounts::{signed_in_with, unchecked},
+    *,
+};
 use crate::store::account_plan::AccountPlanAccounts;
 
 /// The plan of a project whose first agent starts at once, and what it says of that agent.
@@ -186,4 +189,35 @@ async fn an_unchecked_account_that_cannot_start_the_first_agent_is_said_before_t
     // The person may still name it for this one agent.
     let named = asked(&mut owner, Some(&only)).await;
     assert_eq!(named, (Some(only.id), vec![]));
+}
+
+/// Event: the only subscription is signed in with a token, and nobody has said whether it can charge
+/// extra. The wizard names it before the project is made, and the person chooses it there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_agent_goes_to_a_token_only_when_the_person_names_it() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let only = unchecked(&core, &mut owner, "only").await;
+    signed_in_with(&core, &mut owner, &only, Some("oauth_token")).await;
+    let (account, problems) = asked(&mut owner, None).await;
+    assert_eq!(account, None, "a token without its name: {problems:?}");
+    assert_eq!(problems[0]["code"], "no_account", "{problems:?}");
+    let details = &problems[0]["details"];
+    assert_eq!(details["by_hand"], only.id, "{problems:?}");
+    let named = &details["candidates"][0];
+    assert_eq!(named["account_id"], only.id, "{problems:?}");
+    assert_eq!(named["reasons"][0], "metered", "{problems:?}");
+
+    let named = asked(&mut owner, Some(&only)).await;
+    assert_eq!(named, (Some(only.id.clone()), vec![]));
+
+    // One that nobody has answered for is taken beside it, also once the token charges nothing and
+    // stands first.
+    let open = unchecked(&core, &mut owner, "open").await;
+    for overage in ["unknown", "none"] {
+        let answer = json!({"account_id":only.id, "overage":overage});
+        ok(&owner.req("account.update", answer).await);
+        let beside = asked(&mut owner, None).await;
+        assert_eq!(beside, (Some(open.id.clone()), vec![]), "{overage}");
+    }
 }

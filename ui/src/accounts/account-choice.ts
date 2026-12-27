@@ -7,8 +7,10 @@ import type {
   Common_AccountPlanOverflow as Overflow,
 } from "../ipc/wire.generated";
 import type { WorkingAgent } from "../overview/working-agents";
-import { askedAccounts } from "./extra-charges";
-import { unmeasured } from "./unmeasured";
+import type { strings } from "../strings";
+import { paidByKey, reportedKind } from "./clients";
+import { askedAccounts, payerUnseen, signedInByToken } from "./extra-charges";
+import { notStopped, unmeasured } from "./unmeasured";
 
 export interface ChosenAccount {
   /** Taken only when the others have no room. */
@@ -39,13 +41,22 @@ const fresh: ChosenAccount = {
 
 type Accounts = readonly Common_Account[];
 
-/** The chosen accounts in their order, then the subscriptions, then the paid keys. */
+/**
+ * The chosen accounts in their order, then the subscriptions, then the paid keys. The core's order
+ * for «all»: the default account of each program first, then the oldest, as the list has them.
+ */
 export function rowOrder(first: readonly string[], accounts: Accounts) {
   const connected = new Set(accounts.map(({ id }) => id));
   const rest = accounts.filter(({ id }) => !first.includes(id));
   return [
     ...first.filter((id) => connected.has(id)),
-    ...rest.filter(({ kind }) => kind === "subscription").map(({ id }) => id),
+    ...[true, false].flatMap((main) =>
+      rest
+        .filter(
+          (one) => one.kind === "subscription" && !!one.is_default === main,
+        )
+        .map(({ id }) => id),
+    ),
     ...rest.filter(({ kind }) => kind !== "subscription").map(({ id }) => id),
   ];
 }
@@ -178,11 +189,13 @@ export function moved(
   choice: AccountChoice,
   id: string,
   target: string | undefined,
+  accounts: Accounts,
 ): AccountChoice {
-  const from = choice.order.indexOf(id);
-  const to = target === undefined ? -1 : choice.order.indexOf(target);
+  // One connected since the choice was opened has a row, and no place in its order yet.
+  const order = rowOrder(choice.order, accounts);
+  const from = order.indexOf(id);
+  const to = target === undefined ? -1 : order.indexOf(target);
   if (from < 0 || to < 0 || from === to) return choice;
-  const order = [...choice.order];
   order.splice(from, 1);
   order.splice(to, 0, id);
   return { ...choice, order };
@@ -192,17 +205,61 @@ export function moved(
 export const pickable = (account: Common_Account) =>
   account.kind === "subscription" &&
   account.overage === "none" &&
+  !signedInByToken(account) &&
+  !paidByKey(account) &&
+  !payerUnseen(account) &&
+  account.limit_ceiling_percent !== 0 &&
+  account.home.state === "ok" &&
+  !account.home.changed &&
   !unmeasured(account) &&
   account.sign_in.state !== "signed_out" &&
   account.sign_in.state !== "expired";
 
-/** How many subscriptions nobody has answered for, among those adehq could pick by itself. */
+/**
+ * How many subscriptions nobody has answered for, among those adehq could pick by itself, and which
+ * it leaves out whatever the answer: those signed in with a token, and the programs that never show
+ * who pays.
+ */
 export function uncheckedCharges(accounts: Accounts) {
-  const asked = askedAccounts(accounts).filter(
-    ({ overage }) => overage !== "possible",
+  const all = askedAccounts(accounts);
+  const token = all.filter(signedInByToken).map(({ label }) => label);
+  const rest = all.filter(
+    (account) => account.overage !== "possible" && !signedInByToken(account),
   );
+  const unseen = rest.filter(payerUnseen).map(({ client }) => client);
+  const asked = rest.filter((account) => !payerUnseen(account));
   const unchecked = asked.filter(({ overage }) => overage === "unknown").length;
-  return { unchecked, checked: asked.length - unchecked, of: asked.length };
+  return {
+    unchecked,
+    checked: asked.length - unchecked,
+    token,
+    unseen,
+    of: rest.length + token.length,
+  };
+}
+
+/**
+ * The line over the list: how many of its subscriptions adehq picks by itself, and why not the rest.
+ * One that can charge extra counts, and only its own row says why. One signed in with a paid key does
+ * not count: paid keys are no part of «all subscriptions».
+ */
+export function chargesLine(
+  accounts: Accounts,
+  words: typeof strings.accounts,
+): string | null {
+  const { checked, unchecked, token, unseen, of } = uncheckedCharges(accounts);
+  if (checked === of) return null;
+  if (token.length === of) return words.extraCharges.byToken(token);
+  const programs = unseen.map((client) => words.clients[client]);
+  if (programs.length === of)
+    return programs.map(words.choice.unseen).join(" ");
+  if (of === 1) return words.choice.oneUnchecked;
+  if (unchecked === of) return words.choice.noneChecked;
+  const all = accounts.filter(
+    ({ kind, sign_in }) =>
+      kind === "subscription" && reportedKind(sign_in) === "subscription",
+  ).length;
+  return words.choice.few(checked, all, token, programs, all - of);
 }
 
 /** The accounts of the choice: all subscriptions, or the ticked ones. */
@@ -225,13 +282,17 @@ export function endedLimits(saved: AccountChoice): number | "several" | null {
     : "several";
 }
 
-/** Agents outside the choice whose account it did not hold before: a person may have named it. */
+/**
+ * Agents outside «all» whose account it did not hold before: one that a person named for them stays
+ * theirs. A list keeps nobody outside it, whoever named the account.
+ */
 export const outsideBefore = (
   choice: AccountChoice,
   before: ReadonlySet<string>,
   accounts: Accounts,
   agents: readonly WorkingAgent[],
 ) => {
+  if (!choice.all) return [];
   const kept = new Set(accountsOf(choice, accounts).map(({ id }) => id));
   return agents.flatMap(({ roleId, accountId }) =>
     roleId && !kept.has(accountId) && !before.has(accountId) ? [roleId] : [],
@@ -248,8 +309,10 @@ export function leaving(
   before: ReadonlySet<string>,
   accounts: Accounts,
   agents: readonly WorkingAgent[],
-  /** Agents on an account that a person named for them: they keep it. */
+  /** Agents on an account that a person named for them: beside «all» they keep it. */
   named: (roleId: string) => boolean,
+  /** Accounts on hold: adehq starts nobody there until it ends. */
+  held: (accountId: string) => boolean = () => false,
 ) {
   const kept = accountsOf(choice, accounts);
   const gone = agents.flatMap((agent) => {
@@ -257,20 +320,22 @@ export function leaving(
     return agent.roleId &&
       account &&
       !kept.includes(account) &&
-      (before.has(account.id) || !named(agent.roleId))
+      (!choice.all || before.has(account.id) || !named(agent.roleId))
       ? [{ agent, account }]
       : [];
   });
   // Nobody sees the end of a turn there, so adehq stops nothing by itself.
-  const stopped = gone.filter(({ account }) => !unmeasured(account));
+  const stopped = gone.filter(({ account }) => !notStopped(account.client));
   return {
     names: stopped.map(({ agent }) => agent.name),
     accounts: [...new Set(stopped.map(({ account }) => account.label))],
-    goOn: choice.autoMove && kept.some(pickable),
+    goOn:
+      choice.autoMove &&
+      kept.some((account) => pickable(account) && !held(account.id)),
     unstopped: [
       ...new Set(
         gone
-          .filter(({ account }) => unmeasured(account))
+          .filter(({ account }) => notStopped(account.client))
           .map(({ account }) => account.client),
       ),
     ],

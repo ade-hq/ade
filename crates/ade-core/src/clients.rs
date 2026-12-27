@@ -109,6 +109,10 @@ pub struct ClientCapabilities {
     /// ADE can tell how much of a subscription of this client is used, so a ceiling and a share
     /// can be checked. Not so for Qwen Code and OpenCode (accounts.md 4.4).
     pub use_measured: bool,
+    /// Something can show ADE who pays for a session there. Not so for Antigravity and OpenCode, so
+    /// no plan, move or recovery goes there, and a start that names nobody goes on as one on an
+    /// account that nobody has checked (accounts.md 3.4).
+    pub payer_shown: bool,
 }
 
 pub(crate) enum WindowsInstall {
@@ -374,6 +378,7 @@ const CLAUDE_CODE: ClientDefinition = ClientDefinition {
         role_profile: true,
         plan_may_choose: true,
         use_measured: true,
+        payer_shown: true,
     },
 };
 
@@ -412,6 +417,7 @@ const CODEX: ClientDefinition = ClientDefinition {
         role_profile: true,
         plan_may_choose: true,
         use_measured: true,
+        payer_shown: true,
     },
 };
 
@@ -440,6 +446,7 @@ const QWEN_CODE: ClientDefinition = ClientDefinition {
         role_profile: true,
         plan_may_choose: true,
         use_measured: false,
+        payer_shown: true,
     },
 };
 
@@ -468,6 +475,7 @@ const ANTIGRAVITY: ClientDefinition = ClientDefinition {
         role_profile: true,
         plan_may_choose: true,
         use_measured: true,
+        payer_shown: false,
     },
 };
 
@@ -502,6 +510,7 @@ const OPENCODE_2: ClientDefinition = ClientDefinition {
         role_profile: true,
         plan_may_choose: false,
         use_measured: false,
+        payer_shown: false,
     },
 };
 
@@ -518,6 +527,21 @@ mod tests {
             assert_eq!(
                 client.definition().capabilities.plan_may_choose,
                 client != AccountClient::OpenCode2,
+                "{client:?}"
+            );
+        }
+    }
+
+    /// The plan, a move and a recovery take no account of the others.
+    #[test]
+    fn antigravity_and_opencode_never_show_who_pays() {
+        for client in AccountClient::REGISTERED {
+            assert_eq!(
+                client.definition().capabilities.payer_shown,
+                !matches!(
+                    client,
+                    AccountClient::Antigravity | AccountClient::OpenCode2
+                ),
                 "{client:?}"
             );
         }

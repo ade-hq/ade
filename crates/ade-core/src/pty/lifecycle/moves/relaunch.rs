@@ -228,6 +228,7 @@ impl Manager {
                     role_id: Some(role.id.clone()),
                     project_id: Some(role.project_id.clone()),
                 }),
+                unnamed: false,
                 new_role: false,
                 managed: crate::pty::managed::writes_in_dialogue(&adapter),
                 prompt,

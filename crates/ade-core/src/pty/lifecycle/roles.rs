@@ -102,6 +102,8 @@ pub(super) struct RoleLaunch {
     /// the spawn is committed: an owner's edit during the launch planning
     /// refuses it (accounts.md 5.3).
     pub(super) non_metered: bool,
+    /// Nobody named the account of this start, no plan takes it, and no session goes on there.
+    unnamed: bool,
     pub(super) handover: Option<crate::store::HandoverRecord>,
     /// Keep the saved model and effort until the moved session is verified.
     pub(super) move_preferences: Option<(Option<String>, Option<String>)>,
@@ -186,6 +188,7 @@ impl RoleLaunch {
                 role_id: registered_role.then(|| self.role.id.clone()),
                 project_id: Some(self.role.project_id.clone()),
             }),
+            unnamed: self.unnamed,
             new_role: !registered_role,
             managed: super::super::managed::writes_in_dialogue(&self.plan.generation),
             prompt,
@@ -1177,12 +1180,15 @@ impl Manager {
                 let mut plan = plan.filter(|_| chosen.is_none());
                 if let Some(all) = plan.as_ref().filter(|plan| plan.plan.accounts.is_some()) {
                     let kind = start_kind(&store, caller, args, &receipt.request.principal, had)?;
+                    let asker = super::managed_plan::Asker::of(&store, &receipt.request.principal)?;
                     unchecked = super::managed_plan::unchecked_account(
                         service,
                         &store,
                         (&project.id, &all.plan),
                         kind,
                         (bound, args.client.or(usual)),
+                        None,
+                        &asker,
                     )?;
                     if unchecked.is_some() {
                         plan = None;
@@ -1855,6 +1861,7 @@ impl Manager {
                 op: receipt.request.op.clone(),
                 sandbox_override: args.sandbox,
                 selection: None,
+                unnamed: false,
                 new_role: !registered_role,
                 managed: false,
                 prompt: task_prompt
@@ -1917,6 +1924,7 @@ impl Manager {
         launch.saves_account =
             chosen.is_none() && unchecked.is_none() && launch.role.local.is_none();
         launch.non_metered = past.as_ref().is_some_and(past::Selection::moving);
+        launch.unnamed = unchecked.is_some() || (account_id.is_none() && past.is_none());
         launch.past = past;
         if let Some(pick) = account_pick {
             let account = pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
@@ -2295,6 +2303,7 @@ impl Manager {
                 op: receipt.request.op.clone(),
                 sandbox_override: args.sandbox,
                 selection: None,
+                unnamed: false,
                 new_role: false,
                 managed: false,
                 prompt: prompt.clone(),
@@ -2349,6 +2358,9 @@ impl Manager {
         if let Some(route) = &route {
             launch.saves_account = false;
             launch.non_metered = route.non_metered;
+            launch.unnamed = route.open;
+        } else {
+            launch.unnamed = relaunch_account.is_none() && resume.is_none();
         }
         if let Some(pick) = pick {
             let account = pick.recheck(service, &store.lock().expect("store poisoned"), None)?;
@@ -2970,6 +2982,8 @@ impl Manager {
             gates,
             rollback,
             non_metered,
+            // Only the question before the start needs it.
+            unnamed: _,
             mut handover,
             move_preferences,
             recovery,
@@ -4243,6 +4257,7 @@ fn plan_launch(
         gates: options.gates,
         rollback: false,
         non_metered: false,
+        unnamed: false,
         handover: None,
         move_preferences: None,
         recovery: None,

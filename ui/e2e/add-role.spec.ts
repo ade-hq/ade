@@ -9,6 +9,7 @@ import { en } from "../src/i18n/en";
 import { ru as russian } from "../src/i18n/ru";
 import type { Args } from "../src/ipc/wire";
 import type {
+  Common_Account,
   Common_dialogue_read_result,
   Common_Terminal,
   Common_Worktree,
@@ -94,6 +95,8 @@ function bridge(
     singleOverview?: "default" | "missing" | "no-default" | "hand" | "plan";
     sandbox?: Session_SandboxAvailability;
     worktrees?: Common_Worktree[];
+    /** The one account is on a token, with this answer on extra charges (accounts.md 3.4). */
+    token?: Common_Account["overage"];
   },
 ) {
   const { project, terminals, accounts, epoch, at } = setup;
@@ -368,6 +371,20 @@ function bridge(
         const args = input as Args<"account.plan.preview">;
         if (args.project_id !== project.id || args.target !== "new_agent")
           break;
+        if (setup.token) {
+          const reason =
+            setup.token === "none" ? "billing_unverified" : "metered";
+          return reply({
+            active: null,
+            outcome: null,
+            next: null,
+            reason,
+            retry_at: null,
+            limits: [],
+            auto_move: true,
+            skipped: accounts.map(({ id }) => ({ account_id: id, reason })),
+          });
+        }
         return reply({
           active: null,
           outcome: null,
@@ -611,6 +628,7 @@ function bridge(
                   "accounts",
                   ...(controlAvailable ? ["control"] : []),
                   ...(setup.singleOverview === "plan" ? ["account_plan"] : []),
+                  ...(setup.token ? ["account_plan"] : []),
                 ],
                 limits,
                 principal: { kind: "owner", via: "peer" },
@@ -647,6 +665,7 @@ async function openProject(
     standaloneOnly?: boolean;
     singleOverview?: "default" | "missing" | "no-default" | "hand" | "plan";
     worktreeSandbox?: WorktreeSandbox;
+    token?: Common_Account["overage"];
   } = {},
 ) {
   const {
@@ -657,6 +676,7 @@ async function openProject(
     standaloneOnly = false,
     singleOverview,
     worktreeSandbox,
+    token,
   } = options;
   await page.addInitScript(
     (value) => localStorage.setItem("ade.ui.language.v1", value),
@@ -733,37 +753,79 @@ async function openProject(
     ],
     roleId: newRoleId,
     terminalId: newTerminalId,
-    accounts: singleOverview
+    ...(token ? { token } : {}),
+    accounts: token
       ? accounts
-          .filter(
-            (account) =>
-              singleOverview !== "missing" || account.client !== "claude_code",
-          )
-          .map((account) =>
-            singleOverview === "no-default"
-              ? { ...account, is_default: false }
-              : account,
-          )
-          .map((account) =>
-            account.id === mainAccount ||
-            (singleOverview === "plan" && account.id === accounts[1]?.id)
+          .filter(({ id }) => id === mainAccount)
+          .map((account) => ({
+            ...account,
+            label: "Claude 1",
+            overage: token,
+            sign_in: { ...account.sign_in, method: "oauth_token" },
+          }))
+      : singleOverview
+        ? accounts
+            .filter(
+              (account) =>
+                singleOverview !== "missing" ||
+                account.client !== "claude_code",
+            )
+            .map((account) =>
+              singleOverview === "no-default"
+                ? { ...account, is_default: false }
+                : account,
+            )
+            .map((account) =>
+              account.id === mainAccount ||
+              (singleOverview === "plan" && account.id === accounts[1]?.id)
+                ? {
+                    ...account,
+                    limits: {
+                      source: "claude_usage_control",
+                      read_at: ago(1),
+                      verdict: "room",
+                      windows: [
+                        {
+                          name: "five hour",
+                          used_percent: 20,
+                          reached: false,
+                          resets_at: ago(-60),
+                          window_minutes: 300,
+                        },
+                        {
+                          name: "weekly",
+                          used_percent: 65,
+                          reached: false,
+                          resets_at: ago(-1440),
+                          window_minutes: 10080,
+                        },
+                      ],
+                    },
+                  }
+                : account,
+            )
+        : accounts.map((account) =>
+            account.id === keyAccount
               ? {
                   ...account,
+                  label: codexLabel,
+                  kind: "subscription",
+                  sign_in: { ...account.sign_in, method: "chatgpt" },
                   limits: {
-                    source: "claude_usage_control",
+                    source: "codex_app_server",
                     read_at: ago(1),
                     verdict: "room",
                     windows: [
                       {
                         name: "five hour",
-                        used_percent: 20,
+                        used_percent: 34,
                         reached: false,
                         resets_at: ago(-60),
                         window_minutes: 300,
                       },
                       {
                         name: "weekly",
-                        used_percent: 65,
+                        used_percent: 72,
                         reached: false,
                         resets_at: ago(-1440),
                         window_minutes: 10080,
@@ -772,38 +834,7 @@ async function openProject(
                   },
                 }
               : account,
-          )
-      : accounts.map((account) =>
-          account.id === keyAccount
-            ? {
-                ...account,
-                label: codexLabel,
-                kind: "subscription",
-                sign_in: { ...account.sign_in, method: "chatgpt" },
-                limits: {
-                  source: "codex_app_server",
-                  read_at: ago(1),
-                  verdict: "room",
-                  windows: [
-                    {
-                      name: "five hour",
-                      used_percent: 34,
-                      reached: false,
-                      resets_at: ago(-60),
-                      window_minutes: 300,
-                    },
-                    {
-                      name: "weekly",
-                      used_percent: 72,
-                      reached: false,
-                      resets_at: ago(-1440),
-                      window_minutes: 10080,
-                    },
-                  ],
-                },
-              }
-            : account,
-        ),
+          ),
     epoch,
     at: ago(1),
     model,
@@ -2229,6 +2260,47 @@ for (const language of ["ru", "en"] as const) {
     }
   }
 }
+
+// An answer about extra charges does not make adehq take a token, so the form says the same after it.
+for (const token of ["unknown", "none"] as const)
+  test(`@chromium the PM form names the only account by its token, extra charges ${token}`, async ({
+    page,
+  }, info) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await openProject(page, "ru", { singleOverview: "hand", token });
+    await page
+      .getByRole("button", { name: "Добавить ПМ", exact: true })
+      .click();
+    const form = page.getByRole("form", { name: "Добавить роль", exact: true });
+    const field = form.getByRole("combobox", { name: "Аккаунт", exact: true });
+    await expect(field).toHaveText("Выберите аккаунт");
+    await expect(
+      form.getByText(
+        "Аккаунт «Claude 1» подключён по токену, и adehq не видит, чья это подписка, поэтому не выбирает его сам.",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(form).not.toContainText("нет аккаунта с запасом");
+    await field.scrollIntoViewIfNeeded();
+    await capture(page, info, `token-pm-form-${token}`);
+
+    // Without a choice the press says what is missing, and starts nobody.
+    const press = form.getByRole("button", { name: "Запустить", exact: true });
+    await press.click();
+    await expect(form.getByRole("alert")).toHaveText("Выберите аккаунт.");
+    await field.click();
+    await form.getByRole("option", { name: /Claude 1/ }).click();
+    await press.click();
+    const starts = async () =>
+      ((await requests(page)) as { op: string; args: unknown }[]).filter(
+        ({ op }) => op === "agent.start",
+      );
+    await expect.poll(async () => (await starts()).length).toBe(1);
+    expect((await starts())[0]?.args).toMatchObject({
+      role: { key: "pm" },
+      account_id: mainAccount,
+    });
+  });
 
 test(
   "the PM form opens with an editable English first task in the Russian interface",

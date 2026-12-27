@@ -1,7 +1,7 @@
 //! Starts that nobody pressed: the client is asked right before each of them who pays (accounts.md
 //! 5.3). The stored reading shows room and is a minute old, and the person has signed the account in
 //! with a key outside adehq since. Only the client knows it.
-use super::{all_accounts::works_on_all, *};
+use super::{all_accounts::works_on_all, failed_answers::agy, *};
 
 const MINUTE: i64 = 60_000;
 
@@ -393,8 +393,8 @@ async fn a_lead_starts_nobody_on_the_token_of_another_account() {
 }
 
 /// Event: the same lead, and extra charges are possible on its account, or nobody has said yet
-/// whether they are. Its press starts nobody. Where nobody has said it of any account, the person is
-/// asked first, as for an account without a token.
+/// whether they are. Its press starts nobody, and the person is not asked to open the token to it. Of
+/// the other account, used up and open too, the lead hears when it has room again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lead_on_a_token_starts_nobody_where_extra_charges_are_not_ruled_out() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
@@ -417,9 +417,6 @@ async fn a_lead_on_a_token_starts_nobody_where_extra_charges_are_not_ruled_out()
         let started = case.core.launches.try_recv().is_ok();
         let code = answer["error"]["code"].as_str().unwrap_or("started");
         came.push((overage, of_the_other, code.to_owned(), started));
-        if code == "approval_required" {
-            assert_eq!(reasons(&answer), json!(["overage_account"]), "{answer}");
-        }
 
         // It was the word on extra charges alone that refused.
         stands(&case.core, &case.own, TOKEN);
@@ -434,9 +431,31 @@ async fn a_lead_on_a_token_starts_nobody_where_extra_charges_are_not_ruled_out()
     let expected = [
         ("possible", "none", "no_account".to_owned(), false),
         ("unknown", "none", "no_account".to_owned(), false),
-        ("unknown", "unknown", "approval_required".to_owned(), false),
+        ("unknown", "unknown", "account_unusable".to_owned(), false),
     ];
     assert_eq!(came, expected, "the lead's account, the other, the answer");
+}
+
+/// Event: the same lead, whose token brings no extra charges, and the other account has room, but
+/// nobody has said whether it can charge. The new agent goes where the lead works, and no person is
+/// asked about the other one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lead_on_a_token_starts_on_it_beside_an_account_nobody_answered_for() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        // Nobody is asked there.
+        return;
+    }
+    let (case, mut lead) = a_lead_on_its_own_account().await;
+    case.since_the_reading(&case.own, Now::Token);
+    stands(&case.core, &case.own, TOKEN);
+    case.other.reading(&case.core, 20, now() + HOUR);
+    let open = ("subscription", "unknown", Some("claude.ai"));
+    stands(&case.core, &case.other, open);
+    let answer = starts_another(&mut lead, &case.project).await;
+    println!("an open account with room: {answer}");
+    assert_eq!(answer["ok"], true, "the lead's own account: {answer}");
+    assert_account(ok(&answer), &case.own);
+    assert_home(&case.launched(), &case.own);
 }
 
 /// Event: the same lead in a folder where Claude Code is not asked here yet who is signed in, as one
@@ -595,6 +614,62 @@ async fn no_move_and_no_recovery_brings_an_agent_of_all_accounts_to_a_token() {
         assert!(terminal_generation(&case.core, &terminal, 2).is_none());
         assert_said(&case.core, &case.other, row);
     }
+}
+
+/// Event: the same, and the account with room is one of Antigravity, of which the person said that
+/// nothing extra can be charged. The program never shows who pays, so nobody is brought there. adehq
+/// reads no list of its models yet, which would hold it too, so the reason is looked at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_move_and_no_recovery_brings_an_agent_to_a_program_that_never_shows_who_pays() {
+    let mut came = Vec::new();
+    for road in ["a move", "a recovery"] {
+        let mut case = Case::new(AccountClient::ClaudeCode).await;
+        // The work could begin anew in another program here.
+        pack_git(&case.core, true);
+        let Working { started, peer, .. } = case.working().await;
+        reboot_policy(&mut case.owner, &started).await;
+        let (free, _, launches) = agy(&case.core, &mut case.owner).await;
+        // The other account of Claude Code takes nobody without its name.
+        let paid = ("subscription", "possible", Some("claude.ai"));
+        stands(&case.core, &case.other, paid);
+        works_on_all(&case.core, &case.project);
+        case.own.reading(&case.core, 100, now() + HOUR);
+        if road == "a recovery" {
+            drop(peer);
+            case.core.restart();
+        } else {
+            check_gates(&case.core, &case.project);
+        }
+        // The first choice was the one of the start.
+        let choice = wait("the choice of another account", || {
+            keep_model::decisions(&case.core, &started)
+                .into_iter()
+                .nth(1)
+        })
+        .await;
+        println!("{road}: {choice}");
+        let mut there = (choice["considered"].as_array().unwrap().iter())
+            .filter(|row| row["account_id"] == json!(free.id))
+            .peekable();
+        let by_payer = there.peek().is_some()
+            && there.all(|row| {
+                let mut blockers = row["blockers"].as_array().unwrap().iter();
+                blockers.any(|by| by["reason"] == "billing_unverified")
+            });
+        // Time for the start that would follow.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let next = terminal_generation(&case.core, &started["terminal"], 2);
+        let somebody = next.is_some() || launches.try_recv().is_ok();
+        let result = choice["result"]["kind"].clone();
+        came.push((road, result, by_payer, somebody));
+        assert_no_launch(&case.core);
+    }
+    let left_out = |road| (road, json!("refused"), true, false);
+    assert_eq!(
+        came,
+        [left_out("a move"), left_out("a recovery")],
+        "the road, the choice, whether the payer keeps Antigravity out, whether anybody came"
+    );
 }
 
 /// Event: an agent comes to the limit of its account, and its session cannot go to the other one,
