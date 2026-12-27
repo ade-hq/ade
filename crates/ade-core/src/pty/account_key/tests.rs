@@ -10,13 +10,23 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
-use crate::{ipc::default_limits, pty::Manager, wire::common::ErrorCode};
+use crate::{
+    ipc::default_limits,
+    notifications::{Language, key_route_text},
+    pty::Manager,
+    store::{Change, TerminalRecord},
+    wire::{
+        common::{ErrorCode, Size},
+        terminals::{Shell, State},
+    },
+};
 
 const BOUND: Duration = Duration::from_secs(2);
 
 struct Fixture {
     root: tempfile::TempDir,
-    service: Service,
+    service: Arc<Service>,
+    store: Mutex<Store>,
     env: Environment,
     key: SecretKey,
     synthetic: SecretValue,
@@ -29,14 +39,17 @@ impl Fixture {
         let (platform, _) = fake::platform(fake::FakeConfig::new(&path)).unwrap();
         let cwd = platform.paths.canonicalize(&path).unwrap();
         let guard = platform.lifetime.acquire_instance().unwrap();
-        let service = Service::new(
-            platform,
-            guard,
-            cwd,
-            default_limits(),
-            Manager::new(4096, 10, BOUND),
-        )
-        .unwrap();
+        let store = Mutex::new(Store::open(platform.paths.as_ref(), &guard).unwrap());
+        let service = Arc::new(
+            Service::new(
+                platform,
+                guard,
+                cwd,
+                default_limits(),
+                Manager::new(4096, 10, BOUND),
+            )
+            .unwrap(),
+        );
         let key = SecretKey {
             account: format!("account-key:stand-in:{}", Uuid::now_v7()),
         };
@@ -65,6 +78,7 @@ impl Fixture {
         Self {
             root,
             service,
+            store,
             env,
             key,
             synthetic,
@@ -171,10 +185,9 @@ fn changed_settings_refuse_the_helper(
         file.canonicalize().unwrap(),
     );
     assert!(fs::read(&file).unwrap() == config.as_bytes());
-    for text in [
-        refusal_text(Language::English, &refusal.details),
-        refusal_text(Language::Russian, &refusal.details),
-    ] {
+    let notice = named_refusal(&refusal).unwrap();
+    for language in [Language::English, Language::Russian] {
+        let text = key_route_text(language, &notice);
         assert!(text.contains("127.0.0.1"));
         assert!(
             !text.contains("stand-in-user")
@@ -241,20 +254,109 @@ fn the_helper_refuses_an_unreadable_file_and_names_it_without_a_host() {
     assert_eq!(refusal.details["reason"], "key_route");
     assert!(refusal.details.get("host").is_none());
     let named = refusal.details["path"].as_str().unwrap();
+    let notice = named_refusal(&refusal).unwrap();
     assert_eq!(
         Path::new(named).canonicalize().unwrap(),
         path.canonicalize().unwrap()
     );
     assert_eq!(
-        refusal_text(Language::English, &refusal.details),
+        key_route_text(Language::English, &notice),
         format!(
             "Because of the settings in {named}, the key could go somewhere other than Anthropic. The key was withheld. Check the settings or choose another account."
         )
     );
     assert_eq!(
-        refusal_text(Language::Russian, &refusal.details),
+        key_route_text(Language::Russian, &notice),
         format!(
             "Из-за настроек в {named} ключ может уйти не в Anthropic. Ключ не передан. Проверьте настройки или выберите другой аккаунт."
         )
     );
+}
+
+#[test]
+fn three_refusals_for_the_same_file_and_host_send_one_notice() {
+    let fixture = Fixture::new();
+    let service = &fixture.service;
+    service.notifications.test_capture(service);
+    let route = fixture.launch(AccountClient::ClaudeCode).unwrap();
+    let cwd = service
+        .platform
+        .paths
+        .canonicalize(&fixture.path("worktree"))
+        .unwrap();
+    let terminal = TerminalRecord {
+        id: Uuid::now_v7().to_string(),
+        project_id: None,
+        worktree_id: None,
+        cwd: cwd.as_str().into(),
+        cwd_canonical: cwd,
+        shell: Shell {
+            program: "claude".into(),
+            args: vec![],
+        },
+        env_names: vec![],
+        title_user: Some("Worker".into()),
+        size: Size { cols: 80, rows: 24 },
+        state: State::Running,
+        generation: 1,
+        position: 1,
+        created_at: 0,
+        updated_at: 0,
+        closed_at: None,
+    };
+    fixture
+        .store
+        .lock()
+        .unwrap()
+        .apply(&[Change::PutTerminal(&terminal)])
+        .unwrap();
+    let settings = fixture.path("home/settings.json");
+    let change_host = |host: &str| {
+        fs::write(
+            &settings,
+            json!({"env":{"ANTHROPIC_BASE_URL":format!("https://{host}/ignored")}}).to_string(),
+        )
+        .unwrap();
+    };
+    let refuse = || {
+        let failure = route
+            .hand_out(service, || panic!("the settings must prevent the read"))
+            .err()
+            .unwrap();
+        route.publish(
+            service,
+            &fixture.store,
+            &terminal.id,
+            named_refusal(&failure),
+        );
+    };
+    change_host("first.example");
+    for _ in 0..3 {
+        refuse();
+    }
+    let shown = service.notifications.test_shown();
+    assert_eq!(shown.len(), 1);
+    assert!(shown[0].contains("first.example"));
+    assert!(route.refusal().unwrap().path.ends_with("settings.json"));
+
+    change_host("second.example");
+    refuse();
+    assert_eq!(service.notifications.test_shown().len(), 2);
+    assert_eq!(
+        route.refusal().unwrap().host.as_deref(),
+        Some("second.example")
+    );
+    fs::remove_file(&settings).unwrap();
+    assert!(
+        route
+            .hand_out(service, || fixture.read())
+            .unwrap()
+            .is_some()
+    );
+    route.publish(service, &fixture.store, &terminal.id, None);
+    assert!(route.refusal().is_none());
+
+    change_host("first.example");
+    refuse();
+    assert_eq!(service.notifications.test_shown().len(), 2);
 }

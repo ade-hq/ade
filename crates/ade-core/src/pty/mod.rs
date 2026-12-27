@@ -366,7 +366,7 @@ impl Session {
 impl Manager {
     pub(crate) fn account_key_for_peer(
         &self,
-        service: &Service,
+        service: &Arc<Service>,
         terminal_id: &str,
         generation: u64,
         pid: u32,
@@ -412,14 +412,24 @@ impl Manager {
         let key = match route.hand_out(service, || service.key_for_launch(&row).ok()) {
             Ok(key) => key?,
             Err(refusal) => {
-                account_key::show_refusal(service, &session, &refusal);
+                if let Some(refusal) = account_key::named_refusal(&refusal) {
+                    route.publish(service, &store, terminal_id, Some(refusal));
+                }
                 return None;
             }
         };
-        let store = store.lock().expect("store poisoned");
-        let current = store.account(&row.account.id).ok().flatten()?;
-        let same_key = current.account.key.as_ref()?.slot == row.account.key.as_ref()?.slot;
-        (same_key && service.require_start_key(&current).is_ok() && same_process()).then_some(key)
+        {
+            let store = store.lock().expect("store poisoned");
+            let current = store.account(&row.account.id).ok().flatten()?;
+            if current.account.key.as_ref()?.slot != row.account.key.as_ref()?.slot
+                || service.require_start_key(&current).is_err()
+                || !same_process()
+            {
+                return None;
+            }
+        }
+        route.publish(service, &store, terminal_id, None);
+        Some(key)
     }
 
     pub(crate) fn adapter_report(
@@ -1176,6 +1186,12 @@ impl Manager {
                 .running()
                 .filter(|running| running.generation == terminal.generation)
             {
+                if terminal.state == State::Running {
+                    terminal.key_route_refusal = running
+                        .owned_key
+                        .as_ref()
+                        .and_then(account_key::Route::refusal);
+                }
                 if let Some(adapter) = &mut adapter {
                     if let Some(at) = running.writer.last_write() {
                         adapter.input(at);

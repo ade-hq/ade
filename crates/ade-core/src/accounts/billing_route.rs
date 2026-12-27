@@ -994,7 +994,11 @@ fn claude_managed(fs: &dyn HomeFs, env: &Environment, usage: ClaudeSettingsUse) 
         "macos" => Path::new("/Library/Application Support/ClaudeCode").to_owned(),
         "windows" => {
             let Some(program_files) = env.get(OsStr::new("ProgramFiles")) else {
-                return vec![Err(NoPlan::Unproven)];
+                return vec![Err(if matches!(usage, ClaudeSettingsUse::OwnedKey) {
+                    in_environment(Kind::Unreadable, "ProgramFiles")
+                } else {
+                    NoPlan::Unproven
+                })];
             };
             Path::new(program_files).join("ClaudeCode")
         }

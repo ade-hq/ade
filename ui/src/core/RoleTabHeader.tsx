@@ -2862,6 +2862,17 @@ export function RoleTabHeader(props: {
           </div>
         </div>
       </div>
+      <Show when={props.terminal.key_route_refusal}>
+        {(reason) => (
+          <p class="role-tab-gate" role="status" data-key-route-refusal="">
+            {strings.core.keyRouteRefusal(
+              reason().path,
+              reason().vendor,
+              reason().host,
+            )}
+          </p>
+        )}
+      </Show>
       <Show when={firstWarning()}>
         {(line) => (
           <button

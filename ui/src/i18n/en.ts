@@ -1079,6 +1079,10 @@ export const en = {
       host
         ? `${path} sets another service address: ${host}. The key would go there and not to ${vendor}, so the agent was not started. Remove that address or choose another account.`
         : `Because of the settings in ${path} the key could go somewhere other than ${vendor}, so the agent was not started. Remove them or choose another account.`,
+    keyRouteRefusal: (path: string, vendor: string, host?: string) =>
+      host
+        ? `${path} sets another service address: ${host}. The key was withheld. Remove that address or choose another account.`
+        : `Because of the settings in ${path}, the key could go somewhere other than ${vendor}. The key was withheld. Check the settings or choose another account.`,
     /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
     unusable: {
       home_missing:

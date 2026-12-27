@@ -2283,6 +2283,16 @@
           "additionalProperties": false
         },
         "waits": { "$ref": "#/$defs/Waits" },
+        "key_route_refusal": {
+          "description": "Settings that caused the running generation's linked key to be withheld. Omitted after a successful hand-out or when the generation ends.",
+          "type": "object",
+          "required": ["path", "vendor"],
+          "properties": {
+            "path": { "$ref": "#/$defs/DisplayPath" },
+            "vendor": { "enum": ["Anthropic", "OpenAI"] },
+            "host": { "type": "string", "minLength": 1 }
+          }
+        },
         "restore_limit": {
           "description": "This role generation stayed stopped at the account limit during window-close restore. Independent of the dismissible summary.",
           "type": "object",

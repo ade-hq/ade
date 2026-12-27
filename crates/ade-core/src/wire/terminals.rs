@@ -177,6 +177,9 @@ pub struct Terminal {
     pub limit_move: Option<super::accounts::AccountLimitMove>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waits: Option<Waits>,
+    /// The settings source that prevented this generation from getting its linked key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_route_refusal: Option<KeyRouteRefusal>,
     /// The role generation stayed stopped at the account limit after restore.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_limit: Option<RestoreLimit>,
@@ -204,6 +207,14 @@ pub struct Terminal {
     /// The turn is over, and the agent waits for work of its own and not for the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Background>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct KeyRouteRefusal {
+    pub path: String,
+    pub vendor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 impl Terminal {

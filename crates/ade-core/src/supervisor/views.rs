@@ -300,6 +300,7 @@ pub(crate) fn terminal(
         account_move_blocked: None,
         limit_move: None,
         waits: None,
+        key_route_refusal: None,
         restore_limit: None,
         return_stop_pending: false,
         unsent_line: false,

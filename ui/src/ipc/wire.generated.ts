@@ -1980,6 +1980,11 @@ export type Common_Terminal = {
     resets_at: Common_Timestamp;
   };
   waits?: Common_Waits;
+  key_route_refusal?: {
+    path: Common_DisplayPath;
+    vendor: "Anthropic" | "OpenAI";
+    host?: string;
+  };
   restore_limit?: {
     resets_at: Common_Timestamp | null;
   };

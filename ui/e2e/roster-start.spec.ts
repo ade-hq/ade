@@ -223,6 +223,48 @@ const signedOutAccounts = (id: string) =>
   );
 
 test(
+  "the running role tab shows why its API key was withheld",
+  { tag: "@nightly-webkit" },
+  async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const tab = {
+      ...terminals[0]!,
+      id: id(94),
+      title: "Разработчик",
+      title_user: "Разработчик",
+      agent: { ...terminals[0]!.agent!, role_id: id(95) },
+    } satisfies Common_Terminal;
+    await open(page, [tab]);
+    await opener(page, tab).click();
+    const line = page.locator(
+      ".role-tab-header:visible [data-key-route-refusal]",
+    );
+    await expect(line).toHaveCount(0);
+
+    const path = "/home/user/.claude/settings.json";
+    const refusal = { path, vendor: "Anthropic" } as const;
+    await publishTerminal(page, {
+      ...tab,
+      key_route_refusal: { ...refusal, host: "gateway.example" },
+    });
+    await expect(line).toHaveText(
+      `В ${path} указан другой адрес сервиса: gateway.example. Ключ не передан. Уберите этот адрес или выберите другой аккаунт.`,
+    );
+    await expect(line).toHaveAttribute("role", "status");
+    await shot(page, {
+      path: info.outputPath("24-key-route-refusal.ru.390.png"),
+    });
+
+    await publishTerminal(page, { ...tab, key_route_refusal: refusal });
+    await expect(line).toHaveText(
+      `Из-за настроек в ${path} ключ может уйти не в Anthropic. Ключ не передан. Проверьте настройки или выберите другой аккаунт.`,
+    );
+    await publishTerminal(page, tab);
+    await expect(line).toHaveCount(0);
+  },
+);
+
+test(
   "a stopped agent starts from its roster row and the page stays on Agents",
   {
     tag: ["@chromium", "@nightly-webkit"],
