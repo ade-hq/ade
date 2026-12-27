@@ -774,7 +774,7 @@
   display: none;
 }
 
-.usage-spend-details {
+.ov-link.usage-spend-details {
   justify-self: start;
   white-space: normal;
 }
