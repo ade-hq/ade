@@ -22,8 +22,8 @@ use crate::{
         accounts::{
             AccountBinding, AccountClient, AccountKind, AccountLimitReading, AccountMoveBlocked,
             AccountMoveEvidence, AccountMoveSkip, AccountOverage, AccountPlanGate,
-            ExtraChargeSource, LimitVerdict, MoveSignal, MoveSkipReason, Payer, ResolveArgs,
-            SignInState, parse_limit_timestamp,
+            ExtraChargeSource, LimitGateState, LimitVerdict, MoveSignal, MoveSkipReason, Payer,
+            ResolveArgs, SignInState, parse_limit_timestamp,
         },
         agents::{AdapterRole, AdapterSession},
         common::{Principal, PrincipalKind},
@@ -124,11 +124,13 @@ pub(super) fn read(store: &Store, project: &str) -> Result<Option<EffectiveAccou
     )
 }
 
+/// Whether the account that the stopped agent has left still keeps it down.
 pub(super) fn source_blocked(
     service: &Service,
     store: &Store,
     (project, role): (&str, &str),
     account: &str,
+    stop: (&str, u64),
 ) -> Result<bool> {
     let Some(plan) = read(store, project)?.filter(|plan| plan.plan.auto_move) else {
         return Ok(false);
@@ -142,17 +144,52 @@ pub(super) fn source_blocked(
     {
         return Ok(true);
     }
-    Ok(gate::stopping(
-        gate::checks(
-            store,
-            &row,
-            Some(project),
-            now(),
-            service.accounts.limits.fresh_ms,
-        )
-        .map_err(store_failure)?,
-    )
-    .is_some())
+    let at = now();
+    let fresh_ms = service.accounts.limits.fresh_ms;
+    let checks = gate::checks(store, &row, Some(project), at, fresh_ms).map_err(store_failure)?;
+    Ok(stop_stands(store, stop, &row, &checks, at)? || gate::stopping(checks).is_some())
+}
+
+/// Whether the limit that stopped this generation still stands on its account, `row`, whatever
+/// became of the numbers since: a client that is too old takes them away. Only room that was asked
+/// for after the stop lifts it. A reading with room from before the stop does not. It ends at the
+/// reset that the stop has named, and with a bound that the person has raised or taken away.
+fn stop_stands(
+    store: &Store,
+    (terminal, generation): (&str, u64),
+    row: &AccountRecord,
+    checks: &[gate::Check],
+    at: i64,
+) -> Result<bool> {
+    let adapter = store
+        .claude_generation(terminal, generation)
+        .map_err(store_failure)?;
+    let Some(stop) = adapter.and_then(|adapter| adapter.binding.gate_stop) else {
+        return Ok(false);
+    };
+    let reset = stop.resets_at.as_deref().and_then(parse_limit_timestamp);
+    if reset.is_none_or(|reset| reset <= at) {
+        return Ok(false);
+    }
+    let bound =
+        (checks.iter()).find(|check| check.kind == stop.gate && check.limit <= stop.limit_percent);
+    let Some(bound) = bound else {
+        return Ok(false);
+    };
+    if bound.gate.state != LimitGateState::Under {
+        return Ok(true);
+    }
+    let ended = store
+        .generation(terminal, generation)
+        .map_err(store_failure)?
+        .and_then(|record| record.ended_at);
+    let asked = match &row.account.limits {
+        Some(reading) => store
+            .limit_evidence_at(&row.account.id, reading)
+            .map_err(store_failure)?,
+        None => None,
+    };
+    Ok(!asked.zip(ended).is_some_and(|(asked, ended)| asked > ended))
 }
 
 /// The account of a start in a project on all accounts where no checked one can do this work: the
@@ -1423,6 +1460,8 @@ pub(super) struct Apart {
     pub(super) chose_again: bool,
     /// Whoever waits has been told that the questions to a silent client are over.
     pub(super) end_told: bool,
+    /// The try is for another version of the client.
+    pub(super) updated: bool,
 }
 
 /// What a stopped agent waits for behind these skips, if anything: a hold, an overloaded model, the
@@ -1696,7 +1735,8 @@ fn ended_waits(
             }
         }
         let updated = kept_off::updated(service, store, &block, at)?;
-        changed |= !updated.is_empty();
+        let newer = !updated.is_empty();
+        changed |= newer;
         waited.extend(updated);
         match silence::due(store, &core, &mut block, changed, at)? {
             silence::Due::Nothing => {}
@@ -1749,6 +1789,7 @@ fn ended_waits(
                 excluded: silence::asked_later(store, &block, &waited)?,
                 waited,
                 end_told,
+                updated: newer,
                 ..Apart::default()
             };
             ended.push((row, apart));

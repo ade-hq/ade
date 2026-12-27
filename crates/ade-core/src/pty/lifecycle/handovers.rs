@@ -540,6 +540,7 @@ impl Manager {
                         &db,
                         (&project, args.role_id),
                         account,
+                        (&terminal.id, args.generation),
                     )? {
                         return Err(stale());
                     }

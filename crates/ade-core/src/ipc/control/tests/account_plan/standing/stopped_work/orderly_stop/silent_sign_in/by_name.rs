@@ -440,6 +440,130 @@ async fn an_old_claude_code_is_told_also_beside_a_session_of_the_account() {
     assert_eq!(reads(&team, TOO_OLD), 1);
 }
 
+/// A person opens the limits of the account that the stopped agent has left. The installed Claude
+/// Code is too old to tell them, so what was known of the limit is gone.
+async fn the_limits_of_the_first_are_opened(team: &mut Team) {
+    let first = team.pair.first.id.clone();
+    let args = json!({"account_id": first});
+    ok(&team.owner.req("account.read_limits", args).await);
+    let handle = team.core.service().store_handle().unwrap();
+    let row = handle.lock().unwrap().account(&first).unwrap().unwrap();
+    let known = json!(row.account.limits);
+    println!("the first account after the look: {known}");
+    let why = row.limit_failure.map(|(why, _)| why);
+    let too_old = crate::wire::usage::UsageNoneWhy::ClaudeVersionUnsupported;
+    assert_eq!(why, Some(too_old), "the old client was not asked");
+    let windows = known["windows"].as_array().map_or(0, Vec::len);
+    assert_eq!(windows, 0, "the numbers of the first account stay: {known}");
+}
+
+/// An agent stopped at its limit, with an installed Claude Code that is too old for either account.
+async fn stopped_beside_an_old_client() -> (Team, Role) {
+    let (mut team, role, work) = works().await;
+    installs(&team, "2.1.317");
+    under_lock(&team.core, || {
+        let read = now() - 10 * MINUTE;
+        (team.pair.second).reading_at(&team.core, 20, now() + HOUR, read);
+    });
+    at_its_limit(&team);
+    is_stopped(&team, &work).await;
+    let left_out = second(&team, &role);
+    assert_eq!(left_out["client_version"], "too_old", "{left_out}");
+    the_limits_of_the_first_are_opened(&mut team).await;
+    assert_no_launch(&team.core);
+    let _ = fs::remove_file(team.pair.second.home.join(".claude.json"));
+    (team, role)
+}
+
+/// Event: the person opens the limits of the account that the stopped agent has left, and updates
+/// Claude Code after that. The limit that stopped the agent has not reset, so it goes on where there
+/// is room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_update_brings_the_next_try_also_after_a_look_at_the_limits_that_were_reached() {
+    if !has_a_probe() {
+        return;
+    }
+    let (team, role) = stopped_beside_an_old_client().await;
+    installs(&team, "2.1.341");
+    assert_resume(&last_launch(&team.core), &team.pair.second, &role.launch);
+    assert_eq!(reads(&team, TOO_OLD), 1);
+}
+
+const NOT_AT_LIMIT: &str = "account.updated_try_not_at_limit";
+
+/// The new version has been tried and nobody started. adehq tries it once more at the most, and
+/// says no longer that Claude Code is too old.
+async fn the_update_moves_nobody(team: &Team, role: &Role, why: &str) {
+    let mut started = false;
+    wait("the try with the new version", || {
+        started |= team.core.launches.try_recv().is_ok();
+        (started || traced(&team.core, NOT_AT_LIMIT) > 0).then_some(())
+    })
+    .await;
+    assert!(!started, "{why}");
+    wait("the end of the words about the old version", || {
+        second(team, role)["client_version"].is_null().then_some(())
+    })
+    .await;
+    two_looks(&team.core).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let tries = traced(&team.core, NOT_AT_LIMIT);
+    println!("tries: {tries}, the second account: {}", second(team, role));
+    assert_eq!(tries, 2, "tries for one new version");
+    assert_eq!(second(team, role), Value::Null, "it has room now");
+    assert_no_launch(&team.core);
+}
+
+/// Event: the same, but the limit that stopped the agent has reset by the time of the update.
+/// Nothing says any more that its account is at a limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_update_moves_nobody_from_an_account_whose_limit_has_reset() {
+    if !has_a_probe() {
+        return;
+    }
+    let (team, role) = stopped_beside_an_old_client().await;
+    under_lock(&team.core, || {
+        let stop = "UPDATE generations
+                    SET launch = json_set(launch, '$.adapter.binding.gate_stop.resets_at', ?2)
+                    WHERE terminal_id = ?1
+                    AND json_extract(launch, '$.adapter.binding.gate_stop.resets_at') IS NOT NULL";
+        let passed = params![role.terminal["id"].as_str(), timestamp(now() - MINUTE)];
+        assert_eq!(team.core.db().execute(stop, passed).unwrap(), 1);
+    });
+    installs(&team, "2.1.341");
+    let why = "the agent left an account whose limit has reset";
+    the_update_moves_nobody(&team, &role, why).await;
+}
+
+/// Event: the account that the stopped agent has left shows room. Only what was asked for after the
+/// stop says that the limit is over. Room from before the stop is older than the limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_room_that_was_read_after_the_stop_keeps_the_agent_from_another_account() {
+    if !has_a_probe() {
+        return;
+    }
+    for after in [false, true] {
+        let (team, role) = stopped_beside_an_old_client().await;
+        under_lock(&team.core, || {
+            let ended = "SELECT ended_at FROM generations WHERE terminal_id = ?1";
+            let id = role.terminal["id"].as_str();
+            let ended: i64 = (team.core.db())
+                .query_row(ended, [id], |row| row.get(0))
+                .unwrap();
+            let read = if after { ended + 1 } else { ended - 1 };
+            (team.pair.first).reading_at(&team.core, 20, now() + HOUR, read);
+        });
+        installs(&team, "2.1.341");
+        if after {
+            let why = "the agent left an account that has room again";
+            the_update_moves_nobody(&team, &role, why).await;
+        } else {
+            let launch = last_launch(&team.core);
+            assert_resume(&launch, &team.pair.second, &role.launch);
+        }
+    }
+}
+
 /// Event: the installed Claude Code is known to be too old, so nobody can renew the numbers of the
 /// account. adehq takes an agent there by itself only by stored numbers with room, and where they do
 /// not say so it asks the client nothing.
