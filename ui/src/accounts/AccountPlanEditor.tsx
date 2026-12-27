@@ -57,6 +57,7 @@ import {
   projectPlanHasNoAccounts,
 } from "./empty-project-plan";
 import { ExtraChargesDialog } from "./ExtraCharges";
+import { lastNoWithoutCurrentAnswer } from "./extra-charges";
 import { unmeasured, unmeasuredName } from "./unmeasured";
 
 const text = strings.accounts.plan;
@@ -693,9 +694,12 @@ export function AccountPlanEditor(props: {
     const open = automaticCount(rows);
     if (open === null) return null;
     if (open > 1) return words.moveHint;
-    return rows.some(({ reason }) => reason === "limits_unknown")
-      ? null
-      : words.nowhere;
+    if (rows.some(({ reason }) => reason === "limits_unknown")) return null;
+    const hasDatedNo = rows.some(({ account_id }) => {
+      const account = accountById(account_id);
+      return account && lastNoWithoutCurrentAnswer(account);
+    });
+    return hasDatedNo ? words.nowhereWithDatedAnswer : words.nowhere;
   };
   /** Agents of an old list with two accounts move already, before there is a choice to save. */
   const movesNow = () =>

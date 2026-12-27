@@ -2026,6 +2026,9 @@ export const en = {
         `${program} did not say who is signed in. ${appName} will ask again ${at(until)}.`,
       moveUnanswered: (program: string) =>
         `The agent did not move to another account: ${program} did not say who is signed in there. Start the agent yourself.`,
+      /** Nobody learned its limits within an hour after its reserve. */
+      moveLimitsUnknown: (account: string) =>
+        `${appName} will not go on by itself: the limits of “${account}” are unknown. Start the agent yourself.`,
       moveHeld: (role: string, until: string) =>
         `${role} cannot continue: the account is on hold until ${moment(until)}.`,
       moveHoldEnded: (role: string) =>
@@ -6466,6 +6469,8 @@ export const en = {
       moveUnsaved: "Off now. It turns on when you save.",
       nowhere:
         "There is nowhere to continue yet: no other account has been checked. When the limit runs out, the agent stops and waits for the reset.",
+      nowhereWithDatedAnswer:
+        "There is nowhere to continue yet: adehq does not pick any other account by itself at the moment.",
       now: "Now an agent starts on the account it used last time, and a new one on the default account of its program. When the limit runs out, the agent waits for the reset.",
       nowListed: (accounts: readonly string[], moves: boolean) =>
         accounts.length === 1
@@ -6507,6 +6512,14 @@ export const en = {
       unseen: unseenPayer,
       noneChecked:
         "Nobody has checked whether the accounts can charge extra after the limit. Agents can start on them, but adehq does not pick them by itself yet.",
+      recheckCharges: (count: number) =>
+        count === 1
+          ? "One more account needs a check for extra charges after the limit."
+          : `${numbers.format(count)} more accounts need a check for extra charges after the limit.`,
+      checkAgainAtStart: (iso: string) =>
+        `No extra charges ${at(iso)}, adehq checks again before a start.`,
+      needsNewCheck: (iso: string) =>
+        `No extra charges ${at(iso)}, needs a new check.`,
       oneUnchecked:
         "Nobody has checked whether this account can charge extra after the limit. Agents can start on it, but adehq does not pick it by itself yet.",
       unchecked:

@@ -1136,6 +1136,11 @@ impl Manager {
         self.park(&format!("{terminal}/left-out"))
     }
 
+    /// Holds one more try to bring a stopped agent back before its first question.
+    pub(crate) fn park_try_of(&self, terminal: &str) -> Arc<Gate> {
+        self.park(&format!("{terminal}/tries"))
+    }
+
     fn park(&self, id: &str) -> Arc<Gate> {
         let gate = Arc::new(Gate::default());
         let mut parked = self.standing.parked.lock().expect("gates poisoned");

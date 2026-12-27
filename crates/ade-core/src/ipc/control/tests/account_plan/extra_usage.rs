@@ -136,7 +136,7 @@ fn send_claude_reply(ctx: &ProcCtx, request: &Value, reply: ClaudeReply) {
     claude_answers::reply(ctx, request, answer);
 }
 
-fn codex_probe(core: &Core, credits: Value) -> Arc<AtomicUsize> {
+pub(super) fn codex_probe(core: &Core, credits: Value) -> Arc<AtomicUsize> {
     let program = core.root.path().canonicalize().unwrap().join("bin/codex");
     fs::write(&program, "fixture Codex executable").unwrap();
     let requests = Arc::new(AtomicUsize::new(0));

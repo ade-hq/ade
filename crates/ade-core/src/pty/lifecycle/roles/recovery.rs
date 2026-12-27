@@ -9,7 +9,7 @@ use crate::{
         },
         claude_usage::PROOF_MS,
         gate,
-        moves::{BillingCheck, RouteFailure},
+        moves::{BillingCheck, OwnRecoveryRoute, RouteFailure},
     },
     agents::continuation::{self, Choice},
     claude::{Confirmation, StartSource},
@@ -238,7 +238,7 @@ pub(in crate::pty::lifecycle) struct Admission {
     /// The account that was left gave no answer who is signed in: this launch is not one that began
     /// after its reset was proven, so it does not use up that account's own try.
     left_silent: bool,
-    /// When Claude Code said who is signed in, for a start by an announced time.
+    /// When Claude Code said who is signed in, for a start that needs a live answer.
     asked: Option<i64>,
 }
 
@@ -393,8 +393,7 @@ struct RouteQuestion {
     cwd: PathBuf,
     env: Environment,
     session: Option<String>,
-    /// The start rests on an announced time alone.
-    on_time: bool,
+    check: OwnRecoveryRoute,
 }
 
 fn continuation_billing<'a>(
@@ -411,7 +410,7 @@ fn continuation_billing<'a>(
 
 struct RouteAnswer {
     route: String,
-    on_time: bool,
+    check: OwnRecoveryRoute,
     at: i64,
     told: std::result::Result<(), RouteFailure>,
     agy: Option<std::result::Result<AntigravityReading, AntigravityRefusal>>,
@@ -457,14 +456,14 @@ impl Heard {
                             cwd,
                             &question.env,
                             codex,
-                            question.on_time,
+                            question.check,
                         )
                     });
                 let agy = (told.is_ok() && account.account.client == AccountClient::Antigravity)
                     .then(|| read_antigravity_for_recovery(service, account));
                 self.route = Some(RouteAnswer {
                     route: route_key(&question.account),
-                    on_time: question.on_time,
+                    check: question.check,
                     at: now(),
                     told,
                     agy,
@@ -474,10 +473,14 @@ impl Heard {
     }
 
     /// What the client said of this very account, for as long as an answer proves a sign-in.
-    fn told(&self, route: &str, on_time: bool) -> Option<std::result::Result<(), RouteFailure>> {
+    fn told(
+        &self,
+        route: &str,
+        check: OwnRecoveryRoute,
+    ) -> Option<std::result::Result<(), RouteFailure>> {
         let answer = self.route.as_ref()?;
         let counts = answer.route == route
-            && answer.on_time >= on_time
+            && answer.check == check
             && (0..=PROOF_MS).contains(&(now() - answer.at));
         counts.then(|| answer.told.clone())
     }
@@ -1345,19 +1348,23 @@ impl Manager {
         {
             return replace(wait(SIGN_IN_CHECK, None, false));
         }
-        // The try that was kept for an account that was left goes here only because the announced
-        // time of that account has passed: it rests on the time too. Nor does the stored sign-in of
-        // an account that nobody can ask say who pays for a try: a key can have been signed in since.
-        let on_time = by_time
-            || left_silent
-            || duty::cannot_be_asked(&account)
+        // A reset proves only the account whose window reset. Where nobody can ask for usage,
+        // still ask who pays: a key can have been signed in since.
+        let check = if by_time || duty::cannot_be_asked(&account) {
+            OwnRecoveryRoute::ByTime
+        } else if left_silent
             || spare.is_some() && {
                 let db = store.lock().expect("store poisoned");
                 duty::left_proven_by_time(service, &db, episode)
                     .map_err(store_failure)?
                     .is_some()
-            };
-        let told = match heard.told(&route, on_time) {
+            }
+        {
+            OwnRecoveryRoute::AfterOtherReset
+        } else {
+            OwnRecoveryRoute::Again
+        };
+        let told = match heard.told(&route, check) {
             // The person can have changed the settings since the question.
             Some(told) => {
                 told.and_then(|()| service.recovery_route_stands(&account, cwd, &env, codex))
@@ -1368,7 +1375,7 @@ impl Manager {
                     env: env.clone(),
                     session: binding.id.clone(),
                     account,
-                    on_time,
+                    check,
                 })));
                 return Ok(Attempt::busy(source));
             }
@@ -1506,7 +1513,7 @@ impl Manager {
             asked: heard
                 .route
                 .as_ref()
-                .filter(|_| on_time)
+                .filter(|_| check != OwnRecoveryRoute::Again)
                 .map(|answer| answer.at),
         });
         let receipt = duty.map(|(_, receipt)| {

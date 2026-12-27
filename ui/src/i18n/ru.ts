@@ -2026,6 +2026,9 @@ export const ru: typeof en = {
         `${program} не ответил, кто вошёл в аккаунт. ${appName} спросит ещё раз ${at(until)}.`,
       moveUnanswered: (program: string) =>
         `Агент не перешёл на другой аккаунт: ${program} не ответил, кто в него вошёл. Запустите агента сами.`,
+      /** Nobody learned its limits within an hour after its reserve. */
+      moveLimitsUnknown: (account: string) =>
+        `${appName} не продолжит сам: лимиты аккаунта «${account}» неизвестны. Запустите агента сами.`,
       moveHeld: (role: string, until: string) =>
         `${role} не может продолжить: аккаунт на паузе до ${moment(until)}.`,
       moveHoldEnded: (role: string) =>
@@ -6516,6 +6519,8 @@ export const ru: typeof en = {
       moveUnsaved: "Сейчас выключено. Включится, когда вы сохраните.",
       nowhere:
         "Перейти пока некуда: другого проверенного аккаунта нет. Когда лимит кончится, агент остановится и подождёт сброса.",
+      nowhereWithDatedAnswer:
+        "Перейти пока некуда: adehq пока не выбирает сам ни один другой аккаунт.",
       now: "Сейчас агент запускается на аккаунте, где работал в прошлый раз, а новый на аккаунте по умолчанию для своей программы. Если лимит кончился, агент ждёт сброса.",
       nowListed: (accounts: readonly string[], moves: boolean) =>
         accounts.length === 1
@@ -6556,6 +6561,12 @@ export const ru: typeof en = {
         "Не проверено, возможна ли на аккаунтах доплата после лимита. Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает.",
       oneUnchecked:
         "Не проверено, возможна ли на этом аккаунте доплата после лимита. Агентов запускать можно, а сам adehq его пока не выбирает.",
+      recheckCharges: (count: number) =>
+        `Ещё на ${count === 1 ? "одном" : numbers.format(count)} нужно проверить, возможна ли доплата после лимита.`,
+      checkAgainAtStart: (iso: string) =>
+        `Доплаты не было ${at(iso, "\u00a0")}, перед запуском adehq проверит снова.`,
+      needsNewCheck: (iso: string) =>
+        `Доплаты не было ${at(iso, "\u00a0")}, нужно проверить снова.`,
       unchecked:
         "adehq не берёт его сам: не проверено, возможна ли здесь доплата после лимита.",
       possible:

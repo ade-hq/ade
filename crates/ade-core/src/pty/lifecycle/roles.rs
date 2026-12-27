@@ -1940,7 +1940,6 @@ impl Manager {
             let cwd = location.cwd.as_path();
             let mut excluded = attempt.excluded.clone();
             let mut unanswered = None;
-            let mut token = false;
             let by_person = super::managed_plan::is_person(&receipt.request.principal);
             let mut walk = super::managed_plan::Walk::begins(service, !by_person);
             let pick = loop {
@@ -1972,14 +1971,7 @@ impl Manager {
                         if crate::accounts::moves::no_answer(&cause) {
                             unanswered = Some(super::managed_plan::payer_unanswered(&id));
                         }
-                        // Once: the next choice knows of the token and keeps to its rule.
-                        if !token
-                            && super::managed_plan::token_named(service, store, &pick, &asker)?
-                        {
-                            token = true;
-                        } else {
-                            excluded.insert(id);
-                        }
+                        excluded.insert(id);
                     }
                 }
             };

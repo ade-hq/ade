@@ -3,6 +3,8 @@
 use super::{own_stops::Worker, *};
 use crate::ipc::control::tests::account_plan::choice::nearly_used;
 
+mod charge_notice;
+
 const TRIES: &str = "No account is free. adehq will try again by itself.";
 const HOUR: i64 = 60 * MINUTE;
 
@@ -21,7 +23,10 @@ async fn team() -> (Core, Client, Pair, Worker) {
 
 /// The person switches the recovery after a reset on or off.
 async fn recovers(core: &Core, owner: &mut Client, worker: &Worker, on: bool) {
-    let role = &worker.started["role"]["id"];
+    set_reset_recovery(core, owner, &worker.started["role"]["id"], on).await;
+}
+
+async fn set_reset_recovery(core: &Core, owner: &mut Client, role: &Value, on: bool) {
     let revision = "SELECT coalesce(max(revision), 0) FROM role_recovery WHERE role_id = ?1";
     let revision: i64 = core
         .db()
@@ -282,14 +287,18 @@ async fn whoever_gave_out_the_work_hears_that_the_core_tries_again_when_a_reserv
 }
 
 async fn tab_after_limit(client: &mut Client, pair: &Pair, worker: &Worker) -> Value {
+    stopped_limit_tab(client, &pair.project, &worker.started["terminal"]).await
+}
+
+async fn stopped_limit_tab(client: &mut Client, project: &str, terminal: &Value) -> Value {
     let listed = client
-        .req("terminal.list", json!({"project_id": pair.project}))
+        .req("terminal.list", json!({"project_id": project}))
         .await;
     let tab = ok(&listed)["terminals"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|tab| tab["id"] == worker.started["terminal"]["id"])
+        .find(|tab| tab["id"] == terminal["id"])
         .unwrap();
     assert_eq!(tab["agent"]["gate_stop"]["gate"], "vendor_limit");
     tab.clone()
@@ -318,6 +327,10 @@ async fn limit_tab_events(core: &Core) -> Client {
 }
 
 async fn limit_tab_answers(window: &mut Client, worker: &Worker) -> Vec<Value> {
+    limit_answers_for(window, &worker.started["terminal"]).await
+}
+
+async fn limit_answers_for(window: &mut Client, terminal: &Value) -> Vec<Value> {
     // The outbox sends queued events before the reply to this request. This also
     // lets us check that a write published no new answer.
     window.id += 1;
@@ -333,7 +346,7 @@ async fn limit_tab_answers(window: &mut Client, worker: &Worker) -> Vec<Value> {
             return answers;
         }
         let tab = &frame["data"]["terminal"];
-        if frame["name"] == "terminal.updated" && tab["id"] == worker.started["terminal"]["id"] {
+        if frame["name"] == "terminal.updated" && tab["id"] == terminal["id"] {
             answers.push(tab["limit_goes_on"].clone());
         }
     }

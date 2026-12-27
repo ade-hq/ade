@@ -737,6 +737,8 @@ function AccountItem(props: {
     account().overage === "unknown" &&
     account().extra_charges?.codex_top_up !== "dont_know" &&
     canCheckCharges();
+  const chargesAfterSignIn = () =>
+    !!signInConfirmed() && chargesUnknown() && !showChargeDetails();
   // Its only way on is the person's word about the folder (accounts.md 1.3).
   const replaced = () => refused() === "changed";
   // Another person than the account's own is signed in there, both by name.
@@ -1130,11 +1132,12 @@ function AccountItem(props: {
               </>
             )}
           </Show>
+          <Show when={chargesAfterSignIn()}>
+            <br />
+            <span>{text.extraCharges.unchecked}</span>
+          </Show>
         </p>
-        <Show
-          when={signInConfirmed() && chargesUnknown() && !showChargeDetails()}
-        >
-          <p>{text.extraCharges.unchecked}</p>
+        <Show when={chargesAfterSignIn()}>
           <button
             type="button"
             class="ov-button"
@@ -1328,27 +1331,24 @@ function AccountItem(props: {
         </dl>
         <Show when={showChargeDetails()}>
           <div class="accounts-note">
-            <Show
-              when={
-                programChargeLine(account()) ??
-                (chargesUnknown() ? text.extraCharges.unchecked : null)
-              }
-            >
+            <Show when={programChargeLine(account())}>
               {(line) => <p aria-live="polite">{line()}</p>}
             </Show>
             <Show when={creditBalance(account())}>
               {(balance) => <p>{balance()}</p>}
             </Show>
-            <button
-              type="button"
-              class="ov-button"
-              aria-haspopup="dialog"
-              onClick={() => setCheckingCharges(true)}
-            >
-              {account().extra_charges?.last_known
-                ? text.extraCharges.checkAgain
-                : text.extraCharges.check}
-            </button>
+            <Show when={!chargesAfterSignIn()}>
+              <button
+                type="button"
+                class="ov-button"
+                aria-haspopup="dialog"
+                onClick={() => setCheckingCharges(true)}
+              >
+                {account().extra_charges?.last_known
+                  ? text.extraCharges.checkAgain
+                  : text.extraCharges.check}
+              </button>
+            </Show>
           </div>
         </Show>
         <Show when={generatorShown()}>

@@ -5,6 +5,7 @@ use crate::ipc::control::tests::account_plan::holds::{hold, lift};
 
 mod asked;
 mod status_line;
+mod unnamed_token;
 
 /// The ways in which an account cannot be asked: an organisation's settings in its folder, on every
 /// system, and Windows itself.
@@ -1412,6 +1413,9 @@ async fn by_the_time_an_agent_goes_on_where_the_client_names_its_token_now() {
                         WHERE id = ?1";
             let changed = under_lock(&core, || core.db().execute(told, [&pair.first.id]));
             assert_eq!(changed.unwrap(), 1);
+            if method == "oauth_token" {
+                payer_files::Names::Token.written(&core, &pair.first);
+            }
             client_says(&pair.first, method);
             eprintln!("ran: a stored token, {way:?}, the client says {method}");
             let since = now();
