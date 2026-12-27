@@ -1257,6 +1257,11 @@ impl Manager {
         self.park(role)
     }
 
+    /// Holds recovery after the client names the payer and before recovery checks that answer.
+    pub(crate) fn park_recovery_route_of(&self, role: &str) -> Arc<Gate> {
+        self.park(&format!("{role}/recovery-route"))
+    }
+
     /// Holds a move between its start of the next generation and its first look at it.
     pub(crate) fn park_check_of(&self, terminal: &str) -> Arc<Gate> {
         self.park(&format!("{terminal}/check"))

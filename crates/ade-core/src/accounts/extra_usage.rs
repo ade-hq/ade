@@ -17,6 +17,10 @@ use crate::{
 
 pub(crate) const DEFAULT_FRESH_MS: i64 = 300_000;
 
+pub(crate) fn chatgpt_sign_in(sign_in: &AccountSignIn) -> bool {
+    sign_in.state == SignInState::SignedIn && sign_in.method.as_deref() == Some("chatgpt")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ProgramAnswer {
@@ -103,6 +107,9 @@ impl SignInScope {
 pub(crate) struct Evidence {
     pub(crate) program: Option<Observation>,
     sign_in: Option<SignInScope>,
+    /// The saved answer no longer applies, even when the recorded sign-in has not changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    codex_scope_broken: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -122,8 +129,38 @@ impl Answers {
     pub(crate) fn set_person(&mut self, account: &mut Account, answer: AccountOverage) {
         self.person = Some(answer);
         if account.client == AccountClient::Codex {
+            self.reopen_codex_scope(account);
             self.codex_top_up = (answer == AccountOverage::None).then_some(CodexTopUp::Off);
         }
+    }
+
+    pub(crate) fn set_codex_top_up(&mut self, account: &Account, answer: CodexTopUp) {
+        if (self.evidence.codex_scope_broken || answer == CodexTopUp::DontKnow)
+            && self.person(account) == AccountOverage::None
+        {
+            self.person = Some(AccountOverage::Unknown);
+        }
+        self.reopen_codex_scope(account);
+        self.codex_top_up = Some(answer);
+    }
+
+    fn reopen_codex_scope(&mut self, account: &Account) {
+        if std::mem::take(&mut self.evidence.codex_scope_broken) {
+            self.evidence.sign_in = SignInScope::of(&account.sign_in).map(|mut scope| {
+                scope.plan.clone_from(&account.sign_in.plan);
+                scope
+            });
+        }
+    }
+
+    pub(crate) fn codex_scope_broken(&self) -> bool {
+        self.evidence.codex_scope_broken
+    }
+
+    pub(crate) fn break_codex_scope(&mut self, account: &Account) {
+        self.reset_sign_in(account, false);
+        self.evidence.sign_in = None;
+        self.evidence.codex_scope_broken = true;
     }
 
     /// Keep the last definite sign-in across a silent check, which may still clear the quota.
@@ -160,6 +197,9 @@ impl Answers {
             self.evidence.sign_in = previous;
             return;
         }
+        if !replaced && codex && self.evidence.codex_scope_broken && !chatgpt_sign_in(observed) {
+            return;
+        }
         if !replaced && codex && observed.state == SignInState::Expired {
             // A later unnamed sign-in cannot establish that the subscription is the same.
             self.evidence.sign_in = Some(previous.unwrap_or_default());
@@ -187,7 +227,9 @@ impl Answers {
                 previous.method != current.method || previous.identity != current.identity
             })
         });
+        let was_broken = std::mem::take(&mut self.evidence.codex_scope_broken);
         let changed = replaced
+            || was_broken
             || unidentified_return
             || changed_plan
             || changed_identity
@@ -235,6 +277,9 @@ impl Answers {
     /// Display only: the last program answer, including an expired one. The failure flag lets
     /// read-only plan summaries leave out an account whose last check did not confirm its answer.
     pub(crate) fn last_known_extra_charges(&self) -> Option<LastKnownExtraCharges> {
+        if self.evidence.codex_scope_broken {
+            return None;
+        }
         let observation = self.evidence.program?;
         Some(LastKnownExtraCharges {
             overage: self.program_overage(observation.answer)?,
@@ -246,9 +291,12 @@ impl Answers {
 
     pub(crate) fn reconcile(&self, account: &mut Account, at: i64, fresh_ms: i64) {
         let person = self.person(account);
+        let broken = self.evidence.codex_scope_broken;
         let observation = self.evidence.program.filter(|one| one.fresh(at, fresh_ms));
         let program_answer = observation.and_then(|one| self.program_overage(one.answer));
-        let (answer, source) = if account.kind != AccountKind::Subscription {
+        let (answer, source) = if broken {
+            (AccountOverage::Unknown, None)
+        } else if account.kind != AccountKind::Subscription {
             (person, None)
         } else if person == AccountOverage::Possible || self.codex_top_up == Some(CodexTopUp::On) {
             (AccountOverage::Possible, Some(ExtraChargeSource::Person))

@@ -86,6 +86,7 @@ async fn codex_retires_the_answer_when_another_provider_pays() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_move_asks_who_is_signed_in_before_an_unknown_charge_answer() {
     changed_sign_in(Road::Move, UNNAMED, Status::Key).await;
+    changed_sign_in(Road::Move, FIRST, Status::Key).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -146,6 +147,207 @@ async fn an_unnamed_codex_starts_after_one_top_up_answer() {
     assert_eq!(after["overage"], "none");
     assert_eq!(after["extra_charges"]["codex_top_up"], "off");
     assert!(after["extra_charges"]["ask_codex_top_up"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_break_survives_restart_in_both_plan_reads_and_accepts_a_new_answer() {
+    let mut core = core();
+    let vendor = fake_vendor(&core, FIRST);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let source = Account::create_codex(&mut owner, "source").await;
+    let target = Account::create_codex(&mut owner, "target").await;
+    target.catalogue(&["gpt-6.2-sol"]);
+    trust_hooks(&core, &target);
+    plan(&core, &project, &[(&target, None)], &[], false);
+    ok(&owner
+        .req("account.check_sign_in", json!({"account_id":target.id}))
+        .await);
+    read(&mut owner, &target).await;
+    let args = json!({"project_id": project, "target": "new_agent", "client": "codex"});
+
+    let mut picker = directory_test_picker(&core).await;
+    let preview = picker.req("account.plan.preview", args.clone()).await;
+    assert_eq!(ok(&preview)["next"]["account_id"], target.id, "{preview}");
+    *vendor.status.lock().unwrap() = Status::Key;
+    assert_eq!(
+        check(&core, Road::Move, &project, &source, &target)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::MeteredTarget
+    );
+    let preview = picker.req("account.plan.preview", args.clone()).await;
+    assert_eq!(
+        ok(&preview)["skipped"][0]["reason"],
+        "billing_unverified",
+        "{preview}"
+    );
+    assert_eq!(raw_charge_answer(&core, &target), "none");
+
+    drop((owner, picker));
+    core.restart();
+    let mut picker = directory_test_picker(&core).await;
+    let editor = picker
+        .req("account.plan.get", json!({"project_id":project}))
+        .await;
+    let preview = picker.req("account.plan.preview", args.clone()).await;
+    assert_eq!(
+        ok(&editor)["limits"][0]["account_id"],
+        target.id,
+        "{editor}"
+    );
+    assert_eq!(
+        ok(&editor)["limits"][0]["unavailable"],
+        "metered",
+        "the editor must reject a broken charge scope after restart: {editor}"
+    );
+    assert_eq!(
+        ok(&preview)["skipped"][0]["account_id"],
+        target.id,
+        "{preview}"
+    );
+    assert_eq!(
+        ok(&preview)["skipped"][0]["reason"],
+        "metered",
+        "the preview must reject a broken charge scope after restart: {preview}"
+    );
+    assert_eq!(raw_charge_answer(&core, &target), "none");
+
+    let mut owner = core.owner().await;
+    // New quota numbers still cannot give back the answer of the old sign-in.
+    read(&mut owner, &target).await;
+    assert_eq!(listed(&mut owner, &target).await["overage"], "unknown");
+    *vendor.status.lock().unwrap() = Status::ChatGpt(FIRST);
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":target.id,"overage":"none"}),
+        )
+        .await);
+    assert_eq!(
+        listed(&mut owner, &target).await["overage"],
+        "none",
+        "the person's new answer must count after the break"
+    );
+    let preview = picker.req("account.plan.preview", args).await;
+    assert_eq!(ok(&preview)["next"]["account_id"], target.id, "{preview}");
+    assert_no_launch(&core);
+    assert!(vendor.launches.try_recv().is_err());
+}
+
+fn raw_charge_answer(core: &Core, account: &Account) -> String {
+    core.db()
+        .query_row(
+            "SELECT overage FROM accounts WHERE id = ?1",
+            [&account.id],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_named_for_another_roles_move_closes_a_cached_recovery_route() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000
+recovery_watch_ms = 300
+recovery_tick_ms = 600000
+",
+        None,
+    );
+    let launches = fake_codex(&core);
+    core.service().pty.test_queue_turn_gates();
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "first").await;
+    let spare = Account::create_codex(&mut owner, "second").await;
+    for row in [&account, &spare] {
+        row.catalogue(&["gpt-6.2-sol"]);
+        trust_hooks(&core, row);
+        row.reading(&core, 20, now() + HOUR_MS);
+    }
+    plan(
+        &core,
+        &project,
+        &[(&account, None), (&spare, None)],
+        &[],
+        false,
+    );
+    let started = super::super::start_codex(&mut owner, &project, &account, "recovering").await;
+    let terminal = &started["terminal"];
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&account, &launch);
+    prove_codex(&core, terminal, &launch, false).await;
+    codex_notify(&mut owner, terminal, &launch.session).await;
+    let other = super::super::start_codex(&mut owner, &project, &spare, "other").await;
+    let other_terminal = &other["terminal"];
+    let other_launch = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&spare, &other_launch);
+    prove_codex(&core, other_terminal, &other_launch, false).await;
+    codex_notify(&mut owner, other_terminal, &other_launch.session).await;
+
+    let role = &started["role"]["id"];
+    ok(&owner
+        .req(
+            "role.recovery.set",
+            json!({"role_id":role, "on_reboot":false,
+        "on_reset":true, "on_crash":false, "authority":"ade", "expect_revision":0}),
+        )
+        .await);
+    let reset = now() + HOUR_MS;
+    account.reading(&core, 100, reset);
+    check_gates(&core, &project);
+    wait("the first generation stopped at its limit", || {
+        core.db()
+            .query_row(
+                "SELECT end_reason FROM generations WHERE terminal_id = ?1 AND n = 1",
+                [terminal["id"].as_str()],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+    })
+    .await;
+    crate::supervisor::duty::tick(&core.service());
+
+    let route = core
+        .service()
+        .pty
+        .park_recovery_route_of(role.as_str().unwrap());
+    let after = now();
+    wait("a later reading", || (now() > after).then_some(())).await;
+    account.reading(&core, 20, reset + HOUR_MS);
+    let service = core.service();
+    let attempt = tokio::task::spawn_blocking(move || crate::supervisor::duty::tick(&service));
+    if !route.parks_within(BOUND) {
+        route.open();
+        panic!("the recovery must hear ChatGPT before the other role's move");
+    }
+    fs::write(account.home.join(SIGNED_IN_WITH), "apiKey").unwrap();
+    let moved = tokio::time::timeout(
+        BOUND,
+        owner.mutation(
+            "account.move",
+            json!({"terminal_id":other_terminal["id"],
+                "expect_generation":1, "to_account_id":account.id}),
+            Uuid::now_v7(),
+        ),
+    )
+    .await;
+    route.open();
+    attempt.await.unwrap();
+    let moved = moved.expect("the other role's move checks the key while recovery is parked");
+
+    assert_eq!(moved["error"]["code"], "metered_target", "{moved}");
+    let recovered = terminal_generation(&core, terminal, 2);
+    let unexpected_launch = launches.try_recv();
+    assert!(
+        recovered.is_none() && unexpected_launch.is_err(),
+        "the cached ChatGPT answer must not launch recovery after the key: {recovered:?}"
+    );
+    assert_eq!(listed(&mut owner, &account).await["overage"], "unknown");
+    assert_eq!(raw_charge_answer(&core, &account), "none");
+    assert_no_launch(&core);
 }
 
 async fn start_codex(owner: &mut Client, project: &str) -> Value {
@@ -256,19 +458,33 @@ async fn changed_sign_in(road: Road, previous: ChatGpt, live: Status) {
             Road::Move | Road::MoveByCore => assert_eq!(refusal.code, ErrorCode::MeteredTarget),
         }
     } else {
+        assert_eq!(raw_charge_answer(&core, &target), "none");
         assert_eq!(saved_sign_in(), signed_in_before);
         if matches!(live, Status::SignedOut) {
             assert_eq!(refusal.details["skipped"]["reason"], "signed_out");
         }
         if matches!(live, Status::Key) {
             assert_eq!(refusal.code, ErrorCode::MeteredTarget);
+            *vendor.status.lock().unwrap() = Status::Silent;
+            let silent = check(&core, Road::MoveByCore, &project, &source, &target)
+                .await
+                .unwrap_err();
+            assert_eq!(silent.code, ErrorCode::MeteredTarget);
+            assert!(!no_answer(&silent));
+            assert!(vendor.launches.try_recv().is_err());
+            assert_eq!(listed(&mut owner, &target).await["overage"], "unknown");
             *vendor.status.lock().unwrap() = Status::SignedOut;
             let signed_out = check(&core, road, &project, &source, &target)
                 .await
                 .unwrap_err();
             assert_eq!(
-                signed_out.details["skipped"]["reason"], "signed_out",
-                "a key followed by signed-out must report sign-in before asking about charges"
+                signed_out
+                    .details
+                    .get("skipped")
+                    .and_then(|skipped| skipped.get("reason"))
+                    .and_then(Value::as_str),
+                Some("signed_out"),
+                "a key followed by signed-out must report sign-in before asking about charges: {signed_out:?}"
             );
             assert_eq!(saved_sign_in(), signed_in_before);
         }
@@ -280,6 +496,11 @@ async fn changed_sign_in(road: Road, previous: ChatGpt, live: Status) {
                 .unwrap_err();
             assert_eq!(refused.code, ErrorCode::MeteredTarget);
             assert!(vendor.sign_in_reads.load(Ordering::SeqCst) > reads_before);
+            assert_eq!(
+                raw_charge_answer(&core, &target),
+                "unknown",
+                "ChatGPT signing in again must not revive the previous no-charge answer"
+            );
         }
         if matches!(live, Status::SignedOut) {
             plan(&core, &project, &[(&target, None)], &[], true);

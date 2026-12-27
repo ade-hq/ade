@@ -991,7 +991,18 @@ impl Manager {
                     attempt => attempt,
                 });
             };
+            #[cfg(test)]
+            let routes_before = heard.routes;
             heard.answer(service, question);
+            #[cfg(test)]
+            if heard.routes != routes_before
+                && heard
+                    .route
+                    .as_ref()
+                    .is_some_and(|answer| answer.told.is_ok())
+            {
+                self.pass_gate(&format!("{}/recovery-route", episode.role_id));
+            }
         }
     }
 

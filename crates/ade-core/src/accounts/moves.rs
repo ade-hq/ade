@@ -15,6 +15,7 @@ use super::{
     claude_question::{Live, Start},
     claude_usage::gets_no_numbers,
     departure::By,
+    extra_usage::chatgpt_sign_in,
     gate::Gates,
     get, invalid,
     launch::plain_home,
@@ -251,10 +252,6 @@ fn same_sign_in_fields(previous: &AccountSignIn, live: &AccountSignIn) -> bool {
         && previous.method == live.method
         && previous.identity == live.identity
         && previous.plan == live.plan
-}
-
-fn chatgpt_sign_in(sign_in: &AccountSignIn) -> bool {
-    sign_in.state == SignInState::SignedIn && sign_in.method.as_deref() == Some("chatgpt")
 }
 
 /// The owner's word on the account, and the client's: ADE does not know the cost of one that the
@@ -606,6 +603,13 @@ impl Service {
             let _ = self.read_limits_for_start(id);
             row = get(&handle.lock().expect("store poisoned"), id)?;
         }
+        // A key heard before the stop is the billing route, even if its answer broke the charge scope.
+        if request.client == AccountClient::Codex
+            && asks == Asks::Nothing
+            && self.accounts.proofs.names_a_key(&row)
+        {
+            return Err(by_key(may_spend(id, request.confirm_spend)));
+        }
         // 4. The target has a subscription with no extra charges and a plan sign-in now.
         if !non_metered(&row) && !codex_sign_in_first {
             return Err(metered(&row, request.confirm_spend));
@@ -626,7 +630,10 @@ impl Service {
             return Err(skipped(id, MoveSkipReason::BillingRouteUnknown));
         }
         // Nobody is asked between the stop and the start, so what the client named last counts.
-        if asks == Asks::Nothing && self.accounts.proofs.names_a_key(&row) {
+        if request.client != AccountClient::Codex
+            && asks == Asks::Nothing
+            && self.accounts.proofs.names_a_key(&row)
+        {
             return Err(by_key(may_spend(id, request.confirm_spend)));
         }
         // Qwen Code has no status command to ask (accounts.md 5.3): check 1 has read its stored
@@ -682,7 +689,7 @@ impl Service {
         }
         if asks != Asks::Nothing && request.client == AccountClient::Codex {
             let refusal = may_spend(id, request.confirm_spend);
-            match self.live_codex_sign_in(&row, request.cwd)? {
+            match self.live_codex_sign_in(&row, request.cwd, false)? {
                 Some(live) if live.state == SignInState::SignedIn => match live.method.as_deref() {
                     Some("chatgpt") => {}
                     Some(_) => return Err(by_key(refusal)),
@@ -1002,7 +1009,7 @@ impl Service {
         codex: CodexBilling<'_>,
     ) -> std::result::Result<(), RouteFailure> {
         self.route_stands(row, cwd, env, whose, codex)?;
-        if let Some((live, method)) = self.live_sign_in(row, cwd, start)? {
+        if let Some((live, method)) = self.live_sign_in(row, cwd, start, false)? {
             match live.state {
                 SignInState::SignedIn if live.method.as_deref() == Some(method) => {
                     if row.account.client == AccountClient::Codex {
@@ -1061,7 +1068,7 @@ impl Service {
         let start = Start::Unpressed {
             renew_charges: false,
         };
-        let live = match self.live_sign_in(row, cwd, start) {
+        let live = match self.live_sign_in(row, cwd, start, true) {
             Ok(Some((live, _))) => live,
             // The launch says itself that there is no program, and a client that gives no numbers has
             // named a plan.
@@ -1072,11 +1079,6 @@ impl Service {
             Err(cause) => return Err(left_out(row, cause)),
         };
         match live.state {
-            SignInState::SignedIn
-                if row.account.client == AccountClient::Codex && chatgpt_sign_in(&live) =>
-            {
-                self.store_live_codex_sign_in(row, live)
-            }
             SignInState::SignedIn => Ok(()),
             SignInState::Unknown => Err(left_out(row, RouteFailure::Wait("sign_in_check"))),
             _ => {
@@ -1088,7 +1090,12 @@ impl Service {
 
     /// Only over the sign-in that the client was asked about. The launch of Codex stores its answer too,
     /// and would ask once more without the time of this one.
-    fn store_live_codex_sign_in(&self, row: &AccountRecord, live: AccountSignIn) -> Result<()> {
+    fn store_live_codex_sign_in(
+        &self,
+        row: &AccountRecord,
+        live: AccountSignIn,
+        store_named: bool,
+    ) -> Result<()> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let mut store = handle.lock().expect("store poisoned");
         let mut current = get(&store, &row.account.id)?;
@@ -1110,6 +1117,9 @@ impl Service {
         let limit_terms = crate::tasks::ended::limit_account_terms(&current);
         let at = now();
         let saved = if chatgpt_sign_in(&live) {
+            store.save_account_sign_in(&mut current, live, at)
+        } else if store_named && current.account.sign_in != live {
+            current.charges.break_codex_scope(&current.account);
             store.save_account_sign_in(&mut current, live, at)
         } else {
             store.retire_codex_charge_scope(&mut current, at)
@@ -1143,13 +1153,23 @@ impl Service {
 
     /// Leave the stored sign-in available for a later live check when this reply has no ChatGPT
     /// account. Retire the charge answer before the caller can use it.
-    fn live_codex_sign_in(&self, row: &AccountRecord, cwd: &Path) -> Result<Option<AccountSignIn>> {
+    fn live_codex_sign_in(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        store_named: bool,
+    ) -> Result<Option<AccountSignIn>> {
         let timeout = self.accounts.vendor_timeout;
         let Some(live) = super::codex::sign_in_at(&self.platform, row, cwd, timeout, now()) else {
             return Ok(None);
         };
-        if !chatgpt_sign_in(&live) || !same_sign_in_fields(&row.account.sign_in, &live) {
-            self.store_live_codex_sign_in(row, live.clone())?;
+        if store_named
+            || !chatgpt_sign_in(&live)
+            || row.charges.codex_scope_broken()
+            || !same_sign_in_fields(&row.account.sign_in, &live)
+        {
+            let store_named = store_named && live.state == SignInState::SignedIn;
+            self.store_live_codex_sign_in(row, live.clone(), store_named)?;
         }
         if live.state != SignInState::Unknown {
             self.client_told(row, &live, None);
@@ -1158,12 +1178,13 @@ impl Service {
     }
 
     /// The sign-in that the client names now, and the one of a plan. `None`: this client has no report
-    /// of it.
+    /// of it. When an agent asks to start, keep the named Codex sign-in for the approval.
     fn live_sign_in(
         &self,
         row: &AccountRecord,
         cwd: &Path,
         start: Start,
+        store_named: bool,
     ) -> std::result::Result<Option<(AccountSignIn, &'static str)>, RouteFailure> {
         Ok(match row.account.client {
             AccountClient::ClaudeCode => match self.live_claude_sign_in(row, cwd, start) {
@@ -1186,7 +1207,7 @@ impl Service {
                 }
             },
             AccountClient::Codex => Some((
-                self.live_codex_sign_in(row, cwd)
+                self.live_codex_sign_in(row, cwd, store_named)
                     .map_err(|_| RouteFailure::Wait("sign_in_check"))?
                     .unwrap_or_else(|| AccountSignIn {
                         state: SignInState::Unknown,

@@ -811,12 +811,7 @@ impl Service {
             {
                 return Err(invalid("/args/codex_top_up", "not_a_codex_subscription"));
             }
-            if answer == crate::wire::accounts::CodexTopUp::DontKnow
-                && row.charges.person(&row.account) == AccountOverage::None
-            {
-                row.set_person_overage(AccountOverage::Unknown);
-            }
-            row.charges.codex_top_up = Some(answer);
+            row.charges.set_codex_top_up(&row.account, answer);
         }
         // The owner's `none` does not outlast the setting that spends credits (1.4); with the
         // setting off the owner's word stands.
