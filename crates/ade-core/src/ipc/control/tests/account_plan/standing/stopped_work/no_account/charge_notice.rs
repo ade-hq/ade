@@ -251,11 +251,10 @@ async fn a_read_after_the_stopped_tabs_charge_answer_aged_out(credits: Value, ex
     assert_eq!(requests.load(Ordering::SeqCst), 1);
     let after = listed_account(&mut owner, &account).await;
     assert_eq!(after["overage"], expected, "{after}");
-    assert_eq!(
-        after["extra_charges"]["last_known"]["check_failed"],
-        expected == "unknown",
-        "{after}"
-    );
+    // The wire omits check_failed after a successful read.
+    let last_known: crate::wire::accounts::LastKnownExtraCharges =
+        serde_json::from_value(after["extra_charges"]["last_known"].clone()).unwrap();
+    assert_eq!(last_known.check_failed, expected == "unknown", "{after}");
     assert_eq!(
         limit_answers_for(&mut events, terminal).await,
         vec![json!(false)],
