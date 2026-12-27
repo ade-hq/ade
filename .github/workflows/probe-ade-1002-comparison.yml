@@ -1,4 +1,4 @@
-name: ADE-1002 captured screen comparisons
+name: ADE-1002 tab stop review checks
 on:
   push:
     branches: ["real/DXVSI/dev-ade-1002-terminal-screen-comparison"]
@@ -13,16 +13,17 @@ defaults:
 
 env:
   BASE: 3bd91ed75a2824b7a77546f67aa5887feab68560
-  FIX: 8ecef4416e1cb628b28844e3c706ff906916a356
+  FIX: f5e6d9f17b7641c82b3fe4ec1480f49725b6384e
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_OPT_LEVEL: "1"
 
 jobs:
   compare:
-    name: Compare real frames, Ultraviolet and five client streams
+    name: Check the tab stop head, throughput and captured streams
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 24
+    timeout-minutes: 42
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,7 +53,25 @@ jobs:
           path: artifacts/ade-1002/inputs
       - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - run: bun install --frozen-lockfile
+      - name: Check Clippy on the exact product head
+        id: clippy
+        run: |
+          bun run build
+          tree="$RUNNER_TEMP/ade-fixed"
+          git worktree add --detach "$tree" "$FIX"
+          test "$(git -C "$tree" rev-parse HEAD)" = "$FIX"
+          cp -R ui/dist "$tree/ui/dist"
+          cd "$tree"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/ade-compare-target" \
+            cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - name: Run the two xterm fixture files and count the cases
+        run: |
+          git diff --exit-code "$FIX" -- ui/src/terminal crates/ade-core/tests/fixtures/terminal/tabs.json
+          bun run test:ui src/terminal/backward-tab.test.ts src/terminal/tab-stops.test.ts --reporter=verbose |
+            tee "$RUNNER_TEMP/vitest.log"
+          grep -E '^ *Tests +8 passed \(8\)' "$RUNNER_TEMP/vitest.log"
       - name: Verify that the pinned xterm and width addon load in Node
+        if: '!cancelled() && steps.clippy.outcome == ''success'''
         run: |
           node --input-type=module <<'JS'
           import xterm from "@xterm/xterm";
@@ -68,15 +87,17 @@ jobs:
           JS
       - name: Build both core revisions once
         id: build
+        if: '!cancelled() && steps.clippy.outcome == ''success'''
         run: |
-          bun run build
           export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-compare-target"
           for variant in base fixed; do
             case "$variant" in base) sha=$BASE ;; fixed) sha=$FIX ;; esac
             tree="$RUNNER_TEMP/ade-$variant"
-            git worktree add --detach "$tree" "$sha"
+            if [[ $variant == base ]]; then
+              git worktree add --detach "$tree" "$sha"
+              cp -R ui/dist "$tree/ui/dist"
+            fi
             test "$(git -C "$tree" rev-parse HEAD)" = "$sha"
-            cp -R ui/dist "$tree/ui/dist"
             target="$tree/crates/ade-core/src/pty"
             cp .github/probe-ade-1002/frames.rs "$target/ade_1002_frames.rs"
             cp .github/probe-ade-1002/render.rs "$target/ade_1002_probe.rs"
@@ -98,16 +119,38 @@ jobs:
             test -x "$exe"
             cp "$exe" "$RUNNER_TEMP/$variant-screen"
           done
+      - name: Run and count the core screen cases on the fixed head
+        run: |
+          "$RUNNER_TEMP/fixed-screen" pty::screen::tests:: --nocapture | tee "$RUNNER_TEMP/screen.log"
+          grep -F 'tab_stops_match_xterm_fixture ... ok' "$RUNNER_TEMP/screen.log"
+          grep -F 'unknown_terminal_commands_stop_logging_at_the_limit ... ok' "$RUNNER_TEMP/screen.log"
+          grep -F 'test result: ok. 30 passed; 0 failed;' "$RUNNER_TEMP/screen.log"
+      - name: Measure alternating base and fixed parses on this runner
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        run: |
+          cp artifacts/ade-1002-prior/ade-1002/inputs/* artifacts/ade-1002/inputs/
+          export ADE_1002_INPUT="$PWD/artifacts/ade-1002/inputs"
+          for round in {1..7}; do
+            order="base fixed"
+            if ((round % 2 == 0)); then order="fixed base"; fi
+            for version in $order; do
+              "$RUNNER_TEMP/$version-screen" pty::screen::ade_1002_probe::measure_rendering --exact --nocapture |
+                tee "$RUNNER_TEMP/speed.log"
+              test "$(grep -c '^ADE1002_SPEED ' "$RUNNER_TEMP/speed.log")" = 4
+              awk -v r="$round" -v v="$version" '$1=="ADE1002_SPEED"{print r,v,$2,$3,$4}' \
+                "$RUNNER_TEMP/speed.log" >> artifacts/ade-1002/speed.txt
+            done
+          done
       - name: Compare the real Antigravity frames and focused streams first
+        if: "!cancelled() && steps.build.outcome == 'success'"
         run: |
           node ui/e2e/ade-1002-frames.mjs artifacts/ade-1002-loopback/capture artifacts/ade-1002-loopback/result \
             "$RUNNER_TEMP/base-screen" "$RUNNER_TEMP/fixed-screen" |
             tee artifacts/ade-1002-loopback/replay.jsonl
           test "$(wc -l < artifacts/ade-1002-loopback/replay.jsonl)" = 12
       - name: Compare Ultraviolet and the five first screens at both widths
-        if: '!cancelled() && steps.build.outcome == ''success'''
+        if: "!cancelled() && steps.build.outcome == 'success'"
         run: |
-          cp artifacts/ade-1002-prior/ade-1002/inputs/* artifacts/ade-1002/inputs/
           export ADE_1002_INPUT="$PWD/artifacts/ade-1002/inputs"
           for variant in base fixed; do
             ADE_1002_RESULT="$PWD/artifacts/ade-1002/$variant" \
@@ -125,4 +168,5 @@ jobs:
             artifacts/ade-1002-loopback/replay.jsonl
             artifacts/ade-1002-loopback/result/comparison.json
             artifacts/ade-1002/cells.json
+            artifacts/ade-1002/speed.txt
           if-no-files-found: error
