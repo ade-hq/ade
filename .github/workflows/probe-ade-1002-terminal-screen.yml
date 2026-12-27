@@ -1,0 +1,274 @@
+name: ADE-1002 terminal screen probe
+on:
+  push:
+    branches: ["real/DXVSI/dev-ade-1002-terminal-screen-probe"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  REVISION: bd9cc857c34b3467260b2acc242a00522314e1fb
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  NO_COLOR: "1"
+
+jobs:
+  core:
+    name: Core Clippy and backward tab (10 runs)
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: bd9cc857c34b3467260b2acc242a00522314e1fb
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &revision
+        name: Verify the source revision
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          test -z "$(git status --porcelain)"
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: |
+          bun install --frozen-lockfile
+          bun run build
+      - run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - name: Run and count the exact case
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          exe=$(jq -r 'select(.target.name? == "ade_core" and .profile.test and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+          test -x "$exe"
+          case_name=pty::screen::tests::backward_tab_rewrites_the_same_cell_after_snapshot_replay
+          passed=0
+          failed=0
+          for round in {1..10}; do
+            printf 'Round %s/10\n' "$round"
+            status=0
+            "$exe" "$case_name" --exact --nocapture > "$RUNNER_TEMP/case.log" 2>&1 || status=$?
+            cat "$RUNNER_TEMP/case.log"
+            test "$(grep -cF "test $case_name ... " "$RUNNER_TEMP/case.log")" = 1
+            if [[ "$status" == 0 ]]; then
+              grep -q '^test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/case.log"
+              passed=$((passed+1))
+            else
+              grep -q '^test result: FAILED. 0 passed; 1 failed;' "$RUNNER_TEMP/case.log"
+              failed=$((failed+1))
+            fi
+          done
+          printf 'Named case executions: %s passed, %s failed.\n' "$passed" "$failed"
+          test "$((passed+failed))" = 10
+          test "$failed" = 0
+
+  xterm:
+    name: Vitest backward tab
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: bd9cc857c34b3467260b2acc242a00522314e1fb
+          persist-credentials: false
+      - *node
+      - *revision
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - name: Run and count the xterm.js case
+        run: |
+          bun run test:ui src/terminal/backward-tab.test.ts --reporter=verbose | tee "$RUNNER_TEMP/vitest.log"
+          grep -F 'rewrites a cell after moving back two tab stops' "$RUNNER_TEMP/vitest.log"
+          grep -E '^ *Tests +1 passed \(1\)' "$RUNNER_TEMP/vitest.log"
+
+  capture:
+    name: Capture unauthenticated client PTYs
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *node
+      - name: Download and verify official Linux builds
+        run: |
+          mkdir -p "$RUNNER_TEMP/clients" "$RUNNER_TEMP/terminal-captures"
+          cd "$RUNNER_TEMP/clients"
+          download() {
+            local url=$1 file=$2 sha=$3
+            curl --fail --location --silent --show-error --retry 3 --max-time 120 --proto '=https' "$url" -o "$file" &&
+              printf '%s  %s\n' "$sha" "$file" | sha256sum --check --strict
+          }
+          provision() {
+            case "$1" in
+              antigravity)
+                download https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.4/agy_cli_linux_x64.tar.gz antigravity.tgz 67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0 &&
+                  tar -xzf antigravity.tgz antigravity ;;
+              claude)
+                download https://downloads.claude.ai/claude-code-releases/2.1.358/linux-x64/claude claude b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5 &&
+                  chmod 755 claude ;;
+              codex)
+                download https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-x86_64-unknown-linux-musl.tar.gz codex.tgz 5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008 &&
+                  tar -xzf codex.tgz codex-x86_64-unknown-linux-musl &&
+                  mv codex-x86_64-unknown-linux-musl codex ;;
+              opencode)
+                download https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-x64.tar.gz opencode.tgz 44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def &&
+                  tar -xzf opencode.tgz opencode ;;
+              qwen)
+                download https://github.com/QwenLM/qwen-code/releases/download/v0.31.1/qwen-code-linux-x64.tar.gz qwen.tgz db69152d259f3659a440267895c6e302e5e782b900cfebf071f87dc51dafb5ca &&
+                  tar -xzf qwen.tgz qwen-code ;;
+            esac
+          }
+          for client in antigravity claude codex opencode qwen; do
+            if provision "$client"; then
+              printf '%s\n' "$client" >> provisioned
+            else
+              printf '%s did not start: download, digest or extraction failed\n' "$client" |
+                tee -a "$RUNNER_TEMP/terminal-captures/provision.txt"
+            fi
+          done
+      - name: Record 30 seconds per client without credentials or network
+        run: |
+          cat > "$RUNNER_TEMP/capture.py" <<'PY'
+          import collections
+          import errno
+          import fcntl
+          import os
+          from pathlib import Path
+          import pty
+          import re
+          import select
+          import signal
+          import struct
+          import sys
+          import tempfile
+          import termios
+          import time
+
+          clients, output = map(Path, sys.argv[1:])
+          sequences = re.compile(
+              r"(?P<csi>\x1b\[|[\x9b\udc9b])(?P<params>[0-?]*)(?P<inter>[ -/]*)(?P<final>[@-~])"
+              r"|(?P<string>\x1b[\]PX^_]|[\x90\x98\x9d-\x9f\udc90\udc98\udc9d-\udc9f])"
+              r"(?P<body>.*?)(?:\x07|\x1b\\|[\x9c\udc9c]|\Z)"
+              r"|\x1b(?P<escape>[ -/]*[0-~])",
+              re.DOTALL,
+          )
+
+          def set_size(fd, cols, rows):
+              fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+          def capture(name, exe, home, raw):
+              read_ready, write_ready = os.pipe()
+              child, fd = pty.fork()
+              if child == 0:
+                  os.close(write_ready)
+                  os.read(read_ready, 1)
+                  os.close(read_ready)
+                  os.chdir(home)
+                  env = dict(PATH=os.environ["PATH"], HOME=home, XDG_CONFIG_HOME=home,
+                             XDG_CACHE_HOME=home, XDG_DATA_HOME=home, TERM="xterm-256color",
+                             COLORTERM="truecolor", LANG="C.UTF-8",
+                             AGY_CLI_DISABLE_AUTO_UPDATE="true", DISABLE_AUTOUPDATER="1")
+                  try:
+                      os.execve(exe, [str(exe)], env)
+                  except OSError as exc:
+                      print(f"exec failed for {name}: errno {exc.errno}", file=sys.stderr)
+                      sys.stderr.flush()
+                      os._exit(127)
+              os.close(read_ready)
+              set_size(fd, 120, 40)
+              os.write(write_ready, b"1")
+              os.close(write_ready)
+              events = collections.deque(
+                  [(5, b"\x1b[A"), (8, b"\x1b[B"), (11, b"\x1b[C"),
+                   (14, b"\x1b[D"), (17, None), (22, b"\x1b")]
+              )
+              started = time.monotonic()
+              pty_closed = False
+              try:
+                  with raw.open("wb") as stream:
+                      while time.monotonic() - started < 30:
+                          ready, _, _ = select.select([fd], [], [], 0.1)
+                          if ready:
+                              try:
+                                  block = os.read(fd, 65536)
+                              except OSError as exc:
+                                  if exc.errno != errno.EIO:
+                                      raise
+                                  block = b""
+                              if not block:
+                                  pty_closed = True
+                                  break
+                              stream.write(block)
+                          while events and time.monotonic() - started >= events[0][0]:
+                              _, data = events.popleft()
+                              if data is None:
+                                  set_size(fd, 100, 30)
+                                  print(f"{name}: resized to 100x30")
+                              else:
+                                  os.write(fd, data)
+              finally:
+                  done, status = os.waitpid(child, os.WNOHANG)
+                  if not done:
+                      for sig in (signal.SIGTERM, signal.SIGKILL):
+                          try:
+                              os.killpg(child, sig)
+                          except ProcessLookupError:
+                              break
+                      _, status = os.waitpid(child, 0)
+                  os.close(fd)
+              return pty_closed, os.waitstatus_to_exitcode(status)
+
+          def count_controls(data):
+              counts = collections.Counter()
+              for match in sequences.finditer(data.decode("utf-8", "surrogateescape")):
+                  if match["csi"]:
+                      counts["CSI", match["params"], match["inter"], match["final"]] += 1
+                  elif match["escape"]:
+                      counts["ESC", "", match["escape"][:-1], match["escape"][-1]] += 1
+                  else:
+                      introducer = match["string"]
+                      if introducer in ("\x1b]", "\x9d", "\udc9d"):
+                          selector = match["body"].partition(";")[0]
+                          if re.fullmatch(r"[0-9]{1,6}", selector):
+                              counts["OSC", selector, "", ""] += 1
+                      else:
+                          code = introducer[-1]
+                          counts["string", "", "", f"{ord(code):04x}"] += 1
+              return counts
+
+          available = (clients / "provisioned").read_text().split() if (clients / "provisioned").exists() else []
+          for name in available:
+              exe = clients / ("qwen-code/bin/qwen" if name == "qwen" else name)
+              raw = output / f"{name}.bin"
+              print(f"{name}: fresh home, initial terminal 120x40", flush=True)
+              with tempfile.TemporaryDirectory() as home:
+                  closed, code = capture(name, exe, home, raw)
+              content = raw.read_bytes()
+              print(f"{name}: {len(content)} bytes; PTY closed early={closed}; exit={code}")
+              if not content or code == 127:
+                  print(f"{name}: client did not start")
+              counts = count_controls(content)
+              for (family, params, inter, final), count in sorted(counts.items()):
+                  print(f"{name} {family} params={params!r} intermediate={inter!r} final={final!r} count={count}")
+              print(f"{name}: CBT={sum(n for (family, _, inter, final), n in counts.items() if family == 'CSI' and not inter and final == 'Z')}")
+          if "antigravity" not in available or not (output / "antigravity.bin").stat().st_size:
+              sys.exit("Antigravity capture was unavailable")
+          PY
+          sudo unshare --net -- sudo -u "$(id -un)" -- env -i "PATH=$PATH" LANG=C.UTF-8 \
+            python3 -u "$RUNNER_TEMP/capture.py" "$RUNNER_TEMP/clients" "$RUNNER_TEMP/terminal-captures" |
+            tee "$RUNNER_TEMP/terminal-captures/counts.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: unauthenticated-terminal-pty
+          path: ${{ runner.temp }}/terminal-captures/
+          if-no-files-found: error
