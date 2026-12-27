@@ -1,0 +1,87 @@
+name: ADE-1022 preview refusal probe
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1022-preview-scene"]
+
+permissions:
+  contents: read
+
+jobs:
+  previews:
+    name: Role and automatic accounts previews in Chromium and WebKit
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+
+      - name: Run both refusal cases ten times in each engine
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+
+          const file = "ui/playwright.config.ts";
+          const source = readFileSync(file, "utf8");
+          const original = "grepInvert: /@chromium\\b/,";
+          const wanted = "grepInvert: /@chromium\\b(?! @nightly-webkit\\b)/,";
+          if (!source.includes(original)) throw new Error("WebKit filter changed");
+          writeFileSync(file, source.replace(original, wanted));
+          JS
+          for engine in chromium webkit; do
+            log="$(mktemp)"
+            bun run e2e:browser --project="$engine" --workers=1 --retries=0 \
+              --repeat-each=10 --reporter=list account-plan-retry.spec.ts \
+              --grep 'a refused (changed draft clears the previous preview|automatic accounts preview clears the old count and reasons)' \
+              2>&1 | tee "$log"
+            grep -Eq '^[[:space:]]*20 passed' "$log"
+          done
+
+      - name: Require the list case to detect a retained count
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+
+          const file = "ui/src/accounts/AccountPlanStatus.tsx";
+          const source = readFileSync(file, "utf8");
+          const original = "        setAnswered({ subject: about, error: refusal });";
+          const wanted = [
+            "        setAnswered({",
+            "          subject: about,",
+            "          error: refusal,",
+            "          result: input.automaticAccounts ? answered()?.result : undefined,",
+            "        });",
+          ].join("\n");
+          if (!source.includes(original)) throw new Error("Preview refusal handler changed");
+          writeFileSync(file, source.replace(original, wanted));
+          JS
+          bun run build
+          log="$(mktemp)"
+          if bun run e2e:browser --project=chromium --workers=1 --retries=0 \
+            --reporter=list account-plan-retry.spec.ts \
+            --grep 'a refused automatic accounts preview clears the old count and reasons' \
+            2>&1 | tee "$log"; then
+            echo "Keeping the previous list passed the count assertion unexpectedly"
+            exit 1
+          fi
+          grep -Eq '^[[:space:]]*1 failed' "$log"
+          grep -Fq 'Error: a refused automatic accounts preview must clear the old count' "$log"
+          line="$(awk '/a refused automatic accounts preview must clear the old count/ {print NR+1; exit}' ui/e2e/account-plan-retry.spec.ts)"
+          grep -Fq "account-plan-retry.spec.ts:$line:" "$log"
