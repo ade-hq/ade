@@ -1131,8 +1131,10 @@ const unitSuites = {
   "core-library": ["bun run test:rust:library"],
   workspace: ["bun run test:ui", "bun run test:rust:rest"],
   "core-control": ["bun run test:rust:library:control"],
+  "core-standing": ["node scripts/ci/rust-tests.mjs library-standing"],
   "loopback-library": ["bun run test:rust:loopback:library"],
   "loopback-tasks": ["bun run test:rust:loopback:tasks"],
+  "loopback-standing": ["node scripts/ci/rust-tests.mjs loopback-standing"],
   features: ["bun run test:rust:loopback:rest\nbun run test:rust:desktop-e2e"],
 };
 
@@ -1153,7 +1155,9 @@ function requireUnitSuites(jobs, aggregate) {
     !unit["continue-on-error"],
     "the unit job must not continue on error",
   );
-  const tests = unit.steps.filter((step) => /\btest:/.test(step.run ?? ""));
+  const tests = unit.steps.filter((step) =>
+    /\btest:|\brust-tests\.mjs\b/.test(step.run ?? ""),
+  );
   for (const [suite, expected] of Object.entries(unitSuites))
     assert.deepEqual(
       tests
@@ -1201,8 +1205,10 @@ function checkUnitSuites(file, jobs, aggregate) {
   for (const suite of [
     "core-library",
     "core-control",
+    "core-standing",
     "loopback-library",
     "loopback-tasks",
+    "loopback-standing",
   ]) {
     const own = (step) => step.run === unitSuites[suite][0];
     const lost = new RegExp(`suite ${suite} must run exactly its own tests`);
