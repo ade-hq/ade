@@ -75,6 +75,11 @@ if (process.argv[2] === "baseline") {
   }
 } else {
   requirePass(["--lib"], `${module}::`, 11, false);
+  requirePass(
+    ["--lib"],
+    "ipc::control::tests::stop_reasons::a_stop_letter_uses_the_generic_billing_reason_of_an_old_block",
+    1,
+  );
   if (process.platform === "win32") {
     console.log("The protected fixture returns early on Windows. The library case checks the stored list there.");
   }
