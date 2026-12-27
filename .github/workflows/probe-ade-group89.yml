@@ -66,6 +66,9 @@ jobs:
       - name: The queued credit change refuses the launch
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: bash scripts/ci/probe-ade-group89.sh queued-case
+      - name: Whole groups using the restart park
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: bash scripts/ci/probe-ade-group89.sh restart-hook-users
       - name: Without the final queued-credit check Codex is admitted
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: bash scripts/ci/probe-ade-group89.sh queued-control

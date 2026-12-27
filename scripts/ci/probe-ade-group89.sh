@@ -46,6 +46,22 @@ case "$group" in
     printf 'Queued credit case: %d passed, %d failed, %d did not run\n' "$passed" "$failed" "$missing"
     test "$passed" = 1 && test "$failed" = 0 && test "$missing" = 0
     ;;
+  restart-hook-users)
+    status=0
+    for module in kept_client standing::limit_move standing::missing_package standing::restart \
+      standing::stopped_work::orderly_stop window_close dispatch_wake; do
+      log="$log_dir/restart-hook-${module//::/-}.log"
+      printf '\nRestart hook group %s\n' "$module"
+      result=0
+      cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+        "$prefix::$module::" -- --nocapture >"$log" 2>&1 || result=$?
+      cat "$log"
+      if [[ "$result" != 0 ]] || ! grep -Eq '^running [1-9][0-9]* tests?$' "$log"; then
+        status=1
+      fi
+    done
+    exit "$status"
+    ;;
   queued-control)
     git diff --exit-code
     python - <<'PYTHON'
