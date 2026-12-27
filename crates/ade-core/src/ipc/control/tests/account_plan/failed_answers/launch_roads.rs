@@ -671,15 +671,29 @@ async fn a_limit_move_leaves_out_antigravity_with_credits_on() {
     .await;
     assert!(ended["goes_on"].is_null(), "{ended}");
     assert!(ended["until"].is_null(), "{ended}");
-    wait("the dispatcher receives the final refusal", || {
-        work.told(&core)
+    let deadline = Instant::now() + BOUND;
+    let letters = loop {
+        let letters = work.told(&core);
+        if letters
             .iter()
-            .any(|(notice, text)| {
-                notice["result"] == "no_account" && text.contains("no other account has room")
-            })
-            .then_some(())
-    })
-    .await;
+            .any(|(notice, _)| notice["result"] == "no_account")
+            || Instant::now() >= deadline
+        {
+            break letters;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    eprintln!("Dispatcher stop letters: {letters:#?}");
+    let reason = letters
+        .iter()
+        .find(|(notice, _)| notice["result"] == "no_account")
+        .and_then(|(_, text)| text.lines().next())
+        .and_then(|line| line.split_once(" stopped. "))
+        .map(|(_, reason)| reason);
+    assert_eq!(
+        reason,
+        Some("Extra charges beyond the subscription are possible here.")
+    );
     let features = [FEATURES, &["limit_goes_on"]].concat();
     let (mut window, _) = core.hello(core.owner_pid, None, &features).await;
     let reply = window
