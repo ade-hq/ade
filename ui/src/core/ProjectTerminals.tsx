@@ -14,6 +14,7 @@ import type { CoreActions } from "../data/projects-source";
 import type { Args, Result } from "../ipc/wire";
 import { CoreError, prepareOperation } from "../ipc/client";
 import type {
+  Common_Account,
   Common_AccountClient,
   Common_AccountMove,
   Common_AdapterHandover,
@@ -57,7 +58,10 @@ import { PreviousMessages } from "../dialogue/PreviousMessages";
 import { createWide } from "../dialogue/wide";
 import { TerminalSessionDialog } from "./PastSessions";
 import { TerminalAgentPrompt } from "./TerminalAgentPrompt";
-import { createTerminalAgentMenu } from "./terminal-agent-menu";
+import {
+  createTerminalAgentMenu,
+  terminalAgentPayment,
+} from "./terminal-agent-menu";
 import { useControlActions } from "./ApprovalRows";
 import { OwnerTeamSwitch } from "./SingleAgent";
 import { followInApp, settingsHref } from "../shell/section-list";
@@ -908,6 +912,30 @@ export function createProjectTerminals(
     if (current) closeTerminal(current);
   }
 
+  const [respawnPrompt, setRespawnPrompt] = createSignal<{
+    terminal: Common_Terminal;
+    account: Common_Account;
+  }>();
+
+  function requestRespawn(current: Common_Terminal) {
+    if (busy()) return;
+    const binding = current.agent_tab ? current.accounts?.[0] : undefined;
+    const account =
+      binding &&
+      core
+        .accounts()
+        ?.list()
+        .find(
+          (row) =>
+            row.id === binding.account_id && row.client === binding.client,
+        );
+    if (account && terminalAgentPayment(account).confirmKey) {
+      setRespawnPrompt({ terminal: current, account });
+      return;
+    }
+    void respawn(current);
+  }
+
   function respawn(current: Common_Terminal) {
     if (busy()) return;
     clearRosterAttempt();
@@ -915,7 +943,7 @@ export function createProjectTerminals(
     setAttemptedAgent(terminalAgent(current));
     setActivity("launching");
     const from = startPlace();
-    void action.run(async (track) => {
+    return action.run(async (track) => {
       await core.respawnTerminal(current, track);
       // The tab is the one it was; a person who left it is not brought back.
       setStartedAgent(
@@ -1124,7 +1152,13 @@ export function createProjectTerminals(
     dialogueSnapshots: core.dialogueSnapshots,
     close,
     closeTerminal,
-    respawn,
+    respawn: requestRespawn,
+    respawnPrompt,
+    dismissRespawn: () => setRespawnPrompt(undefined),
+    confirmRespawn: () => {
+      const pending = respawnPrompt();
+      return pending && respawn(pending.terminal);
+    },
     createShell: (onCreated: (id: string) => void) =>
       create(
         { cwd: { kind: "project", project_id: projectId() } },
@@ -1201,6 +1235,7 @@ export function ProjectTerminals(props: {
         setTerminalToFocus(undefined);
         setChoosing(undefined);
         setPrompt(undefined);
+        props.controls.dismissRespawn();
         setTeam(false);
       }
     },
@@ -1669,6 +1704,7 @@ export function ProjectTerminals(props: {
       </button>
       <MoreMenu
         class={menu.available() ? "terminal-agent-menu" : undefined}
+        fitViewport={menu.available()}
         label={text.withClient}
         icon={<ChevronDown />}
       >
@@ -2171,6 +2207,25 @@ export function ProjectTerminals(props: {
               start={(model) => launchFresh(program, model)}
               operationError={() => operationError()}
               close={() => setPrompt(undefined)}
+            />
+          )}
+        </Show>
+        <Show when={props.controls.respawnPrompt()} keyed>
+          {({ account }) => (
+            <TerminalAgentPrompt
+              choices={{
+                state: "ready",
+                hint: account.label,
+                account,
+                ...terminalAgentPayment(account),
+              }}
+              needsModel={false}
+              title={clientNames[account.client]}
+              label={text.respawn}
+              controls={props.controls}
+              start={props.controls.confirmRespawn}
+              operationError={() => operationError()}
+              close={props.controls.dismissRespawn}
             />
           )}
         </Show>

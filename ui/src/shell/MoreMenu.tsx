@@ -117,8 +117,13 @@ export function placeUnder(
         place();
       };
       const frame = requestAnimationFrame(place);
+      const box = panel();
+      const observer =
+        box && state.expanded ? new ResizeObserver(place) : undefined;
+      if (observer && box) observer.observe(box);
       window.addEventListener("scroll", scrolled, true);
       return () => {
+        observer?.disconnect();
         cancelAnimationFrame(frame);
         window.removeEventListener("scroll", scrolled, true);
         window.removeEventListener("resize", place);
@@ -194,6 +199,8 @@ export function MoreMenu(props: {
   /** The icon in place of «⋯»; `label` still names the button. */
   icon?: JSX.Element;
   toggleRef?: (button: HTMLButtonElement) => void;
+  /** Use the window's height when the menu cannot fit on either side of its button. */
+  fitViewport?: boolean;
   children: JSX.Element;
 }) {
   const id = createUniqueId();
@@ -210,6 +217,7 @@ export function MoreMenu(props: {
     open,
     () => toggle,
     () => list,
+    { expanded: () => Boolean(props.fitViewport) },
   );
   return (
     <div

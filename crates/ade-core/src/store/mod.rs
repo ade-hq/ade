@@ -252,6 +252,16 @@ pub struct TerminalRecord {
     pub closed_at: Option<Millis>,
 }
 
+impl TerminalRecord {
+    pub(crate) const AGENT_TAB_MARK: &str = "ADE_AGENT_TAB";
+
+    pub(crate) fn is_agent_tab(&self) -> bool {
+        self.env_names
+            .iter()
+            .any(|name| name == Self::AGENT_TAB_MARK)
+    }
+}
+
 /// Durable generation state (§4.5.10, §6.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

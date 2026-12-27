@@ -2208,6 +2208,10 @@
           "maxItems": 4,
           "items": { "$ref": "#/$defs/AccountBinding" }
         },
+        "agent_tab": {
+          "description": "Present for a separate tab created with terminal.create agent arguments, with the accounts feature.",
+          "const": true
+        },
         "agent": {
           "description": "S2 agents feature (adapters.md 1.1): present exactly when the terminal is a role tab. Absent without the feature.",
           "$ref": "#/$defs/AdapterBinding"

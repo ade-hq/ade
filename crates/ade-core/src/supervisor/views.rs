@@ -297,6 +297,7 @@ pub(crate) fn terminal(
         .unwrap_or_else(|| format!("{} {}", basename(&row.shell.program), basename(&row.cwd)));
     Ok(Terminal {
         accounts: None,
+        agent_tab: row.is_agent_tab(),
         account_move_blocked: None,
         limit_move: None,
         waits: None,

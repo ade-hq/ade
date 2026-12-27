@@ -562,6 +562,12 @@
   overflow-wrap: anywhere;
 }
 
+.terminal-agent-menu > .more-menu-list {
+  inline-size: min(25rem, calc(100vw - 1rem));
+  max-inline-size: calc(100vw - 1rem);
+  touch-action: pan-y;
+}
+
 .terminal-agent-menu .terminal-launch-hint {
   overflow-wrap: normal;
 }

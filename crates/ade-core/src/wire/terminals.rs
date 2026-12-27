@@ -168,6 +168,8 @@ pub struct Terminal {
     pub hand_session: Option<HandSession>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accounts: Option<Vec<super::accounts::AccountBinding>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_tab: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_move_blocked: Option<super::accounts::AccountMoveBlocked>,
     /// Until the reset of the limit that the agent left (accounts.md 5.2).
@@ -267,6 +269,7 @@ impl Terminal {
         self.waits = (self.waits.take()).filter(|wait| late.knows(wait.reason));
         if !accounts {
             self.accounts = None;
+            self.agent_tab = false;
             if let Some(facts) = &mut self.hand_session {
                 facts.account_id = None;
             }

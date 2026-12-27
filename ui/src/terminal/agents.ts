@@ -59,6 +59,12 @@ export function agentLaunchRequest(
 }
 
 export function terminalAgent(terminal: Common_Terminal) {
+  if (terminal.agent_tab) {
+    const client = terminal.accounts?.[0]?.client;
+    return terminalAgentPrograms.find(
+      (program) => terminalAgentClients[program] === client,
+    );
+  }
   const file = terminal.shell.program.split(/[\\/]/).at(-1)?.toLowerCase();
   const executable = file?.replace(/\.(exe|bat|cmd)$/, "");
   return terminalAgentPrograms.find(
