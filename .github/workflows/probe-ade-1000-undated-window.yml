@@ -9,7 +9,7 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
   WINDOW: ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::vendor_window::a_full_window_without_a_reset_needs_a_finished_turn_to_show_room
-  DELIVERY: abc0072468d887d9e51c2ef616d3f363e24bdcce
+  DELIVERY: 22a3c6e5d5e42e2e5136aacbbbf45f83b286b191
 jobs:
   window:
     name: Undated vendor window and status-line parser
@@ -128,8 +128,9 @@ jobs:
             sed -i '/"ADE-1010 switching terminal tabs cancels the full account question",/{n;s/{ tag: "@webkit" }/{}/;}' "$spec"
             trap 'git restore -- "$spec"' EXIT
           fi
-          bun run e2e:browser --project="$ENGINE" ui/e2e/full-limit.spec.ts --grep "$OTHER_AGENTS|$TAB_SWITCH" | tee consent-green.log
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/full-limit.spec.ts --grep "$OTHER_AGENTS|$TAB_SWITCH" | tee consent-green.log
           grep -F '2 passed' consent-green.log
+          grep -F "$OTHER_AGENTS" consent-green.log
       - name: Red when an explicit tab switch leaves consent open
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
