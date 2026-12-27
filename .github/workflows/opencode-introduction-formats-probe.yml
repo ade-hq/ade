@@ -26,12 +26,15 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        expectation: [with-sentence, without-sentence]
-        version: ["2.4.1", "2.5.1"]
         include:
           - version: "2.4.1"
+            expectation: normal
             sha256: 9ddd18e3faf64eaeccf6a0fcbc96a5c7a14520ae5fd5b61e5be51d894f478b47
           - version: "2.5.1"
+            expectation: normal
+            sha256: 44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
+          - version: "2.5.1"
+            expectation: keeps-old-line
             sha256: 44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
     steps:
       - &checkout
@@ -107,16 +110,28 @@ jobs:
         name: Build the web assets
         run: bun run build
 
-      - name: Remove the team sentence in this probe checkout
-        if: matrix.expectation == 'without-sentence'
+      - name: Keep the old single-agent introduction after the switch
+        if: matrix.expectation == 'keeps-old-line'
         run: |
           node --input-type=module <<'JS'
           import { readFileSync, writeFileSync } from 'node:fs';
-          const path = 'crates/ade-core/src/strictness/text.rs';
-          const before = readFileSync(path, 'utf8');
-          const sentence = 'This project has a team now. What you were told earlier about being its only agent no longer holds.';
-          if (before.split(sentence).length !== 2) throw Error('Expected one team sentence in the product');
-          writeFileSync(path, before.replace(sentence, ''));
+          function edit(path, before, after) {
+            const source = readFileSync(path, 'utf8');
+            if (source.split(before).length !== 2) throw Error('Expected one match in ' + path);
+            writeFileSync(path, source.replace(before, after));
+          }
+          edit(
+            'crates/ade-core/src/store/creations.rs',
+            "AND p.agent_mode = 'single'\x22,",
+            "\x22,",
+          );
+          // Append the team notice below the unchanged launch instructions. The old text
+          // stays above the hunk OpenCode sends for this addition.
+          edit(
+            'crates/ade-core/src/pty/lifecycle/roles.rs',
+            'lines = format!("{}\\n\\n{lines}", strictness::text::HAS_A_TEAM);',
+            'lines = format!("{lines}\\n\\n{}", strictness::text::HAS_A_TEAM);',
+          );
           JS
 
       - &build-cases
@@ -155,13 +170,13 @@ jobs:
           case_name=the_one_agent_reads_its_introduction_once_at_every_launch_and_without_a_turn
           "$CASES" --ignored --list | grep -Fx "$case_name: test"
           output="$RUNNER_TEMP/introduction.log"
-          if [[ $EXPECTATION == without-sentence ]]; then
+          if [[ $EXPECTATION == keeps-old-line ]]; then
             if "$CASES" --ignored --nocapture --exact "$case_name" > "$output" 2>&1; then
-              echo '::error title=Missing red::The introduction case passed without the team sentence'
+              echo '::error title=Missing red::The introduction case passed while keeping the single-agent line'
               exit 1
             fi
             grep -F "test $case_name ... FAILED" "$output"
-            grep -oF 'ECHO: the team sentence must occur once' "$output"
+            grep -oF 'ECHO: the diff does not remove the single-agent line' "$output"
             grep -F 'test result: FAILED. 0 passed; 1 failed' "$output"
           else
             "$CASES" --ignored --nocapture --exact "$case_name" | tee "$output"

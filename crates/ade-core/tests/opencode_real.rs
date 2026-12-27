@@ -2405,6 +2405,13 @@ fn the_one_agent_reads_its_introduction_once_at_every_launch_and_without_a_turn(
         TEAM.into()
     };
     assert!(body.lines().any(|line| line == team_line), "{message}");
+    if is_diff {
+        assert!(
+            body.lines()
+                .any(|line| line == "-You are the only agent here."),
+            "ECHO: the diff does not remove the single-agent line: {message}"
+        );
+    }
     assert!(
         !body.lines().any(|line| {
             line.contains("You are the only agent here.") && !(is_diff && line.starts_with('-'))
