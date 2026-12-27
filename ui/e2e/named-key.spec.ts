@@ -68,14 +68,11 @@ const account = (
 
 async function opensTheTab(
   page: Page,
-  view: { width: number; language: Language },
+  view: { width: number; height: number; language: Language },
   terminal: Common_Terminal,
   shown: Common_Account,
 ) {
-  await page.setViewportSize({
-    width: view.width,
-    height: view.width === 390 ? 844 : 900,
-  });
+  await page.setViewportSize({ width: view.width, height: view.height });
   await page.addInitScript(
     (value) => localStorage.setItem("ade.ui.language.v1", value),
     view.language,
@@ -106,9 +103,11 @@ async function opensTheTab(
   return page.locator(".project-panel-terminals");
 }
 
-/** The words stand in the tab once, whole and in sight. */
+/** The words stand in the tab once, whole and in sight. A short window has them in the line of its warnings. */
 async function stands(tab: ReturnType<Page["locator"]>, words: string) {
-  const line = tab.locator(".role-warning > span");
+  const line = tab
+    .locator("[data-named-key], .role-warning > span")
+    .filter({ visible: true });
   await expect(line).toHaveText([words]);
   await expect(line).toBeInViewport({ ratio: 1 });
   expect(
@@ -121,15 +120,21 @@ async function stands(tab: ReturnType<Page["locator"]>, words: string) {
   ).toBe(true);
 }
 
-for (const width of [390, 1440])
+for (const [width, height] of [
+  [390, 844],
+  [1440, 900],
+  // A short window, whose header keeps to one line.
+  [800, 640],
+] as const)
   for (const language of ["ru", "en"] as const) {
-    const view = { width, language };
+    const view = { width, height, language };
+    const size = `${String(width)}x${String(height)}`;
     const text = catalogs[language].terminal.role;
     const frame = (page: Page, path: string) =>
       shot(page, { path, animations: "disabled" });
 
     test(
-      `the line of a working agent comes with the key and goes with the plan, ${language}, ${String(width)}`,
+      `the line of a working agent comes with the key and goes with the plan, ${language}, ${size}`,
       { tag: "@webkit" },
       async ({ page }, info) => {
         const words = text.keyReported("Claude Code");
@@ -149,7 +154,7 @@ for (const width of [390, 1440])
         await expect(stop).toBeInViewport({ ratio: 1 });
         await frame(
           page,
-          info.outputPath(`ade-1034-reported-${language}-${String(width)}.png`),
+          info.outputPath(`ade-1034-reported-${language}-${size}.png`),
         );
 
         await changeAccount(page, account("claude.ai", ago(0)));
@@ -158,7 +163,7 @@ for (const width of [390, 1440])
     );
 
     test(
-      `a held agent says when the key was named, and that the plan is back only after a newer check, ${language}, ${String(width)}`,
+      `a held agent says when the key was named, and that the plan is back only after a newer check, ${language}, ${size}`,
       { tag: "@webkit" },
       async ({ page }, info) => {
         const then = text.heldByKey(NAMED);
@@ -171,7 +176,7 @@ for (const width of [390, 1440])
         await stands(tab, then);
         await frame(
           page,
-          info.outputPath(`ade-1034-held-${language}-${String(width)}.png`),
+          info.outputPath(`ade-1034-held-${language}-${size}.png`),
         );
 
         // The account shows no key, and no newer check has said so.
@@ -188,7 +193,7 @@ for (const width of [390, 1440])
         await stands(tab, `${then} ${text.planAgain}`);
         await frame(
           page,
-          info.outputPath(`ade-1034-again-${language}-${String(width)}.png`),
+          info.outputPath(`ade-1034-again-${language}-${size}.png`),
         );
       },
     );
@@ -201,7 +206,7 @@ test(
     const text = ru.terminal.role;
     const tab = await opensTheTab(
       page,
-      { width: 390, language: "ru" },
+      { width: 390, height: 844, language: "ru" },
       works,
       account("api_key", ago(1), "api_key"),
     );
