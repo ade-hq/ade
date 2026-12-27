@@ -1027,6 +1027,38 @@ test("@chromium an account just signed in to is asked about extra charges, and a
 });
 
 test(
+  "ADE-1023 open account details keep one charge announcement after sign-in",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const { row } = await openSignIn(
+      page,
+      "claude_code",
+      { state: "signed_out" },
+      "unknown",
+    );
+    const details = row.getByRole("button", {
+      name: "Подробнее: Рабочий",
+      exact: true,
+    });
+    if ((await details.getAttribute("aria-expanded")) === "false")
+      await details.click();
+    await expect(details).toHaveAttribute("aria-expanded", "true");
+
+    await endSignIn(page, { kind: "unix_code", code: 0 });
+    await reportSignIn(page, { state: "signed_in", identity: "Fixture User" });
+    const words = ru.accounts.extraCharges;
+    const status = row.getByRole("status").filter({ hasText: signedInResult });
+    await expect(status).toContainText(words.unchecked);
+    await expect(row.getByText(words.unchecked, { exact: true })).toHaveCount(
+      1,
+    );
+    await expect(
+      row.getByRole("button", { name: words.check, exact: true }),
+    ).toHaveCount(1);
+  },
+);
+
+test(
   "a previously signed-out account succeeds when its check confirms sign-in after a nonzero exit",
   { tag: "@webkit" },
   async ({ page }, info) => {

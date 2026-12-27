@@ -737,8 +737,7 @@ function AccountItem(props: {
     account().overage === "unknown" &&
     account().extra_charges?.codex_top_up !== "dont_know" &&
     canCheckCharges();
-  const chargesAfterSignIn = () =>
-    !!signInConfirmed() && chargesUnknown() && !showChargeDetails();
+  const chargesAfterSignIn = () => !!signInConfirmed() && chargesUnknown();
   // Its only way on is the person's word about the folder (accounts.md 1.3).
   const replaced = () => refused() === "changed";
   // Another person than the account's own is signed in there, both by name.
