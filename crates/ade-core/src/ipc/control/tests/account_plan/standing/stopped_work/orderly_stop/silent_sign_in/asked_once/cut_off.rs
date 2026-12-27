@@ -210,13 +210,20 @@ async fn a_try_for_another_account_leaves_the_repeat_its_time() {
     client_says(&team.pair.second, "open");
     within_the_hour("the one look", || asked(&team) > 1).await;
     let tries = traced(&team.core, TRIED);
-    let until = timestamp(now() + 10_000);
+    let until = timestamp(now() + 9_000);
     let named = until.clone();
     closed_within_the_question(&mut team, &role, "claude.ai", move |skip| {
-        skip["unanswered"]["since"] = json!(timestamp(now()));
+        // The time of the one more look has passed, so any other try would end the wait.
+        skip["unanswered"]["since"] = json!(timestamp(now() - 6_000));
         skip["until"] = json!(named);
     })
     .await;
+    // The try that the stop cut off says too that it found nobody.
+    within_the_hour("the end of the try that was cut off", || {
+        traced(&team.core, TRIED) > tries
+    })
+    .await;
+    let tries = traced(&team.core, TRIED);
     let terminal = role.terminal["id"].as_str().unwrap();
     under_lock(&team.core, || {
         let db = team.core.db();
@@ -265,6 +272,10 @@ async fn a_recovery_that_waits_has_no_end_of_these_questions_beside_it() {
         team.core.service().accounts.proofs.age(MINUTE);
         let recovery = json!({"role_id": role.id, "on_reboot": false, "on_reset": true,
             "on_crash": false, "authority": "ade", "expect_revision": 0});
+        let silent = |core: &Core| {
+            let known = skipped(core, &role.terminal);
+            known.iter().any(|skip| skip["unanswered"].is_object())
+        };
         if !told_first {
             ok(&team.owner.req("account.update", unknown.clone()).await);
             ok(&team.owner.req("role.recovery.set", recovery.clone()).await);
@@ -278,21 +289,28 @@ async fn a_recovery_that_waits_has_no_end_of_these_questions_beside_it() {
                 traced(&team.core, ASKED_LAST) > 0
             })
             .await;
+            assert!(silent(&team.core), "the tab names the end");
             ok(&team.owner.req("account.update", unknown).await);
             ok(&team.owner.req("role.recovery.set", recovery).await);
+            wait("the end to leave the tab", || {
+                (!silent(&team.core)).then_some(())
+            })
+            .await;
         }
         within_the_hour("the word that adehq goes on", || {
             work.ended(&team.core)["goes_on"] == true
         })
         .await;
-        let silent = || {
-            let known = skipped(&team.core, &role.terminal);
-            known.iter().any(|skip| skip["unanswered"].is_object())
-        };
-        wait("the end to leave the tab", || (!silent()).then_some(())).await;
+        wait("the questions to leave the tab", || {
+            (!silent(&team.core)).then_some(())
+        })
+        .await;
         two_looks(&team.core).await;
         for _ in 0..40 {
-            assert!(!silent(), "the end beside the recovery, told {told_first}");
+            assert!(
+                !silent(&team.core),
+                "the end beside the recovery, told {told_first}"
+            );
             let ended = work.ended(&team.core);
             assert_eq!(ended["goes_on"], true, "told {told_first}: {ended}");
             assert_eq!(ended["unanswered"], Value::Null, "{ended}");
