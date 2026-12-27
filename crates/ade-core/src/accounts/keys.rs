@@ -421,6 +421,7 @@ impl Service {
                         self.remember_key_access(id, slot, AccountKeyState::Stored);
                     }
                     self.record_key_models(&row, Err(failure));
+                    self.publish_account(row, false);
                     drop(pass);
                     let _ = self.retire_previous_keys(&handle, id);
                     return Err(error);
@@ -518,6 +519,11 @@ impl Service {
                     if let Some(pending) = pending.filter(is_key_retirement) {
                         drop(store);
                         self.verify_key_replay(&handle, &receipt, id, secret)?;
+                        self.remember_key_access(
+                            id,
+                            receipt.request.op_id,
+                            AccountKeyState::Stored,
+                        );
                         return self.finish_key_retirement(&handle, &pending, Interaction::Allowed);
                     }
                     return Err(failure);
