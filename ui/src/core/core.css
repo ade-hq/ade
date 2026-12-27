@@ -31,9 +31,13 @@
   margin: 0;
 }
 
-/* Each sentence stays on one line while both have the room. */
+/* The two sentences read as one text, and each stays on one line while both have the room. */
+.core-status[data-core="closing"] {
+  justify-content: flex-start;
+}
+
 .core-status[data-core="closing"] p {
-  flex-basis: auto;
+  flex: 0 1 auto;
 }
 
 .core-status[data-core="failed"] {
