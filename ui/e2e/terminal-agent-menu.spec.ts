@@ -48,6 +48,7 @@ async function openMenu(
   page: Page,
   options: {
     width?: number;
+    height?: number;
     language?: "en" | "ru";
     missingAccount?: boolean;
     missingProgram?: true | "codex";
@@ -71,7 +72,10 @@ async function openMenu(
   const language = options.language ?? "en";
   const missingClient =
     options.missingProgram === true ? "qwen_code" : options.missingProgram;
-  await page.setViewportSize({ width: options.width ?? 390, height: 844 });
+  await page.setViewportSize({
+    width: options.width ?? 390,
+    height: options.height ?? 844,
+  });
   await page.addInitScript(
     (chosen) => localStorage.setItem("ade.ui.language.v1", chosen),
     language,
@@ -1143,6 +1147,7 @@ test("a confirmed paid restart keeps terminal focus when its event comes first",
 }) => {
   await openMenu(page, {
     width: 1200,
+    height: 650,
     restart: true,
     key: true,
     restartReply: "hold",
@@ -1156,6 +1161,10 @@ test("a confirmed paid restart keeps terminal focus when its event comes first",
     .click();
   const tab = page.locator(`[role="tab"][data-terminal="${stoppedTab.id}"]`);
   await expect(tab).toHaveAttribute("data-state", "running");
+  // The compact header still has an action button after the generation changes.
+  await expect(
+    page.locator(".terminal-standalone-menu > button"),
+  ).toBeVisible();
   expect(await restarts(page)).toHaveLength(1);
   await page.evaluate(() =>
     window.dispatchEvent(new Event("ade-fixture-restart-reply")),
