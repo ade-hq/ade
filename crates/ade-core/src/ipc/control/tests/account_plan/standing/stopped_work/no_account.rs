@@ -917,29 +917,71 @@ async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
         store.update_move_block_skips(&block).unwrap();
     }
     let accounts = [(&pair.first, None), (&pair.second, None)];
-    plan(&core, &pair.project, &accounts, &[], false);
+    let baseline = std::env::var("ADE_1071_BASELINE").unwrap_or_else(|_| "journal".into());
+    let terminal = worker.started["terminal"]["id"].as_str().unwrap();
+    let mut editor = if baseline == "wire" {
+        Some(directory_test_picker(&core).await)
+    } else {
+        None
+    };
+    let mut events = if let Some(editor) = &mut editor {
+        let mut subscribed = limit_tab_events(&core).await;
+        probe_set_moves(editor, &pair.project, false).await;
+        let disabled = probe_limit_updates(&mut subscribed, &worker).await;
+        eprintln!("ADE1071 wire disable events={disabled:?}");
+        assert_eq!(disabled, vec![json!(false)], "the wire disable sends false");
+        subscribed
+    } else {
+        plan(&core, &pair.project, &accounts, &[], false);
+        if baseline == "snapshot" {
+            let mut subscribed = window_with_limit_answer(&core).await;
+            let reply = subscribed
+                .req(
+                    "events.subscribe",
+                    json!({"topics": ["terminals"], "snapshot": true}),
+                )
+                .await;
+            let snapshot = ok(&reply)["snapshot"]["terminals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tab| tab["id"] == terminal)
+                .unwrap();
+            eprintln!("ADE1071 snapshot baseline={}", snapshot["limit_goes_on"]);
+            assert_eq!(snapshot["limit_goes_on"], false, "subscription sees false");
+            subscribed
+        } else {
+            limit_tab_events(&core).await
+        }
+    };
     let mut window = window_with_limit_answer(&core).await;
     assert_eq!(
         tab_after_limit(&mut window, &pair, &worker).await["limit_goes_on"],
         false
     );
-    let mut events = limit_tab_events(&core).await;
     let order = std::env::var("ADE_1071_ORDER").ok();
     if order.as_deref() == Some("read-first") {
         assert!(limit_tab_answers(&mut events, &worker).await.is_empty());
         eprintln!("ADE1071 drained the subscription before re-enabling moves");
     }
 
-    plan(&core, &pair.project, &accounts, &[], true);
     let service = core.service();
-    service
-        .pty
-        .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
+    service.hub.trace_stopped_limit_baseline(terminal);
+    let mut answers = if let Some(editor) = &mut editor {
+        probe_set_moves(editor, &pair.project, true).await;
+        probe_limit_updates(&mut events, &worker).await
+    } else {
+        plan(&core, &pair.project, &accounts, &[], true);
+        service
+            .pty
+            .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
+        Vec::new()
+    };
     if let Some(ref order) = order {
         eprintln!("ADE1071 followed the plan before the final drain ({order})");
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    let answers = limit_tab_answers(&mut events, &worker).await;
+    answers.extend(limit_tab_answers(&mut events, &worker).await);
     let tab = tab_after_limit(&mut window, &pair, &worker).await;
     {
         let store = store(&core);
@@ -948,7 +990,7 @@ async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
         let block = store.active_move_block(terminal).unwrap();
         let successor = store.account(&pair.second.id).unwrap().unwrap();
         eprintln!(
-            "ADE1071 diagnostic order={order:?} moves={} events={answers:?} fresh={:?} \
+            "ADE1071 diagnostic baseline={baseline} order={order:?} moves={} events={answers:?} fresh={:?} \
              generation={} gate_stop={} view_skips={} stored_skips={:?} \
              successor_failure={:?} successor_reading={:?}",
             store.moves_by_itself(&pair.project).unwrap(),
@@ -966,6 +1008,33 @@ async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
         vec![json!(true)],
         "switching on moves sends the stopped tab with its known successor"
     );
+}
+
+async fn probe_set_moves(editor: &mut Client, project: &str, auto_move: bool) {
+    let shown = editor
+        .req("account.plan.get", json!({"project_id": project}))
+        .await;
+    let shown = ok(&shown);
+    let mut plan = shown["plan"].clone();
+    plan["auto_move"] = json!(auto_move);
+    let saved = editor
+        .req(
+            "account.plan.set",
+            json!({"project_id": project, "revision": shown["revision"], "plan": plan}),
+        )
+        .await;
+    assert_eq!(ok(&saved)["plan"]["auto_move"], auto_move);
+}
+
+async fn probe_limit_updates(window: &mut Client, worker: &Worker) -> Vec<Value> {
+    let deadline = tokio::time::Instant::now() + BOUND;
+    loop {
+        let answers = limit_tab_answers(window, worker).await;
+        if !answers.is_empty() || tokio::time::Instant::now() >= deadline {
+            return answers;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

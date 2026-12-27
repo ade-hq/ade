@@ -1,4 +1,4 @@
-name: ADE-1071 stopped-tab fresh read and events
+name: ADE-1071 stopped-tab subscription baseline
 on:
   push:
     branches: ["DXVSI/probe-ade-1071-real-old-client"]
@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   trace:
-    name: Read the stopped tab and successor in both orders
+    name: Compare journal, snapshot and wire plan in both orders
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -36,7 +36,7 @@ jobs:
           binary=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "ade_core" and .profile.test and .executable != null) | .executable' cargo-artifacts.jsonl)
           test -x "$binary"
           echo "ADE_1071_BINARY=$binary" >> "$GITHUB_ENV"
-      - name: Compare the events to a fresh tab read in both orders
+      - name: Exercise each baseline after the older-client stop
         run: bash scripts/ci/probe-ade-1071-bounds.sh diagnostic
       - name: Preserve raw case logs
         if: ${{ always() }}

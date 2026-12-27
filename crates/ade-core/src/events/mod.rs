@@ -693,6 +693,17 @@ impl Hub {
     }
 
     #[cfg(test)]
+    pub(crate) fn trace_stopped_limit_baseline(&self, terminal: &str) {
+        let state = self.lock();
+        let last = state.stopped_limits.get(terminal);
+        eprintln!(
+            "ADE1071 hub head={} last={:?}",
+            state.head,
+            last.map(|view| (view.generation, view.answer, &view.block))
+        );
+    }
+
+    #[cfg(test)]
     pub(crate) fn published_stopped_limits(&self) -> usize {
         self.lock().stopped_limits.len()
     }

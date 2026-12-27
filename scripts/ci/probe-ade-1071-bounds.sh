@@ -16,15 +16,34 @@ exercise() {
 case "${1:?Name the ADE-1071 probe step}" in
   diagnostic)
     failures=0
-    for order in read-first update-first; do
-      status=0
-      ADE_1071_ORDER="$order" exercise "$order" "$case_name" --exact || status=$?
-      if ! grep -Fq "ADE1071 diagnostic order=Some(\"$order\")" "ade1071-logs/$order.log"; then
-        printf 'ADE1071 %s: the diagnostic was not reached\n' "$order"
-        failures=$((failures + 1))
-      fi
-      printf 'ADE1071 %s: one round, exit %d\n' "$order" "$status"
-      if [[ "$status" != 0 ]]; then
+    for baseline in journal snapshot wire; do
+      proved=0
+      for order in read-first update-first; do
+        status=0
+        name="$baseline-$order"
+        log="ade1071-logs/$name.log"
+        ADE_1071_BASELINE="$baseline" ADE_1071_ORDER="$order" \
+          exercise "$name" "$case_name" --exact || status=$?
+        printf 'ADE1071 %s: one round, exit %d\n' "$name" "$status"
+        if ! grep -Fq 'ADE1071 hub head=' "$log"; then
+          continue
+        fi
+        if [[ "$baseline" == journal ]]; then
+          if [[ "$status" == 101 ]] &&
+            grep -Fq 'events=[] fresh=Some(Bool(true))' "$log" &&
+            grep -Fq 'switching on moves sends the stopped tab with its known successor' "$log"; then
+            proved=$((proved + 1))
+          fi
+          continue
+        fi
+        if [[ "$status" == 0 ]] &&
+          grep -Fq 'events=[Bool(true)] fresh=Some(Bool(true))' "$log" &&
+          grep -Fq 'test result: ok. 1 passed; 0 failed;' "$log"; then
+          proved=$((proved + 1))
+        fi
+      done
+      printf 'ADE1071 %s: %d of 2 matched the expected outcome\n' "$baseline" "$proved"
+      if [[ "$proved" != 2 ]]; then
         failures=$((failures + 1))
       fi
     done
