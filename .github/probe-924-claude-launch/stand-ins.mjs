@@ -152,7 +152,7 @@ async function caseRun(executable, binary, mode, row) {
     if (result && /^[a-z0-9_/= -]+$/iu.test(result)) console.log(result);
     else {
       for (const line of output.split("\n")) {
-        if (/^ADE924 (?:stage=[a-z-]+|start=[a-z-]+ ok=(?:true|false) code=[a-z_.]+ reason=[a-z_.]+ field=[a-z_.]+ kind=[a-z_.]+ host=[a-z0-9.-]+ detail_names=[a-z_.,]*)$/u.test(line))
+        if (/^ADE924 (?:stage=[a-z-]+|start=[a-z-]+ ok=(?:true|false) code=[a-z_.]+ reason=[a-z_.]+ field=[a-z_.]+ kind=[a-z_.]+ host=[a-z0-9.-]+ pointer=[a-z0-9_/]+ detail_names=[a-z_.,]*)$/u.test(line))
           console.log(line);
       }
       const stderr = Buffer.concat(errors).toString();

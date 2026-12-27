@@ -59,8 +59,20 @@ fn start_result(stage: &str, reply: &Value) {
         Some(_) => "other-host",
         None => "none",
     };
+    let pointer = details["pointer"]
+        .as_str()
+        .filter(|value| {
+            value.starts_with("/args")
+                && value.len() <= 96
+                && value.bytes().all(|byte| {
+                    byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || matches!(byte, b'_' | b'/')
+                })
+        })
+        .unwrap_or("none");
     println!(
-        "ADE924 start={stage} ok={} code={} reason={} field={} kind={} host={host} detail_names={fields}",
+        "ADE924 start={stage} ok={} code={} reason={} field={} kind={} host={host} pointer={pointer} detail_names={fields}",
         reply["ok"] == true,
         identifier(error["code"].as_str()),
         identifier(details["reason"].as_str()),
@@ -147,7 +159,7 @@ fn linked_key_turn_uses_the_real_ade_launch() {
     let args = json!({
         "project_id": project, "role": {"key":"probe", "title":"Probe"},
         "client":"claude_code", "account_id":id, "cwd":{"kind":"project"},
-        "control":{"set":"probe"}, "prompt":"Reply to this fixture.",
+        "control":{"set":"worker"}, "prompt":"Reply to this fixture.",
     });
     println!("ADE924 stage=unadmitted");
     let refused = core.fixture_reply("agent.start", args.clone());
