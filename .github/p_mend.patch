@@ -1,0 +1,270 @@
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in.rs
+index ccc027e..ac52650 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in.rs
+@@ -8,6 +8,7 @@ use crate::ipc::control::tests::account_plan::choice::nearly_used;
+ 
+ mod asked_once;
+ mod by_name;
++mod one_time;
+ mod under_way;
+ 
+ const ASKED_LAST: &str = "notifications.sign_in_unanswered";
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/one_time.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/one_time.rs
+new file mode 100644
+index 0000000..59287e3
+--- /dev/null
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/one_time.rs
+@@ -0,0 +1,40 @@
++//! A look at the waits has one time: what it decides and what it writes on the work go by the same one
++//! (docs/contracts/accounts.md 5.3).
++use super::*;
++use crate::pty::lifecycle::managed_plan::looks_at;
++
++/// Event: the time of the next question passes while the core looks at the waits. That look finds
++/// nothing to do yet, so the work goes on saying that the agent goes on, and from when.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_time_that_passes_within_a_look_takes_no_word_from_the_work() {
++    let (team, role, work) = waits_for_the_client().await;
++    let terminal = role.terminal["id"].as_str().unwrap();
++    let service = team.core.service();
++    let shared = service.store_handle().unwrap();
++    // The looks of the core itself stand still while the case has the store.
++    let mut store = wait("a wait with no try under way", || {
++        let store = shared.lock().unwrap();
++        (!service.pty.gate_moves(terminal)).then_some(store)
++    })
++    .await;
++    let mut waits = skipped(&team.core, &role.terminal);
++    assert_eq!(waits.len(), 1, "{waits:?}");
++    let until = now() - 1;
++    waits[0]["unanswered"]["since"] = json!(timestamp(until - 1_000));
++    waits[0]["until"] = json!(timestamp(until));
++    let changed = "UPDATE account_move_blocks SET skipped = ?2
++                   WHERE terminal_id = ?1 AND cleared_at IS NULL";
++    let values = params![terminal, json!(waits).to_string()];
++    assert_eq!(team.core.db().execute(changed, values).unwrap(), 1);
++
++    let nothing_due = looks_at(&service, &mut store, until - 1);
++    let on_the_work = work.ended(&team.core);
++    drop(store);
++    assert!(nothing_due, "the look was to come before the end");
++    println!("on the work after the look: {on_the_work}");
++    assert_eq!(
++        on_the_work["goes_on"], true,
++        "the word is lost: {on_the_work}"
++    );
++    assert_eq!(on_the_work["until"], timestamp(until), "{on_the_work}");
++}
+diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan.rs b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+index a1141a4..cf7a394 100644
+--- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
++++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+@@ -1346,7 +1346,7 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
+     if service.pty.check_stopping().is_err() {
+         return;
+     }
+-    let ended = ended_waits(service, &mut shared.lock().expect("store poisoned"));
++    let ended = ended_waits(service, &mut shared.lock().expect("store poisoned"), now());
+     let Ok(ended) = ended else {
+         service.trace("account.end_follow_failed");
+         return;
+@@ -1361,12 +1361,12 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
+ }
+ 
+ /// The tabs with an end that has come, each with the accounts whose kept reserve ended, and without
+-/// those whose own look is still to come.
++/// those whose own look is still to come. `at`: the time of this look.
+ fn ended_waits(
+     service: &std::sync::Arc<Service>,
+     store: &mut Store,
++    at: i64,
+ ) -> Result<Vec<(TerminalRecord, Apart)>> {
+-    let at = now();
+     let mut ended = Vec::new();
+     let mut blocks = Vec::<AccountMoveBlocked>::new();
+     for reason in [
+@@ -1426,7 +1426,7 @@ fn ended_waits(
+                 store
+                     .update_move_block_skips(&block)
+                     .map_err(store_failure)?;
+-                crate::tasks::ended::account_follows(service, store, &block.terminal_id);
++                crate::tasks::ended::account_follows_at(service, store, &block.terminal_id, at);
+                 let row = super::terminal(store, &block.terminal_id)?;
+                 service.pty.publish_updated(service, store, row)?;
+                 continue;
+@@ -1450,13 +1450,20 @@ fn ended_waits(
+             };
+             ended.push((row, apart));
+         } else if (block.skipped.iter()).any(|skip| gives_a_try(skip) && skip.until.is_some()) {
+-            // The project can stop moving its agents while this one waits.
+-            crate::tasks::ended::account_follows(service, store, &block.terminal_id);
++            // The project can stop moving its agents while this one waits. By a later time than this
++            // look's own the wait could seem over, and no try has begun.
++            crate::tasks::ended::account_follows_at(service, store, &block.terminal_id, at);
+         }
+     }
+     Ok(ended)
+ }
+ 
++/// One look at the waits at this time. Whether it found nothing to try.
++#[cfg(test)]
++pub(crate) fn looks_at(service: &std::sync::Arc<Service>, store: &mut Store, at: i64) -> bool {
++    ended_waits(service, store, at).is_ok_and(|ended| ended.is_empty())
++}
++
+ /// The project's plan has changed: a stopped agent that waits for the end of a reserve goes on
+ /// there only while the plan has that account and moves its agents, and its tab says so.
+ pub(super) fn follow_plan(service: &Service, shared: &SharedStore, project: &str) {
+diff --git a/crates/ade-core/src/tasks/ended.rs b/crates/ade-core/src/tasks/ended.rs
+index 5492833..a50efdd 100644
+--- a/crates/ade-core/src/tasks/ended.rs
++++ b/crates/ade-core/src/tasks/ended.rs
+@@ -36,7 +36,7 @@ pub(crate) use own::{
+     untold,
+ };
+ use way_on::WayOn;
+-pub(crate) use way_on::account_follows;
++pub(crate) use way_on::{account_follows, account_follows_at};
+ 
+ /// A person at the tab may answer, sign in or write; then nobody else has to hear of it.
+ const PERSON_BOUND: Millis = 60_000;
+@@ -267,7 +267,7 @@ impl Look<'_> {
+         let way = if reason == Reason::NoAccount {
+             let block = store.active_move_block(self.terminal)?;
+             let role = &self.adapter.binding.role_id;
+-            WayOn::of(store, role, self.terminal, block.as_ref())?
++            WayOn::of(store, role, self.terminal, block.as_ref(), self.at)?
+         } else {
+             WayOn::default()
+         };
+@@ -836,7 +836,7 @@ pub(crate) fn no_account(
+         }) else {
+             continue;
+         };
+-        let way = WayOn::of(store, role, terminal, block).map_err(|_| internal())?;
++        let way = WayOn::of(store, role, terminal, block, at).map_err(|_| internal())?;
+         let stop = Stop {
+             wait: block.map(|block| block.block_id.clone()),
+             until: way.until,
+diff --git a/crates/ade-core/src/tasks/ended/own.rs b/crates/ade-core/src/tasks/ended/own.rs
+index 69f622d..8fe9dd7 100644
+--- a/crates/ade-core/src/tasks/ended/own.rs
++++ b/crates/ade-core/src/tasks/ended/own.rs
+@@ -668,7 +668,7 @@ pub(crate) fn after_stop(
+         .as_ref()
+         .is_some_and(|own| own.reason == TaskWorkerEndedReason::AtLimit);
+     if block.is_some() || (none_free && full) {
+-        let way = WayOn::of(store, &role, terminal, block.as_ref())?;
++        let way = WayOn::of(store, &role, terminal, block.as_ref(), now())?;
+         return Ok(AfterStop {
+             no_account: true,
+             goes_on: way.goes_on,
+diff --git a/crates/ade-core/src/tasks/ended/way_on.rs b/crates/ade-core/src/tasks/ended/way_on.rs
+index cb3caae..69dfae7 100644
+--- a/crates/ade-core/src/tasks/ended/way_on.rs
++++ b/crates/ade-core/src/tasks/ended/way_on.rs
+@@ -25,11 +25,13 @@ pub(super) struct WayOn {
+ }
+ 
+ impl WayOn {
++    /// `at`: the time of the look that asks, which goes by the same one.
+     pub(super) fn of(
+         store: &Store,
+         role: &str,
+         terminal: &str,
+         block: Option<&AccountMoveBlocked>,
++        at: Millis,
+     ) -> Result<Self, StoreError> {
+         let Some(row) = store.terminal(terminal)? else {
+             return Ok(Self::default());
+@@ -70,14 +72,13 @@ impl WayOn {
+         // model"; accounts.md 5.3), and an open recovery looks by itself.
+         let tries =
+             moves && !ordered && (ended.is_none() || (adapter.stopped_by_plan() && open.is_none()));
+-        let held = first_end(block, MoveSkipReason::AccountHeld, true);
+-        let overload = first_end(block, MoveSkipReason::ModelOverloaded, true);
++        let held = first_end(block, MoveSkipReason::AccountHeld, true, at);
++        let overload = first_end(block, MoveSkipReason::ModelOverloaded, true, at);
+         // Only a project that moves its agents has a time here.
+-        let kept = first([
+-            first_end(block, MoveSkipReason::Slowed, true),
+-            first_end(block, MoveSkipReason::ReadingUnknown, true),
+-        ]);
+-        let next = first([overload.clone(), kept.clone()]);
++        let kept = [MoveSkipReason::Slowed, MoveSkipReason::ReadingUnknown]
++            .map(|reason| first_end(block, reason, true, at));
++        let kept = first(kept, at);
++        let next = first([overload.clone(), kept.clone()], at);
+         // The core tries again when another version of the client is installed, whenever that is.
+         let another_version = block.is_some_and(|block| {
+             block
+@@ -96,9 +97,9 @@ impl WayOn {
+                 None => own_reset(&adapter),
+             };
+             // Another account takes the agent only where the project moves its agents.
+-            let held = first_end(block, MoveSkipReason::AccountHeld, moves);
++            let held = first_end(block, MoveSkipReason::AccountHeld, moves, at);
+             (
+-                first([own, held, overload.filter(|_| moves), kept.clone()]),
++                first([own, held, overload.filter(|_| moves), kept.clone()], at),
+                 true,
+             )
+         } else if next.is_some() && tries {
+@@ -157,18 +158,18 @@ fn first_end(
+     block: Option<&AccountMoveBlocked>,
+     reason: MoveSkipReason,
+     any: bool,
++    at: Millis,
+ ) -> Option<Timestamp> {
+     let block = block?;
+     let skipped = block
+         .skipped
+         .iter()
+         .filter(|skip| skip.reason == reason && (any || skip.account_id == block.from_account_id));
+-    first(skipped.map(|skip| skip.until.clone()))
++    first(skipped.map(|skip| skip.until.clone()), at)
+ }
+ 
+-/// The first of these times that is still to come.
+-fn first(times: impl IntoIterator<Item = Option<Timestamp>>) -> Option<Timestamp> {
+-    let at = now();
++/// The first of these times that is still to come at this one.
++fn first(times: impl IntoIterator<Item = Option<Timestamp>>, at: Millis) -> Option<Timestamp> {
+     let ahead = times
+         .into_iter()
+         .flatten()
+@@ -179,12 +180,22 @@ fn first(times: impl IntoIterator<Item = Option<Timestamp>>) -> Option<Timestamp
+ /// The hold, the overload, the kept reserve or the recovery behind this tab's `no_account` has
+ /// changed: what stands on the work follows. Nobody hears of it a second time.
+ pub(crate) fn account_follows(service: &Service, store: &mut Store, terminal: &str) {
+-    if follow_account(service, store, terminal).is_err() {
++    account_follows_at(service, store, terminal, now());
++}
++
++/// The same for a look that has a time of its own.
++pub(crate) fn account_follows_at(service: &Service, store: &mut Store, terminal: &str, at: Millis) {
++    if follow_account(service, store, terminal, at).is_err() {
+         service.trace("tasks.account_follow_failed");
+     }
+ }
+ 
+-fn follow_account(service: &Service, store: &mut Store, terminal: &str) -> Result<(), TaskFault> {
++fn follow_account(
++    service: &Service,
++    store: &mut Store,
++    terminal: &str,
++    at: Millis,
++) -> Result<(), TaskFault> {
+     let Some(role) = store.role_id(terminal).map_err(|_| internal())? else {
+         return Ok(());
+     };
+@@ -202,7 +213,7 @@ fn follow_account(service: &Service, store: &mut Store, terminal: &str) -> Resul
+             continue;
+         };
+         let block = store.active_move_block(terminal).map_err(|_| internal())?;
+-        let way = WayOn::of(store, &role, terminal, block.as_ref()).map_err(|_| internal())?;
++        let way = WayOn::of(store, &role, terminal, block.as_ref(), at).map_err(|_| internal())?;
+         let ended = TaskWorkerEnded {
+             until: way.until,
+             goes_on: way.goes_on.then_some(true),
