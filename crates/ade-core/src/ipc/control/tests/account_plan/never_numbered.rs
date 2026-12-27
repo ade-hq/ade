@@ -615,17 +615,43 @@ async fn an_agent_starts_on_its_account_without_a_number_only_while_the_client_n
 }
 
 /// Event: the same agent, and the person has signed its account in with the token of their
-/// subscription outside adehq, so only the client knows of it. The agent's start goes there while the
-/// client names the token, and a key or no answer refuses it as before.
+/// subscription outside adehq, so only the client knows of it. Its word alone does not say who pays,
+/// so the agent's start goes nowhere, as with a key or no answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_agent_starts_on_its_account_without_a_number_where_only_the_client_knows_of_the_token()
-{
+async fn an_agent_starts_nobody_on_its_account_where_only_the_client_knows_of_the_token() {
     let Some(mut case) = Case::new().await else {
         return;
     };
     let own = case.account("own").await;
     works_on_all(&case.core, &case.project);
     let mut pm = case.pm(&own).await;
+    for (key, method, code) in [
+        ("first", "oauth_token", "no_account"),
+        ("on-a-key", "api_key", "no_account"),
+        ("after-a-key", "oauth_token", "no_account"),
+        ("on-silence", "silent", "conflict"),
+        ("after-silence", "oauth_token", "no_account"),
+    ] {
+        fs::write(own.home.join("auth-method"), method).unwrap();
+        let answer = unnamed(&mut pm, &case.project, key).await;
+        println!("{key}, {method}: {answer}");
+        assert_eq!(answer["error"]["code"], code, "{key}: {answer}");
+        assert_no_launch(&case.core);
+        assert!(!case.numbered(&own), "{key}");
+    }
+}
+
+/// Event: the same, and the token stands in the account's settings. The agent's start goes there while
+/// the client names the token, and a key or no answer refuses it as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_starts_on_its_account_without_a_number_where_the_settings_name_the_token() {
+    let Some(mut case) = Case::new().await else {
+        return;
+    };
+    let own = case.account("own").await;
+    works_on_all(&case.core, &case.project);
+    let mut pm = case.pm(&own).await;
+    payer_files::Names::Token.written(&case.core, &own);
     for (key, method, code) in [
         ("first", "oauth_token", None),
         ("on-a-key", "api_key", Some("no_account")),
@@ -657,6 +683,7 @@ async fn an_agent_that_names_its_own_account_with_a_token_needs_a_number_with_ro
     works_on_all(&case.core, &case.project);
     let mut pm = case.pm(&own).await;
     case.signed_in_with(&own, Some("oauth_token"));
+    payer_files::Names::Token.written(&case.core, &own);
 
     let refused = names(&mut pm, &case.project, "named", &own).await;
     println!("named, without a number: {refused}");
