@@ -13,8 +13,40 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
+  compile:
+    name: Compile on Linux
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun run build
+      - name: Compile the library's tests
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+
   loopback:
     name: Windows loopback (${{ matrix.run }} of 3)
+    needs: compile
     if: github.repository == 'ade-hq/ade'
     runs-on: windows-2025
     timeout-minutes: 75
@@ -73,7 +105,17 @@ jobs:
       - name: Stops over three seconds and the red cases
         if: always()
         run: |
-          cp "$(cygpath -u 'D:\t\stops.txt')" out/stops.txt 2>/dev/null || echo "no stop of a core took over three seconds" > out/stops.txt
+          if ! grep -aq '^test result' out/3-loopback.log; then
+            echo "NO RESULT: no test program ran to its result, so nothing is measured"
+            exit 1
+          fi
+          echo "programs with a result: $(grep -ac '^test result' out/3-loopback.log), cargo's exit code $(cat out/3-loopback.exit 2>/dev/null || echo none, the run was cut off)"
+          if ! cp "$(cygpath -u 'D:\t\stops.txt')" out/stops.txt; then
+            echo "NO STOPS FILE: no stop was recorded, so nothing is measured"
+            exit 1
+          fi
+          echo "== the longest stops of the job, whatever their length"
+          awk -F'|' '/^MAX/ { split($3, w, " "); printf "%d\t%s\n", w[2], $0 }' out/stops.txt | sort -rn | cut -f2- | sed -n 1,3p
           echo "== stops over three seconds, longest first"
           awk -F'|' '/^STOP/ { split($3, w, " "); printf "%d\t%s\n", w[2], $0 }' out/stops.txt | sort -rn | cut -f2- | sed -n 1,60p
           echo "== counted: $(grep -c '^STOP' out/stops.txt) stops over three seconds, $(grep -c 'released false' out/stops.txt) not released in the bound"

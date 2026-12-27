@@ -1246,15 +1246,15 @@ async fn accept_local(
     }
 }
 
+pub(crate) fn probe78(service: &Service, step: impl Into<String>) {
+    ade_platform::probe78::step(&service.platform.paths.dirs().data, step);
+}
+
 /// A timer of `supervise` that works on a blocking thread. No pass starts while the last one still
 /// runs: where another program holds the database, passes would queue up for the core's store
 /// lock, each to wait for that program in its turn, and a person's request behind them. What a
 /// pass that did not start would have done is still owed to the next one.
 #[derive(Default)]
-pub(crate) fn probe78(service: &Service, step: impl Into<String>) {
-    ade_platform::probe78::step(&service.platform.paths.dirs().data, step);
-}
-
 struct Timer(Arc<tokio::sync::Mutex<()>>);
 
 impl Timer {
