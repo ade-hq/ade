@@ -10,9 +10,13 @@ const HOUR: i64 = 60 * MINUTE;
 
 /// A core that looks at its recoveries twenty times a second, and a worker with its turn over.
 async fn team() -> (Core, Client, Pair, Worker) {
+    team_with_config(RECOVERY).await
+}
+
+async fn team_with_config(config: &str) -> (Core, Client, Pair, Worker) {
     let core = Core::start_fixture(
         FakeContainment::Cgroup,
-        RECOVERY,
+        config,
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
     let mut owner = core.owner().await;
@@ -843,10 +847,27 @@ async fn the_limit_tab_follows_a_subscription_added_by_import() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
-    let (core, mut owner, pair, worker) = team().await;
+    let asks = has_a_probe();
+    let config = if asks {
+        format!("{RECOVERY}reading_min_interval_ms = 1\n")
+    } else {
+        RECOVERY.to_owned()
+    };
+    let (core, mut owner, pair, worker) = team_with_config(&config).await;
     recovers(&core, &mut owner, &worker, false).await;
     let free = now() + 2 * HOUR;
-    nearly_used(&core, &pair.second, 94, free);
+    if asks {
+        // Start the worker before replacing Claude Code with a version that cannot report usage.
+        let bin = core.root.path().canonicalize().unwrap().join("bin");
+        fs::write(bin.join("claude-version"), "2.1.317").unwrap();
+        fs::write(bin.join("claude"), "2.1.317").unwrap();
+        core.service().accounts.proofs.age(MINUTE);
+        under_lock(&core, || {
+            pair.second.reading_at(&core, 20, free, now() - 10 * MINUTE);
+        });
+    } else {
+        nearly_used(&core, &pair.second, 94, free);
+    }
     pair.first.reading(&core, 100, now() + 3 * HOUR);
     // The account clock can stop the agent first. Join this project check so it
     // cannot pick up the later plan change alongside the check for that change.
@@ -855,10 +876,33 @@ async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
     tokio::task::spawn_blocking(move || service.pty.test_enforce_gate_scope(&service, scope))
         .await
         .unwrap();
-    says(&core, &worker.work, "at the stop", Some(free), true).await;
-
-    // A successor that waits for a client version is known, but has no retry date.
-    {
+    if asks {
+        says(&core, &worker.work, "at the stop", None, true).await;
+        let store = store(&core);
+        let store = store.lock().unwrap();
+        let target = store.account(&pair.second.id).unwrap().unwrap();
+        assert!(matches!(
+            target.limit_failure,
+            Some((
+                crate::wire::usage::UsageNoneWhy::ClaudeVersionUnsupported,
+                _
+            ))
+        ));
+        let terminal = worker.started["terminal"]["id"].as_str().unwrap();
+        let block = store.active_move_block(terminal).unwrap().unwrap();
+        let skip = block
+            .skipped
+            .iter()
+            .find(|skip| skip.account_id == pair.second.id)
+            .unwrap();
+        assert_eq!(
+            skip.client_version,
+            Some(crate::wire::accounts::ClientVersion::TooOld)
+        );
+        assert_eq!(skip.until, None);
+    } else {
+        says(&core, &worker.work, "at the stop", Some(free), true).await;
+        // Windows cannot ask for usage. Keep its existing seeded skipped account.
         let store = store(&core);
         let store = store.lock().unwrap();
         let terminal = worker.started["terminal"]["id"].as_str().unwrap();
