@@ -1482,6 +1482,13 @@ function controlBridge(setup: BridgeSetup) {
     publish("account.added", { account });
   };
   Object.assign(window, { ADE_CONTROL_ACCOUNT: publishAccount });
+  const updateAccount: AccountProbe = (account) => {
+    setup.accounts = setup.accounts?.map((item) =>
+      item.id === account.id ? account : item,
+    );
+    publish("account.updated", { account });
+  };
+  Object.assign(window, { ADE_CONTROL_UPDATE_ACCOUNT: updateAccount });
 
   let initialBranchReadHeld = false;
   let branchSubscription: number | undefined;
@@ -1650,6 +1657,7 @@ function controlBridge(setup: BridgeSetup) {
       op === "role.set_profile" ||
       op === "role.apply_permission_default" ||
       op === "role.recovery.set" ||
+      op === "account.read_limits" ||
       op === "project.set_agent_mode" ||
       (op === "settings.set" &&
         (args.id === "terminal_history_lines" ||
@@ -2456,6 +2464,17 @@ export function addAccount(page: Page, account: Common_Account) {
       (
         window as unknown as { ADE_CONTROL_ACCOUNT: AccountProbe }
       ).ADE_CONTROL_ACCOUNT(account),
+    account,
+  );
+}
+
+/** The core publishes a fresh reading for an existing account. */
+export function updateAccount(page: Page, account: Common_Account) {
+  return page.evaluate(
+    (account) =>
+      (
+        window as unknown as { ADE_CONTROL_UPDATE_ACCOUNT: AccountProbe }
+      ).ADE_CONTROL_UPDATE_ACCOUNT(account),
     account,
   );
 }

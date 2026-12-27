@@ -1099,6 +1099,10 @@
   overflow-wrap: anywhere;
 }
 
+.extra-charges .extra-charges-top-up {
+  row-gap: var(--space-2);
+}
+
 .extra-charges :is(legend, fieldset > p) {
   flex: 1 1 100%;
   padding: 0;

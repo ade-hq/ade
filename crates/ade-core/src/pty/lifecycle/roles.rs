@@ -306,6 +306,8 @@ pub(super) struct LaunchOptions<'a> {
     /// The admission of a recovery has judged those gates on the account's record as it stands
     /// after an announced reset, which the stored reading cannot show: planning does not ask them.
     pub(super) gates_judged: bool,
+    /// The account already asked within this press. Its gates still use the current stored answer.
+    pub(super) asked_account: Option<&'a str>,
     /// How this start passes the gates when it does (`gated`, `gates_judged`): `Strict` for what
     /// adehq starts by itself.
     pub(super) gates: Gates,
@@ -1163,8 +1165,10 @@ impl Manager {
         let gates = Gates::of(&receipt.request.principal);
         let mut held_client = None;
         let mut unchecked = None;
+        let mut pressed_charges = super::managed_plan::PressedCharges::default();
         let (managed_plan, chosen) = {
-            let store = store.lock().expect("store poisoned");
+            let shared = store;
+            let store = shared.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
@@ -1211,15 +1215,49 @@ impl Manager {
                 if let Some(all) = plan.as_ref().filter(|plan| plan.plan.accounts.is_some()) {
                     let kind = start_kind(&store, caller, args, &receipt.request.principal, had)?;
                     let asker = super::managed_plan::Asker::of(&store, &receipt.request.principal)?;
-                    unchecked = super::managed_plan::unchecked_account(
-                        service,
-                        &store,
-                        (&project.id, &all.plan),
-                        kind,
-                        (bound, args.client.or(usual)),
-                        None,
-                        &asker,
-                    )?;
+                    let unchecked_account = |db: &Store| {
+                        super::managed_plan::unchecked_account(
+                            service,
+                            db,
+                            (&project.id, &all.plan),
+                            kind,
+                            (bound, args.client.or(usual)),
+                            None,
+                            &asker,
+                        )
+                    };
+                    let mut store = store;
+                    loop {
+                        unchecked = unchecked_account(&store)?;
+                        if asker != super::managed_plan::Asker::Person {
+                            break;
+                        }
+                        let Some(target) = pressed_charges.unchecked_target(
+                            service,
+                            &store,
+                            &project.id,
+                            unchecked.as_ref(),
+                        )?
+                        else {
+                            break;
+                        };
+                        let cwd = match &args.cwd {
+                            Some(AdapterCwd::Worktree { worktree_id }) => Cwd::Worktree {
+                                worktree_id: worktree_id.clone(),
+                            },
+                            _ => project_cwd(&project.id),
+                        };
+                        let location = role_location(service, &store, &project.id, &cwd)?;
+                        drop(store);
+                        pressed_charges.ask(service, target, location.cwd.as_path())?;
+                        store = shared.lock().expect("store poisoned");
+                        if let Some(result) = receipt.check(&*store)? {
+                            return Ok(result);
+                        }
+                        if super::managed_plan::read(&store, &project.id)?.as_ref() != Some(all) {
+                            return Err(super::managed_plan::changed());
+                        }
+                    }
                     if unchecked.is_some() {
                         plan = None;
                     }
@@ -1709,7 +1747,12 @@ impl Manager {
             let by_person = super::managed_plan::is_person(&receipt.request.principal);
             let mut walk = super::managed_plan::Walk::begins(service, !by_person);
             let pick = loop {
-                let choice = (asker.clone(), excluded.clone(), asked.clone());
+                let choice = (
+                    asker.clone(),
+                    excluded.clone(),
+                    asked.clone(),
+                    &mut pressed_charges,
+                );
                 let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
                 let pick = match super::managed_plan::choose_asked(
                     service, store, plan, request, offered, cwd, choice,
@@ -1940,6 +1983,7 @@ impl Manager {
                     .or_else(|| past.as_ref().map(|s| &s.binding)),
                 gated: true,
                 gates_judged: false,
+                asked_account: account_id.as_deref().filter(|id| pressed_charges.read(id)),
                 gates: (account_pick.as_ref()).map_or(gates, |pick| pick.gates(gates)),
                 codex_rights: None,
             },
@@ -2381,6 +2425,10 @@ impl Manager {
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
+                asked_account: route
+                    .as_ref()
+                    .filter(|route| route.charge_read)
+                    .map(|route| route.account_id.as_str()),
                 gates,
                 codex_rights: None,
             },
@@ -4036,7 +4084,15 @@ fn plan_launch(
         } else {
             Gates::Skipped
         };
-        let account = LaunchAccount::resolve(service, &resolve, cwd, &env, gates, managed)?;
+        let account = LaunchAccount::resolve(
+            service,
+            &resolve,
+            cwd,
+            &env,
+            gates,
+            managed,
+            options.asked_account,
+        )?;
         if role.client == AccountClient::QwenCode {
             service.apply_qwen_runtime(&mut env, &account.account_id)?;
         }

@@ -497,7 +497,7 @@ impl<'a> Accounts<'a> {
             };
             let mut row = new_account(client, view.label.clone(), kind, home, self.at);
             row.account.id.clone_from(&self.ids[index]);
-            row.account.overage = overage;
+            row.set_person_overage(overage);
             new.entry(client)
                 .or_default()
                 .push((plan.accounts.len(), index, choice.make_default));
