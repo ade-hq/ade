@@ -29,9 +29,10 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
       - name: Install locked dependencies and build the web UI
         run: |
-          bash scripts/ci/hosted-setup.sh bun
           bun install --frozen-lockfile
           bun run build
       - name: Read the unchanged case and the forced order
