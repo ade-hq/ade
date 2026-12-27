@@ -846,7 +846,7 @@ impl Service {
                 Asked::Said(Some(Said::Named | Said::Organisation), Some(turn))
                     if self.accounts.proofs.denied(row).is_some() =>
                 {
-                    turn
+                    (turn, true)
                 }
                 Asked::Said(Some(Said::Named | Said::Organisation), turn) => {
                     return Ok((counts || turn.is_some()).then(|| by_answer(at)));
