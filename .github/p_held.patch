@@ -12,10 +12,10 @@ index 207ab5aca..368229336 100644
  mod introduction;
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/held_conversation.rs b/crates/ade-core/src/ipc/control/tests/account_plan/held_conversation.rs
 new file mode 100644
-index 000000000..4e932e0ca
+index 000000000..0ded4af12
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/held_conversation.rs
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,93 @@
 +//! Whether a tab says that its agent's conversation is held (docs/contracts/adapters.md, I4). The
 +//! list and a window's snapshot have the generations of every tab at hand, and each tab is judged
 +//! by its own.
@@ -75,7 +75,10 @@ index 000000000..4e932e0ca
 +            .await;
 +        let mut window = core.owner().await;
 +        let snapshot = window
-+            .req("events.subscribe", json!({"topics": ["terminals"]}))
++            .req(
++                "events.subscribe",
++                json!({"topics": ["terminals"], "snapshot": true}),
++            )
 +            .await;
 +        let of = |tabs: &Value| {
 +            let mut tabs = tabs.as_array().unwrap().iter();
