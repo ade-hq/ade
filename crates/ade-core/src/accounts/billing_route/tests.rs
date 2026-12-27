@@ -224,6 +224,139 @@ fn a_codex_key_refuses_the_address_in_the_selected_profile() {
     });
 }
 
+fn owned_codex_include_refuses(config_file: &str) {
+    let files = Files::new();
+    let home = files.path("home");
+    let cwd = files.path("project");
+    let config = files.path(config_file);
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let vendor = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    vendor.set_nonblocking(true).unwrap();
+    fs::write(&config, "include = ['route.toml']\n").unwrap();
+    fs::write(
+        config.with_file_name("route.toml"),
+        format!(
+            "openai_base_url = 'http://{}'\n",
+            vendor.local_addr().unwrap()
+        ),
+    )
+    .unwrap();
+
+    assert_eq!(
+        owned_key_settings(
+            &files.fs,
+            AccountClient::Codex,
+            &home,
+            &cwd,
+            &Environment::new(),
+            &[]
+        ),
+        Err(in_file(Kind::Way, &config)),
+    );
+    assert_eq!(vendor.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+}
+
+#[test]
+fn an_owned_codex_key_refuses_an_include_in_the_account() {
+    owned_codex_include_refuses("home/config.toml");
+}
+
+#[test]
+fn an_owned_codex_key_refuses_an_include_in_the_project() {
+    owned_codex_include_refuses("project/.codex/config.toml");
+}
+
+fn owned_codex_home_policy_refuses(file: &str, os: HostOs) {
+    let files = Files::new();
+    let home = files.root.path();
+    let path = home.join(file);
+    fs::write(&path, "{}\n").unwrap();
+    let layers = codex_home_layers(home, os).unwrap();
+    assert!(layers.contains(&path));
+    assert_eq!(
+        first_of(
+            layers
+                .iter()
+                .map(|path| opaque_policy_layer(&files.fs, path))
+        ),
+        Err(in_file(Kind::Unreadable, &path)),
+    );
+}
+
+#[test]
+fn an_owned_codex_key_refuses_the_cloud_policy_cache() {
+    owned_codex_home_policy_refuses("cloud-config-bundle-cache.json", HostOs::Linux);
+}
+
+#[test]
+fn an_owned_codex_key_refuses_a_cloud_policy_bundle() {
+    owned_codex_home_policy_refuses("managed-config-example.json", HostOs::Linux);
+}
+
+#[test]
+fn an_owned_codex_key_refuses_windows_home_managed_config() {
+    owned_codex_home_policy_refuses("managed_config.toml", HostOs::Windows);
+}
+
+fn owned_key_refuses_macos_preferences(client: AccountClient, relative: &str) {
+    use crate::agents::policy_files::codex_preferences;
+
+    let files = Files::new();
+    let user = Some(OsStr::new("fixture"));
+    let layers = match client {
+        AccountClient::ClaudeCode => claude_preferences(HostOs::Macos, user),
+        AccountClient::Codex => codex_preferences(HostOs::Macos, user),
+        _ => unreachable!(),
+    }
+    .into_iter()
+    .map(|path| files.root.path().join(path.strip_prefix("/").unwrap()))
+    .collect::<Vec<_>>();
+    let path = files.path(relative);
+    assert!(layers.contains(&path));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "<plist/>").unwrap();
+    let root = files.root.path();
+    assert_eq!(
+        owned_key_settings(&files.fs, client, root, root, &Environment::new(), &layers),
+        Err(in_file(Kind::Unreadable, &path)),
+    );
+}
+
+#[test]
+fn an_owned_codex_key_refuses_user_managed_preferences() {
+    owned_key_refuses_macos_preferences(
+        AccountClient::Codex,
+        "Library/Managed Preferences/fixture/com.openai.codex.plist",
+    );
+}
+
+#[test]
+fn an_owned_claude_key_refuses_machine_managed_preferences() {
+    owned_key_refuses_macos_preferences(
+        AccountClient::ClaudeCode,
+        "Library/Managed Preferences/com.anthropic.claudecode.plist",
+    );
+}
+
+#[test]
+fn an_owned_claude_key_refuses_user_managed_preferences() {
+    owned_key_refuses_macos_preferences(
+        AccountClient::ClaudeCode,
+        "Library/Managed Preferences/fixture/com.anthropic.claudecode.plist",
+    );
+}
+
+#[test]
+fn an_owned_claude_key_names_a_windows_policy() {
+    let path = Path::new(r"SOFTWARE\Policies\ClaudeCode");
+    assert_eq!(
+        owned_key_registry_layer(Some(path)),
+        Err(in_file(Kind::Unreadable, path))
+    );
+}
+
 #[test]
 fn an_owned_key_route_reports_only_the_address_host() {
     let files = Files::new();
@@ -385,7 +518,7 @@ fn codex_system_layer(file: &str, expected: bool, content: Option<&str>, host: O
     fs::create_dir(&home).unwrap();
     let mut env = Environment::new();
     env.set("ProgramData", system_root.as_os_str());
-    let system = system_layers(&env)
+    let system = codex_system_layers(&env)
         .into_iter()
         .map(|path| match path.strip_prefix("/") {
             Ok(relative) => system_root.join(relative),

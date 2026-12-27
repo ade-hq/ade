@@ -14,8 +14,8 @@ use std::{
 };
 
 use ade_platform::{
-    Environment, FileId, LaunchSpec, Paths, has_single_file_link, is_link, open_regular_canonical,
-    same_file_revision, system_config_paths,
+    Environment, FileId, LaunchSpec, Paths, has_single_file_link, host_os, is_link,
+    open_regular_canonical, same_file_revision,
 };
 use chrono::{DateTime, Datelike, Utc};
 use serde_json::Value;
@@ -26,6 +26,7 @@ use super::{
     Snapshot, Source, Why, label, model, model_id, now, parse_rows, watch_absence, watch_file,
 };
 use crate::accounts::{billing_route, detection, models::valid_effort, vendor_output, versions};
+use crate::agents::policy_files::{CODEX_INCLUDE, codex_home_layers, codex_system_layers};
 
 const CLIENT: AccountClient = AccountClient::Codex;
 const CACHE_FILE: &str = "models_cache.json";
@@ -739,23 +740,6 @@ fn check_environment(
     Ok(())
 }
 
-/// The settings of the whole machine that Codex puts above or below the person's.
-pub(crate) fn system_layers(env: &Environment) -> Vec<PathBuf> {
-    system_config_paths(
-        env,
-        &[
-            "/etc/codex/config.toml",
-            "/etc/codex/requirements.toml",
-            "/etc/codex/managed_config.toml",
-        ],
-        &["/Library/Managed Preferences/com.openai.codex.plist"],
-        &[
-            r"OpenAI\Codex\config.toml",
-            r"OpenAI\Codex\requirements.toml",
-        ],
-    )
-}
-
 #[derive(PartialEq, Eq)]
 struct Configuration {
     default: Option<String>,
@@ -787,7 +771,10 @@ fn configuration(
         watch_absence(evidence.as_deref_mut(), &path);
         Ok(())
     };
-    for path in system_layers(env) {
+    for path in codex_system_layers(env)
+        .into_iter()
+        .chain(codex_home_layers(home, host_os()).map_err(|_| Why::Unsupported)?)
+    {
         absent(path)?;
     }
     let path = home.join("config.toml");
@@ -863,7 +850,7 @@ fn reject_layer(path: impl AsRef<Path>) -> Local<()> {
 fn selected_config(home: &Path, raw: &toml::Table) -> Local<Configuration> {
     if [
         "profile",
-        "include",
+        CODEX_INCLUDE,
         "openai_base_url",
         "chatgpt_base_url",
         "model_catalog_url",

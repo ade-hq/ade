@@ -1006,6 +1006,7 @@ A tab whose bindings change publishes `terminal.updated` as usual.
 For a linked key, `account_unusable` can carry `key_missing`, `key_locked`, `key_rejected`, `key_spending_off`, `key_removing` or `key_route`. `key_route` gives the key's `vendor` and names the settings file or environment variable in `path`. If a service address can be read and names a different host from the vendor's, it gives only its `host`, with no login, port, URL path, query or fragment. An override to the vendor's own host still refuses the start. `key_in_use` refuses deletion and gives the first `holder` (role and project, terminal tab, or null) and `other_holders`, the number of additional sessions.
 
 Codex refuses a linked-key start whenever a system configuration layer is present or cannot be read, including files that name no service address.
+This includes its cloud policy files and Windows managed settings in the account folder, and managed preferences for the machine or user on macOS. An `include` in the account or project `config.toml` also refuses the start. Claude Code refuses its machine or user managed preferences on macOS and its registry policy on Windows. The refusal names the file or registry policy.
 
 A replacement that still needs to delete the previous key returns `op_in_progress` with `admitted: false`. It includes `reason: store_locked` if the store prevented deletion. Reusing a submitted key operation ID with another key or when the original entry is no longer selected returns `op_id_conflict` with `reason: key_replay_changed`.
 

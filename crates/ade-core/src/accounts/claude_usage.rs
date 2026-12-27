@@ -20,7 +20,10 @@ use super::{
     whole_run::{After, FollowUp, Output, Proof},
 };
 use crate::{
-    agents::claude::version_at_least,
+    agents::{
+        claude::version_at_least,
+        policy_files::{claude_preferences, policy_file_may_exist},
+    },
     store::AccountRecord,
     supervisor::{now, timestamp},
     wire::{
@@ -141,12 +144,9 @@ pub(super) fn policy_seen(home: &Path, program_files: Option<&OsStr>) -> bool {
     ]
     .iter()
     .all(|path| matches!(path.try_exists(), Ok(false)))
-        || host_os() == HostOs::Macos
-            && !matches!(
-                Path::new("/Library/Managed Preferences/com.anthropic.claudecode.plist")
-                    .try_exists(),
-                Ok(false)
-            )
+        || claude_preferences(host_os(), None)
+            .iter()
+            .any(|path| policy_file_may_exist(path))
 }
 
 /// Whether settings that an organisation manages can be in force in this folder. On Windows its
