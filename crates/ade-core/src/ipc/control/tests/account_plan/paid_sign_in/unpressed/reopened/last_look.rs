@@ -600,6 +600,36 @@ async fn a_check_beside_unreadable_settings_says_so_after_the_plan_was_named_aga
     );
 }
 
+/// Event: a person checks an account, its client names a key, and the settings file becomes unreadable
+/// while the client answers. The check has its answer, so it does not say that the file kept it from asking.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_check_that_names_a_key_blames_no_settings_that_became_unreadable_meanwhile() {
+    let case = Case::new(AccountClient::ClaudeCode).await;
+    let key = methods(AccountClient::ClaudeCode).1[0];
+    says(&case, &case.own, key);
+    let hangs = case.own.home.join(HANGS);
+    fs::write(&hangs, "").unwrap();
+    let before = questions(&case.own);
+    let mut window = case.core.owner().await;
+    let args = json!({"account_id": case.own.id});
+    let meanwhile = async {
+        wait("the question who is signed in", || {
+            (questions(&case.own) > before).then_some(())
+        })
+        .await;
+        fs::write(case.own.home.join("settings.json"), "{").unwrap();
+        fs::remove_file(&hangs).unwrap();
+    };
+    let (answer, ()) = tokio::join!(window.req("account.check_sign_in", args), meanwhile);
+    let checked = ok(&answer);
+    assert_eq!(checked["account"]["sign_in"]["method"], key, "{answer}");
+    assert_eq!(
+        checked["settings"],
+        Value::Null,
+        "the check had its answer: {answer}"
+    );
+}
+
 /// Event: adehq is opened again, the client names the plan, and a key becomes known before the agent has
 /// started. The row says why where it is still there, and the tab says it at both looks.
 async fn a_return(client: AccountClient) {

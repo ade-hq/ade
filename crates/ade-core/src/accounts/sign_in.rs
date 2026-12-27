@@ -220,11 +220,11 @@ impl Service {
                 serde_json::json!({"what": "account.check_sign_in"}),
             ));
         }
-        let AccountResult { account } =
-            self.probe_sign_in(row.clone(), principal, After::Request)?;
-        // The answer has the times that are shown, which can be newer than the stored ones.
-        let mut before = row;
+        // The answer has the times that are shown, which can be newer than the stored ones. Taken
+        // before the question, or a key that it names would stand on both sides.
+        let mut before = row.clone();
         self.shows_a_key(&mut before);
+        let AccountResult { account } = self.probe_sign_in(row, principal, After::Request)?;
         let settings = self.settings_in_the_way(&before, &account.sign_in);
         Ok(CheckSignInResult { account, settings })
     }
