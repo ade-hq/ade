@@ -11,6 +11,7 @@ import type { CoreActions } from "../data/projects-source";
 import { CoreError, RequestLost, newOpId } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import { strings } from "../strings";
+import { keyErrorText } from "./errors";
 
 const text = strings.accounts.keys;
 export const keyVendorInfo = {
@@ -216,22 +217,13 @@ export function AddKey(props: {
   }
 
   function failureText() {
-    switch (failure()) {
-      case "rejected":
-        return text.rejected(vendor.name);
-      case "no_permission":
-        return text.noPermission;
-      case "vendor_silent":
-        return text.silent(vendor.name);
-      case "store_locked":
-        return pending() && props.accountId ? text.notDeleted : text.notSaved;
-      case "store_unavailable":
-        return text.unavailable;
-      case "insecure_channel":
-        return text.insecure;
-      default:
-        return text.interrupted;
-    }
+    return failure() === "interrupted"
+      ? text.interrupted
+      : keyErrorText(
+          failure(),
+          pending() && props.accountId ? "remove" : "save",
+          vendor.name,
+        );
   }
 
   return (

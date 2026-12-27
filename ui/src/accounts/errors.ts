@@ -1,4 +1,5 @@
 // The accounts screen's own lines for the core's refusals (accounts.md 6.4).
+import { isTauri } from "@tauri-apps/api/core";
 import type { ErrorTexts } from "../core/errors";
 import { CoreError } from "../ipc/client";
 import type { Common_AccountClient } from "../ipc/wire.generated";
@@ -6,6 +7,36 @@ import { agentPrograms, agents } from "../terminal/agents";
 import { strings } from "../strings";
 
 const text = strings.accounts;
+
+export function keyErrorText(
+  reason: unknown,
+  action: "check" | "save" | "remove",
+  vendor: string,
+): string {
+  const key = text.keys;
+  switch (reason) {
+    case "rejected":
+      return action === "save"
+        ? key.rejected(vendor)
+        : key.checkRejected(vendor);
+    case "no_permission":
+      return key.noPermission;
+    case "vendor_silent":
+      return action === "save" ? key.silent(vendor) : key.checkSilent(vendor);
+    case "store_locked":
+      return { check: key.notRead, save: key.notSaved, remove: key.notDeleted }[
+        action
+      ];
+    case "store_unavailable": {
+      const linux = isTauri() && /^linux/i.test(navigator.platform);
+      return `${key.unavailable[action]} ${key.checkStore(linux)}`;
+    }
+    case "insecure_channel":
+      return key.useDesktop;
+    default:
+      return strings.core.errors.key_unusable!;
+  }
+}
 
 export function accountErrorText(
   code: Parameters<ErrorTexts>[0],

@@ -1,7 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 import { accounts, addControlCore, keyAccount } from "./support/control-core";
 
-type KeyOperation = "account.key_add" | "account.key_remove";
+type KeyOperation =
+  | "account.key_add"
+  | "account.key_check"
+  | "account.key_remove"
+  | "account.remove";
 
 type Refusal = { code: "key_unusable" | "account_unusable"; details: object };
 
@@ -237,3 +241,47 @@ test("removing a key account explains what is deleted and opens on Cancel", asyn
     client.getByRole("button", { name: `Details: ${label}` }),
   ).toBeVisible();
 });
+
+test("a silent vendor is described at the saved key's check", async ({
+  page,
+}) => {
+  const client = await openAccounts(page, "account.key_check", {
+    code: "key_unusable",
+    details: { reason: "vendor_silent" },
+  });
+  await client.getByRole("button", { name: `Details: ${label}` }).click();
+  const key = client.getByRole("region", { name: "Key", exact: true });
+  await key.getByRole("button", { name: "Check", exact: true }).click();
+  await expect(key.getByRole("alert")).toHaveText(
+    "OpenAI did not respond. Check the key again.",
+  );
+});
+
+for (const [platform, remedy] of [
+  ["Linux x86_64", " (for example, KWallet or GNOME Keyring)"],
+  ["MacIntel", ""],
+  ["Win32", ""],
+]) {
+  test(`removing a key account with an unavailable store explains what to do on ${platform}`, async ({
+    page,
+  }) => {
+    await page.addInitScript((value) => {
+      Object.defineProperty(navigator, "platform", { value });
+    }, platform);
+    const client = await openAccounts(page, "account.remove", {
+      code: "key_unusable",
+      details: { reason: "store_unavailable" },
+    });
+    await client.getByRole("button", { name: `Actions: ${label}` }).click();
+    await client
+      .getByRole("button", { name: `Remove from adehq: ${label}` })
+      .click();
+    await client.getByRole("button", { name: "Remove account" }).click();
+    await expect(client.getByRole("alert")).toHaveText(
+      `The key was not deleted: the key store is unavailable. Check that it is running on your system${remedy}.`,
+    );
+    await expect(
+      client.getByRole("button", { name: `Details: ${label}` }),
+    ).toBeVisible();
+  });
+}

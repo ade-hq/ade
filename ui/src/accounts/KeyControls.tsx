@@ -6,7 +6,7 @@ import type { Result } from "../ipc/wire";
 import type { Common_Account } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { AddKey, KeyFacts, keyVendorInfo, type KeyClient } from "./AddKey";
-import { accountErrorText } from "./errors";
+import { accountErrorText, keyErrorText } from "./errors";
 
 const text = strings.accounts.keys;
 
@@ -213,22 +213,15 @@ export function KeyControls(props: {
               <ErrorMessage
                 error={error()}
                 lineOnly
-                texts={(code, details) => {
-                  if (code !== "key_unusable")
-                    return accountErrorText(code, details);
-                  switch (details.reason) {
-                    case "rejected":
-                      return text.rejected(vendor.name);
-                    case "no_permission":
-                      return text.noPermission;
-                    case "store_locked":
-                      return removing() ? text.notDeleted : text.notRead;
-                    case "store_unavailable":
-                      return text.unavailable;
-                    default:
-                      return undefined;
-                  }
-                }}
+                texts={(code, details) =>
+                  code === "key_unusable"
+                    ? keyErrorText(
+                        details.reason,
+                        removing() ? "remove" : "check",
+                        vendor.name,
+                      )
+                    : accountErrorText(code, details)
+                }
               />
             )}
           </Show>

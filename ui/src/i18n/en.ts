@@ -1316,6 +1316,7 @@ export const en = {
       role_tab: "Use the role's actions to manage this tab",
       no_account: "There is no registered account for this agent program",
       account_unusable: "This account is currently unavailable",
+      key_unusable: "The key could not be used. Try again.",
       move_in_progress: "This role is already moving to another account",
       no_move_target: "This account cannot take the session now",
       metered_target: "Work on this account can cost money",
@@ -6433,9 +6434,14 @@ export const en = {
       retry: "Retry",
       rejected: (vendor: string) =>
         `${vendor} did not accept this key. Check that you copied all of it and that it was not deleted in the console.`,
-      noPermission: "This key does not have permission to list models.",
+      checkRejected: (vendor: string) =>
+        `${vendor} rejected the key. Check whether it is still active in the console.`,
+      noPermission:
+        "This key does not have permission to list models. Allow it in the console or use another key.",
       silent: (vendor: string) =>
         `${vendor} did not answer within 10 seconds. The key is not saved and is still in the field.`,
+      checkSilent: (vendor: string) =>
+        `${vendor} did not respond. Check the key again.`,
       notRead: "The key was not read: the key store is locked.",
       notSaved: "The key was not saved: the key store is locked.",
       notDeleted: "The key was not deleted: the key store is locked.",
@@ -6454,7 +6460,14 @@ export const en = {
               other: "more sessions",
             })}. Stop the agents or close the terminals and try again.`
           : `The key is open in the ${tab} tab. Close the terminal and try again.`,
-      unavailable: "The key store is unavailable. Enable it and try again.",
+      unavailable: {
+        check: "The key was not read: the key store is unavailable.",
+        save: "The key was not saved: the key store is unavailable.",
+        remove: "The key was not deleted: the key store is unavailable.",
+      },
+      checkStore: (linux: boolean) =>
+        `Check that it is running on your system${linux ? " (for example, KWallet or GNOME Keyring)" : ""}.`,
+      useDesktop: "Open adehq on your computer to perform this key action.",
       insecure:
         "Add the key in adehq on your computer. Over the home network it would travel unencrypted.",
       interrupted:

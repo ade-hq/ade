@@ -60,7 +60,12 @@ import {
   inHome,
   reportedKind,
 } from "./clients";
-import { accountErrorText, homeMissing, installFix } from "./errors";
+import {
+  accountErrorText,
+  homeMissing,
+  installFix,
+  keyErrorText,
+} from "./errors";
 import { ceilingText } from "./gates";
 import { refusedHome } from "./home-state";
 import { userHome } from "./homePath";
@@ -980,11 +985,17 @@ function AccountItem(props: {
         <>
           <ErrorMessage
             error={error()}
-            texts={(code, details) =>
-              lockedRemoval()
-                ? text.keys.notDeleted
-                : accountErrorText(code, details)
-            }
+            lineOnly={activity() === "removing" && !!removalVendor()}
+            texts={(code, details) => {
+              const vendor = removalVendor();
+              if (
+                activity() === "removing" &&
+                vendor &&
+                code === "key_unusable"
+              )
+                return keyErrorText(details.reason, "remove", vendor.name);
+              return accountErrorText(code, details);
+            }}
             place={answer.place}
           />
           <Show when={lockedRemoval()}>
