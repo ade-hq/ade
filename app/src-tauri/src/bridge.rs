@@ -709,10 +709,10 @@ async fn ade_971_shutdown_observer_recovers_from_one_unreadable_record() {
     .unwrap();
     let target = record.process.clone();
     let expected = record.shutdown_ready.clone();
-    let unreadable = PlatformError::io(
-        "open the instance record",
-        std::io::ErrorKind::PermissionDenied.into(),
-    );
+    let unreadable = PlatformError::Io {
+        op: "open the instance record",
+        source: std::io::ErrorKind::PermissionDenied.into(),
+    };
     let mut readings = [Err(unreadable), Ok(Some(record))].into_iter();
     let ready = poll_shutdown_ready(target, || {
         let reading = readings.next().expect("two reads suffice");
