@@ -1,4 +1,4 @@
-// Probe ADE-987, never merged: the header rows and the «Обзор» row where room ended a limit.
+// Probe ADE-987, never merged: the badge and bar, the «Обзор» row and the project card, both states.
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import type { Common_Terminal } from "../src/ipc/wire.generated";
 import { shot } from "./support/core-build";
@@ -65,16 +65,28 @@ function stands(
 const scenes = [
   { name: "room", obstacle: undefined, resumable: true },
   {
-    name: "refused-again",
+    name: "refused",
     obstacle: "limit_refused_again" as const,
     resumable: true,
   },
-  { name: "paused", obstacle: "paused" as const, resumable: true },
-  { name: "write-only", obstacle: undefined, resumable: false },
+  { name: "room-write-only", obstacle: undefined, resumable: false },
 ];
 
+const said = {
+  room: {
+    badge: "Лимит снова свободен",
+    row: "лимит снова свободен, напишите агенту",
+    card: "лимит снова свободен, нужно сообщение",
+  },
+  refused: {
+    badge: "Лимит отказал снова",
+    row: "лимит отказал снова, напишите агенту",
+    card: "лимит отказал снова, нужно сообщение",
+  },
+};
+
 for (const width of [390, 1200] as const)
-  for (const language of ["ru", "en"] as const) {
+  for (const language of ["ru"] as const) {
     const at = `${language}-${String(width)}`;
 
     const open = async (page: Page, url: string, tab: Common_Terminal) => {
@@ -108,51 +120,46 @@ for (const width of [390, 1200] as const)
       });
     };
 
-    test(`the overview row, ${at}`, async ({ page }, info) => {
-      await open(page, "/?section=overview", stands(undefined, true));
-      await expect(
-        page.locator(`[data-waiting="${workerTerminal}"] .waiting-title`),
-      ).toContainText(language === "ru" ? "снова есть место" : "room again");
-      await frame(page, info, "overview");
-    });
+    for (const state of ["room", "refused"] as const) {
+      const obstacle =
+        state === "refused" ? ("limit_refused_again" as const) : undefined;
+      if (width === 390)
+        test(`the overview row ${state}, ${at}`, async ({ page }, info) => {
+          await open(page, "/?section=overview", stands(obstacle, true));
+          const row = page.locator(`[data-waiting="${workerTerminal}"]`);
+          await expect(row.locator(".waiting-title")).toContainText(
+            said[state].row,
+          );
+          console.log(`row ${state}: ${await row.innerText()}`);
+          await frame(page, info, `overview-${state}`);
+        });
+      if (width === 1200)
+        test(`the project card ${state}, ${at}`, async ({ page }, info) => {
+          await open(page, "/", stands(obstacle, true));
+          await expect(
+            page.locator(
+              `.project-item[data-project-id="${teamId}"] .project-item-line`,
+            ),
+          ).toContainText(said[state].card);
+          await frame(page, info, `projects-${state}`);
+        });
+    }
 
-    if (language === "ru")
-      test(`the project card, ${at}`, async ({ page }, info) => {
-        await open(page, "/", stands(undefined, true));
-        await expect(
-          page.locator(
-            `.project-item[data-project-id="${teamId}"] .project-item-line`,
-          ),
-        ).toContainText("снова есть место, нужно сообщение");
-        await frame(page, info, "projects");
-      });
-
-    // The longest title and reason of the row.
-    if (width === 390 && language === "ru")
-      test(`the overview row refused again, ${at}`, async ({ page }, info) => {
-        await open(
-          page,
-          "/?section=overview",
-          stands("limit_refused_again", true),
-        );
-        const row = page.locator(`[data-waiting="${workerTerminal}"]`);
-        await expect(row.locator(".waiting-where")).toContainText(
-          " · лимит отказал снова, хотя на аккаунте показано место",
-        );
-        await frame(page, info, "overview-refused-again");
-      });
-
-    for (const scene of scenes)
-      test(`the header row ${scene.name}, ${at}`, async ({ page }, info) => {
-        const url = `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`;
-        await open(page, url, stands(scene.obstacle, scene.resumable));
-        const header = page.locator(
-          ".project-panel-terminals .role-tab-header",
-        );
-        await expect(header.locator(".role-tab-limit p")).toBeVisible();
-        console.log(
-          `${scene.name} ${at}: ${await header.locator(".role-tab-limit").innerText()} | ${await header.locator(".role-tab-state").innerText()}`,
-        );
-        await frame(page, info, scene.name);
-      });
+    if (width === 390)
+      for (const scene of scenes)
+        test(`the header ${scene.name}, ${at}`, async ({ page }, info) => {
+          const url = `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`;
+          await open(page, url, stands(scene.obstacle, scene.resumable));
+          const header = page.locator(
+            ".project-panel-terminals .role-tab-header",
+          );
+          await expect(header.locator(".role-tab-state")).toHaveText(
+            said[scene.obstacle ? "refused" : "room"].badge,
+          );
+          await expect(header.locator(".role-tab-limit p")).toBeVisible();
+          console.log(
+            `${scene.name} ${at}: ${await header.locator(".role-tab-limit").innerText()} | ${await header.locator(".role-tab-state").innerText()}`,
+          );
+          await frame(page, info, scene.name);
+        });
   }

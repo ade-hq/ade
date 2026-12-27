@@ -13,7 +13,7 @@ jobs:
     name: Types, Vitest, frames
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       PLAYWRIGHT_PROJECT: chromium
       ADE_PLAYWRIGHT_CONTAINER: "1"
@@ -37,9 +37,9 @@ jobs:
       - run: bun run test:ui
       - run: bun run build
       - run: bash scripts/browser-e2e.sh --pull-image
-      - name: Frames, and the old restart reasons
-        timeout-minutes: 9
-        run: bun run e2e:browser --project=chromium --workers="$(nproc)" probe-987-frames self-restart limit-room
+      - name: Frames, and the specs that read these texts
+        timeout-minutes: 22
+        run: bun run e2e:browser --project=chromium --workers="$(nproc)" probe-987-frames limit-room self-restart limit-reset agent-limits agents-tree open-wait roster-start roster-states stop-reasons task-folders usage
       - if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

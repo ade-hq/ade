@@ -45,7 +45,7 @@ import {
   blockedByReserve,
   moveBlockedText,
 } from "../core/moves";
-import { restartObstacle, waitTitle } from "./agent-wait";
+import { refusedAgain, restartObstacle, waitTitle } from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
 import type { LostProvider } from "./project-reads";
 import { raisedToOwner, saysHowLong, type UnreadCase } from "./raised";
@@ -393,7 +393,10 @@ export function AgentRow(props: AgentRowProps & { wait: Common_Waits }) {
           whole={props.wait.reason === "unread"}
           where={[
             props.project,
-            restartObstacle(props.wait, props.terminal.agent?.client),
+            // Where the title says it, no reason under it says it again.
+            refusedAgain(props.wait)
+              ? undefined
+              : restartObstacle(props.wait, props.terminal.agent?.client),
           ]}
           at={props.wait.since}
           action={
