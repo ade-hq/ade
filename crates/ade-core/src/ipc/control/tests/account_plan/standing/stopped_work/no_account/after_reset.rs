@@ -114,6 +114,8 @@ async fn the_limit_tab_hears_of_the_first_room_that_was_read_after_the_stop() {
     }
 }
 
+/// The status line of a turn that began at this time: numbers that only repeat an older answer cannot
+/// lift a full limit.
 fn status_line(core: &Core, account: &Account, terminal: &Value, used: u8, at: i64) {
     let service = core.service();
     let store = store(core);
@@ -122,12 +124,15 @@ fn status_line(core: &Core, account: &Account, terminal: &Value, used: u8, at: i
         |hours: i64| json!({"used_percentage":used, "resets_at":(at + hours * HOUR) / 1_000});
     let status = json!({"rate_limits":{"five_hour":window(4), "seven_day":window(90)}});
     let told = service
-        .record_claude_limits(
+        .record_claude_reported_limits(
             &mut store,
-            terminal["id"].as_str().unwrap(),
-            terminal["generation"].as_u64().unwrap(),
-            status.as_object().unwrap(),
-            at,
+            (
+                terminal["id"].as_str().unwrap(),
+                terminal["generation"].as_u64().unwrap(),
+            ),
+            status["rate_limits"].as_object().unwrap(),
+            (at, Some(at)),
+            &mut None,
         )
         .unwrap();
     assert_eq!(told.as_deref(), Some(account.id.as_str()));
