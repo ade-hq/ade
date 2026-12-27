@@ -31,6 +31,7 @@ const words = {
       "Claude Code не отвечает, кто вошёл в аккаунт. adehq спросит снова. Письма и события для агента ждут.",
     command:
       "Фоновая команда агента ещё идёт, после неё он может продолжить сам.",
+    card: "работа может идти не по подписке",
     work: "Фоновая работа агента ещё идёт, после неё он может продолжить сам.",
     failed: "Не получилось, нажмите ещё раз.",
   },
@@ -46,6 +47,7 @@ const words = {
       "Claude Code does not say who is signed in. adehq will ask again. Letters and events for the agent are waiting.",
     command:
       "The agent's background command is still running; it may go on by itself after it.",
+    card: "work may not be on the subscription",
     work: "The agent's background work is still running; it may go on by itself after it.",
     failed: "That did not work, press again.",
   },
@@ -163,6 +165,8 @@ for (const language of ["ru", "en"] as const) {
         await publishTerminal(page, {
           ...tab,
           letters_held: held[kind],
+          // The core never sends the one without the other.
+          waits: { ...held[kind], reason: "payer_changed" },
           background,
         });
         await expect(said, `${kind} with a command`).toHaveText(
@@ -178,6 +182,10 @@ for (const language of ["ru", "en"] as const) {
           ),
         });
       }
+      const card = page.locator(
+        `.project-item[data-project-id="${teamId}"] .project-item-line`,
+      );
+      await expect(card, "the project's card").toContainText(text.card);
     },
   );
   for (const kind of ["key", "settings", "token", "silent"] as const) {
