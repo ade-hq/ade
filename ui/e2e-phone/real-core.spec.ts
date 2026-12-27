@@ -274,7 +274,7 @@ PhoneStream.prototype.receive_frame = async function (limit) {
       await menu.click();
       await page.getByRole("link", { name: text.limits, exact: true }).click();
       await expect(
-        page.locator('[data-usage="limits"] .usage-answer'),
+        page.locator('[data-usage="limits"] > .usage-answer'),
         "paired phone renders the usage.limits reply",
       ).toBeVisible();
 
