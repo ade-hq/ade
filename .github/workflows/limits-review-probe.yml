@@ -1,0 +1,116 @@
+name: Limits navigation review
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-947-review
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: Linux ${{ matrix.engine }} ${{ matrix.lane }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+        lane: [candidate, control]
+    env:
+      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
+      LIMITS_LANE: ${{ matrix.lane }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Select the exact source and allow the two routing cases in Chromium
+        run: |
+          if [[ "$LIMITS_LANE" == control ]]; then
+            git switch --detach f397c5a882f13a27cd1c593cef950bf46612369a
+          else
+            git switch --detach 57b392ca9e384b5c6b2f188084fca32ff5798693
+          fi
+          git rev-parse HEAD
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { readFileSync, writeFileSync } from "node:fs";
+          const path = "ui/playwright.config.ts";
+          const config = readFileSync(path, "utf8");
+          const normal = String.raw`grepInvert: /@webkit\b/`;
+          const probe = String.raw`grepInvert: /^(?!.*ADE-947 (?:the Limits rail returns|a legacy Spend link keeps)).*@webkit\b/`;
+          assert.ok(config.includes(normal), "Chromium's engine filter changed");
+          writeFileSync(path, config.replace(normal, probe));
+          NODE
+      - name: Install Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build and prepare the browser
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Address unit cases
+        if: matrix.lane == 'candidate' && matrix.engine == 'chromium'
+        run: bun run test:ui ui/src/usage/address.test.ts
+      - name: Whole Usage file
+        if: matrix.lane == 'candidate'
+        run: |
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --retries=0 --reporter=list \
+            ui/e2e/usage.spec.ts
+      - name: Verify both old routing failures
+        if: matrix.lane == 'control'
+        run: |
+          mkdir -p artifacts
+          if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --retries=0 --reporter=json \
+              ui/e2e/usage.spec.ts --grep 'ADE-947 (the Limits rail returns|a legacy Spend link keeps)' \
+              > artifacts/limits-review-control.json; then
+            echo 'The old routing unexpectedly passed.'
+            exit 1
+          fi
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { readFileSync } from "node:fs";
+          import { stripVTControlCharacters } from "node:util";
+
+          const run = JSON.parse(readFileSync("artifacts/limits-review-control.json", "utf8"));
+          const collect = (suites) => suites.flatMap((suite) => [
+            ...(suite.specs ?? []),
+            ...collect(suite.suites ?? []),
+          ]);
+          const cases = collect(run.suites);
+          const expected = [
+            ["ADE-947 the Limits rail returns", "the Limits rail leaves the unscoped breakdown",
+              /Received string:.*section=limits&by=project/, /usage\.spec\.ts:5405:\d+/],
+            ["ADE-947 a legacy Spend link keeps", "the legacy Spend section opens its Limits breakdown",
+              /Received string:.*section=spend/, /usage\.spec\.ts:541[5-9]:\d+/],
+          ];
+          assert.equal(run.errors.length, 0, "Control setup failed");
+          assert.equal(cases.length, expected.length, "Expected exactly two controls");
+          for (const [title, assertion, previousUrl, location] of expected) {
+            const spec = cases.find((item) => item.title.startsWith(title));
+            assert.ok(spec && /(^|\/)usage\.spec\.ts$/.test(spec.file), title);
+            assert.equal(spec.tests.length, 1, title);
+            const [test] = spec.tests;
+            assert.equal(test.projectName, process.env.PLAYWRIGHT_PROJECT, title);
+            assert.equal(test.results.length, 1, title);
+            const [result] = test.results;
+            assert.equal(result.status, "failed", title);
+            const message = stripVTControlCharacters(result.error?.message ?? "");
+            assert.ok(message.includes(assertion), title);
+            assert.match(message, /toHaveURL/, title);
+            assert.match(message, previousUrl, title);
+            assert.match(result.error?.stack ?? "", location, title);
+            console.log(spec.title);
+            console.log(message);
+            console.log(result.error.stack);
+          }
+          NODE
