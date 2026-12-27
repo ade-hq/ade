@@ -829,19 +829,22 @@ impl Press {
     /// The account without the person's choice: the session's own one while it has room, then the
     /// plan's pick. The pick stands from here on, whatever other account gets better meanwhile.
     fn by_plan(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Route> {
-        let mut unchecked = self.unchecked(service, db)?;
-        let refresh_until = if !preview && self.asker == Asker::Person && unchecked.is_some() {
-            let until = std::time::Instant::now() + service.accounts.vendor_timeout;
-            let bound = self
-                .source
-                .as_ref()
-                .map(|source| source.client)
-                .or(self.client);
-            super::renew_charges_before_unchecked(service, db, &self.plan.plan, bound, until)?;
-            unchecked = self.unchecked(service, db)?;
-            Some(until)
-        } else {
-            None
+        let mut pressed = super::PressedCharges::default();
+        let unchecked = loop {
+            let unchecked = self.unchecked(service, db)?;
+            if preview || self.asker != Asker::Person {
+                break unchecked;
+            }
+            let target = pressed.unchecked_target(
+                service,
+                &db.lock().expect("store poisoned"),
+                &self.role.project_id,
+                unchecked.as_ref(),
+            )?;
+            let Some(target) = target else {
+                break unchecked;
+            };
+            pressed.ask(service, target, &self.cwd)?;
         };
         if let Some((client, account_id)) = unchecked {
             if let Some(source) = &self.source {
@@ -928,7 +931,6 @@ impl Press {
                     Scan {
                         excluded: excluded.clone(),
                         refresh: !preview,
-                        refresh_until,
                         own: own.clone(),
                         proven: None,
                         asker: self.asker.clone(),
@@ -936,6 +938,7 @@ impl Press {
                         new_project: false,
                     },
                     self.asked.clone(),
+                    (!preview).then_some(&mut pressed),
                 ),
             ) {
                 Ok(pick) => pick,
@@ -1097,7 +1100,6 @@ pub(in crate::pty::lifecycle) fn again(
     let scan = Scan {
         excluded,
         refresh: true,
-        refresh_until: None,
         own: None,
         proven: None,
         // Only a person replaces an agent so.
@@ -1106,7 +1108,7 @@ pub(in crate::pty::lifecycle) fn again(
         new_project: false,
     };
     // It goes on with the decision the replacement was admitted with.
-    choose_with(service, db, plan, request, review, cwd, (scan, None)).map(Some)
+    choose_with(service, db, plan, request, review, cwd, (scan, None, None)).map(Some)
 }
 
 /// What a form shows before the press: the person's choice and the account without it. It reads

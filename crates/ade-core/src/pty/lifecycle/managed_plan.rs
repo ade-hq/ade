@@ -1,6 +1,10 @@
 //! Prepare the native picker's inputs for an account-plan launch.
 
-use std::{collections::BTreeSet, path::Path, time::Instant};
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use crate::accounts::moves::BillingCheck;
 use crate::{
@@ -17,8 +21,8 @@ use crate::{
     wire::{
         accounts::{
             AccountBinding, AccountClient, AccountKind, AccountLimitReading, AccountMoveBlocked,
-            AccountMoveEvidence, AccountMoveSkip, AccountPlanGate, LimitVerdict, MoveSignal,
-            MoveSkipReason, Payer, ResolveArgs, SignInState, parse_limit_timestamp,
+            AccountMoveEvidence, AccountMoveSkip, AccountOverage, AccountPlanGate, LimitVerdict,
+            MoveSignal, MoveSkipReason, Payer, ResolveArgs, SignInState, parse_limit_timestamp,
         },
         agents::AdapterRole,
         common::{Principal, PrincipalKind},
@@ -208,36 +212,103 @@ pub(super) fn unchecked_account(
     Ok(at.map(|at| open.swap_remove(at)))
 }
 
-/// A press on an all-accounts plan can otherwise take the unchecked route before the picker
-/// gets to renew the evidence. The caller re-evaluates that route under the store lock afterwards.
-pub(super) fn renew_charges_before_unchecked(
-    service: &Service,
-    db: &SharedStore,
-    plan: &AccountPlan,
-    bound: Option<AccountClient>,
-    until: Instant,
-) -> Result<()> {
-    let accounts = {
-        let store = db.lock().expect("store poisoned");
-        let mut accounts = Vec::new();
-        for (id, _) in gate::managed::entries(plan) {
-            if let Some(row) = store.account(id).map_err(store_failure)?
-                && bound.is_none_or(|client| client == row.account.client)
-                && row.account.limit_ceiling_percent != Some(0)
-                && service.extra_charges_need_reading(&row)
-            {
-                accounts.push(row.account.id);
-            }
-        }
-        accounts
-    };
-    for id in accounts {
-        if Instant::now() >= until {
-            break;
-        }
-        let _ = service.read_limits_for_start(&id);
+const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
+
+/// The one charge-check budget for a person's start, including any fallback after a refusal.
+#[derive(Default)]
+pub(super) struct PressedCharges {
+    until: Option<Instant>,
+    seen: BTreeSet<String>,
+}
+
+impl PressedCharges {
+    fn may_ask(&self, account: &str) -> bool {
+        !self.seen.contains(account) && self.until.is_none_or(|until| Instant::now() < until)
     }
-    Ok(())
+
+    pub(super) fn ask(
+        &mut self,
+        service: &Service,
+        mut row: AccountRecord,
+        cwd: &Path,
+    ) -> Result<()> {
+        let id = row.account.id.clone();
+        self.seen.insert(id.clone());
+        // A metered row could also name another payer in its settings. Check the payer as if
+        // the answer were no, solely to avoid asking a folder this plan could never take.
+        let client = row.account.client;
+        row.account.overage = AccountOverage::None;
+        let env = billing_environment(service, client)?;
+        let billing = BillingCheck {
+            env: &env,
+            codex_openai_thread: client == AccountClient::Codex,
+        };
+        if service.move_billing_verified(&row, cwd, billing) {
+            let until = *self
+                .until
+                .get_or_insert_with(|| Instant::now() + PRESSED_CHARGE_WAIT);
+            service.wait_for_pressed_charge_reading(id, until);
+        }
+        Ok(())
+    }
+
+    /// The all-accounts fallback already picked its account. Do not try the others in parallel.
+    pub(super) fn unchecked_target(
+        &self,
+        service: &Service,
+        store: &Store,
+        project: &str,
+        target: Option<&(AccountClient, String)>,
+    ) -> Result<Option<AccountRecord>> {
+        let Some((_, id)) = target.filter(|(_, id)| self.may_ask(id)) else {
+            return Ok(None);
+        };
+        let Some(row) = store.account(id).map_err(store_failure)? else {
+            return Ok(None);
+        };
+        let at = now();
+        let checks = gate::checks(
+            store,
+            &row,
+            Some(project),
+            at,
+            service.accounts.limits.fresh_ms,
+        )
+        .map_err(store_failure)?;
+        Ok((stale_for_press(service, &row)
+            && gate::refuse_held(store, id).is_ok()
+            && checks.iter().all(|check| {
+                check
+                    .reason()
+                    .is_none_or(|reason| reason == gate::VENDOR_UNKNOWN)
+            }))
+        .then_some(row))
+    }
+}
+
+/// A read can renew a program's earlier no or a limit reading that has aged out. An earlier yes
+/// still sends the person through the ordinary money decision, and no reading can clear a key.
+fn stale_for_press(service: &Service, row: &AccountRecord) -> bool {
+    if row.account.overage == AccountOverage::Possible
+        || row.account.is_metered()
+            && !row
+                .charges
+                .last_known_extra_charges()
+                .is_some_and(|last| last.overage == AccountOverage::None)
+    {
+        return false;
+    }
+    row.account.sign_in.state == SignInState::SignedIn
+        && row.account.payer() == Payer::Plan
+        && !service.accounts.proofs.names_a_key(row)
+        && (row.charges.last_known_extra_charges().is_some_and(|last| {
+            last.overage == AccountOverage::None && service.extra_charges_need_reading(row)
+        }) || row
+            .account
+            .limits
+            .as_ref()
+            .and_then(|one| one.age_ms(now()))
+            .is_some_and(|age| age > service.accounts.limits.fresh_ms))
 }
 
 pub(super) fn kind(role: &AdapterRole) -> Kind {
@@ -1582,19 +1653,26 @@ pub(super) fn choose_asked(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (asker, excluded, asked, refresh_until): (Asker, BTreeSet<String>, Asked, Option<Instant>),
+    (asker, excluded, asked, pressed): (Asker, BTreeSet<String>, Asked, &mut PressedCharges),
 ) -> Result<Pick> {
     let scan = Scan {
         excluded,
         refresh: true,
-        refresh_until,
         own: None,
         proven: None,
         asker,
         new_agent: true,
         new_project: false,
     };
-    choose_with(service, db, plan, request, review, cwd, (scan, Some(asked)))
+    choose_with(
+        service,
+        db,
+        plan,
+        request,
+        review,
+        cwd,
+        (scan, Some(asked), Some(pressed)),
+    )
 }
 
 /// The same, where `proven` is an account whose reset is proven by time: it is judged as it stands
@@ -1611,14 +1689,13 @@ pub(super) fn choose_after_reset(
     let scan = Scan {
         excluded,
         refresh: true,
-        refresh_until: None,
         own: None,
         proven: proven.map(str::to_owned),
         asker: Asker::Core,
         new_agent: false,
         new_project: false,
     };
-    choose_with(service, db, plan, request, review, cwd, (scan, asked))
+    choose_with(service, db, plan, request, review, cwd, (scan, asked, None))
 }
 
 fn choose_with(
@@ -1628,22 +1705,40 @@ fn choose_with(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (mut scan, asked): (Scan, Option<Asked>),
+    (mut scan, asked, mut pressed): (Scan, Option<Asked>, Option<&mut PressedCharges>),
 ) -> Result<Pick> {
     let own = scan.own.take();
     let proven = scan.proven.take();
     let asker = scan.asker.clone();
-    let (policy, mut criteria) = prepare(service, db, plan, request, review, cwd, scan)?;
-    let mut store = db.lock().expect("store poisoned");
-    if let Some(account) = proven {
-        criteria.proven = Proven::of(service, &store, account)?;
-    }
-    if read(&store, &criteria.request.project_id)?.as_ref() != Some(&criteria.plan) {
-        return Err(changed());
-    }
-    let inputs = criteria.inputs_now(&store)?;
-    (criteria.inputs.capacity_blocks).clone_from(&inputs.capacity_blocks);
-    let mut decision = criteria.evaluate(&store, &policy, inputs.clone(), None, None)?;
+    let (mut store, policy, mut criteria, inputs, mut decision) = loop {
+        let (policy, mut criteria) = prepare(
+            service,
+            db,
+            plan.clone(),
+            request.clone(),
+            review.clone(),
+            cwd,
+            scan.clone(),
+        )?;
+        let store = db.lock().expect("store poisoned");
+        if let Some(account) = &proven {
+            criteria.proven = Proven::of(service, &store, account.clone())?;
+        }
+        if read(&store, &criteria.request.project_id)?.as_ref() != Some(&criteria.plan) {
+            return Err(changed());
+        }
+        let inputs = criteria.inputs_now(&store)?;
+        (criteria.inputs.capacity_blocks).clone_from(&inputs.capacity_blocks);
+        let decision = criteria.evaluate(&store, &policy, inputs.clone(), None, None)?;
+        let Some(pressed) = pressed.as_deref_mut().filter(|_| asker == Asker::Person) else {
+            break (store, policy, criteria, inputs, decision);
+        };
+        let Some(account) = pressed_target(service, &store, &decision, pressed)? else {
+            break (store, policy, criteria, inputs, decision);
+        };
+        drop(store);
+        pressed.ask(service, account, cwd)?;
+    };
     if asker != Asker::Core && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
         let evaluate =
             |criteria: &Criteria| criteria.evaluate(&store, &policy, inputs.clone(), None, None);
@@ -1685,6 +1780,43 @@ fn choose_with(
             Err(failure)
         }
     }
+}
+
+/// The ranking is the real picker's order. Only removable reading blockers may be ignored
+/// here, and only to choose which account to ask. The result never admits a launch.
+fn pressed_target(
+    service: &Service,
+    store: &Store,
+    decision: &Decision,
+    pressed: &PressedCharges,
+) -> Result<Option<AccountRecord>> {
+    if matches!(decision.outcome, pick::Outcome::Selected(_)) {
+        return Ok(None);
+    }
+    for candidate in &decision.candidates {
+        let Some(id) = candidate
+            .account_id
+            .as_deref()
+            .filter(|id| pressed.may_ask(id))
+        else {
+            continue;
+        };
+        if !candidate.blockers.iter().all(|blocker| {
+            matches!(
+                blocker.reason,
+                "metered" | "limits_unknown" | "vendor_limit_unknown"
+            )
+        }) {
+            continue;
+        }
+        let Some(row) = store.account(id).map_err(store_failure)? else {
+            continue;
+        };
+        if stale_for_press(service, &row) {
+            return Ok(Some(row));
+        }
+    }
+    Ok(None)
 }
 
 /// Who asks for a start that names no account. What adehq starts by itself takes only an account
@@ -1737,10 +1869,10 @@ fn own_account(store: &Store, principal: &Principal) -> Result<Option<String>> {
     Ok(account.map(|account| account.account_id))
 }
 
+#[derive(Clone)]
 struct Scan {
     excluded: BTreeSet<String>,
     refresh: bool,
-    refresh_until: Option<Instant>,
     own: Option<OwnAccount>,
     proven: Option<String>,
     /// Whether it may fall back to an account that nobody can ask, or that has said nothing yet.
@@ -1893,16 +2025,15 @@ fn prepare(
     let mut profiles = Vec::<Profile>::new();
     let mut models = Vec::new();
     let mut billing_verified = BTreeSet::new();
-    let works_on = match scan.asker {
-        Asker::Agent(own) if scan.new_agent && plan.plan.accounts.is_some() => own,
+    let works_on = match &scan.asker {
+        Asker::Agent(own) if scan.new_agent && plan.plan.accounts.is_some() => own.as_ref(),
         _ => None,
     };
     let mut own_token = None;
-    let refresh_until = scan
-        .refresh_until
-        .unwrap_or_else(|| Instant::now() + service.accounts.vendor_timeout);
+    let refresh_until = Instant::now() + service.accounts.vendor_timeout;
+    let refresh_limits = scan.refresh && scan.asker != Asker::Person;
     for mut row in accounts {
-        let renewed_charges = scan.refresh
+        let renewed_charges = refresh_limits
             && service.extra_charges_need_reading(&row)
             && Instant::now() < refresh_until;
         if renewed_charges {
@@ -1974,15 +2105,15 @@ fn prepare(
             } else {
                 service.move_billing_verified(&row, cwd, billing)
             };
-            let token = works_on.as_ref() == Some(&row.account.id)
-                && service.pays_by_token(&row, cwd, billing);
+            let token =
+                works_on == Some(&row.account.id) && service.pays_by_token(&row, cwd, billing);
             if token {
                 own_token = Some(row.account.id.clone());
             } else if verified {
                 billing_verified.insert(row.account.id.clone());
             }
             if (token || verified)
-                && scan.refresh
+                && refresh_limits
                 && !renewed_charges
                 && client.definition().capabilities.limit_probe.is_some()
                 && Instant::now() < refresh_until
@@ -2422,7 +2553,6 @@ pub(crate) fn first_account(
     let scan = Scan {
         excluded: BTreeSet::new(),
         refresh: false,
-        refresh_until: None,
         own: None,
         proven: None,
         asker: Asker::Person,
@@ -2614,7 +2744,6 @@ pub(crate) fn preview(
     let scan = Scan {
         excluded: active_id.into_iter().map(str::to_owned).collect(),
         refresh: false,
-        refresh_until: None,
         own: None,
         proven: None,
         asker: Asker::Core,
@@ -2945,7 +3074,6 @@ pub(super) fn start_hint(
         Scan {
             excluded: BTreeSet::new(),
             refresh: false,
-            refresh_until: None,
             own: None,
             proven: None,
             asker: Asker::Person,

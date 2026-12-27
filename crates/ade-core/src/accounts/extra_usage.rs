@@ -1,3 +1,8 @@
+use std::{
+    sync::{Weak, mpsc},
+    time::Instant,
+};
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -230,6 +235,25 @@ impl Answers {
 }
 
 impl Service {
+    /// The pressed start can stop waiting without cancelling the account's ordinary quota probe.
+    /// That probe owns the same per-account interval and locks as an explicit account check.
+    pub(crate) fn wait_for_pressed_charge_reading(&self, id: String, until: Instant) {
+        let Some(service) = self.self_weak.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let Some(runtime) = self.runtime_handle.get() else {
+            return;
+        };
+        let (done, replied) = mpsc::sync_channel(1);
+        runtime.spawn_blocking(move || {
+            if Instant::now() < until {
+                let _ = service.read_limits_for_start(&id);
+            }
+            let _ = done.send(());
+        });
+        let _ = replied.recv_timeout(until.saturating_duration_since(Instant::now()));
+    }
+
     /// Reuse the quota read and its per-account interval when the money evidence needs renewal.
     /// Callers do this before committing a launch, outside the store lock.
     pub(crate) fn extra_charges_need_reading(&self, account: &AccountRecord) -> bool {

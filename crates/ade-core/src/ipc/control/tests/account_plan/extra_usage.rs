@@ -18,6 +18,7 @@ enum ClaudeReply {
     Missing,
     Organisation,
     Silent,
+    HeldOn(Arc<AtomicBool>),
 }
 
 struct ClaudeProbe {
@@ -64,7 +65,8 @@ fn claude_probe(core: &Core, reply: ClaudeReply) -> Arc<ClaudeProbe> {
                     let request = protocol_line(&ctx, &mut Vec::new()).unwrap();
                     assert_eq!(request["request"]["subtype"], "get_usage");
                     vendor.reads.fetch_add(1, Ordering::SeqCst);
-                    send_claude_reply(&ctx, &request, vendor.reply.lock().unwrap().clone());
+                    let reply = vendor.reply.lock().unwrap().clone();
+                    send_claude_reply(&ctx, &request, reply);
                 }
                 _ if words.contains(&"--session-id") => {
                     vendor.launches.fetch_add(1, Ordering::SeqCst);
@@ -93,6 +95,17 @@ pub(super) fn recorded_claude_reply(
 }
 
 fn send_claude_reply(ctx: &ProcCtx, request: &Value, reply: ClaudeReply) {
+    let reply = match reply {
+        ClaudeReply::HeldOn(release) => {
+            while !release.load(Ordering::SeqCst) {
+                if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {
+                    return;
+                }
+            }
+            ClaudeReply::Enabled(json!(true))
+        }
+        reply => reply,
+    };
     let limits = claude_answers::Limits::recorded(now());
     let (mut answer, kept) = match &reply {
         ClaudeReply::Enabled(value) => recorded_claude_reply(limits, value.clone()),
@@ -109,6 +122,7 @@ fn send_claude_reply(ctx: &ProcCtx, request: &Value, reply: ClaudeReply) {
         }
         ClaudeReply::Organisation => body["subscription_type"] = json!("team"),
         ClaudeReply::Silent => return,
+        ClaudeReply::HeldOn(_) => unreachable!("held reply has been released"),
     }
     claude_answers::keep(ctx, kept);
     claude_answers::reply(ctx, request, answer);
@@ -181,7 +195,17 @@ async fn register(
     client: AccountClient,
     overage: &str,
 ) -> Account {
-    let path = core.root.path().join("subscription");
+    register_with_home(core, owner, client, overage, "subscription").await
+}
+
+async fn register_with_home(
+    core: &Core,
+    owner: &mut Client,
+    client: AccountClient,
+    overage: &str,
+    home: &str,
+) -> Account {
+    let path = core.root.path().join(home);
     fs::create_dir_all(&path).unwrap();
     let response = owner
         .mutation(

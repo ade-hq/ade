@@ -222,3 +222,133 @@ async fn a_pressed_all_accounts_plan_renews_a_no_before_unchecked_fallback() {
 async fn a_pressed_listed_plan_refuses_when_the_latest_check_has_no_extra_charge_answer() {
     person_presses_start(false, ClaudeReply::Missing, false).await;
 }
+
+async fn recorded_answer_expires(owner: &mut Client, account: &Account) {
+    let checked = listed(owner, account).await;
+    let checked = crate::wire::accounts::parse_limit_timestamp(
+        checked["extra_charges"]["checked_at"].as_str().unwrap(),
+    )
+    .unwrap();
+    wait("the recorded answer has expired", || {
+        (now() > checked + EXPIRY_MS).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fresh_listed_account_goes_first_without_asking_the_stale_one() {
+    if !claude_usage_is_supported() {
+        return;
+    }
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        &format!("reading_min_interval_ms = 1\nlimit_fresh_ms = {EXPIRY_MS}\n"),
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let first = register(&core, &mut owner, AccountClient::ClaudeCode, "unknown").await;
+    let second = register_with_home(
+        &core,
+        &mut owner,
+        AccountClient::ClaudeCode,
+        "unknown",
+        "second",
+    )
+    .await;
+    plan(
+        &core,
+        &project,
+        &[(&first, None), (&second, None)],
+        &[],
+        false,
+    );
+    read(&mut owner, &first).await;
+    recorded_answer_expires(&mut owner, &first).await;
+    read(&mut owner, &second).await;
+    let before = vendor.reads.load(Ordering::SeqCst);
+
+    let response = start(&mut owner, &project, "worker").await;
+    assert_account(ok(&response), &second);
+    assert_eq!(vendor.reads.load(Ordering::SeqCst), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expired_yes_still_sends_the_person_to_the_money_decision() {
+    if !claude_usage_is_supported() {
+        return;
+    }
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        &format!("reading_min_interval_ms = 1\nlimit_fresh_ms = {EXPIRY_MS}\n"),
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(true)));
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = register(&core, &mut owner, AccountClient::ClaudeCode, "unknown").await;
+    works_on_all(&core, &project);
+    read(&mut owner, &account).await;
+    recorded_answer_expires(&mut owner, &account).await;
+    *vendor.reply.lock().unwrap() = ClaudeReply::Silent;
+    let before = vendor.reads.load(Ordering::SeqCst);
+
+    let preview = super::super::all_accounts::shown(&core, &project).await;
+    assert!(preview["next"].is_null(), "{preview}");
+    assert_eq!(preview["reason"], "metered", "{preview}");
+    assert_eq!(
+        preview["skipped"],
+        json!([{"account_id":account.id, "reason":"metered"}]),
+        "{preview}"
+    );
+    let response = start(&mut owner, &project, "worker").await;
+    assert_eq!(response["error"]["code"], "no_account", "{response}");
+    assert_eq!(vendor.reads.load(Ordering::SeqCst), before);
+    assert_eq!(vendor.launches.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_refresh_uses_one_pressed_budget_and_a_late_yes_leaves_the_agent_running() {
+    if !claude_usage_is_supported() {
+        return;
+    }
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        &format!("reading_min_interval_ms = 1\nlimit_fresh_ms = {EXPIRY_MS}\n"),
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = register(&core, &mut owner, AccountClient::ClaudeCode, "unknown").await;
+    works_on_all(&core, &project);
+    read(&mut owner, &account).await;
+    recorded_answer_expires(&mut owner, &account).await;
+    let release = Arc::new(AtomicBool::new(false));
+    *vendor.reply.lock().unwrap() = ClaudeReply::HeldOn(release.clone());
+    let before = vendor.reads.load(Ordering::SeqCst);
+
+    let pressed_at = Instant::now();
+    let response = tokio::time::timeout(
+        Duration::from_secs(7),
+        start(&mut owner, &project, "worker"),
+    )
+    .await
+    .expect("the press returns after its five-second budget, while the vendor is still silent");
+    let started = ok(&response);
+    assert_account(started, &account);
+    assert_eq!(vendor.reads.load(Ordering::SeqCst), before + 1);
+    assert!(pressed_at.elapsed() >= Duration::from_secs(5));
+    assert_eq!(notices(&core, &account), 0);
+
+    release.store(true, Ordering::SeqCst);
+    wait(
+        "the answer arrived after the start and told the person once",
+        || (notices(&core, &account) == 1).then_some(()),
+    )
+    .await;
+    assert_eq!(listed(&mut owner, &account).await["overage"], "possible");
+    assert!(terminal_generation(&core, &started["terminal"], 1).is_some());
+    assert_eq!(vendor.launches.load(Ordering::SeqCst), 1);
+}
