@@ -550,14 +550,17 @@ impl Hub {
 
     /// Publish after the corresponding store transaction commits. Project
     /// identity is supplied for terminal exit/removal events that only carry an id.
+    #[cfg_attr(test, track_caller)]
     pub(crate) fn publish(&self, data: SubscriptionData, project: Option<String>) {
         self.publish_event(data, project, false);
     }
 
+    #[cfg_attr(test, track_caller)]
     pub(crate) fn publish_if_limit_changed(&self, terminal: Terminal) -> bool {
         self.publish_event(SubscriptionData::TerminalUpdated { terminal }, None, true)
     }
 
+    #[cfg_attr(test, track_caller)]
     fn publish_event(
         &self,
         data: SubscriptionData,
@@ -671,9 +674,37 @@ impl Hub {
         if let (Some(id), Some(next)) = (id, next) {
             state.stopped_limits.insert(id.into(), next);
         }
+        #[cfg(test)]
+        let probe = match &entry.data {
+            TerminalAdded { terminal } | TerminalUpdated { terminal }
+                if std::env::var_os("ADE_1071_TRACE").is_some() =>
+            {
+                Some((
+                    entry.ev,
+                    matches!(&entry.data, TerminalAdded { .. }),
+                    terminal.clone(),
+                ))
+            }
+            _ => None,
+        };
         state.head = entry.ev;
         state.journal.push_back(entry);
         self.evict(&mut state, now);
+        #[cfg(test)]
+        if let Some((event, added, terminal)) = probe {
+            drop(state);
+            let caller = std::panic::Location::caller();
+            eprintln!(
+                "ADE1071 {}",
+                serde_json::json!({
+                    "ev": event,
+                    "name": if added { "terminal.added" } else { "terminal.updated" },
+                    "caller": format!("{}:{}", caller.file(), caller.line()),
+                    "only_limit_change": only_limit_change,
+                    "terminal": terminal,
+                })
+            );
+        }
         true
     }
 

@@ -1359,6 +1359,7 @@ fn leave_the_start_for_later(
 /// Sends a tab that does not run to the windows again: nothing else looks at what it waits with.
 /// What there is to show is saved by now, so a failure here ends no pass: a window reads the tab
 /// with its next list.
+#[cfg_attr(test, track_caller)]
 fn publish_tab(service: &Service, store: &Store, terminal: &str) {
     if let Ok(Some(row)) = store.terminal(terminal) {
         let _ = service.pty.publish_updated(service, store, row);

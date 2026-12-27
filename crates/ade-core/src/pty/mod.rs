@@ -1831,6 +1831,7 @@ impl Manager {
         }
     }
 
+    #[cfg_attr(test, track_caller)]
     fn refresh_stopped_limit(
         &self,
         service: &Service,
@@ -1880,6 +1881,7 @@ impl Manager {
         }
     }
 
+    #[cfg_attr(test, track_caller)]
     pub(crate) fn refresh_limit_tabs(
         &self,
         service: &Service,
@@ -1913,6 +1915,7 @@ impl Manager {
         }
     }
 
+    #[cfg_attr(test, track_caller)]
     pub(crate) fn publish_updated(
         &self,
         service: &Service,
