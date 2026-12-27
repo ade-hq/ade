@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { browserShards } from "./ci/browser-shards.mjs";
 
 test("merge guard accepts only this repository's gate on a hosted runner", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "ade-merge-guard-"));
@@ -95,7 +96,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
       name: `Browser e2e (${engine}) shard ${index + 1}/${total}`,
     }));
   const webkitChecks = shardChecks("WebKit", 6, 30);
-  const chromiumChecks = shardChecks("Chromium", 5, 40);
+  const chromiumChecks = shardChecks("Chromium", browserShards.chromium, 40);
   const browserChecks = [...webkitChecks, ...chromiumChecks];
   const nativeChecks = [
     { id: 50, name: "Windows check and unit tests" },
@@ -240,7 +241,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
         ...webkitChecks,
         ...shardChecks("Chromium", 4, 40),
       ],
-      lacks("Browser e2e (Chromium) shard 1/5"),
+      lacks(chromiumChecks[0].name),
     ],
     [
       // Jobs without a matrix keep their names when the plan skips them.

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { browserShards, shardNumbers } from "./browser-shards.mjs";
 import {
   gateResultExitCode,
   isMacOSAcquisitionCancellation,
@@ -183,7 +184,7 @@ for (const [runId, macOSId] of [
       ],
       [
         "Browser e2e (Chromium)",
-        "Browser e2e (Chromium)${{ (((matrix.shard != 'all') && format(' shard {0}/5', matrix.shard)) || '') }}",
+        `Browser e2e (Chromium)\${{ (((matrix.shard != 'all') && format(' shard {0}/${browserShards.chromium}', matrix.shard)) || '') }}`,
       ],
     ];
     let planned = jobs.filter(
@@ -229,7 +230,12 @@ for (const [runId, macOSId] of [
   test(`run ${runId}: retry when the plan skipped any browser shard`, () => {
     for (const [engine, shards] of [
       ["WebKit", ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"]],
-      ["Chromium", ["1/5", "2/5", "3/5", "4/5", "5/5"]],
+      [
+        "Chromium",
+        shardNumbers("chromium").map(
+          (shard) => `${shard}/${browserShards.chromium}`,
+        ),
+      ],
     ])
       for (const shard of shards) {
         const name = `Browser e2e (${engine}) shard ${shard}`;
@@ -247,8 +253,8 @@ for (const [runId, macOSId] of [
       "Browser e2e (WebKit) shard 0/6",
       "Browser e2e (Chromium) shard 5/4",
       "Browser e2e (Chromium) shard 4/4",
-      "Browser e2e (Chromium) shard 6/5",
-      "Browser e2e (Chromium) shard 0/5",
+      `Browser e2e (Chromium) shard ${browserShards.chromium + 1}/${browserShards.chromium}`,
+      `Browser e2e (Chromium) shard 0/${browserShards.chromium}`,
       unexpanded("WebKit", 5),
       unexpanded("Chromium", 4),
     ])
