@@ -2636,7 +2636,7 @@ fn deliver_owner_notices(service: &Arc<Service>, store: &Arc<Mutex<Store>>) {
         return;
     };
     for episode in pending {
-        let (names, client) = {
+        let (names, client, by_key) = {
             let guard = store.lock().expect("store poisoned");
             let project = guard
                 .project(&episode.project_id)
@@ -2645,9 +2645,13 @@ fn deliver_owner_notices(service: &Arc<Service>, store: &Arc<Mutex<Store>>) {
                 .map(|project| project.name);
             let role = guard.role_record(&episode.role_id, true).ok().flatten();
             let client = recovery_client(&episode, role.as_ref());
+            // Settings that nobody can read end a recovery with the same reason, and leave no such mark.
+            let by_key = episode.reason.as_deref() == Some(RecoveryEndReason::BillingRoute.code())
+                && guard.is_held_by_key(&episode.terminal_id).unwrap_or(false);
             (
                 (project, role.map(|role| role.shown_title().into())),
                 client,
+                by_key,
             )
         };
         let link = service
@@ -2656,7 +2660,11 @@ fn deliver_owner_notices(service: &Arc<Service>, store: &Arc<Mutex<Store>>) {
         service.notifications.recovery_failed(
             service,
             names,
-            episode.reason.as_deref(),
+            if by_key {
+                Some(crate::pty::HELD_BY_KEY)
+            } else {
+                episode.reason.as_deref()
+            },
             client,
             link,
         );

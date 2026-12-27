@@ -6,7 +6,8 @@ use super::{Language, Notifications, client_name};
 use crate::{supervisor::Service, wire::agents::AccountClient};
 
 impl Notifications {
-    /// The names are `None` where the record cannot be read. The link opens the role's tab.
+    /// The names are `None` where the record cannot be read. The link opens the role's tab. The reason
+    /// is `HELD_BY_KEY` where a key held the start: a press would be paid with it, so none is asked for.
     pub(crate) fn recovery_failed(
         &self,
         service: &Arc<Service>,
@@ -20,12 +21,15 @@ impl Notifications {
         let why = reason
             .and_then(|code| words(code, language, client))
             .map_or_else(String::new, |why| format!(": {why}"));
+        let by_key = reason == Some(crate::pty::HELD_BY_KEY);
         let missing_program = reason == Some("client_not_installed");
         let needs_new_session = matches!(reason, Some("not_resumable" | "unsupported_resume"));
         let (unnamed, text) = match language {
             Language::English => (
                 "A role",
-                if missing_program {
+                if by_key {
+                    "Not recovered: the program reported an API key. A start may be billed to this key.".to_owned()
+                } else if missing_program {
                     let why = if client.is_some() {
                         why.as_str()
                     } else {
@@ -40,7 +44,9 @@ impl Notifications {
             ),
             Language::Russian => (
                 "Роль",
-                if missing_program {
+                if by_key {
+                    "Не восстановлен: программа сообщила о ключе API. Запуск может оплачиваться по этому ключу.".to_owned()
+                } else if missing_program {
                     if client.is_some() {
                         format!("Не восстановлен{why}. Установите его и нажмите «Запустить».")
                     } else {

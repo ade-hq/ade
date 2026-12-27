@@ -85,7 +85,7 @@ use self::{
 };
 
 /// `last_error` of an agent that adehq did not start since the client had named a key.
-const HELD_BY_KEY: &str = "payer_key";
+pub(crate) const HELD_BY_KEY: &str = "payer_key";
 
 type Failure = Error<ErrorCode>;
 type Result<T> = std::result::Result<T, Failure>;

@@ -618,3 +618,31 @@ async fn a_recovery_on_antigravity_asks_nobody() {
     assert!(launches.try_recv().is_err());
     assert!(terminal_generation(&core, &started["terminal"], 2).is_none());
 }
+
+/// Event: the same, and the person reads why. Nobody can say who pays there, and nobody has named a key,
+/// so the notice says no more than that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notice_of_a_recovery_whose_payer_nobody_reads_names_no_key() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let (project, only, launches, _pm) = a_team(&core, &mut owner, "none", false).await;
+    let started = the_person_starts(&mut owner, &project, &launches, (&only, false)).await;
+    has_a_session(&core, &only, &started["terminal"]).await;
+    reboot_policy(&mut owner, &started).await;
+    core.restart();
+    let mut owner = core.owner().await;
+    let last = wait_recovery(&mut owner, &project, &started, "failed").await;
+    assert_eq!(last["reason"], "billing_route", "{last}");
+    assert_eq!(
+        told_of_the_end(&core).await,
+        [
+            "Not recovered: subscription billing could not be verified. Resume it when ready.",
+            "Не восстановлен: не удалось подтвердить оплату по подписке. Возобновите его, когда нужно.",
+        ],
+        "the notice names no key"
+    );
+}

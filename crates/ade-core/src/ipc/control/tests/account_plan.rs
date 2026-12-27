@@ -1799,6 +1799,33 @@ async fn reboot_policy(owner: &mut Client, started: &Value) {
     ok(&response);
 }
 
+/// What the person is told of the one recovery that has ended, in English and in Russian. Its notice has
+/// gone out before anybody listens here, so it is asked for again.
+async fn told_of_the_end(core: &Core) -> [String; 2] {
+    let service = core.service();
+    let settings = (service.platform.paths.dirs().state).join("ui-settings.json");
+    let mut told = Vec::new();
+    for language in ["en", "ru"] {
+        wait("the notice before", || {
+            let sent = "SELECT count(*) FROM recovery_episodes
+                WHERE state = 'failed' AND notified_at IS NOT NULL";
+            let sent: i64 = core.db().query_row(sent, [], |row| row.get(0)).unwrap();
+            (sent == 1).then_some(())
+        })
+        .await;
+        if told.is_empty() {
+            service.notifications.test_capture(&service);
+        }
+        fs::write(&settings, json!({"language": language}).to_string()).unwrap();
+        let again = "UPDATE recovery_episodes SET notified_at = NULL WHERE state = 'failed'";
+        assert_eq!(core.db().execute(again, []).unwrap(), 1);
+        let shown = || service.notifications.test_shown().get(told.len()).cloned();
+        let text = wait("the notice", shown).await;
+        told.push(text);
+    }
+    told.try_into().unwrap()
+}
+
 async fn wait_recovery(owner: &mut Client, project: &str, started: &Value, outcome: &str) -> Value {
     let until = Instant::now() + BOUND;
     loop {

@@ -761,6 +761,18 @@ impl Store {
         }
     }
 
+    /// Whether the tab stands since a key held the start of its agent.
+    pub(crate) fn is_held_by_key(&self, terminal: &str) -> Result<bool, StoreError> {
+        let Some(row) = self.terminal(terminal)? else {
+            return Ok(false);
+        };
+        let agent = match self.claude_generation(terminal, row.generation)? {
+            Some(agent) => Some(agent),
+            None => self.held_agent(terminal, row.generation)?,
+        };
+        Ok(agent.is_some_and(|agent| agent.held_by_key.is_some()))
+    }
+
     /// `save_claude`, and when `with_cursors` is set, in the same transaction
     /// the cursors of this generation that moved without a counted record.
     /// The observed length and the cursor that read up to it then become

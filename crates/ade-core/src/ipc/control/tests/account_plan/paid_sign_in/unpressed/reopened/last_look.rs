@@ -336,6 +336,50 @@ async fn a_key_before_the_last_look_holds_a_recovery_codex() {
     a_recovery(AccountClient::Codex).await;
 }
 
+/// Event: the same, and the person reads why the agent was not brought back. A press would be paid with the
+/// key, so the notice says that and asks for no press.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notice_of_a_recovery_that_a_key_held_says_what_a_start_can_cost() {
+    for look in LOOKS {
+        let config = "recovery_retry_ms = 10\n";
+        let mut case = Case::configured(AccountClient::ClaudeCode, config).await;
+        let role = case.working().await;
+        reboot_policy(&mut case.owner, &role.started).await;
+        plan(&case.core, &case.project, &[(&case.own, None)], &[], false);
+        case.since_the_reading(&case.own, Now::Plan);
+        let before = questions(&case.own);
+        let hangs = [HANGS, HANGS_AT_LIMITS].map(|mark| case.own.home.join(mark));
+        for mark in &hangs {
+            fs::write(mark, "").unwrap();
+        }
+        let Working { started, peer, .. } = role;
+        drop(peer);
+        case.core.restart();
+        wait("the question of the recovery", || {
+            let limits = case.own.home.join(STANDS_AT_LIMITS).exists();
+            (limits || questions(&case.own) > before).then_some(())
+        })
+        .await;
+        let held = case.holds_at(&case.own, look);
+        for mark in &hangs {
+            fs::remove_file(mark).unwrap();
+        }
+        case.hears_a_key_before(&held, &case.own).await;
+        let mut owner = case.core.owner().await;
+        let last = wait_recovery(&mut owner, &case.project, &started, "failed").await;
+        assert_eq!(last["reason"], "billing_route", "{last}");
+        assert_eq!(
+            told_of_the_end(&case.core).await,
+            [
+                "Not recovered: the program reported an API key. A start may be billed to this key.",
+                "Не восстановлен: программа сообщила о ключе API. Запуск может оплачиваться по этому ключу.",
+            ],
+            "{look:?}: the notice says what a start can cost"
+        );
+        case.nobody_launched();
+    }
+}
+
 /// Event: an agent comes to the limit of its account, and the plan begins a new session on the other one,
 /// where a key becomes known after the question. The agent keeps its session, and one press takes it up
 /// where it was. The other account is of the same client, which holds another history there, or of Codex.
