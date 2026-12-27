@@ -3260,7 +3260,7 @@ index 126a4fe4e..1376c95a1 100644
  An orderly stop of the core, for an update for example, ends every agent that runs. The next start-up tells it, after the recovery has settled its episodes: `exited`, with `goes_on` where a recovery is open for the agent, that of an integrated duty included. It knows such an agent by the intent that the stop left (`recovery_drains`, recovery.md), and removes the intents only afterwards. A start that ends in between therefore loses nothing, and the next one tells nobody twice. What stands on the work already still counts. After `turn_ended`, `turn_failed`, `signed_out` and `refused` nothing is told, since that turn was over. `at_limit` and `no_account` stay, and `goes_on` follows. `exited` is told when `no_account` said that the agent goes on and nobody goes on with it now, and when nobody goes on with an agent that ended at a limit without a known reset, since no time comes at which it would be told. Any other wait of the tab ended with the process, so `exited` is told after it. The person gets no notice for each of these agents. A window that the person closes is their own stop: it leaves no intent, and nobody is told.
  
 diff --git a/ui/e2e/palette.spec.ts b/ui/e2e/palette.spec.ts
-index c9661ef56..0861503d6 100644
+index c9661ef56..501cbb491 100644
 --- a/ui/e2e/palette.spec.ts
 +++ b/ui/e2e/palette.spec.ts
 @@ -714,6 +714,10 @@ declare global {
@@ -3313,7 +3313,7 @@ index c9661ef56..0861503d6 100644
            case "agent.relaunch":
              window.adePaletteRun.agents.push({ op: data.op, args: data.args });
              if (setup.agentStarts === "refuse") refuse("unavailable", false);
-@@ -1536,6 +1565,257 @@ for (const language of ["ru", "en"] as const) {
+@@ -1536,6 +1565,258 @@ for (const language of ["ru", "en"] as const) {
        });
      });
  
@@ -3549,8 +3549,9 @@ index c9661ef56..0861503d6 100644
 +        await field.fill(stop);
 +        const row = palette.getByRole("option", { name: stop, exact: true });
 +        await row.click();
-+        const agent = palette.getByRole("option", { name: /Ревьюер/ });
-+        await expect(agent).toBeEnabled();
++        // The agents' rows carry the action's name; the agent is their text.
++        const agent = row.filter({ hasText: "Ревьюер" });
++        await expect(agent).not.toHaveAttribute("aria-disabled", "true");
 +        // The press and the end of the agent, before its page is drawn.
 +        await agent.evaluate((option: HTMLElement, ended) => {
 +          option.click();
