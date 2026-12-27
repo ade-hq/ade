@@ -677,3 +677,116 @@ async fn the_limit_tab_knows_which_saved_terms_prevent_recovery() {
         "a payer the client has not reported is still unanswered"
     );
 }
+
+/// Timing carrier only. Clone the persisted shape of a real disabled-recovery vendor stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn measures_account_change_with_ten_and_many_stopped_limit_tabs() {
+    for count in [10, 1_440] {
+        let (core, mut owner, pair, worker) = team().await;
+        recovers(&core, &mut owner, &worker, false).await;
+        plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+        pair.first.reading(&core, 100, now() + 3 * HOUR);
+        check_gates(&core, &pair.project);
+
+        let seed_terminal = worker.started["terminal"]["id"].as_str().unwrap();
+        let seed_role = worker.started["role"]["id"].as_str().unwrap();
+        wait("the measured vendor-limit stop", || {
+            let seen = core.trace.0.lock().unwrap().iter().any(|event| {
+                event.stage == Stage::Core("notifications.gate_stop") && event.tag == seed_terminal
+            });
+            seen.then_some(())
+        })
+        .await;
+        let service = core.service();
+        let store = store(&core);
+        let store = store.lock().unwrap();
+        let mut db = core.db();
+        let tx = db.transaction().unwrap();
+        for i in 1..count {
+            let project = Uuid::now_v7().to_string();
+            let role = Uuid::now_v7().to_string();
+            let terminal = Uuid::now_v7().to_string();
+            tx.execute(
+                "INSERT INTO projects
+                 (id, key, name, path, canonical_path, file_id, common_dir, common_dir_file_id,
+                  default_branch, state, added_at, updated_at, agent_mode)
+                 SELECT ?1, ?2, ?2, path, canonical_path, file_id, common_dir || ?2, common_dir_file_id,
+                        default_branch, state, added_at, updated_at, agent_mode
+                 FROM projects WHERE id = ?3",
+                rusqlite::params![project, format!("measured-{i}"), pair.project],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO project_account_settings
+                    (project_id, auto_move, limit_share_percent, revision, plan_mode, legacy_policy, all_accounts)
+                 SELECT ?1, auto_move, limit_share_percent, revision, plan_mode, legacy_policy, all_accounts
+                 FROM project_account_settings WHERE project_id = ?2",
+                rusqlite::params![project, pair.project],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO project_accounts
+                    (project_id, account_id, position, spend_cap, limit_share_percent, five_hour_share_percent)
+                 SELECT ?1, account_id, position, spend_cap, limit_share_percent, five_hour_share_percent
+                 FROM project_accounts WHERE project_id = ?2",
+                rusqlite::params![project, pair.project],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO roles
+                    (id, project_id, key, title, client, model, effort, session, history, state,
+                     state_since, created_at, updated_at, seat, started_by)
+                 SELECT ?1, ?2, key, title, client, model, effort, session, history, state,
+                        state_since, created_at, updated_at, seat, started_by
+                 FROM roles WHERE id = ?3",
+                rusqlite::params![role, project, seed_role],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO terminals
+                    (id, project_id, cwd, cwd_canonical, shell_program, shell_args, env_names, title_user,
+                     cols, rows, state, generation, position, created_at, updated_at, role_id)
+                 SELECT ?1, ?2, cwd, cwd_canonical, shell_program, shell_args, env_names, title_user,
+                        cols, rows, state, generation, position, created_at, updated_at, ?3
+                 FROM terminals WHERE id = ?4",
+                rusqlite::params![terminal, project, role, seed_terminal],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO generations
+                    (terminal_id, n, state, boot, process, tree, unit_kind, cwd_canonical, core_instance,
+                     started_at, ended_at, end_reason, exit_status, forced, final_seq, survivors, launch)
+                 SELECT ?1, n, state, boot, process, tree, unit_kind, cwd_canonical, core_instance,
+                        started_at, ended_at, end_reason, exit_status, forced, final_seq, survivors,
+                        json_set(launch, '$.adapter.binding.role_id', ?2)
+                 FROM generations WHERE terminal_id = ?3
+                   AND n = (SELECT generation FROM terminals WHERE id = ?3)",
+                rusqlite::params![terminal, role, seed_terminal],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+        assert_eq!(store.stopped_terminals(None).unwrap().len(), count);
+
+        for (scene, account, wanted) in [
+            ("unrelated", &pair.second.id, 0),
+            ("all-affected", &pair.first.id, count),
+        ] {
+            for round in 1..=3 {
+                let start = std::time::Instant::now();
+                let tabs = service.pty.limit_tabs_for_account(&store, account).unwrap();
+                let selected = start.elapsed();
+                service.pty.refresh_limit_tabs(&service, &store, &tabs);
+                let total = start.elapsed();
+                assert_eq!(tabs.len(), wanted);
+                eprintln!(
+                    "ADE-997 account change | stops={count} | scene={scene} | round={round} | projections={} | select_ms={:.3} | total_ms={:.3}",
+                    tabs.len(),
+                    selected.as_secs_f64() * 1_000.0,
+                    total.as_secs_f64() * 1_000.0
+                );
+            }
+        }
+        assert_eq!(service.hub.published_stopped_limits(), count);
+    }
+}
