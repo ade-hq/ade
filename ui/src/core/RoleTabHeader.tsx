@@ -534,7 +534,9 @@ export function RoleTabHeader(props: {
       .find(
         (entry) =>
           entry.terminal_id === props.terminal.id &&
-          ((entry.state === "interrupted" &&
+          (((entry.state === "interrupted" ||
+            entry.state === "checking_payer" ||
+            entry.state === "payer_silent") &&
             entry.generation === props.terminal.generation) ||
             ((entry.state === "continued" ||
               entry.state === "interrupted" ||

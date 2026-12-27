@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { en } from "../i18n/en";
 import { ru } from "../i18n/ru";
+import { countRestores } from "./RestoreSummary";
 
 const empty = {
   continued: 0,
@@ -38,5 +39,28 @@ test("the Russian summary inflects the total and omits empty categories", () => 
   );
   expect(ru.windowClose.summaryCount({ ...empty, skipped: 1 })).toBe(
     "Восстановлено 0 агентов: пропущено 1",
+  );
+});
+
+test("an agent whose client has not said who pays is counted apart", () => {
+  const entry = {
+    role_id: "01a254bc-f780-7001-8001-000000000003",
+    project_id: "01a254bc-f780-7001-8001-000000000001",
+    terminal_id: "01a254bc-f780-7001-8001-000000000004",
+    generation: 1,
+    title: "Worker",
+    client: "claude_code" as const,
+    account_label: null,
+  };
+  const counts = countRestores([
+    { ...entry, state: "continued" },
+    { ...entry, state: "checking_payer" },
+    { ...entry, state: "payer_silent" },
+  ]);
+  expect(ru.windowClose.summaryCount(counts)).toBe(
+    "Восстановлен 1 агент: 1 продолжает, 2 проверяются",
+  );
+  expect(en.windowClose.summaryCount(counts)).toBe(
+    "Restored 1 agent: 1 resumed, 2 being checked",
   );
 });

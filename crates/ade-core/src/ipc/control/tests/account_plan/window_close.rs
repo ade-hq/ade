@@ -348,6 +348,19 @@ async fn comes_back_at_the_next_start(on_the_other_account: bool) {
 
     core.restart();
     let mut owner = core.owner().await;
+    // The window waits for no client, and the row says what the agent waits for (ADE-1004).
+    tokio::time::timeout(BOUND, async {
+        loop {
+            let told = summary(&mut owner).await;
+            match told[0]["state"].as_str() {
+                Some("continued") => break,
+                state => assert_eq!(state, Some("checking_payer"), "{told}"),
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the agent comes back by itself");
     assert_back_once(&core, &worker, &pair.first);
     let summary = summary(&mut owner).await;
     assert_eq!(summary.as_array().unwrap().len(), 1, "{summary}");

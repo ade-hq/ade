@@ -302,6 +302,7 @@ export const ru: typeof en = {
       waiting_limit,
       started_new,
       skipped,
+      checking,
     }: RestoreCounts) => {
       const total = continued + interrupted + waiting_limit + started_new;
       const form = plural.select(total);
@@ -317,6 +318,8 @@ export const ru: typeof en = {
         started_new &&
           `${numbers.format(started_new)} ${plural.select(started_new) === "one" ? "начал" : "начали"} заново`,
         skipped && `пропущено ${numbers.format(skipped)}`,
+        checking &&
+          `${numbers.format(checking)} ${plural.select(checking) === "one" ? "проверяется" : "проверяются"}`,
       ].filter(Boolean);
       return `${form === "one" ? "Восстановлен" : "Восстановлено"} ${numbers.format(total)} ${noun}${parts.length ? `: ${parts.join(", ")}` : ""}`;
     },
@@ -331,6 +334,8 @@ export const ru: typeof en = {
       `Начата новая сессия: ${appName} не поддерживает возобновление с этой версией ${client}`,
     removed: "Роль или проект удалены",
     unavailable: "Не удалось восстановить сессию",
+    checkingPayer: "Проверяем, кто платит",
+    payerSilent: (client: string) => `${client} не ответил, кто платит`,
     dismissSummary: "Скрыть сводку",
     dismissDialog: "Закрыть",
     closeAnyway: "Закрыть всё равно",

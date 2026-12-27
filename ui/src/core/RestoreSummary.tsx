@@ -9,7 +9,10 @@ const text = strings.windowClose;
 export type RestoreCounts = Record<
   "continued" | "interrupted" | "waiting_limit" | "started_new" | "skipped",
   number
->;
+> & {
+  /** Its client has not said yet who pays. */
+  checking?: number;
+};
 
 export function countRestores(
   entries: readonly Session_RestoreEntry[],
@@ -20,11 +23,15 @@ export function countRestores(
     waiting_limit: 0,
     started_new: 0,
     skipped: 0,
+    checking: 0,
   };
   for (const { state } of entries) {
-    counts[
-      state === "removed" || state === "unavailable" ? "skipped" : state
-    ]++;
+    if (state === "checking_payer" || state === "payer_silent")
+      counts.checking = (counts.checking ?? 0) + 1;
+    else
+      counts[
+        state === "removed" || state === "unavailable" ? "skipped" : state
+      ]++;
   }
   return counts;
 }
@@ -56,6 +63,10 @@ function outcome(entry: Session_RestoreEntry): string {
       return text.removed;
     case "unavailable":
       return text.unavailable;
+    case "checking_payer":
+      return text.checkingPayer;
+    case "payer_silent":
+      return text.payerSilent(clientNames[entry.client]);
   }
 }
 

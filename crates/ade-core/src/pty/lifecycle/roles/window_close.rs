@@ -520,6 +520,13 @@ impl Manager {
         let turn = repository_turn(service, store, &entry.project_id)?;
         let session = self.session(&row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+        // The person's own start can have come first while this one waited for its turn.
+        {
+            let store = store.lock().expect("store poisoned");
+            if terminal(&store, &entry.terminal_id)?.generation != entry.generation {
+                return Ok(Returned::Untouched);
+            }
+        }
         let mut launch = plan_role(
             service,
             role,
@@ -552,6 +559,15 @@ impl Manager {
         } else {
             RestoreOutcome::Interrupted
         })
+    }
+
+    /// Whether that question goes to a client. Where nobody can ask Claude Code, what is stored says
+    /// who pays, and that is there at once.
+    pub(crate) fn asks_who_pays(&self, store: &SharedStore, entry: &RestoreRole) -> bool {
+        let id = entry.account_id.as_deref().unwrap_or_default();
+        let account = store.lock().expect("store poisoned").account(id);
+        !account
+            .is_ok_and(|row| row.is_some_and(|row| crate::accounts::moves::judged_as_stored(&row)))
     }
 
     /// Asks the client of this agent's account who pays, for all the agents of the account that wait.

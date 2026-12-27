@@ -3,6 +3,9 @@
 //! adehq, and nobody presses anything for the agents that come back.
 use super::*;
 
+/// What the row says of an agent whose client has not said yet who pays.
+const WAITS: [&str; 2] = ["checking_payer", "payer_silent"];
+
 /// How long an agent may stay down once its client answers again.
 const COMES_BACK: Duration = Duration::from_secs(30);
 
@@ -16,11 +19,16 @@ struct Resting {
 
 impl Resting {
     async fn new(case: &Case, key: &str, account: &Account) -> Self {
+        Self::in_project(case, &case.project, key, account).await
+    }
+
+    /// Codex starts in the case's own project only.
+    async fn in_project(case: &Case, project: &str, key: &str, account: &Account) -> Self {
         let core = &case.core;
         let mut owner = core.owner().await;
         let (started, launch, peer) = if account.client == AccountClient::ClaudeCode {
             let (started, launch) = core
-                .launch(&mut owner, &case.project, &account.id, key, "worker")
+                .launch(&mut owner, project, &account.id, key, "worker")
                 .await;
             let terminal = &started["terminal"];
             let mut peer = verified_claude(core, terminal, &launch, false).await;
@@ -46,12 +54,13 @@ impl Resting {
         }
     }
 
-    /// Its line in the summary of the opening, once there is one.
+    /// Its line in the summary of the opening, once it is known who pays.
     async fn line(&self, core: &Core) -> String {
         let mut owner = core.owner().await;
         tokio::time::timeout(COMES_BACK, async {
             loop {
-                if let Some(state) = self.shown(&mut owner).await {
+                let state = self.shown(&mut owner).await;
+                if let Some(state) = state.filter(|state| !WAITS.contains(&state.as_str())) {
                     return state;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -59,6 +68,17 @@ impl Resting {
         })
         .await
         .expect("the summary tells what became of the agent")
+    }
+
+    /// Its row goes once the person has started it, whatever the client does.
+    async fn waits_no_more(&self, owner: &mut Client) {
+        let gone = async {
+            while self.shown(owner).await.is_some() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        let gone = tokio::time::timeout(Duration::from_secs(5), gone).await;
+        gone.expect("the row still waits for the client");
     }
 
     async fn shown(&self, owner: &mut Client) -> Option<String> {
@@ -191,6 +211,25 @@ async fn a_key_in_one_account_keeps_no_agent_of_another_one_down_codex() {
     one_of_two_accounts_has_a_key(AccountClient::Codex).await;
 }
 
+/// Event: two agents share an account, and the settings of one project have named a key meanwhile. The
+/// client is asked once for both, and its answer lets nobody go on where the key pays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_in_one_project_holds_only_the_agents_of_that_project() {
+    let mut case = Case::of_a_window(AccountClient::ClaudeCode).await;
+    let quiet = case.core.project("quiet");
+    plan(&case.core, &quiet, &[(&case.own, None)], &[], false);
+    let free = Resting::in_project(&case, &quiet, "free", &case.own).await;
+    let keyed = Resting::new(&case, "keyed", &case.own).await;
+    let _window = case.closes().await;
+    case.since_the_reading(&case.own, Now::ProjectKey);
+    case.core.restart();
+    case.come_back(&[&free]).await;
+    let lines = [free.line(&case.core).await, keyed.line(&case.core).await];
+    println!("one account, a key in one project: {lines:?}");
+    assert_eq!(lines, ["continued", "unavailable"]);
+    case.nobody_launched();
+}
+
 /// Event: the computer has no network yet when adehq opens, so the client says nothing. The window
 /// opens all the same, the agents are not given up, and what the client says later decides.
 async fn wait_for_a_silent_client(client: AccountClient) {
@@ -214,8 +253,8 @@ async fn wait_for_a_silent_client(client: AccountClient) {
         tokio::time::sleep(Duration::from_secs(1)).await;
         case.nobody_launched();
         for agent in [&first, &second] {
-            let given_up = agent.shown(&mut owner).await;
-            assert_ne!(given_up.as_deref(), Some("unavailable"), "{client:?}");
+            let row = agent.shown(&mut owner).await;
+            assert_eq!(row.as_deref(), Some("checking_payer"), "{client:?}");
         }
 
         let (by_plan, keys) = methods(client);
@@ -274,6 +313,7 @@ async fn an_agent_that_the_person_starts_meanwhile_is_not_started_again() {
     println!("the person's press: {answer}");
     ok(&answer);
     case.come_back(&[&pressed]).await;
+    pressed.waits_no_more(&mut owner).await;
     *case.answer.lock().unwrap() = Some(methods(client).0);
     case.come_back(&[&waits]).await;
     assert_eq!(waits.line(&case.core).await, "continued");
@@ -310,6 +350,190 @@ async fn a_second_close_while_the_agents_wait_loses_none_of_them_claude() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_close_while_the_agents_wait_loses_none_of_them_codex() {
     are_closed_again_while_they_wait(AccountClient::Codex).await;
+}
+
+/// How long the core took from its start to Ready, by its own clock.
+async fn opening(core: &Core) -> i64 {
+    let status = core.owner().await.req("core.status", json!({})).await;
+    let seen = now();
+    let started = ok(&status)["core"]["started_at"].as_str().unwrap();
+    seen - crate::wire::accounts::parse_limit_timestamp(started).unwrap()
+}
+
+/// An opening that waited for a client that hangs would take at least this long.
+const WAITED_MS: i64 = 5_000;
+
+/// Event: the clients of two accounts hang while adehq opens, and answer after half a minute. The
+/// window is open meanwhile and says that adehq checks who pays. Then the agent on the plan comes
+/// back by itself, and the one whose account pays by a key by now does not.
+async fn two_clients_hang(client: AccountClient) {
+    if !events(client).contains(&Now::Silent) {
+        return;
+    }
+    let mut case = Case::of_a_window(client).await;
+    let keyed = Resting::new(&case, "keyed", &case.own).await;
+    let free = Resting::new(&case, "free", &case.other).await;
+    let _window = case.closes().await;
+    for account in [&case.own, &case.other] {
+        case.since_the_reading(account, Now::Plan);
+        fs::write(account.home.join(HANGS), "").unwrap();
+    }
+    let before = [questions(&case.own), questions(&case.other)];
+    case.core.restart();
+    let took = opening(&case.core).await;
+    println!("{client:?}, two clients hang: open after {took} ms");
+    let hung = Instant::now();
+    let mut owner = case.core.owner().await;
+    for agent in [&keyed, &free] {
+        let row = agent.shown(&mut owner).await;
+        assert_eq!(row.as_deref(), Some("checking_payer"), "{client:?}");
+    }
+    assert!(took < WAITED_MS, "the window waited: {took} ms");
+    // Both are asked at once, not one after the other.
+    wait("the questions to both clients", || {
+        (questions(&case.own) > before[0] && questions(&case.other) > before[1]).then_some(())
+    })
+    .await;
+    assert!(hung.elapsed() < COMES_BACK / 3, "one after the other");
+    tokio::time::sleep(COMES_BACK.saturating_sub(hung.elapsed())).await;
+    case.nobody_launched();
+
+    let signed_in_with = match client {
+        AccountClient::ClaudeCode => CLAUDE_SIGNED_IN_WITH,
+        _ => SIGNED_IN_WITH,
+    };
+    fs::write(case.own.home.join(signed_in_with), methods(client).1[0]).unwrap();
+    for account in [&case.own, &case.other] {
+        fs::remove_file(account.home.join(HANGS)).unwrap();
+    }
+    case.come_back(&[&free]).await;
+    let lines = [keyed.line(&case.core).await, free.line(&case.core).await];
+    println!("{client:?}, then they answer: {lines:?}");
+    assert_eq!(lines, ["unavailable", "continued"], "{client:?}");
+    case.nobody_launched();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_clients_that_hang_hold_no_window_claude() {
+    two_clients_hang(AccountClient::ClaudeCode).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_clients_that_hang_hold_no_window_codex() {
+    two_clients_hang(AccountClient::Codex).await;
+}
+
+/// Event: the client would hang, and adehq opens with no agent to bring back, or with one on an
+/// account that the person pays for. Nobody is asked, and the window waits for nothing.
+async fn opens_at_once_without_a_question(client: AccountClient) {
+    let mut case = Case::of_a_window(client).await;
+    fs::write(case.own.home.join(HANGS), "").unwrap();
+    let before = questions(&case.own);
+    case.core.restart();
+    let nobody = opening(&case.core).await;
+    assert_eq!(questions(&case.own), before, "{client:?}, with nobody");
+    fs::remove_file(case.own.home.join(HANGS)).unwrap();
+
+    let agent = Resting::new(&case, "paid", &case.own).await;
+    let _window = case.closes().await;
+    let by_key = ("api_key", "none", Some(methods(client).1[0]));
+    stands(&case.core, &case.own, by_key);
+    fs::write(case.own.home.join(HANGS), "").unwrap();
+    let before = questions(&case.own);
+    case.core.restart();
+    let paid = opening(&case.core).await;
+    println!("{client:?}: open after {nobody} ms with nobody, {paid} ms with a paid account");
+    assert!(nobody < WAITED_MS && paid < WAITED_MS);
+    assert_eq!(
+        questions(&case.own),
+        before,
+        "{client:?}, with a paid account"
+    );
+    case.come_back(&[&agent]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_window_waits_for_nothing_where_nobody_is_asked_claude() {
+    opens_at_once_without_a_question(AccountClient::ClaudeCode).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_window_waits_for_nothing_where_nobody_is_asked_codex() {
+    opens_at_once_without_a_question(AccountClient::Codex).await;
+}
+
+/// Event: the client says nothing for more than two minutes. The person reads that it is silent, and
+/// adehq asks on: the network comes back later, and so does the agent.
+async fn is_silent_for_long(client: AccountClient) {
+    if !events(client).contains(&Now::Silent) {
+        return;
+    }
+    let mut case = Case::of_a_window(client).await;
+    let agent = Resting::new(&case, "worker", &case.own).await;
+    let _window = case.closes().await;
+    case.since_the_reading(&case.own, Now::Silent);
+    case.core.restart();
+    let mut owner = case.core.owner().await;
+    assert_eq!(agent.shown(&mut owner).await.as_deref(), Some(WAITS[0]));
+    case.core.service().age_reopened(2 * MINUTE);
+    let told = tokio::time::timeout(Duration::from_secs(5), async {
+        while agent.shown(&mut owner).await.as_deref() != Some(WAITS[1]) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    told.await.expect("the row says that the client is silent");
+    case.nobody_launched();
+    *case.answer.lock().unwrap() = Some(methods(client).0);
+    case.core.service().age_reopened(2 * MINUTE);
+    case.come_back(&[&agent]).await;
+    assert_eq!(agent.line(&case.core).await, "continued", "{client:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_is_silent_for_long_is_named_and_asked_on_claude() {
+    is_silent_for_long(AccountClient::ClaudeCode).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_is_silent_for_long_is_named_and_asked_on_codex() {
+    is_silent_for_long(AccountClient::Codex).await;
+}
+
+/// Event: the client hangs, the person continues the session by hand, and just then the client names
+/// the plan. Whichever comes first, one process goes on with the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_and_a_late_answer_start_one_agent() {
+    let client = AccountClient::ClaudeCode;
+    if !events(client).contains(&Now::Silent) {
+        return;
+    }
+    let mut case = Case::of_a_window(client).await;
+    let agent = Resting::new(&case, "pressed", &case.own).await;
+    let _window = case.closes().await;
+    case.since_the_reading(&case.own, Now::Plan);
+    let before = questions(&case.own);
+    fs::write(case.own.home.join(HANGS), "").unwrap();
+    case.core.restart();
+    let mut owner = case.core.owner().await;
+    wait("the question to the client that hangs", || {
+        (questions(&case.own) > before).then_some(())
+    })
+    .await;
+    case.nobody_launched();
+    let press = json!({"role_id": agent.started["role"]["id"], "expect_generation": 1,
+        "grace_ms": 0, "session": "resume"});
+    let pressed = tokio::spawn(async move {
+        owner
+            .mutation("agent.relaunch", press, Uuid::now_v7())
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    fs::remove_file(case.own.home.join(HANGS)).unwrap();
+    println!("the person's press: {}", pressed.await.unwrap());
+    case.come_back(&[&agent]).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    case.nobody_launched();
+    assert!(terminal_generation(&case.core, &agent.started["terminal"], 2).is_some());
 }
 
 /// Event: adehq was closed for the night, so the numbers of the account are ten hours old.

@@ -95,6 +95,19 @@ fn state(entry: &RestoreEntry, language: Language) -> (usize, String) {
             "could not restore the session".into(),
             "не удалось восстановить сессию".into(),
         ),
+        RestoreOutcome::CheckingPayer => (
+            4,
+            "checking who pays".into(),
+            "проверяем, кто платит".into(),
+        ),
+        RestoreOutcome::PayerSilent => {
+            let client = client_name(entry.client);
+            (
+                4,
+                format!("{client} did not say who pays"),
+                format!("{client} не ответил, кто платит"),
+            )
+        }
     };
     let text = match language {
         Language::English => english,

@@ -37,17 +37,17 @@ const REQUESTS_LOOK: Duration = Duration::from_millis(20);
 /// after the computer, or it stays away. The last pause repeats.
 const ASK_AGAIN_MS: [i64; 4] = [5_000, 15_000, 60_000, 300_000];
 
-/// How long the opening waits for the first answers. A client that answers has its agents back when
-/// the window opens, as if nobody had been asked, and one that is silent holds the window no longer.
-const FIRST_ANSWERS: Duration = Duration::from_secs(5);
+/// For how long the row of an agent only says that adehq checks who pays. After that the person is
+/// told that the client is silent, and it is asked on.
+const SILENT_AFTER_MS: i64 = 120_000;
 
 /// What the core remembers between two looks at the agents that wait for their client's word.
 #[derive(Default)]
 pub(super) struct Reopened {
-    /// The first look is over.
-    looked: bool,
-    /// Lines of the summary that no notice has told yet.
-    untold: Vec<RestoreEntry>,
+    /// When adehq was opened with agents that wait.
+    since: Option<i64>,
+    /// The one notice of this opening is out.
+    noticed: bool,
     /// How often the client of an account has said nothing, and when it is asked again.
     silent: HashMap<String, (usize, i64)>,
 }
@@ -334,7 +334,8 @@ impl Service {
     }
 
     /// Brings back what adehq can judge by itself, before Ready. An agent whose client has to say
-    /// first who pays stays on the list for `reopened_tick`.
+    /// first who pays stays on the list for `reopened_tick`, and its line says so: a client can take
+    /// half a minute, and the window waits for none.
     pub(super) fn restore_window_close(
         self: &std::sync::Arc<Self>,
         store: &std::sync::Arc<std::sync::Mutex<Store>>,
@@ -378,9 +379,16 @@ impl Service {
                             let _entered = runtime.enter();
                             let mut restored = Vec::new();
                             for (place, entry) in roles {
-                                match self.restore_from_close(store, entry, payer)? {
-                                    Line::None => {}
-                                    line => restored.push((*place, *entry, line)),
+                                let line = match self.restore_from_close(store, entry, payer)? {
+                                    // Nobody can ask this client, so nothing is waited for.
+                                    Line::Waits if !self.pty.asks_who_pays(store, entry) => {
+                                        let told = self.pty.ask_who_pays(self, store, entry);
+                                        self.judged(store, entry, &told)?
+                                    }
+                                    line => line,
+                                };
+                                if !matches!(line, Line::None) {
+                                    restored.push((*place, *entry, line));
                                 }
                             }
                             Ok::<_, StoreError>(restored)
@@ -396,13 +404,19 @@ impl Service {
             restored.sort_by_key(|(place, ..)| *place);
             for (place, entry, line) in restored {
                 match line {
-                    Line::Told(line) => summary.push(line),
+                    Line::Told(line) => summary.push((place, line)),
                     Line::Waits => waiting.push((place, entry)),
                     Line::None => {}
                 }
             }
         }
         waiting.sort_by_key(|(place, _)| *place);
+        for (place, entry) in &waiting {
+            let line = self.restore_line(store, entry, RestoreOutcome::CheckingPayer)?;
+            summary.push((*place, line));
+        }
+        summary.sort_by_key(|(place, _)| *place);
+        let summary: Vec<_> = summary.into_iter().map(|(_, line)| line).collect();
         let waiting: Vec<_> = waiting
             .into_iter()
             .map(|(_, entry)| RestoreRole {
@@ -425,44 +439,21 @@ impl Service {
                 }
             }
         }
-        if cancel || settled {
+        if settled {
             if !summary.is_empty() {
                 self.notifications.window_restored(self, &summary);
             }
         } else {
-            // One notice tells of these and of what the first answers bring.
-            self.reopened.lock().expect("reopened poisoned").untold = summary;
+            // One notice tells of all of them, once each has its outcome (`notice_reopened`).
+            let mut reopened = self.reopened.lock().expect("reopened poisoned");
+            reopened.since.get_or_insert_with(now);
         }
         Ok(())
     }
 
-    /// Has the first look at the agents that wait run beside the opening, and waits for its end or
-    /// for `FIRST_ANSWERS`. The core's loop owns that look, so a stop waits for it as for any other.
-    pub(super) fn first_answers(&self, store: &std::sync::Mutex<Store>) {
-        let list = store.lock().expect("store poisoned").restore_list();
-        if !list.is_ok_and(|list| list.is_some_and(|list| list.committed)) {
-            return;
-        }
-        self.reopening.notify_one();
-        let reopened = self.reopened.lock().expect("reopened poisoned");
-        let (_reopened, waited) = self
-            .reopened_looked
-            .wait_timeout_while(reopened, FIRST_ANSWERS, |reopened| !reopened.looked)
-            .expect("reopened poisoned");
-        if waited.timed_out() {
-            self.trace("window_close.opens_without_answers");
-        }
-    }
-
-    pub(super) fn reopened_tick(self: &std::sync::Arc<Self>) {
-        self.look_at_reopened();
-        self.reopened.lock().expect("reopened poisoned").looked = true;
-        self.reopened_looked.notify_all();
-    }
-
     /// The agents of a reopened window that wait for their client's word. Each account is asked once
     /// for all its agents, beside the others, and again later while its client says nothing.
-    fn look_at_reopened(self: &std::sync::Arc<Self>) {
+    pub(super) fn reopened_tick(self: &std::sync::Arc<Self>) {
         let Some(store) = self.store_handle() else {
             return;
         };
@@ -502,10 +493,98 @@ impl Service {
                 });
             }
         });
-        let untold = std::mem::take(&mut self.reopened.lock().expect("reopened poisoned").untold);
-        if !untold.is_empty() {
-            self.notifications.window_restored(self, &untold);
+    }
+
+    /// Keeps the rows of the agents that wait true: one that the person has started or removed waits no
+    /// more, and a client that has said nothing for too long is named. A pass of its own, since the
+    /// look that asks the clients can stand at one of them for half a minute.
+    pub(super) fn reopened_rows_tick(self: &std::sync::Arc<Self>) {
+        let since = self.reopened.lock().expect("reopened poisoned").since;
+        let Some((since, store)) = since.zip(self.store_handle()) else {
+            return;
+        };
+        if self.window_close_pending() {
+            return;
         }
+        if self.follow_reopened(&store, since).is_err() {
+            self.trace("window_close.rows_stay");
+        }
+    }
+
+    fn follow_reopened(
+        self: &std::sync::Arc<Self>,
+        store: &std::sync::Arc<std::sync::Mutex<Store>>,
+        since: i64,
+    ) -> std::result::Result<(), StoreError> {
+        let list = store.lock().expect("store poisoned").restore_list()?;
+        for entry in list.iter().flat_map(|list| &list.roles) {
+            let row = (store.lock().expect("store poisoned")).terminal(&entry.terminal_id)?;
+            if row.is_none_or(|row| row.generation != entry.generation) {
+                let line = self.restore_from_close(store, entry, Payer::Unasked)?;
+                self.settle_return(store, entry, line)?;
+            }
+        }
+        if now() - since >= SILENT_AFTER_MS
+            && store.lock().expect("store poisoned").tell_silent_payers()?
+        {
+            self.publish_reopened();
+            self.notice_reopened(store);
+        }
+        if store
+            .lock()
+            .expect("store poisoned")
+            .restore_list()?
+            .is_none()
+        {
+            self.notice_reopened(store);
+            self.reopened.lock().expect("reopened poisoned").since = None;
+        }
+        Ok(())
+    }
+
+    /// The one notice of an opening with agents that waited.
+    fn notice_reopened(self: &std::sync::Arc<Self>, store: &std::sync::Mutex<Store>) {
+        {
+            let mut reopened = self.reopened.lock().expect("reopened poisoned");
+            if std::mem::replace(&mut reopened.noticed, true) {
+                return;
+            }
+        }
+        // A summary that the person has dismissed is known to them.
+        let summary = store.lock().expect("store poisoned").restore_summary();
+        if let Ok(Some(summary)) = summary {
+            self.notifications.window_restored(self, &summary);
+        }
+    }
+
+    /// An open window reads the summary again.
+    fn publish_reopened(&self) {
+        self.hub
+            .publish(SubscriptionData::CoreUpdated(self.status_data()), None);
+    }
+
+    /// Moves the opening back, as if the agents had waited for so long already.
+    #[cfg(test)]
+    pub(crate) fn age_reopened(&self, by: i64) {
+        let mut reopened = self.reopened.lock().expect("reopened poisoned");
+        reopened.since = reopened.since.map(|since| since - by);
+        for (_, again) in reopened.silent.values_mut() {
+            *again -= by;
+        }
+    }
+
+    /// The agent goes on by this word on who pays, or it stays down.
+    fn judged(
+        self: &std::sync::Arc<Self>,
+        store: &std::sync::Arc<std::sync::Mutex<Store>>,
+        entry: &RestoreRole,
+        told: &Result<()>,
+    ) -> std::result::Result<Line, StoreError> {
+        if told.is_ok() {
+            return self.restore_from_close(store, entry, Payer::Plan);
+        }
+        self.restore_line(store, entry, RestoreOutcome::Unavailable)
+            .map(Line::Told)
     }
 
     fn bring_back(
@@ -538,12 +617,7 @@ impl Service {
             reopened.silent.remove(account);
         }
         for entry in waiting {
-            let line = match &told {
-                Ok(()) => self.restore_from_close(store, entry, Payer::Plan)?,
-                Err(_) => {
-                    Line::Told(self.restore_line(store, entry, RestoreOutcome::Unavailable)?)
-                }
-            };
+            let line = self.judged(store, entry, &told)?;
             self.settle_return(store, entry, line)?;
         }
         Ok(())
@@ -569,13 +643,7 @@ impl Service {
             .lock()
             .expect("store poisoned")
             .settle_restore(entry, line.as_ref())?;
-        if let Some(line) = line {
-            let mut reopened = self.reopened.lock().expect("reopened poisoned");
-            reopened.untold.push(line);
-        }
-        // An open window reads the summary again.
-        self.hub
-            .publish(SubscriptionData::CoreUpdated(self.status_data()), None);
+        self.publish_reopened();
         Ok(())
     }
 
