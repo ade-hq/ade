@@ -85,6 +85,7 @@ import {
   hookReportDue,
   problemText,
 } from "./HookStatusLine";
+import { LettersHeldLine } from "./LettersHeldLine";
 import { strings } from "../strings";
 import { quotaRemaining } from "../i18n/quota";
 import {
@@ -1960,19 +1961,19 @@ export function RoleTabHeader(props: {
   };
   const stopLabel = () =>
     props.terminal.return_stop_pending ? text.stopNow : text.stop;
+  const stopAgent = () =>
+    guarded(stopLabel(), (at) =>
+      props.controls.mutateRole("agent.stop", {
+        ...at,
+        ...(props.terminal.return_stop_pending ? { stop_now: true } : {}),
+      }),
+    )();
   const stopAction = () => (
     <RoleAction
       label={stopLabel()}
       reason={stopReason()}
       icon={<StopIcon class="role-action-short-icon" />}
-      run={closeThen(
-        guarded(stopLabel(), (at) =>
-          props.controls.mutateRole("agent.stop", {
-            ...at,
-            ...(props.terminal.return_stop_pending ? { stop_now: true } : {}),
-          }),
-        ),
-      )}
+      run={closeThen(stopAgent)}
       compact
     />
   );
@@ -2357,12 +2358,7 @@ export function RoleTabHeader(props: {
           return asks;
         }
         case "role.stop":
-          guarded(stopLabel(), (at) =>
-            props.controls.mutateRole("agent.stop", {
-              ...at,
-              ...(props.terminal.return_stop_pending ? { stop_now: true } : {}),
-            }),
-          )();
+          stopAgent();
           return asks;
         case "role.resume": {
           // A working agent's «⋯» names this «Перезапустить ту же сессию».
@@ -2965,6 +2961,16 @@ export function RoleTabHeader(props: {
           </div>
         )}
       </Show>
+      <LettersHeldLine
+        terminal={props.terminal}
+        client={props.controls.client()}
+        busy={busyReason()}
+        stop={{
+          label: stopLabel(),
+          reason: stopReason(),
+          run: closeThen(stopAgent),
+        }}
+      />
       <Show when={props.controls.goOnRefusal(agent().role_id)}>
         {(error) => (
           <div

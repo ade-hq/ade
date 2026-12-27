@@ -1958,6 +1958,21 @@ export const en = {
       stop: "Stop",
       stopNow: "Stop now",
       returnStopPending: "Stop pending",
+      /** The payer changed while the agent worked (docs/contracts/accounts.md 1.7). */
+      lettersHeld: {
+        program: "The agent's program",
+        byKey: (program: string) =>
+          `${program} reports an API key: work may be billed to it, not to the subscription.`,
+        byNamedKey: "A key pays for the work here, not the subscription.",
+        byToken:
+          "The subscription is not confirmed: the program signed in with a token, and adehq cannot see who pays for it.",
+        unanswered: (program: string) =>
+          `${program} does not say who is signed in. adehq will ask again.`,
+        wait: "Letters and events for the agent are waiting.",
+        goOn: "Go on anyway",
+        going: "Going on…",
+        failed: "That did not work, press again.",
+      },
       returnStopWarning: "Stopping now can discard a draft or a queued prompt.",
       onSpare: (reason: string) => `Still on the spare account: ${reason}.`,
       returnDelay: {

@@ -1956,6 +1956,21 @@ export const ru: typeof en = {
       stop: "Остановить",
       stopNow: "Остановить сейчас",
       returnStopPending: "Ожидает остановки",
+      /** The payer changed while the agent worked (docs/contracts/accounts.md 1.7). */
+      lettersHeld: {
+        program: "Программа агента",
+        byKey: (program: string) =>
+          `${program} сообщает о ключе API: работа может оплачиваться по нему, а не по подписке.`,
+        byNamedKey: "Работу здесь оплачивает ключ, а не подписка.",
+        byToken:
+          "Подписка не подтверждена: программа вошла по токену, и adehq не видит, кто за него платит.",
+        unanswered: (program: string) =>
+          `${program} не отвечает, кто вошёл в аккаунт. adehq спросит снова.`,
+        wait: "Письма и события для агента ждут.",
+        goOn: "Всё равно продолжить",
+        going: "Продолжаем…",
+        failed: "Не получилось, нажмите ещё раз.",
+      },
       onSpare: (reason: string) =>
         `Агент пока на запасном аккаунте: ${reason}.`,
       returnDelay: {
