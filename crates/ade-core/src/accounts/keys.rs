@@ -987,7 +987,7 @@ fn is_key_retirement(operation: &OperationRecord) -> bool {
 }
 
 fn key_retirement_pending(locked: bool) -> Error<ErrorCode> {
-    let mut failure = error(
+    error(
         ErrorCode::OpInProgress,
         "The previous key still needs to be removed",
         true,
@@ -996,9 +996,7 @@ fn key_retirement_pending(locked: bool) -> Error<ErrorCode> {
         } else {
             json!({})
         },
-    );
-    failure.admitted = true;
-    failure
+    )
 }
 
 fn get_key_account(store: &crate::store::Store, id: &str) -> Result<AccountRecord> {

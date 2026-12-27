@@ -415,6 +415,7 @@ fn replacement_does_not_succeed_until_the_previous_entry_is_deleted() {
         json!({"account_id": id, "key": replacement}),
     );
     assert_eq!(pending["error"]["code"], "op_in_progress");
+    assert_eq!(pending["error"]["admitted"], false);
     let receipt = core.request(
         &mut *stream,
         3,
@@ -489,7 +490,7 @@ fn startup_finishes_a_pending_key_retirement() {
         json!({"account_id": id, "key": replacement}),
     );
     assert_eq!(pending["error"]["code"], "op_in_progress");
-    assert_eq!(pending["error"]["admitted"], true);
+    assert_eq!(pending["error"]["admitted"], false);
     core.stop(&mut *stream);
     drop(core);
     assert!(

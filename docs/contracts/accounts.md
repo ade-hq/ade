@@ -1005,7 +1005,7 @@ A tab whose bindings change publishes `terminal.updated` as usual.
 
 For a linked key, `account_unusable` can carry `key_missing`, `key_locked`, `key_rejected`, `key_spending_off`, `key_removing` or `key_route`. `key_route` gives the key's `vendor` and names the settings file or environment variable in `path`. If a service address can be read and names a different host from the vendor's, it gives only its `host`, with no login, port, URL path, query or fragment. An override to the vendor's own host still refuses the start. `key_in_use` refuses deletion and gives the first `holder` (role and project, terminal tab, or null) and `other_holders`, the number of additional sessions.
 
-An admitted replacement that still needs to delete the previous key returns `op_in_progress` with `admitted: true`. It includes `reason: store_locked` if the store prevented deletion. Reusing a submitted key operation ID with another key or when the original entry is no longer selected returns `op_id_conflict` with `reason: key_replay_changed`.
+A replacement that still needs to delete the previous key returns `op_in_progress` with `admitted: false`. It includes `reason: store_locked` if the store prevented deletion. Reusing a submitted key operation ID with another key or when the original entry is no longer selected returns `op_id_conflict` with `reason: key_replay_changed`.
 
 New `invalid_argument` reasons: `account_variable` (3.2), `owner_setup` (1.8), `home_fixed` (2.4), `own_home` (2.3), `auto_move_unavailable` (3.4), `not_a_candidate` (2.2), `same_account` (5.3, the target is the source).
 
