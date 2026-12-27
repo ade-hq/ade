@@ -46,7 +46,7 @@ import type {
   Common_ProjectCreation,
 } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
-import type { Hold } from "../shell/press";
+import { requireFreshEnter, type Hold } from "../shell/press";
 import { strings } from "../strings";
 import {
   FirstTaskField,
@@ -2022,6 +2022,7 @@ export function CorePlanStep(props: {
                   ? ids.blocked
                   : undefined
             }
+            ref={requireFreshEnter}
             onClick={() => void approve()}
           >
             {sending() ? text.sending : approveLabel()}

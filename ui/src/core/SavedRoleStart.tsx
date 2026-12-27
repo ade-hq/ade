@@ -20,7 +20,7 @@ import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
 import { CoreError } from "../ipc/client";
 import type { Common_AdapterRole } from "../ipc/wire.generated";
 import { Dropdown } from "../shell/Dropdown";
-import type { Hold } from "../shell/press";
+import { requireFreshEnter, type Hold } from "../shell/press";
 import { shownRoleTitle } from "../team/role-titles";
 import { strings } from "../strings";
 import { ClientSetup } from "../wizard/ClientSetup";
@@ -82,6 +82,7 @@ export function SavedRoleStart(props: {
   let checkButton: HTMLButtonElement | undefined;
   let card: HTMLDivElement | undefined;
   const actionRef = (element: HTMLButtonElement) => {
+    requireFreshEnter(element);
     button = element;
     onCleanup(() => {
       if (document.activeElement === element)

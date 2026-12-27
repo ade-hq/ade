@@ -79,7 +79,7 @@ import { usePlanRead } from "../accounts/AccountPlanStatus";
 import type { CoreClient } from "../ipc/client";
 import { Dropdown } from "../shell/Dropdown";
 import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
-import { createPress } from "../shell/press";
+import { createPress, requireFreshEnter } from "../shell/press";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import { roleTitle, singleTitle } from "../wizard/creation";
@@ -1442,6 +1442,7 @@ export function StartForm(props: {
       <form
         id={props.id}
         class="core-form single-agent-start"
+        ref={requireFreshEnter}
         hidden={props.collapsed}
         aria-labelledby={ids.title}
         aria-describedby={ids.lead}
