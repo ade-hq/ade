@@ -261,7 +261,11 @@ async fn antigravity_subscription_roles_and_tabs_override_the_owner_payer() {
                 .get(OsStr::new("ADE_TERMINAL_ID"))
                 .is_some()
             {
-                send.send((ctx.environment().clone(), args)).unwrap();
+                let settings = args
+                    .windows(2)
+                    .find(|pair| pair[0] == "--settings")
+                    .map(|pair| fs::read(&pair[1]));
+                send.send((ctx.environment().clone(), settings)).unwrap();
             }
         }),
     );
@@ -283,16 +287,17 @@ async fn antigravity_subscription_roles_and_tabs_override_the_owner_payer() {
     let role = start_role(&mut owner, &project, &account, "agy").await;
     assert_account(ok(&role), &account);
     let role = launches.recv_timeout(BOUND).unwrap();
-    for (environment, args) in [tab, role] {
+    for (source, (environment, settings)) in [("tab", tab), ("role", role)] {
         for name in KEY_AND_ADC_VARIABLES {
             assert!(environment.get(OsStr::new(name)).is_none(), "{name}");
         }
-        let settings = args
-            .windows(2)
-            .find(|pair| pair[0] == "--settings")
-            .unwrap();
-        let settings: Value = serde_json::from_slice(&fs::read(&settings[1]).unwrap()).unwrap();
-        assert_eq!(settings["modelProvider"], "");
+        let settings = settings
+            .unwrap_or_else(|| panic!("the {source} did not pass --settings"))
+            .unwrap_or_else(|error| {
+                panic!("the {source} settings could not be read at launch: {error}")
+            });
+        let settings: Value = serde_json::from_slice(&settings).unwrap();
+        assert_eq!(settings["modelProvider"], "", "the {source} payer override");
     }
     version.store(false, Ordering::Release);
     let tab = owner
@@ -326,10 +331,9 @@ async fn a_codex_tab_discloses_its_own_api_address_and_overage() {
     let account = Account::register(&core, &mut owner, "codex", client, false).await;
     account.reading(&core, 20, now() + FIVE_HOURS);
     let updated = owner
-        .mutation(
+        .req(
             "account.update",
             json!({"account_id":account.id,"overage":"possible"}),
-            Uuid::now_v7(),
         )
         .await;
     assert_eq!(ok(&updated)["account"]["overage"], "possible");
