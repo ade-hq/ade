@@ -154,6 +154,11 @@ const roleQuotaUsage = (fiveHour: number, week: number) => {
 const atReady = (time: string) =>
   /^\d{2}:\d{2}$/.test(time) ? `в ${time}` : time;
 
+const accountLimitReset = (iso: string, now: number) => {
+  const time = moment(iso, new Date(now)).replace(/,? (\d{2}:\d{2})$/, " в $1");
+  return `сброс ${atReady(time).replace(/в (?=\d{2}:\d{2}$)/, "в\u00a0")}`;
+};
+
 /** Behind the reason of a blocked move, or alone where that stands above. */
 const noMoveTarget = "Нет подходящего аккаунта для автоматического переноса.";
 
@@ -1156,13 +1161,7 @@ export const ru: typeof en = {
       left: (windows: string) => `Осталось: ${windows}`,
       reached: "Лимит исчерпан",
       reachedWindow: (window: string) => `Лимит исчерпан (${window})`,
-      reset: (iso: string, now: number) => {
-        const time = moment(iso, new Date(now)).replace(
-          /,? (\d{2}:\d{2})$/,
-          " в $1",
-        );
-        return `сброс ${atReady(time).replace(/в (?=\d{2}:\d{2}$)/, "в\u00a0")}`;
-      },
+      reset: accountLimitReset,
       unknown: "Лимит неизвестен",
       awaitingReading: "Лимит сбросился, ждём новых данных",
       asOf: (line: string, iso: string, now: number) =>
@@ -2877,7 +2876,7 @@ export const ru: typeof en = {
         `Когда сбросится лимит ${program}, неизвестно. Письма ждут.`,
       sender: (program: string, reset?: string | null) =>
         reset
-          ? `Письмо ждёт: агент на лимите ${program}, сброс ${at(reset)}.`
+          ? `Письмо ждёт: агент на лимите ${program}, ${accountLimitReset(reset, Date.now())}.`
           : `Письмо ждёт: агент на лимите ${program}, время сброса неизвестно.`,
     },
     kinds: {
