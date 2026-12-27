@@ -1,3 +1,4 @@
+use super::super::Failure;
 use super::{
     Manager, Result, Service, SharedStore, Store, codex_rights, json, now,
     roles::{self, LaunchOptions, TaskStart, roles_approval::resume_source},
@@ -63,6 +64,19 @@ pub(crate) async fn watch(service: Weak<Service>) {
 }
 
 impl Manager {
+    pub(in crate::pty) fn dispatch_key_refusal(
+        service: &Service,
+        store: &Store,
+        row: &TerminalRecord,
+        binding: &AdapterSession,
+    ) -> Result<Option<Failure>> {
+        let Some(id) = resume_source(store, row, binding)? else {
+            return Ok(None);
+        };
+        let account = store.account(&id).map_err(store_failure)?;
+        Ok(account.and_then(|account| service.require_start_key(&account).err()))
+    }
+
     pub(in crate::pty) fn idle_dispatch_account_allowed(
         &self,
         service: &Service,
@@ -215,12 +229,16 @@ impl Manager {
                     &role,
                     &entry.view.task_id,
                 )?
-                .idle()
+                .idle()?
                 .filter(|idle| Some(idle.position) == entry.idle_input)
                 .ok_or_else(|| chain::conflict("changed"))?
                 .binding
             } else {
-                roles::verified_binding(&role)?.clone()
+                let binding = roles::verified_binding(&role)?;
+                if let Some(refusal) = Self::dispatch_key_refusal(service, &store, &row, binding)? {
+                    return Err(refusal);
+                }
+                binding.clone()
             };
             roles::check_lease(&store, &role, &row, &binding, stopping)?;
             super::window_close::check_resume_limit(service, &store, &row)?;
@@ -450,7 +468,7 @@ impl Manager {
                 role,
                 &entry.view.task_id,
             )?
-            .idle()
+            .idle()?
             .filter(|idle| {
                 Some(idle.position) == entry.idle_input
                     && idle.binding.id == binding.id

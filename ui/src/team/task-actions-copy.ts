@@ -1,3 +1,4 @@
+import { reasonText } from "../core/errors";
 import type {
   Common_Error,
   Common_TaskUnreadDispatch,
@@ -170,6 +171,14 @@ export function dispatchError(error: Common_Error): string {
   const words = taskActionCopy();
   if (error.code === "not_idle") return words.dispatchNotIdle;
   const reason = error.details.reason;
+  if (
+    error.code === "account_unusable" &&
+    typeof reason === "string" &&
+    reason.startsWith("key_")
+  ) {
+    const explanation = reasonText(error.code, error.details);
+    if (explanation) return explanation;
+  }
   if (
     error.code === "account_unusable" &&
     (reason === "at_limit" ||
