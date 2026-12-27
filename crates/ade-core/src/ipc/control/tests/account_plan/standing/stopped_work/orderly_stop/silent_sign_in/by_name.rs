@@ -502,6 +502,106 @@ async fn a_try_for_another_account_does_not_ask_the_silent_client_before_its_tim
     assert_eq!(questions() - before, 2, "its own look comes at its time");
 }
 
+/// Changes how the block that stands names each account.
+fn renames(db: &rusqlite::Connection, terminal: &Value, change: impl Fn(&mut Value)) {
+    let block = "SELECT block_id, skipped FROM account_move_blocks
+                 WHERE terminal_id = ?1 AND cleared_at IS NULL";
+    let (block, skipped): (String, String) = db
+        .query_row(block, [terminal["id"].as_str()], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    let mut skipped: Vec<Value> = serde_json::from_str(&skipped).unwrap();
+    skipped.iter_mut().for_each(change);
+    let changed = "UPDATE account_move_blocks SET skipped = ?2 WHERE block_id = ?1";
+    let changed = db.execute(changed, params![block, json!(skipped).to_string()]);
+    assert_eq!(changed.unwrap(), 1);
+}
+
+/// Event: the one more look at the silent client passes while the agent still waits for the reserve
+/// of a third account, or adehq is closed for that night. By the end of the reserve another agent has
+/// used that account up. The try there asks the silent client nothing, and says once that the agent
+/// stays down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reserve_that_ends_after_the_one_look_and_has_no_room_ends_the_wait_with_a_word() {
+    for closed in [false, true] {
+        let (mut team, role, work) = works().await;
+        pack_git(&team.core, true);
+        let claude = AccountClient::ClaudeCode;
+        let third = Account::register(&team.core, &mut team.owner, "third", claude, false).await;
+        let accounts = [&team.pair.first, &team.pair.second, &third].map(|one| (one, None));
+        plan(&team.core, &team.pair.project, &accounts, &[], true);
+        // Nobody can ask for numbers there on any system, so it gets one more look.
+        fs::write(team.pair.second.home.join("remote-settings.json"), "{}").unwrap();
+        client_says(&team.pair.second, "silent");
+        under_lock(&team.core, || {
+            nearly_used(&team.core, &third, 94, now() + 2 * HOUR);
+        });
+        let asked = team.pair.second.home.join("asked");
+        let questions = || fs::read(&asked).map_or(0, |all| all.len());
+        let before = questions();
+        at_its_limit(&team);
+        let third_waits = |team: &Team| {
+            (skipped(&team.core, &role.terminal).iter())
+                .any(|skip| skip["account_id"] == json!(third.id) && skip["until"].is_string())
+        };
+        wait("the two accounts that the agent waits for", || {
+            (second(&team, &role)["until"].is_string() && third_waits(&team)).then_some(())
+        })
+        .await;
+        assert_eq!(questions() - before, 1, "one question at the stop");
+        if !closed {
+            within_the_hour("the one more look", || {
+                let second = second(&team, &role);
+                second["unanswered"].is_object() && second["until"].is_null()
+            })
+            .await;
+            two_looks(&team.core).await;
+            assert!(third_waits(&team), "the agent still waits for the third");
+            assert_eq!(traced(&team.core, ASKED_LAST), 0);
+            assert_eq!(work.told(&team.core).len(), 1);
+        }
+        let asks = if closed { 1 } else { 2 };
+        assert_eq!(questions() - before, asks);
+        under_lock(&team.core, || {
+            third.reading(&team.core, 100, now() + 3 * HOUR);
+        });
+        let ago = |ms| json!(timestamp(now() - ms));
+        let (since, asked_at) = (ago(9 * HOUR), ago(9 * HOUR - MINUTE));
+        let (id, ended) = (json!(third.id), ago(MINUTE));
+        let ends = move |skip: &mut Value| {
+            if skip["account_id"] == id {
+                skip["until"] = ended.clone();
+            } else if closed && skip["unanswered"].is_object() {
+                skip["unanswered"]["since"] = since.clone();
+                skip["until"] = asked_at.clone();
+            }
+        };
+        if closed {
+            let terminal = role.terminal.clone();
+            team.restarts_after(move |db| renames(db, &terminal, ends))
+                .await;
+        } else {
+            under_lock(&team.core, || {
+                renames(&team.core.db(), &role.terminal, ends);
+            });
+        }
+        within_the_hour("the end of the wait", || traced(&team.core, ASKED_LAST) > 0).await;
+        // Longer than until another look.
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        println!(
+            "closed {closed}: {} questions, {:?}",
+            questions() - before,
+            work.told(&team.core)
+        );
+        stays_down(&team, &role, &work);
+        assert_eq!(questions() - before, asks, "no further question");
+        if !closed {
+            assert_eq!(reads(&team, STAYS), 1);
+        }
+    }
+}
+
 /// Event: an agent that comes back after a restart by itself would cost money on its account: the
 /// settings hold a key and nobody knows of extra charges, or it works on OpenCode.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
