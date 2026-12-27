@@ -784,15 +784,15 @@ pub(crate) fn asked_refusal(
     )
 }
 
-/// A refusal for a share or a ceiling that cannot be checked says so where the account can never
-/// be asked, and where a key pays, which has no such numbers: the window then says what the person
-/// can do (accounts.md 6.4).
 fn full_confirmation_reading(row: &AccountRecord) -> Option<&AccountLimitReading> {
     (row.account.client == AccountClient::ClaudeCode && duty::cannot_be_asked(row))
         .then_some(row.account.limits.as_ref())
         .flatten()
 }
 
+/// A refusal for a share or a ceiling that cannot be checked says so where the account can never
+/// be asked, and where a key pays, which has no such numbers: the window then says what the person
+/// can do (accounts.md 6.4).
 pub(crate) fn says_unaskable(
     row: &AccountRecord,
     mut refusal: Error<ErrorCode>,

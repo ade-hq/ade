@@ -138,6 +138,8 @@ pub(super) fn still_lost(stored: &AccountSignIn, told: AccountSignIn) -> Account
 #[derive(Default)]
 pub(crate) struct Proofs {
     given: Mutex<HashMap<String, (FileId, i64)>>,
+    /// A discarded quota answer counts only toward the minimum time between questions.
+    discarded: Mutex<HashMap<String, (FileId, i64)>>,
     logins: Mutex<HashMap<String, (FileId, i64)>>,
     /// What the client last named where that was another sign-in than the plan's, or none. Numbers
     /// prove nothing there until it names the plan again.
@@ -149,6 +151,7 @@ impl Proofs {
     pub(super) fn login_ended(&self, row: &AccountRecord, at: i64) {
         let id = &row.account.id;
         self.given.lock().expect("proofs poisoned").remove(id);
+        self.discarded.lock().expect("proofs poisoned").remove(id);
         self.logins
             .lock()
             .expect("logins poisoned")
@@ -195,6 +198,23 @@ impl Proofs {
         let proof = (row.file_id.clone(), given);
         let mut proofs = self.given.lock().expect("proofs poisoned");
         proofs.insert(row.account.id.clone(), proof);
+    }
+
+    fn note_discarded(&self, row: &AccountRecord, asked_at: i64) {
+        let mut discarded = self.discarded.lock().expect("proofs poisoned");
+        let id = &row.account.id;
+        if discarded
+            .get(id)
+            .is_none_or(|(folder, previous)| *folder != row.file_id || asked_at > *previous)
+        {
+            discarded.insert(id.clone(), (row.file_id.clone(), asked_at));
+        }
+    }
+
+    fn discarded_at(&self, row: &AccountRecord) -> Option<i64> {
+        let discarded = self.discarded.lock().expect("proofs poisoned");
+        let (folder, at) = discarded.get(&row.account.id)?;
+        (*folder == row.file_id).then_some(*at)
     }
 
     /// When the numbers were given that still prove the sign-in.
@@ -354,7 +374,8 @@ impl Service {
                     store.limits_stored_at(id).map_err(store_error)?
                 }
                 _ => None,
-            };
+            }
+            .max(self.accounts.proofs.discarded_at(&row));
             // A session has brought newer numbers since the last answer. The client would only
             // repeat that answer, and the core would have to hold it.
             let read = (row.account.limits.as_ref())
@@ -673,6 +694,7 @@ impl Service {
                     given.min(asked_at) <= stop
                 })
         {
+            self.accounts.proofs.note_discarded(&current, asked_at);
             return Ok(());
         }
         if let (Outcome::Reading(..), Some(given)) = (&answer.outcome, answer.read_at) {

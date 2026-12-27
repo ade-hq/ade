@@ -242,6 +242,15 @@ async fn send_status(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_owner_can_confirm_a_full_account_and_its_next_turn_can_report_room() {
+    confirmed_start_at_full(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confirmed_start_stops_if_its_finished_turn_reports_a_full_window() {
+    confirmed_start_at_full(true).await;
+}
+
+async fn confirmed_start_at_full(still_full: bool) {
     let core = recovering();
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
@@ -297,6 +306,39 @@ async fn only_the_owner_can_confirm_a_full_account_and_its_next_turn_can_report_
         (now() > fresh).then_some(())
     })
     .await;
+    send_status(
+        &mut peer,
+        terminal,
+        &launch,
+        "cached-before-turn",
+        json!({"five_hour":{"used_percentage":100,"resets_at":reset}}),
+    )
+    .await;
+    wait("the cached full line was admitted", || {
+        let state = adapter(&core, terminal)?;
+        (state["last_status"][0] == "cached-before-turn").then_some(())
+    })
+    .await;
+    let service = core.service();
+    let handle = service.store_handle().unwrap();
+    let reading = || {
+        handle
+            .lock()
+            .unwrap()
+            .account(&pair.first.id)
+            .unwrap()
+            .unwrap()
+            .account
+            .limits
+    };
+    assert_eq!(
+        reading().unwrap().read_at,
+        timestamp(fresh),
+        "a cached full line must leave the confirmed reading in place"
+    );
+    check_gates(&core, &pair.project);
+    assert!(terminal_generation(&core, terminal, 1).is_some());
+
     let mut worker = Role {
         id: started["role"]["id"].clone(),
         terminal: terminal.clone(),
@@ -309,12 +351,13 @@ async fn only_the_owner_can_confirm_a_full_account_and_its_next_turn_can_report_
             json!({"prompt_id":"new-turn","prompt":"Continue working"}),
         )
         .await;
+    let percent = if still_full { 100 } else { 20 };
     send_status(
         &mut worker.peer,
         &worker.terminal,
         &worker.launch,
         "new-turn",
-        json!({"five_hour":{"used_percentage":20,"resets_at":reset}}),
+        json!({"five_hour":{"used_percentage":percent,"resets_at":reset}}),
     )
     .await;
     wait(
@@ -325,32 +368,107 @@ async fn only_the_owner_can_confirm_a_full_account_and_its_next_turn_can_report_
         },
     )
     .await;
-    let service = core.service();
-    let handle = service.store_handle().unwrap();
-    let room = || {
-        let account = handle
-            .lock()
-            .unwrap()
-            .account(&pair.first.id)
-            .unwrap()
-            .unwrap();
-        account
-            .account
-            .limits
-            .is_some_and(|reading| reading.verdict == crate::wire::accounts::LimitVerdict::Room)
-    };
-    assert!(
-        !room(),
-        "a prompt or a status line cannot prove it finished"
+    assert_eq!(
+        reading().unwrap().read_at,
+        timestamp(fresh),
+        "a prompt and a status line cannot prove the turn finished"
     );
     worker
         .reports("Stop", json!({"prompt_id":"new-turn"}))
         .await;
     wait("the successful turn's matching rate line is saved", || {
-        room().then_some(())
+        let reading = reading()?;
+        (parse_limit_timestamp(&reading.read_at)? > fresh).then_some(())
     })
     .await;
+    assert_eq!(
+        reading().unwrap().windows[0].used_percent,
+        Some(percent.into())
+    );
+    if still_full {
+        report_idle(&mut worker.peer, &worker.terminal, &worker.launch).await;
+        check_gates(&core, &pair.project);
+        stopped(&core, &worker.terminal).await;
+        return;
+    }
     idle(&core, &mut worker.peer, &worker.terminal, &worker.launch).await;
     check_gates(&core, &pair.project);
     assert!(terminal_generation(&core, &worker.terminal, 1).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_discarded_answer_throttles_the_next_question_without_changing_the_reading() {
+    if !has_a_probe() {
+        return;
+    }
+    let mut core = recovering();
+    let vendor = with_readings(&mut core);
+    let mut owner = core.owner().await;
+    let account =
+        Account::register(&core, &mut owner, "first", AccountClient::ClaudeCode, false).await;
+    let reset = now() + 60 * MINUTE;
+    vendor.says(20, reset);
+    let questions = vendor.asked_of(&account);
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    let snapshot = || {
+        core.db()
+            .query_row(
+                "SELECT reading, read_at FROM account_readings WHERE account_id = ?1",
+                [&account.id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .unwrap()
+    };
+    vendor.silent.store(true, Ordering::SeqCst);
+    let reader = service.clone();
+    let id = account.id.clone();
+    let pending = tokio::task::spawn_blocking(move || reader.read_account_limits(&id).unwrap());
+    wait("the first question reached the idle account", || {
+        (vendor.asked_of(&account) == questions + 1).then_some(())
+    })
+    .await;
+    let received = now();
+    wait("the full sample postdates the question", || {
+        (now() > received).then_some(())
+    })
+    .await;
+    under_lock(&core, || {
+        account.reading(&core, 100, reset);
+        core.db().execute(
+            "UPDATE account_readings SET reading = json_remove(
+                json_set(reading, '$.source', 'claude_statusline'), '$.asked_at') WHERE account_id = ?1",
+            [&account.id],
+        ).unwrap();
+    });
+    assert!(
+        !store
+            .lock()
+            .unwrap()
+            .has_live_claude_account(&account.id)
+            .unwrap()
+    );
+    let kept = snapshot();
+    vendor.silent.store(false, Ordering::SeqCst);
+    assert_eq!(
+        pending.await.unwrap().reading.unwrap().read_at,
+        timestamp(kept.1)
+    );
+
+    let reading = service
+        .read_account_limits(&account.id)
+        .unwrap()
+        .reading
+        .unwrap();
+    assert_eq!(
+        vendor.asked_of(&account),
+        questions + 1,
+        "the discarded question must throttle the next caller"
+    );
+    assert_eq!(reading.source, LimitSource::ClaudeStatusline);
+    assert_eq!(
+        snapshot(),
+        kept,
+        "the discarded answer adds no evidence or failure to the stored reading"
+    );
 }
