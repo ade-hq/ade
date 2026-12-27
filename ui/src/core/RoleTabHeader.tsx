@@ -1864,8 +1864,13 @@ export function RoleTabHeader(props: {
       launch.args.role_id === agent().role_id
     );
   };
+  /** In the list of all projects too, where the row's button is this header's only part. */
+  const startChecksCharges = () =>
+    chargeProgress.active() &&
+    (startProgress() || Boolean(props.startOnly && !props.rosterStart));
   const startHint = () =>
     startProgress() ||
+    startChecksCharges() ||
     (props.startRefused && !resolutions[startSession()].retrying())
       ? undefined
       : startAccount();
@@ -1892,7 +1897,7 @@ export function RoleTabHeader(props: {
   const startAction = () => (
     <RoleAction
       label={
-        startProgress() && chargeProgress.active()
+        startChecksCharges()
           ? strings.core.launchAccount.checkingCharges
           : props.startOnly && !props.rosterStart
             ? startsResume()
@@ -1905,7 +1910,9 @@ export function RoleTabHeader(props: {
       hint={props.startOnly ? startHint() : undefined}
       hintNote={props.startOnly ? startCost() : undefined}
       reason={managedFallback() ? undefined : startReason()}
-      hideReason={Boolean(startProgress() && startReason() === text.busy)}
+      hideReason={
+        (startProgress() || startChecksCharges()) && startReason() === text.busy
+      }
       keepFocus={Boolean(props.rosterStart) && busyWith() === "busy"}
       describedBy={
         props.startOnly
