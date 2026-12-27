@@ -1253,6 +1253,7 @@ pub(super) fn wait_for_account(
         &role.id,
         (&row.id, generation),
         Some(&block),
+        false,
         at,
     )?;
     service.hub.publish(

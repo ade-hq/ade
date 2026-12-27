@@ -314,6 +314,7 @@ pub(in crate::pty::lifecycle) fn end(
         &role.id,
         (&row.id, generation),
         Some(&block),
+        true,
         at,
     )?;
     let project = store.project(&role.project_id).map_err(store_failure)?;

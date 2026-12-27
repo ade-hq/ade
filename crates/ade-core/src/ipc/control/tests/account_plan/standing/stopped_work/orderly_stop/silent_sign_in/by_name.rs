@@ -602,6 +602,13 @@ async fn a_reserve_that_ends_after_the_one_look_and_has_no_room_ends_the_wait_wi
             questions() - before,
             work.told(&team.core)
         );
+        if !closed {
+            let shown = team.core.service().notifications.test_shown();
+            println!(
+                "a key {key}, the person has read {}: {shown:?}",
+                shown.len()
+            );
+        }
         assert_eq!(questions() - before, asks, "no further question");
         let block = skipped(&team.core, &role.terminal);
         let named = (block.iter()).filter(|skip| skip["account_id"] == team.pair.second.id);
@@ -612,6 +619,8 @@ async fn a_reserve_that_ends_after_the_one_look_and_has_no_room_ends_the_wait_wi
             let told = work.told(&team.core);
             assert_eq!(told.len(), 2, "{told:?}");
             assert!(!told[1].1.contains("did not say"), "{told:?}");
+            assert!(!told[1].1.contains("will try again"), "{told:?}");
+            assert_eq!(work.ended(&team.core)["goes_on"], Value::Null);
             let second = second(&team, &role);
             assert_eq!(second["reason"], "billing_route_unknown", "{second}");
         } else {
