@@ -1,0 +1,119 @@
+name: ADE-1002 round-three Antigravity frame parity
+on:
+  push:
+    branches: ["real/DXVSI/dev-ade-1002-tab-parity-r3"]
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  BASE: 3bd91ed75a2824b7a77546f67aa5887feab68560
+  FIX: c7288b0c3a1b3ddcfbacf821879986aed6c3d327
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+jobs:
+  replay:
+    name: Compare captured frames and each synthetic sequence
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: antigravity-loopback-frames
+          run-id: 52077632070
+          github-token: ${{ github.token }}
+          path: artifacts/ade-1002-loopback/capture
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Check Clippy on the exact tab head
+        id: clippy
+        run: |
+          work="$RUNNER_TEMP/ade-fixed"
+          git worktree add --detach "$work" "$FIX"
+          test "$(git -C "$work" rev-parse HEAD)" = "$FIX"
+          cp -R ui/dist "$work/ui/dist"
+          cd "$work"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/ade-frame-target" \
+            cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - name: Count tab parity cases in Vitest
+        run: |
+          git diff --exit-code "$FIX" -- ui/src/terminal crates/ade-core/tests/fixtures/terminal/tabs.json
+          bun run test:ui src/terminal/backward-tab.test.ts src/terminal/tab-stops.test.ts --reporter=verbose |
+            sed -E 's/\x1b\[[0-9;]*m//g' |
+            tee "$RUNNER_TEMP/tab-xterm.log"
+          grep -E '^ *Tests +8 passed \(8\)' "$RUNNER_TEMP/tab-xterm.log"
+      - name: Load the pinned xterm.js ES module
+        run: |
+          node --input-type=module <<'JS'
+          import { Terminal } from "@xterm/xterm/lib/xterm.mjs";
+          if (typeof Terminal !== "function") process.exit(1);
+          JS
+      - name: Build the baseline and tab-fix screen probes
+        id: build
+        if: "!cancelled() && steps.clippy.outcome == 'success'"
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-frame-target"
+          for variant in base fixed; do
+            case "$variant" in base) sha=$BASE ;; fixed) sha=$FIX ;; esac
+            work="$RUNNER_TEMP/ade-$variant"
+            if [[ $variant == base ]]; then
+              git worktree add --detach "$work" "$sha"
+              cp -R ui/dist "$work/ui/dist"
+            fi
+            test "$(git -C "$work" rev-parse HEAD)" = "$sha"
+            cp .github/probe-ade-1002/frames.rs "$work/crates/ade-core/src/pty/ade_1002_frames.rs"
+            printf '\n#[cfg(test)]\n#[path = "ade_1002_frames.rs"]\nmod ade_1002_frames;\n' \
+              >> "$work/crates/ade-core/src/pty/screen.rs"
+            (
+              cd "$work"
+              cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run \
+                --message-format=json-render-diagnostics > "$RUNNER_TEMP/$variant.json"
+            )
+            exe=$(jq -r 'select(.target.name? == "ade_core" and .profile.test and .executable != null) | .executable' "$RUNNER_TEMP/$variant.json")
+            test -x "$exe"
+            cp "$exe" "$RUNNER_TEMP/$variant-screen"
+          done
+      - name: Count core screen cases on the tab head
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        run: |
+          "$RUNNER_TEMP/fixed-screen" pty::screen::tests:: --nocapture |
+            tee "$RUNNER_TEMP/tab-screen.log"
+          grep -F 'test result: ok. 29 passed; 0 failed;' "$RUNNER_TEMP/tab-screen.log"
+      - name: Compare xterm.js and both core revisions after each update
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        run: |
+          node ui/e2e/ade-1002-frames.mjs artifacts/ade-1002-loopback/capture artifacts/ade-1002-loopback/result \
+            "$RUNNER_TEMP/base-screen" "$RUNNER_TEMP/fixed-screen" |
+            tee artifacts/ade-1002-loopback/replay.jsonl
+          test "$(wc -l < artifacts/ade-1002-loopback/replay.jsonl)" = 12
+          jq -e 'last | .id == "antigravity-frames" and .frames == 1475 and
+            .base.first.frame == 809 and (.fixed.first | not) and (.fixed.firstCursor | not) and
+            .fixed.finalReplay.count == 0 and (.fixed.finalReplay.cursor | not)' \
+            artifacts/ade-1002-loopback/result/comparison.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-1002-frame-comparison
+          path: |
+            artifacts/ade-1002-loopback/replay.jsonl
+            artifacts/ade-1002-loopback/result/comparison.json
+            artifacts/ade-1002-loopback/result/antigravity-frames/*/snapshot.bin
+          if-no-files-found: error
