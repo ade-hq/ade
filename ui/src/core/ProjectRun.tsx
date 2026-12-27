@@ -57,12 +57,15 @@ export function createProjectRun(
       setBindFeedback(undefined);
     },
   );
-  let refresh: (() => Promise<void>) | undefined;
+  let runReads: ReturnType<typeof createReadPacer> | undefined;
   let receivedSnapshot = false;
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   function dismissResult() {
     clearTimeout(noticeTimer);
     setNoticeRunId(undefined);
+  }
+  function refresh() {
+    return runReads?.press();
   }
 
   // Project updates can reevaluate active() without changing the connection.
@@ -75,12 +78,7 @@ export function createProjectRun(
       return;
     }
     setConnection(client);
-    const visit = new AbortController();
-    let backgroundRead: AbortController | undefined;
-    const reads = createReadPacer(0, async (background) => {
-      const request = background ? new AbortController() : visit;
-      if (background) backgroundRead = request;
-      const { signal } = request;
+    const reads = createReadPacer(0, async (background, signal) => {
       try {
         const result = await client.request(
           "project.run.show",
@@ -110,15 +108,9 @@ export function createProjectRun(
         setFresh(true);
       } catch {
         // Keep the last view for a transient reconnect.
-      } finally {
-        if (background) backgroundRead = undefined;
       }
     });
-    refresh = () => {
-      // An event read can be waiting for the places reserved for this press.
-      backgroundRead?.abort();
-      return reads.poke(false);
-    };
+    runReads = reads;
     const cancel = client.onEvent((event) => {
       if (!("ev" in event)) return;
       switch (event.name) {
@@ -139,10 +131,8 @@ export function createProjectRun(
     void reads.poke(false);
     return () => {
       cancel();
-      refresh = undefined;
+      runReads = undefined;
       reads.stop();
-      visit.abort();
-      backgroundRead?.abort();
       receivedSnapshot = false;
       setFresh(false);
       dismissResult();
@@ -242,7 +232,7 @@ export function createProjectRun(
           }
           throw cause;
         } finally {
-          await refresh?.();
+          await refresh();
         }
       }, "shown");
     },
@@ -257,7 +247,7 @@ export function createProjectRun(
         track(operation.opId);
         await operation.attempt(client);
       }, "shown");
-      await refresh?.();
+      await refresh();
     },
     async save(label: string, command: string, worktree: string) {
       const client = connection();
@@ -274,7 +264,7 @@ export function createProjectRun(
         track(operation.opId);
         await operation.attempt(client);
       }, "shown");
-      await refresh?.();
+      await refresh();
     },
     async clear() {
       const client = connection();
@@ -286,7 +276,7 @@ export function createProjectRun(
         track(operation.opId);
         await operation.attempt(client);
       }, "shown");
-      await refresh?.();
+      await refresh();
     },
   };
 }
