@@ -1,0 +1,60 @@
+name: ADE-1010 saved PM previous product
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1010-saved-pm-control"]
+permissions:
+  contents: read
+jobs:
+  browser:
+    name: Saved PM control (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 10
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - name: Restore the source before the saved-card fix
+        run: |
+          file=ui/src/core/SavedRoleStart.tsx
+          fix=$(git log -1 --format=%H -- "$file")
+          test "$fix" = 93531e53358b1693df02dcdc93646f2379adbc0d
+          previous=$(git rev-parse "$fix^")
+          test "$previous" = 38dca1a9ce469c208a1a2476d24217d72c98f6a4
+          git restore --source="$previous" -- "$file"
+          if git diff --quiet -- "$file"; then
+            echo "The control did not change SavedRoleStart"
+            exit 1
+          fi
+          git diff --stat -- "$file"
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: The previous card has no Start
+        env:
+          ADE_BROWSER_ENGINE: ${{ matrix.engine }}
+        run: |
+          result=0
+          bun run e2e:browser --project="$ADE_BROWSER_ENGINE" --reporter=list ui/e2e/full-limit.spec.ts --grep "a saved PM without a plan starts on its default full account" > browser-half.log 2>&1 || result=$?
+          cat browser-half.log
+          test "$result" = 1
+          grep -F "Running 1 test" browser-half.log
+          grep -F "Error: the full default account must leave Start available" browser-half.log
+          grep -F "1 failed" browser-half.log
