@@ -623,3 +623,35 @@ test(
       }
   },
 );
+
+// Only on the probe branch: frames for the reading of the screen.
+test(
+  "frames of the search field",
+  { tag: "@webkit" },
+  async ({ browser, baseURL, browserName }) => {
+    const frames = [
+      ["own", { ownFrame: true, trafficLights: false }],
+      ["lights", { ownFrame: true, trafficLights: true }],
+      ["system", { ownFrame: false, trafficLights: false }],
+    ] as const;
+    for (const lang of ["ru", "en"] as const)
+      for (const [name, frame] of frames)
+        for (const width of [800, 1200]) {
+          const page = await browser.newPage({
+            baseURL,
+            viewport: { width, height: 600 },
+          });
+          await page.addInitScript(
+            (desktop) => Object.assign(window, { __ADE_DESKTOP__: desktop }),
+            { locale: lang, ...frame },
+          );
+          await open(page, { lang, mode: "hold", failure: noAnswer });
+          await expect(page.locator('[data-core="connecting"]')).toBeVisible();
+          await page.evaluate(() => document.fonts.ready);
+          await shot(page, {
+            path: `frames/${browserName}-${name}-${lang}-${width}.png`,
+          });
+          await page.close();
+        }
+  },
+);
