@@ -1122,8 +1122,11 @@ impl Service {
         }
         // One answer serves every role that goes on: its client can still be held in the folder, and
         // the next one would say the same.
+        let reuse = !recovery_payer::scoped();
+        #[cfg(test)]
+        let reuse = reuse || std::env::var_os("ADE_1073_REUSE_ANSWER").is_some();
         let told = |row: &AccountRecord| {
-            !recovery_payer::scoped()
+            reuse
                 && start == Start::Again
                 && (self.proves_who_pays(row) || self.accounts.answers.read(row, |_| ()).is_some())
                 && !self.signed_in_since(row)

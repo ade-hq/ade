@@ -1,0 +1,115 @@
+name: ADE-1073 recovery payer
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1073-scoped-payer]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  linux:
+    name: Linux Clippy and recovery cases
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults: &defaults
+      run:
+        shell: bash
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install Linux test dependencies
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &build
+        name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - &clippy
+        name: Clippy
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --lib --tests -- -D warnings
+      - &cases
+        name: Named cases and red controls
+        run: bash scripts/ci/ade-1073-recovery-payer.sh "${{ runner.os }}"
+
+  native:
+    name: ${{ matrix.name }}
+    needs: linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    defaults: *defaults
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            name: Windows Clippy and recovery cases
+          - os: macos-15
+            name: macOS Clippy, recovery cases and controls
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - *checkout
+      - *node
+      - &bun
+        name: Install Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - *build
+      - name: Put the files of the Windows tests on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - *clippy
+      - *cases
+
+  desktop-macos:
+    name: Packaged macOS app
+    needs: linux
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      ADE_BUILD_COMMIT: ${{ github.sha }}
+      ADE_BUILD_RELEASE: ${{ github.run_number }}
+    steps:
+      - *checkout
+      - *node
+      - *bun
+      - name: Install web dependencies
+        run: bun install --frozen-lockfile
+      - name: Build and inspect adehq.app
+        run: bash scripts/bundle-macos.sh aarch64-apple-darwin
+      - name: Start the packaged app and use a terminal in it
+        timeout-minutes: 6
+        run: exec node scripts/macos-launch.mjs artifacts/desktop/adehq-macos-arm64.zip artifacts/macos-launch
+      - name: No process of the started app is left
+        if: always()
+        run: |
+          if pgrep -fl 'adehq\.app/Contents/MacOS/'; then
+            echo 'The check left processes of the app running' >&2
+            exit 1
+          fi
+      - name: Upload the packaged-app logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-macos-launch
+          path: artifacts/macos-launch/
+          if-no-files-found: ignore
+          retention-days: 7

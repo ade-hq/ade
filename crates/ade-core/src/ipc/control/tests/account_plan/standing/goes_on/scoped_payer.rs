@@ -16,7 +16,12 @@ async fn ten_waiting_recoveries_share_one_question() {
     if ade_platform::host_os() != ade_platform::HostOs::Macos {
         return;
     }
-    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let (mut core, _vendor, mut owner, pair) = with_pair(Core::start_fixture(
+        FakeContainment::Cgroup,
+        "",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    ))
+    .await;
     let reset = now() + 60 * MINUTE;
     let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
     client.goes.store(true, Ordering::SeqCst);
@@ -26,11 +31,28 @@ async fn ten_waiting_recoveries_share_one_question() {
         roles.push(idle_role(&core, &mut owner, on, &format!("worker-{i}"), &["reboot"]).await);
     }
     let before = questions(&client);
+    let restarting = std::time::Instant::now();
     let _owner = restarts_after(&mut core, |db| old_figures(db, &pair.first, reset)).await;
     let mut back = std::collections::BTreeSet::new();
+    let mut first = None;
+    let mut previous_pass = 0;
     for _ in 0..roles.len() {
         let (which, _) = comes_back(&core, &roles).await;
         assert!(back.insert(which), "role {which} came back twice");
+        let pass = core.service().recovery.passes_begun();
+        assert!(pass > previous_pass, "each return uses a later writer pass");
+        previous_pass = pass;
+        let elapsed = restarting.elapsed();
+        let first = first.get_or_insert(elapsed);
+        eprintln!(
+            "ADE-1073 return={} role={} pass={} restart_ms={} since_first_ms={} questions={}",
+            back.len(),
+            which,
+            pass,
+            elapsed.as_millis(),
+            (elapsed - *first).as_millis(),
+            questions(&client) - before,
+        );
     }
     assert_eq!(back.len(), 10);
     assert_eq!(
