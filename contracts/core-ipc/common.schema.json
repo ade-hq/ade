@@ -4219,6 +4219,19 @@
           "additionalProperties": false
         },
         {
+          "description": "The plan's automatic admission for a new implementation agent, using the saved plan or a draft. Reads local evidence without starting a client.",
+          "type": "object",
+          "properties": {
+            "project_id": {"$ref": "#/$defs/Uuid7"},
+            "target": {"const": "automatic_accounts"},
+            "plan": {"$ref": "#/$defs/AccountPlan"},
+            "role_id": false,
+            "client": false
+          },
+          "required": ["project_id", "target"],
+          "additionalProperties": false
+        },
+        {
           "description": "The account the next press on this role starts on: the person's choice, and next without it (accounts.md 3.4). It asks no vendor.",
           "type": "object",
           "properties": {
@@ -4288,6 +4301,17 @@
       "required": ["from", "to"],
       "additionalProperties": false
     },
+    "AccountPlanAutomaticAccount": {
+      "type": "object",
+      "properties": {
+        "account_id": {"$ref": "#/$defs/Uuid7"},
+        "reason": {"description": "Null when the subscription is eligible or its catalogue is pending.", "type": ["string", "null"]},
+        "catalogue_pending": {"description": "The local Codex cache still needs a verified client version before eligibility can be decided.", "type": "boolean"},
+        "charge_note": {"description": "The existing extra-charge explanation to show for a refused subscription, if any.", "enum": ["unchecked", "possible", "token", "payer_unseen", null]}
+      },
+      "required": ["account_id", "reason", "charge_note"],
+      "additionalProperties": false
+    },
     "account_plan_preview_result": {
       "type": "object",
       "properties": {
@@ -4299,6 +4323,7 @@
         "limits": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanLimits"}},
         "auto_move": {"type": "boolean"},
         "skipped": {"type": "array", "items": {"type": "object", "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}, "reason": {"type": "string"}}, "required": ["account_id", "reason"], "additionalProperties": false}},
+        "automatic_accounts": {"description": "Only for automatic_accounts: each subscription in the chosen plan and its automatic admission.", "type": "array", "items": {"$ref": "#/$defs/AccountPlanAutomaticAccount"}},
         "slowed_from": {"description": "Only with next null: slowing down is why the plan gives no account now. Computed for this answer, not read from a record.", "$ref": "#/$defs/AccountPlanSlowedFrom"},
         "choice": {"description": "Only for the preview of a press.", "anyOf": [{"$ref": "#/$defs/AccountPlanRoleChoice"}, {"type": "null"}]}
       },

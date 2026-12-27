@@ -618,7 +618,7 @@ impl Service {
                     let evidence = Some((&launch.directory, &mut source));
                     let read = if tuple.client == AccountClient::Codex {
                         codex::read(self, &args, &account, false, None, evidence)
-                            .map(|(_, catalogue)| catalogue)
+                            .map(|(_, catalogue, _)| catalogue)
                     } else {
                         self.qwen_model_catalog(&args, &account, None, evidence)
                             .map(|(_, catalogue)| catalogue)
@@ -707,14 +707,16 @@ impl Service {
 
     pub(crate) fn read_model_catalog(&self, args: &ResolveArgs) -> Result<ModelOptionsResult> {
         self.read_model_catalog_inner(args, true, None)
+            .map(|(result, _)| result)
     }
 
     pub(crate) fn read_model_catalog_at_cwd(
         &self,
         args: &ResolveArgs,
         cwd: &Path,
-    ) -> Result<ModelOptionsResult> {
-        self.read_model_catalog_inner(args, true, Some(cwd))
+        probe: bool,
+    ) -> Result<(ModelOptionsResult, bool)> {
+        self.read_model_catalog_inner(args, probe, Some(cwd))
     }
 
     pub(crate) fn managed_catalogue_directory(
@@ -758,6 +760,7 @@ impl Service {
         args: &ResolveArgs,
     ) -> Result<ModelOptionsResult> {
         self.read_model_catalog_inner(args, false, None)
+            .map(|(result, _)| result)
     }
 
     fn read_model_catalog_inner(
@@ -765,13 +768,19 @@ impl Service {
         args: &ResolveArgs,
         probe: bool,
         cwd: Option<&Path>,
-    ) -> Result<ModelOptionsResult> {
+    ) -> Result<(ModelOptionsResult, bool)> {
         let Some(row) = self.model_catalog_account(args)? else {
-            return Ok(self.model_catalog_result(args.client, None, None, Catalogue::default()));
+            return Ok((
+                self.model_catalog_result(args.client, None, None, Catalogue::default()),
+                false,
+            ));
         };
+        let mut pending_version = false;
         let (mut default, mut catalogue) = match args.client {
             AccountClient::Codex => {
-                let (default, catalogue) = codex::read(self, args, &row, probe, cwd, None)?;
+                let (default, catalogue, pending) =
+                    codex::read(self, args, &row, probe, cwd, None)?;
+                pending_version = pending;
                 (
                     default.map(|model| (model, DefaultModelSource::AccountSettings)),
                     catalogue,
@@ -799,10 +808,11 @@ impl Service {
             default = None;
             catalogue = Catalogue::local(Err(Why::AuthRequired), false);
             asks = false;
+            pending_version = false;
         }
         let mut result = self.model_catalog_result(args.client, Some(&row), default, catalogue);
         result.codex_hooks_question = asks.then_some(true);
-        Ok(result)
+        Ok((result, pending_version))
     }
 
     pub(crate) fn refresh_model_catalog(
@@ -819,11 +829,9 @@ impl Service {
         if args.client == AccountClient::Codex {
             // A deliberate refresh can qualify a cold executable via the adapter's
             // bounded version probe. If-stale uses the same local reads as passive picking.
-            return self.read_model_catalog_inner(
-                &selection,
-                args.mode == ModelRefreshMode::Force,
-                None,
-            );
+            return self
+                .read_model_catalog_inner(&selection, args.mode == ModelRefreshMode::Force, None)
+                .map(|(result, _)| result);
         }
         let row = self
             .model_catalog_account(&selection)?

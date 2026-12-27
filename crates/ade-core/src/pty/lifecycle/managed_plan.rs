@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, path::Path};
 
-use crate::accounts::moves::BillingCheck;
+use crate::accounts::{billing_route::CodexBilling, moves::BillingCheck};
 use crate::{
     accounts::{claude_usage, gate},
     pick::{
@@ -17,10 +17,10 @@ use crate::{
     wire::{
         accounts::{
             AccountBinding, AccountClient, AccountKind, AccountLimitReading, AccountMoveBlocked,
-            AccountMoveEvidence, AccountMoveSkip, AccountPlanGate, LimitVerdict, MoveSignal,
-            MoveSkipReason, Payer, ResolveArgs, SignInState, parse_limit_timestamp,
+            AccountMoveEvidence, AccountMoveSkip, AccountOverage, AccountPlanGate, LimitVerdict,
+            MoveSignal, MoveSkipReason, Payer, ResolveArgs, SignInState, parse_limit_timestamp,
         },
-        agents::AdapterRole,
+        agents::{AdapterRole, AdapterSession},
         common::{Principal, PrincipalKind},
         control::ControlSet,
         terminals::Cwd,
@@ -29,7 +29,7 @@ use crate::{
 
 use super::{
     ErrorCode, Result, Service, SharedStore, Store, error, json,
-    moves::{billing_environment, pin_billing_route, pin_own_billing_route},
+    moves::{billing_environment, pin_plan_billing_route},
     now, store_failure,
 };
 
@@ -242,6 +242,7 @@ struct AccountModels {
     id: String,
     models: Vec<ModelSupport>,
     unread: Option<&'static str>,
+    pending_version: bool,
 }
 
 struct ModelSupport {
@@ -762,18 +763,9 @@ impl Pick {
         account: &AccountRecord,
         launch: &mut crate::claude::LaunchPlan,
     ) -> Result<()> {
-        let uses_openai = account.account.client == AccountClient::Codex
-            && launch.generation.previous.as_ref().is_none_or(|binding| {
-                binding.id.as_deref().is_some_and(|id| {
-                    crate::accounts::billing_route::codex_saved_openai(service, id)
-                })
-            });
-        let pin = if self.on_own_token() {
-            pin_own_billing_route
-        } else {
-            pin_billing_route
-        };
-        if pin(service, account, launch, uses_openai) {
+        let previous = launch.generation.previous.clone();
+        let codex = self.codex_billing(service, account, previous.as_ref())?;
+        if pin_plan_billing_route(service, account, launch, codex, self.on_own_token()) {
             Ok(())
         } else {
             Err(billing_unverified(&self.selected.account_id))
@@ -785,22 +777,43 @@ impl Pick {
         service: &Service,
         row: &AccountRecord,
         spec: &ade_platform::LaunchSpec,
+        previous: Option<&AdapterSession>,
     ) -> Result<()> {
-        let billing = BillingCheck {
-            env: &spec.env,
-            // The launch pins OpenAI and checks the saved provider for a resume.
-            codex_openai_thread: row.account.client == AccountClient::Codex,
-        };
-        let verified = if self.on_own_token() {
-            service.own_billing_verified(row, &spec.cwd, billing)
-        } else {
-            service.move_billing_verified(row, &spec.cwd, billing)
-        };
+        let codex = self.codex_billing(service, row, previous)?;
+        let verified = service.prepare_plan_billing(
+            row,
+            &spec.cwd,
+            &mut spec.env.clone(),
+            codex,
+            self.on_own_token(),
+        );
         if verified {
             Ok(())
         } else {
             Err(billing_unverified(&self.selected.account_id))
         }
+    }
+
+    fn codex_billing<'a>(
+        &self,
+        service: &Service,
+        account: &AccountRecord,
+        previous: Option<&'a AdapterSession>,
+    ) -> Result<CodexBilling<'a>> {
+        let Some(previous) = previous.filter(|_| account.account.client == AccountClient::Codex)
+        else {
+            return Ok(CodexBilling::New);
+        };
+        let id = previous
+            .id
+            .as_deref()
+            .ok_or_else(|| billing_unverified(&account.account.id))?;
+        if self.selected.session == pick::SessionUse::Move {
+            return Ok(CodexBilling::Move {
+                openai: crate::accounts::billing_route::codex_saved_openai(service, id),
+            });
+        }
+        service.codex_resume_billing(account, id, false)
     }
 }
 
@@ -1568,6 +1581,7 @@ pub(super) fn choose_asked(
     let scan = Scan {
         excluded,
         refresh: true,
+        passive_catalogue: false,
         own: None,
         proven: None,
         asker,
@@ -1591,6 +1605,7 @@ pub(super) fn choose_after_reset(
     let scan = Scan {
         excluded,
         refresh: true,
+        passive_catalogue: false,
         own: None,
         proven: proven.map(str::to_owned),
         asker: Asker::Core,
@@ -1719,6 +1734,8 @@ fn own_account(store: &Store, principal: &Principal) -> Result<Option<String>> {
 struct Scan {
     excluded: BTreeSet<String>,
     refresh: bool,
+    /// Use local catalogue evidence without starting a client version query.
+    passive_catalogue: bool,
     own: Option<OwnAccount>,
     proven: Option<String>,
     /// Whether it may fall back to an account that nobody can ask, or that has said nothing yet.
@@ -1764,9 +1781,10 @@ fn model_support(
     args: &ResolveArgs,
     row: &crate::store::AccountRecord,
     cwd: &Path,
-) -> Result<(Vec<ModelSupport>, Option<&'static str>)> {
+    probe: bool,
+) -> Result<(Vec<ModelSupport>, Option<&'static str>, bool)> {
     if let Some(reason) = service.plan_home_blocker(row) {
-        return Ok((Vec::new(), Some(reason)));
+        return Ok((Vec::new(), Some(reason), false));
     }
     if args.client == AccountClient::ClaudeCode && row.account.kind == AccountKind::Subscription {
         let efforts = levels(args.client);
@@ -1778,9 +1796,9 @@ fn model_support(
                 efforts: efforts.clone(),
             })
             .collect();
-        return Ok((models, None));
+        return Ok((models, None, false));
     }
-    let catalogue = service.read_model_catalog_at_cwd(args, cwd)?;
+    let (catalogue, pending_version) = service.read_model_catalog_at_cwd(args, cwd, probe)?;
     let unread = (args.client == AccountClient::Codex
         && row.account.sign_in.state == crate::wire::accounts::SignInState::Unknown
         && catalogue.catalog.as_ref().and_then(|status| status.error)
@@ -1800,7 +1818,7 @@ fn model_support(
                 .collect(),
         })
         .collect();
-    Ok((models, unread))
+    Ok((models, unread, pending_version))
 }
 
 /// A session already runs on the agent's own model, or a start names one. Claude Code lists no
@@ -1885,7 +1903,9 @@ fn prepare(
             role_id: None,
             project_id: (!scan.new_project).then(|| request.project_id.clone()),
         };
-        let Ok((mut account_models, unread)) = model_support(service, &args, &row, cwd) else {
+        let Ok((mut account_models, unread, pending_version)) =
+            model_support(service, &args, &row, cwd, !scan.passive_catalogue)
+        else {
             continue;
         };
         keep_own_models(&request, client, &mut account_models);
@@ -1930,6 +1950,21 @@ fn prepare(
             let verified = if !scan.refresh && service.accounts.proofs.names_a_key(&row) {
                 // A list goes by what the client has named since. A start asks it again.
                 false
+            } else if request.purpose == pick::Purpose::Start
+                || (client == AccountClient::Codex
+                    && matches!(&request.intent, pick::Intent::Successor(_)))
+            {
+                if scan.refresh && client == AccountClient::Codex {
+                    service.new_plan_route(&row, cwd, &env).is_ok()
+                } else {
+                    service.prepare_plan_billing(
+                        &row,
+                        cwd,
+                        &mut env.clone(),
+                        CodexBilling::New,
+                        false,
+                    )
+                }
             } else if scan.refresh && client == AccountClient::Codex {
                 service.recovery_route(&row, cwd, billing).is_ok()
             } else {
@@ -1959,6 +1994,7 @@ fn prepare(
             id: row.account.id,
             models: account_models,
             unread,
+            pending_version,
         });
     }
     if directory.is_some()
@@ -2107,7 +2143,7 @@ pub(super) fn is_payer_unanswered(cause: &super::Failure) -> bool {
         && (cause.details.get("reason")).is_some_and(|reason| reason == "sign_in_unanswered")
 }
 
-fn billing_unverified(account: &str) -> super::Failure {
+pub(super) fn billing_unverified(account: &str) -> super::Failure {
     error(
         ErrorCode::AccountUnusable,
         "The selected account's subscription route could not be verified",
@@ -2382,6 +2418,7 @@ pub(crate) fn first_account(
     let scan = Scan {
         excluded: BTreeSet::new(),
         refresh: false,
+        passive_catalogue: false,
         own: None,
         proven: None,
         asker: Asker::Person,
@@ -2451,6 +2488,7 @@ pub(crate) fn preview(
         accounts::AccountPlanPreviewArgs, agents::AdapterVerification, terminals::State,
     };
 
+    let automatic = matches!(args, AccountPlanPreviewArgs::AutomaticAccounts { .. });
     let (project_id, role_id, draft, chosen) = match args {
         AccountPlanPreviewArgs::Launch(args) => return route::preview_launch(service, db, args),
         AccountPlanPreviewArgs::Role {
@@ -2461,6 +2499,9 @@ pub(crate) fn preview(
         AccountPlanPreviewArgs::Start {
             project_id, client, ..
         } => (project_id, None, None, *client),
+        AccountPlanPreviewArgs::AutomaticAccounts {
+            project_id, plan, ..
+        } => (project_id, None, plan.as_ref(), None),
     };
 
     let (role, plan, active, chosen_by, came_from, outcome, cwd) = {
@@ -2552,7 +2593,7 @@ pub(crate) fn preview(
         };
         (request, review)
     } else {
-        {
+        if !automatic {
             let store = db.lock().expect("store poisoned");
             let plan = (project_id.as_str(), &plan.plan);
             let kind = Kind::Implementation;
@@ -2573,6 +2614,7 @@ pub(crate) fn preview(
     let scan = Scan {
         excluded: active_id.into_iter().map(str::to_owned).collect(),
         refresh: false,
+        passive_catalogue: automatic,
         own: None,
         proven: None,
         asker: Asker::Core,
@@ -2595,9 +2637,12 @@ pub(crate) fn preview(
     let inputs = criteria.inputs_now(&store)?;
     let drafted = |criteria: &Criteria| criteria.drafted(&store, &policy, inputs.clone());
     let mut decision = drafted(&criteria)?;
+    let automatic_accounts = automatic
+        .then(|| automatic_rows(&store, &criteria, &decision))
+        .transpose()?;
     // What the next press would take. A running agent's next account is a move, which looks
     // strictly.
-    if active.is_none() && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
+    if !automatic && active.is_none() && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
         let refused = (decision, inputs.at);
         decision = criteria.or_unasked(service, &store, &Asker::Person, refused, drafted)?;
     }
@@ -2675,8 +2720,111 @@ pub(crate) fn preview(
         "next": next, "reason": reason, "retry_at": retry_at, "limits": limits,
         "auto_move": criteria.plan.plan.auto_move, "skipped": skipped
     }));
+    if let Some(rows) = automatic_accounts {
+        answer.insert("automatic_accounts".into(), json!(rows));
+    }
     answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));
     Ok(answer)
+}
+
+fn automatic_rows(
+    store: &Store,
+    criteria: &Criteria,
+    decision: &Decision,
+) -> Result<Vec<serde_json::Value>> {
+    let mut rows = Vec::new();
+    let paused = matches!(
+        decision.outcome,
+        pick::Outcome::Refused {
+            code: "project_paused",
+            ..
+        }
+    );
+    for (id, _) in gate::managed::entries(&criteria.plan.plan) {
+        let Some(row) = store.account(id).map_err(store_failure)? else {
+            continue;
+        };
+        let account = &row.account;
+        if account.has_no_plan() {
+            continue;
+        }
+        let pending_version = criteria
+            .models
+            .iter()
+            .any(|models| models.id == id && models.pending_version);
+        let candidates = decision
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.account_id.as_deref() == Some(id));
+        let blocks_admission = |blocker: &pick::Blocker| blocker.reason != "primary_available";
+        let needs_catalogue = |blocker: &pick::Blocker| {
+            matches!(
+                blocker.reason,
+                "account_model_unavailable" | "model_unsupported"
+            )
+        };
+        let admitted = candidates
+            .clone()
+            .any(|candidate| !candidate.blockers.iter().any(blocks_admission));
+        let catalogue_pending = pending_version
+            && candidates.clone().any(|candidate| {
+                candidate.blockers.iter().any(needs_catalogue)
+                    && candidate
+                        .blockers
+                        .iter()
+                        .filter(|blocker| blocks_admission(blocker))
+                        .all(needs_catalogue)
+            });
+        let reason = if paused {
+            Some("project_paused")
+        } else if admitted || catalogue_pending {
+            None
+        } else {
+            let mut blockers = candidates
+                .flat_map(|candidate| &candidate.blockers)
+                .filter(|blocker| blocks_admission(blocker))
+                .filter(|blocker| !pending_version || !needs_catalogue(blocker));
+            Some(
+                blockers
+                    .clone()
+                    .find(|blocker| matches!(blocker.reason, "metered" | "billing_unverified"))
+                    .or_else(|| blockers.next())
+                    .map_or("no_eligible_option", |blocker| blocker.reason),
+            )
+        };
+        let charge_note = automatic_charge_note(account, reason);
+        let mut answer = json!({"account_id": id, "reason": reason, "charge_note": charge_note});
+        if catalogue_pending {
+            answer["catalogue_pending"] = json!(true);
+        }
+        rows.push(answer);
+    }
+    Ok(rows)
+}
+
+fn automatic_charge_note(
+    account: &crate::wire::accounts::Account,
+    reason: Option<&str>,
+) -> Option<&'static str> {
+    match reason {
+        Some("metered" | "project_paused") if account.overage == AccountOverage::Possible => {
+            Some("possible")
+        }
+        Some("metered" | "billing_unverified" | "project_paused")
+            if account.payer() == Payer::Token =>
+        {
+            Some("token")
+        }
+        Some("metered" | "billing_unverified" | "project_paused")
+            if !account.client.definition().capabilities.payer_shown =>
+        {
+            Some("payer_unseen")
+        }
+        Some("metered" | "project_paused") if account.overage == AccountOverage::Unknown => {
+            Some("unchecked")
+        }
+        _ => None,
+    }
 }
 
 fn stored_role_terminal(
@@ -2903,6 +3051,7 @@ pub(super) fn start_hint(
         Scan {
             excluded: BTreeSet::new(),
             refresh: false,
+            passive_catalogue: false,
             own: None,
             proven: None,
             asker: Asker::Person,
