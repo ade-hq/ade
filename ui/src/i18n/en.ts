@@ -1977,6 +1977,7 @@ export const en = {
       heldByKey: (iso: string) =>
         `Not started: at the check ${isToday(iso) ? at(iso) : `on ${moment(iso)}`} the program reported an API key.`,
       planAgain: "It is a subscription again, the agent can be started.",
+      startByKey: "A start may be billed to this key.",
       limitUnread: `The limit is unknown: ${appName} could not connect its status line to Claude Code, and limit readings come through it.`,
       lost: "Interrupted",
       starting: "The agent is starting.",

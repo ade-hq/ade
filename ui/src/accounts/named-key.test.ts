@@ -99,3 +99,16 @@ test("its words", () => {
     "It is a subscription again, the agent can be started.",
   );
 });
+
+test("after a failed recovery it says what a start can cost, until the plan is back", () => {
+  const key = account("claude_code", "api_key");
+  const plan = account("claude_code", "claude.ai");
+  expect(heldByKey(stands, key, true)).toBe(`${then} ${text.startByKey}`);
+  expect(heldByKey(stands, plan, true)).toBe(`${then} ${text.planAgain}`);
+  expect(ru.terminal.role.startByKey).toBe(
+    "Запуск может оплачиваться по этому ключу.",
+  );
+  expect(en.terminal.role.startByKey).toBe(
+    "A start may be billed to this key.",
+  );
+});

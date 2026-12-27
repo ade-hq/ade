@@ -233,7 +233,7 @@ for (const [width, height] of [
     );
   }
 
-// A phone has both lines. A short window has room for one, and that is the line on the key.
+// The recovery's own reason asks for a press, which the key would pay for. So the key is the one reason.
 for (const [width, height] of [
   [390, 844],
   [800, 640],
@@ -241,12 +241,10 @@ for (const [width, height] of [
   for (const language of ["ru", "en"] as const) {
     const size = `${String(width)}x${String(height)}`;
     test(
-      `an agent whose recovery ended by the key says both, ${language}, ${size}`,
+      `an agent whose recovery ended by the key has one reason, ${language}, ${size}`,
       { tag: "@webkit" },
       async ({ page }, info) => {
-        const words = catalogs[language];
-        const text = words.terminal.role;
-        const { comesBack, reasons } = words.control.recovery;
+        const text = catalogs[language].terminal.role;
         const then = text.heldByKey(NAMED);
         const tab = await opensTheTab(
           page,
@@ -255,25 +253,24 @@ for (const [width, height] of [
           account("api_key", NAMED),
           gaveUp,
         );
-        const ended = tab
-          .locator("[data-comes-back-note]")
+        const reasons = tab
+          .locator(
+            "[data-comes-back-note], [data-named-key], .restore-tab-note, .role-warning > *",
+          )
           .filter({ visible: true });
-        const both = async (line: string) => {
+        const one = async (line: string) => {
           await stands(tab, line);
-          if (width === 800) return;
-          await expect(ended).toHaveText(
-            `${comesBack.because(reasons.billing_route!)} ${comesBack.press(text.start)}`,
-          );
-          await expect(ended).toBeInViewport({ ratio: 1 });
+          // A short window counts the reasons that it has no room for in a second element.
+          await expect(reasons, "one reason and no other").toHaveCount(1);
         };
-        await both(then);
+        await one(`${then} ${text.startByKey}`);
         await shot(page, {
           path: info.outputPath(`ade-1034-recovery-${language}-${size}.png`),
           animations: "disabled",
         });
 
         await changeAccount(page, account("claude.ai", ago(1)));
-        await both(`${then} ${text.planAgain}`);
+        await one(`${then} ${text.planAgain}`);
         await shot(page, {
           path: info.outputPath(
             `ade-1034-recovery-again-${language}-${size}.png`,

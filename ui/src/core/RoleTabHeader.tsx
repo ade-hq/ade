@@ -465,9 +465,12 @@ export function RoleTabHeader(props: {
   const controlActions = useControlActions();
   const recovery = useRoleRecovery(() => props.terminal.agent?.role_id);
   const back = () => comesBack(props.terminal, recovery());
-  /** Why the agent is still down and what the person has to do. */
+  const gaveUp = () => back()?.kind === "failed";
+  /** Why the agent is still down and what the person has to do. A key is the reason by itself. */
   const backNote = () => {
     const current = back();
+    if (gaveUp() && (keyWords() || restored()?.reason === "key"))
+      return undefined;
     return current && comesBackNote(current, props.terminal.agent?.client);
   };
   const title = () => props.terminal.title;
@@ -851,7 +854,7 @@ export function RoleTabHeader(props: {
   const readingAccount = () => accountOf(currentAccount());
   /** ADE-1034: why the last look did not start the agent. */
   const heldWords = () =>
-    heldByKey(props.terminal, accountOf(agent().key_account_id));
+    heldByKey(props.terminal, accountOf(agent().key_account_id), gaveUp());
   /** A key in the place of the plan, unless the row says it already. */
   const keyWords = () => {
     if (local() || props.sandbox) return undefined;
@@ -2071,8 +2074,7 @@ export function RoleTabHeader(props: {
     if (mark)
       lines.push({ ...mark, words: `${props.task?.key} ${mark.words}` });
     const recovery = backNote();
-    const tone = back()?.kind === "failed" ? "danger" : "warn";
-    // The narrow header shows one line: the key, and not the recovery that ended by it.
+    const tone = gaveUp() ? "danger" : "warn";
     const key = keyWords();
     if (key) lines.push({ words: key, tone, whole: true });
     if (recovery) lines.push({ words: recovery, tone });
