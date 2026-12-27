@@ -377,6 +377,10 @@ async fn ade_945_review_a_new_project_inherits_a_template_with_a_removed_account
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wait_goes_on_when_another_account_of_its_plan_gets_room() {
     for event in ["reading", "sign_in", "ceiling"] {
+        if std::env::var("ADE_1027_ROOM_WAKE_EVENT").is_ok_and(|selected| selected != event) {
+            continue;
+        }
+        eprintln!("room wake iteration: {event}");
         let core = core(50);
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
@@ -401,7 +405,36 @@ async fn a_wait_goes_on_when_another_account_of_its_plan_gets_room() {
                 ok(&owner.req("account.update", raised).await);
             }
         }
-        goes_on(&core, &agent, &pair.second);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            goes_on(&core, &agent, &pair.second);
+        }));
+        if let Err(failure) = result {
+            let handle = store(&core);
+            let store = handle.lock().unwrap();
+            for (side, account) in [("source", &pair.first), ("spare", &pair.second)] {
+                let row = store.account(&account.id).unwrap().unwrap();
+                eprintln!(
+                    "room wake {event} {side}: reading={:?} read_failure={:?} overage={:?} sign_in={:?} changed={}",
+                    row.account.limits,
+                    row.limit_failure,
+                    row.account.overage,
+                    row.account.sign_in.state,
+                    row.changed_at(),
+                );
+            }
+            drop(store);
+            eprintln!("room wake {event} wait: {:?}", wait_of(&core, &agent));
+            let mut reasons = std::collections::BTreeMap::new();
+            for event in core.trace.0.lock().unwrap().iter() {
+                if let Stage::Core(name) = event.stage
+                    && (name.starts_with("recovery.") || name.starts_with("account."))
+                {
+                    *reasons.entry(name).or_insert(0) += 1;
+                }
+            }
+            eprintln!("room wake {event} core stages: {reasons:?}");
+            std::panic::resume_unwind(failure);
+        }
     }
 }
 
