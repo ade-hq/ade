@@ -1,0 +1,107 @@
+name: ADE-996 Codex limit trace
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-996-codex-limit"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  linux-compile:
+    name: Compile the case on Linux (${{ matrix.tree }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy: &trees
+      fail-fast: false
+      matrix:
+        include:
+          - tree: main
+            sha: 3bd91ed75a2824b7a77546f67aa5887feab68560
+          - tree: group-78
+            sha: 0ad5dd2e04bc3320e5d6f585ca480253ea980d69
+    defaults: &shell
+      run:
+        shell: bash
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - &source
+        name: Apply the same trace to the pinned source
+        env:
+          SOURCE_SHA: ${{ matrix.sha }}
+        run: |
+          git cat-file -e "$SOURCE_SHA^{commit}"
+          git restore --source "$SOURCE_SHA" --worktree -- . ':!scripts/ci/ade-996-trace.py' ':!.github/workflows/probe-ade-996-codex-limit.yml'
+          python -I scripts/ci/ade-996-trace.py
+          git diff --check
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &install
+        run: bun install --frozen-lockfile
+      - &build
+        run: bun run build
+      - run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+
+  windows:
+    name: Trace the Codex case on Windows (${{ matrix.tree }})
+    if: github.repository == 'ade-hq/ade'
+    needs: linux-compile
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy: *trees
+    defaults: *shell
+    steps:
+      - run: git config --global core.autocrlf false
+      - *checkout
+      - *source
+      - *node
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - *install
+      - *build
+      - name: Compile the case once
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run --message-format=json > ade-996-build.json
+      - name: Repeat only the pinned case and force a 20 percent answer once
+        run: |
+          case_name=ipc::control::tests::account_plan::dispatch_wake::codex_keeps_its_unread_task_at_its_own_limit_on_resume
+          exe=$(python -I -c 'import json, pathlib; rows = map(json.loads, pathlib.Path("ade-996-build.json").read_text(encoding="utf-8").splitlines()); print(next(r["executable"] for r in rows if r.get("executable") and r["target"]["name"] == "ade_core" and r["profile"]["test"]))')
+          mkdir -p ade-996-logs
+          run_case() {
+            local label=$1 rc=0
+            "$exe" "$case_name" --exact --nocapture > "ade-996-logs/$label.log" 2>&1 || rc=$?
+            printf '%s\n' "$rc" > "ade-996-logs/$label.exit"
+          }
+          for wave in {0..4}; do
+            for slot in {1..5}; do
+              run_case "repeat-$((wave * 5 + slot))" &
+            done
+            wait
+          done
+          ADE_996_FORCE_20=1 run_case control
+          for sample in ade-996-logs/*.log; do
+            printf '\n--- %s exit %s ---\n' "$sample" "$(cat "${sample%.log}.exit")"
+            grep -aE 'ADE996|panicked at|^test result:' "$sample" || true
+            grep -aq 'running 1 test' "$sample"
+          done
+          awk '{if ($1==0) pass++; else fail++} END {print "Natural passes:",pass+0,"failures:",fail+0; if (NR!=25) exit 1}' ade-996-logs/repeat-*.exit
+          grep -aq 'ADE996 control confirmed 20' ade-996-logs/control.log
+          grep -aq 'ade-core.*dispatch_wake.rs:' ade-996-logs/control.log
+          grep -aq 'Codex must receive no first prompt at its limit' ade-996-logs/control.log
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codex-limit-${{ matrix.tree }}
+          path: ade-996-logs/
+          retention-days: 7
