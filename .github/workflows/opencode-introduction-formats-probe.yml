@@ -1,0 +1,179 @@
+name: ADE-1009 OpenCode introduction formats
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-1009-introduction
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ade-opencode-introduction-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  real-opencode:
+    name: ${{ matrix.expectation }} OpenCode ${{ matrix.version }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        expectation: [with-sentence, without-sentence]
+        version: ["2.4.1", "2.5.1"]
+        include:
+          - version: "2.4.1"
+            sha256: 9ddd18e3faf64eaeccf6a0fcbc96a5c7a14520ae5fd5b61e5be51d894f478b47
+          - version: "2.5.1"
+            sha256: 44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - &both-pins
+        name: Check that both of ADE's pins are run here
+        run: grep -F 'matches!(version.trim(), "2.4.1" | "2.5.1")' crates/ade-core/src/agents/opencode.rs
+
+      - &download
+        name: Download the official build and the stand-in
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/opencode" "$RUNNER_TEMP/aimock"
+          get() {
+            curl --fail --location --silent --show-error --retry 3 --proto '=https' "$1" -o "$2" || {
+              echo "::error title=Download failed::$1 could not be fetched. Nothing about ADE or OpenCode was checked."
+              exit 1
+            }
+          }
+          get "https://github.com/anomalyco/opencode/releases/download/v$VERSION/opencode-linux-x64.tar.gz" \
+            "$RUNNER_TEMP/opencode.tar.gz"
+          get https://registry.npmjs.org/@copilotkit/aimock/-/aimock-1.62.0.tgz "$RUNNER_TEMP/aimock.tgz"
+
+      - &hashes
+        name: Check the pinned hashes
+        env:
+          SHA256: ${{ matrix.sha256 }}
+          AIMOCK_SHA512: oggjCqQKl2u9/Ps5WNWLpj27txUHsEJBaMPdyBTdjd4wug7hWfgEPZJBR+mRJcmwEvqKcztyxDacIboHjCw7Jw==
+        run: |
+          echo "$SHA256  $RUNNER_TEMP/opencode.tar.gz" | sha256sum --check --strict
+          have=$(openssl dgst -sha512 -binary "$RUNNER_TEMP/aimock.tgz" | base64 --wrap=0)
+          [[ $have == "$AIMOCK_SHA512" ]] || { echo '::error title=Wrong hash::aimock is not the pinned package'; exit 1; }
+          tar -xzf "$RUNNER_TEMP/opencode.tar.gz" -C "$RUNNER_TEMP/opencode" opencode
+          tar -xzf "$RUNNER_TEMP/aimock.tgz" -C "$RUNNER_TEMP/aimock" --strip-components=1
+
+      - &setup-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+
+      # Restored here and saved only by gate.yml on main (see there).
+      - &packages
+        name: Name the package cache entry
+        id: packages
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh package-key build user-bus keyring
+
+      - &restore-packages
+        name: Restore the Ubuntu packages
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ade-packages
+          key: ${{ steps.packages.outputs.list }}-${{ steps.packages.outputs.week }}
+          restore-keys: ${{ steps.packages.outputs.list }}-
+
+      - &install-tools
+        name: Install pinned Bun, the build libraries, a user bus and the keyring
+        shell: bash
+        run: bash scripts/ci/hosted-setup.sh bun build user-bus keyring
+
+      - &install
+        name: Install locked dependencies
+        run: bun install --frozen-lockfile
+
+      # The core embeds the built web interface, so it must exist before the core compiles.
+      - &build-web
+        name: Build the web assets
+        run: bun run build
+
+      - name: Remove the team sentence in this probe checkout
+        if: matrix.expectation == 'without-sentence'
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const path = 'crates/ade-core/src/strictness/text.rs';
+          const before = readFileSync(path, 'utf8');
+          const sentence = 'This project has a team now. What you were told earlier about being its only agent no longer holds.';
+          if (before.split(sentence).length !== 2) throw Error('Expected one team sentence in the product');
+          writeFileSync(path, before.replace(sentence, ''));
+          JS
+
+      - &build-cases
+        name: Build the core and the cases
+        run: |
+          cargo test --locked -p ade-core --features test-loopback --test opencode_real --no-run \
+            --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
+          cases=$(jq -r 'select(.target.name? == "opencode_real" and .executable != null) | .executable' "$RUNNER_TEMP/build.json")
+          [[ -x $cases ]]
+          echo "CASES=$cases" >> "$GITHUB_ENV"
+
+      # 2.5.1 can keep a request from --auto by an organization's policy, which it reads from here.
+      - name: Install the policy of a made-up organization
+        if: matrix.version == '2.5.1'
+        run: |
+          sudo mkdir -p /etc/opencode
+          echo '{"policies":[{"action":"experimental.tool.auto","resource":"read:guarded.txt","effect":"deny"}]}' |
+            sudo tee /etc/opencode/opencode.json
+
+      - name: Run the introduction case without a network
+        env:
+          EXPECTATION: ${{ matrix.expectation }}
+          VERSION: ${{ matrix.version }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home"
+          cat > "$RUNNER_TEMP/cases.sh" <<'EOF'
+          set -euo pipefail
+          if curl --silent --max-time 5 https://github.com > /dev/null; then
+            echo '::error title=Wrong setup::the cases can reach the network'
+            exit 1
+          fi
+          have=$(HOME="$RUNNER_TEMP/first-home" "$ADE_OPENCODE" --version)
+          echo "the build says: $have"
+          [[ $have == "opencode v$ADE_OPENCODE_VERSION" ]] || { echo '::error title=Wrong answer::--version does not say what ADE reads'; exit 1; }
+          cd crates/ade-core
+          case_name=the_one_agent_reads_its_introduction_once_at_every_launch_and_without_a_turn
+          "$CASES" --ignored --list | grep -Fx "$case_name: test"
+          output="$RUNNER_TEMP/introduction.log"
+          if [[ $EXPECTATION == without-sentence ]]; then
+            if "$CASES" --ignored --nocapture --exact "$case_name" > "$output" 2>&1; then
+              echo '::error title=Missing red::The introduction case passed without the team sentence'
+              exit 1
+            fi
+            grep -F "test $case_name ... FAILED" "$output"
+            grep -oF 'ECHO: the team sentence must occur once' "$output"
+            grep -F 'test result: FAILED. 0 passed; 1 failed' "$output"
+          else
+            "$CASES" --ignored --nocapture --exact "$case_name" | tee "$output"
+            grep -F "$case_name ... ok" "$output"
+          fi
+          EOF
+          runtime="/run/user/$(id -u)"
+          sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \
+            CI=true HOME="$HOME" PATH="$PATH" TMPDIR="$RUNNER_TEMP/scratch" RUNNER_TEMP="$RUNNER_TEMP" \
+            XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
+            CASES="$CASES" EXPECTATION="$EXPECTATION" RUST_BACKTRACE=1 \
+            ADE_OPENCODE="$RUNNER_TEMP/opencode/opencode" ADE_OPENCODE_VERSION="$VERSION" \
+            ADE_AIMOCK="$RUNNER_TEMP/aimock/dist/cli.js" \
+            systemd-run --user --scope --quiet --collect -p Delegate=yes -- \
+            bash "$RUNNER_TEMP/cases.sh"
