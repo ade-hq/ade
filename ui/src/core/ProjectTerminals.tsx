@@ -10,6 +10,7 @@ import {
   onSettled,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { useConsentRoute } from "../actions/consent-route";
 import { createChangeEffect } from "../on-change";
 import type { CoreActions } from "../data/projects-source";
 import type { Args, Result } from "../ipc/wire";
@@ -260,6 +261,7 @@ export function createProjectTerminals(
   replaceDraft = createReplaceDraft(),
 ) {
   const askFullLimit = useFullLimitConfirmation();
+  const consentRoute = useConsentRoute();
   let mounted = true;
   onCleanup(() => {
     mounted = false;
@@ -635,6 +637,7 @@ export function createProjectTerminals(
     dismissed: () => void,
   ): Promise<Result<K> | undefined> {
     const project = projectId();
+    const here = consentRoute();
     let sent = args;
     for (;;) {
       const operation = prepareOperation(op, sent);
@@ -679,16 +682,18 @@ export function createProjectTerminals(
         const accepted = await askFullLimit(
           { ...refusal, accountName: account?.label, resume, cost },
           abort.signal,
+          here,
         ).finally(() => {
           if (fullLimitQuestion() === question) setFullLimitQuestion(undefined);
         });
         if (
           !accepted ||
+          !here() ||
           !mounted ||
           client() !== connected ||
           projectId() !== project
         ) {
-          dismissed();
+          if (accepted === false && here()) dismissed();
           return undefined;
         }
         sent = {

@@ -21,7 +21,7 @@ export async function openFullLimit(
   mayPay: boolean,
   shown?: { name: string; resetAt: string; formattedReset: string },
   place: "global" | "agents" | "overview" | "terminals" = "global",
-  access: "click" | "keyboard" | "legacy" = "click",
+  access: "click" | "keyboard" | "legacy" | "changing-terms" = "click",
 ) {
   const account = {
     ...accounts[0]!,
@@ -72,6 +72,7 @@ export async function openFullLimit(
       resetsAt: resetAt,
       mayChargeExtra: mayPay,
       ...(access === "legacy" ? { legacy: true } : {}),
+      ...(access === "changing-terms" ? { chargeAfterFirstYes: true } : {}),
     },
   });
   await page.goto(
