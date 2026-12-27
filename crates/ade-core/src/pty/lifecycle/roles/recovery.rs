@@ -1545,6 +1545,7 @@ impl Manager {
         let mut unanswered = None;
         let mut fetch = managed_package::Fetch::default();
         loop {
+            let mut billing = managed_plan::MoveBilling::new();
             let pick = match managed_plan::choose_after_reset(
                 service,
                 store,
@@ -1552,7 +1553,12 @@ impl Manager {
                 request.clone(),
                 review.clone(),
                 exact.location.cwd.as_path(),
-                (excluded.clone(), Some(asked.clone()), by_time.as_deref()),
+                (
+                    excluded.clone(),
+                    Some(asked.clone()),
+                    by_time.as_deref(),
+                    &mut billing,
+                ),
             ) {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
@@ -1561,7 +1567,7 @@ impl Manager {
                         &cause,
                         &excluded,
                         &Default::default(),
-                        &Default::default(),
+                        &billing,
                         &mut skipped,
                     );
                     let free = skipped

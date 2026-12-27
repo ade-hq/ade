@@ -400,7 +400,7 @@ fn unproven_payer(account: &str, refusal: Failure) -> Failure {
     }
 }
 
-fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
+fn skip_for(store: &Store, account_id: String, error: &Failure) -> AccountMoveSkip {
     let reason = match error.code {
         ErrorCode::MeteredTarget if no_plan_pays(error) => MoveSkipReason::BillingRouteUnknown,
         ErrorCode::MeteredTarget => MoveSkipReason::Metered,
@@ -431,10 +431,13 @@ fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
         .get("until")
         .filter(|_| reason == MoveSkipReason::AccountHeld)
         .and_then(|until| until.as_str().map(str::to_owned));
+    let billing = (error.code == ErrorCode::MeteredTarget)
+        .then(|| managed_plan::move_skip_billing(store, &account_id))
+        .flatten();
     AccountMoveSkip {
         account_id,
         reason,
-        billing: None,
+        billing,
         until,
         unanswered: None,
         asked: None,
@@ -735,7 +738,10 @@ impl Manager {
         if at_limit {
             excluded.insert(source.account_id.clone());
         }
-        excluded.extend(managed_plan::needing_person(service, store, &plan)?);
+        let trust_pending: BTreeSet<_> = managed_plan::needing_person(service, store, &plan)?
+            .into_iter()
+            .collect();
+        excluded.extend(trust_pending.iter().cloned());
         let (kind, review) = managed_plan::active_route(store, &role)?;
         let (asked, mut request) = {
             let db = store.lock().expect("store poisoned");
@@ -758,6 +764,7 @@ impl Manager {
         // Left out after the choice, since the client did not say who is signed in. `true`: it gets
         // no more than one further question.
         let mut silent = BTreeMap::new();
+        let mut refused: BTreeMap<String, AccountMoveSkip> = BTreeMap::new();
         let mut billing_reasons = managed_plan::MoveBilling::new();
         loop {
             let pick = match managed_plan::choose(
@@ -834,10 +841,20 @@ impl Manager {
                                 continue;
                             }
                             let billing = keys.get(id).copied().map(MoveSkipBilling::Key);
+                            if let Some(mut skip) = refused.remove(id) {
+                                if billing.is_some() {
+                                    skip.reason = MoveSkipReason::BillingRouteUnknown;
+                                    skip.billing = billing;
+                                }
+                                final_skips.push(skip);
+                                continue;
+                            }
                             final_skips.push(AccountMoveSkip {
                                 account_id: id.clone(),
                                 reason: if billing.is_some() {
                                     MoveSkipReason::BillingRouteUnknown
+                                } else if trust_pending.contains(id) {
+                                    MoveSkipReason::CodexTrustPending
                                 } else {
                                     MoveSkipReason::Unavailable
                                 },
@@ -926,6 +943,9 @@ impl Manager {
             {
                 if no_answer {
                     silent.insert(candidate.clone(), true);
+                } else {
+                    let db = store.lock().expect("store poisoned");
+                    refused.insert(candidate.clone(), skip_for(&db, candidate.clone(), cause));
                 }
                 excluded.insert(candidate.clone());
                 continue;
@@ -979,7 +999,11 @@ impl Manager {
                     silent.insert(candidate.clone(), false);
                 }
                 // One held since the choice stays in the plan, so the next choice names its hold.
-                if !matches!(&result, Err(cause) if managed_plan::held_since_choice(cause)) {
+                if let Err(cause) = &result
+                    && !managed_plan::held_since_choice(cause)
+                {
+                    let db = store.lock().expect("store poisoned");
+                    refused.insert(candidate.clone(), skip_for(&db, candidate.clone(), cause));
                     excluded.insert(candidate.clone());
                 }
                 continue;
@@ -1487,8 +1511,8 @@ impl Manager {
         let mut skipped_targets = Vec::new();
         let mut silent = false;
         let mut skip = |id: String, error: &Failure, skipped: &mut Vec<AccountMoveSkip>| {
-            let one = skip_for(id, error);
             let store = store.lock().expect("store poisoned");
+            let one = skip_for(&store, id, error);
             silent |= matches!(
                 crate::accounts::moves::unanswered(&store, &one, Some(error)),
                 Ok(true)

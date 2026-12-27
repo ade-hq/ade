@@ -1661,10 +1661,23 @@ pub(super) fn choose_after_reset(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (excluded, asked, proven): (BTreeSet<String>, Option<Asked>, Option<&str>),
+    (excluded, asked, proven, billing): (
+        BTreeSet<String>,
+        Option<Asked>,
+        Option<&str>,
+        &mut MoveBilling,
+    ),
 ) -> Result<Pick> {
     let scan = Scan::for_core(excluded, proven);
-    choose_with(service, db, plan, request, review, cwd, (scan, asked, None))
+    choose_with(
+        service,
+        db,
+        plan,
+        request,
+        review,
+        cwd,
+        (scan, asked, Some(billing)),
+    )
 }
 
 fn choose_with(
@@ -1751,24 +1764,24 @@ fn record_move_billing(store: &Store, decision: &Decision, billing: &mut MoveBil
         })
         .collect();
     for id in accounts {
-        let Ok(Some(row)) = store.account(id) else {
-            continue;
-        };
-        let account = &row.account;
-        let why = if account.kind == AccountKind::ApiKey || account.payer() == Payer::Key {
-            Some(MoveSkipBilling::Key(account.client))
-        } else if account.kind == AccountKind::Subscription {
-            match account.overage {
-                AccountOverage::Possible => Some(MoveSkipBilling::PossibleOverage),
-                AccountOverage::Unknown => Some(MoveSkipBilling::UncheckedOverage),
-                AccountOverage::None => None,
-            }
-        } else {
-            None
-        };
-        if let Some(why) = why {
+        if let Some(why) = move_skip_billing(store, id) {
             billing.insert(id.into(), why);
         }
+    }
+}
+
+pub(super) fn move_skip_billing(store: &Store, id: &str) -> Option<MoveSkipBilling> {
+    let account = store.account(id).ok().flatten()?.account;
+    if account.kind == AccountKind::ApiKey || account.payer() == Payer::Key {
+        Some(MoveSkipBilling::Key(account.client))
+    } else if account.kind == AccountKind::Subscription {
+        match account.overage {
+            AccountOverage::Possible => Some(MoveSkipBilling::PossibleOverage),
+            AccountOverage::Unknown => Some(MoveSkipBilling::UncheckedOverage),
+            AccountOverage::None => None,
+        }
+    } else {
+        None
     }
 }
 
