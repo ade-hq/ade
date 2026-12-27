@@ -1200,6 +1200,14 @@ async fn a_project_without_a_plan_offers_only_its_sole_eligible_full_account() {
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
         remove_plan(&core, &pair.project);
+        let cleared_preferences = core
+            .db()
+            .execute(
+                "DELETE FROM project_accounts WHERE project_id = ?1",
+                [&pair.project],
+            )
+            .unwrap();
+        assert_eq!(cleared_preferences, 2);
         // Registration made the first account the client default.
         let cleared = core
             .db()
