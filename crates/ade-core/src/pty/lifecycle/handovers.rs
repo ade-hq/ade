@@ -548,6 +548,7 @@ impl Manager {
                 _ => return Err(stale()),
             }
             let row = super::limit_handover::record_cut(
+                service,
                 &db,
                 &args,
                 &source,

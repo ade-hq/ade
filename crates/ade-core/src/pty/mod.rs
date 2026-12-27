@@ -1177,6 +1177,14 @@ impl Manager {
                 .active_move_block(&terminal.id)?
                 .map(|block| store.shown_move_block(block))
                 .transpose()?;
+            terminal.cut_turn_reset_at = lifecycle::limit_handover::planned_reset(
+                store,
+                &adapter.binding.role_id,
+                &terminal.id,
+                terminal.generation,
+                &adapter,
+            )?
+            .map(crate::supervisor::timestamp);
             let account = (terminal.accounts.iter().flatten())
                 .find(|account| account.client == adapter.binding.client)
                 .filter(|_| {

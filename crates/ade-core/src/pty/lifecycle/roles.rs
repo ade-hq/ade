@@ -105,6 +105,7 @@ pub(super) struct RoleLaunch {
     /// Nobody named the account of this start, no plan takes it, and no session goes on there.
     unnamed: bool,
     pub(super) handover: Option<crate::store::HandoverRecord>,
+    pub(super) cut_restore: Option<crate::store::HandoverRecord>,
     /// Keep the saved model and effort until the moved session is verified.
     pub(super) move_preferences: Option<(Option<String>, Option<String>)>,
     /// An unattended recovery attempt, admitted with the spawn (recovery.md, step 4).
@@ -2446,6 +2447,9 @@ impl Manager {
         launch.save_profile = args.profile;
         launch.sandbox_override = args.sandbox;
         launch.task_start = task_start;
+        if core && reset.is_some() {
+            super::limit_handover::pin_reset(service, store, &mut launch, args.expect_generation)?;
+        }
         let asked = route.as_ref().is_some_and(|route| route.asked);
         let payer = launch.ask_payer(service, store, &receipt.request.principal, asked)?;
         if moved && !asked {
@@ -3068,6 +3072,7 @@ impl Manager {
             // Only the question before the start needs it.
             unnamed: _,
             mut handover,
+            cut_restore,
             move_preferences,
             recovery,
             account_pick,
@@ -3105,6 +3110,7 @@ impl Manager {
             if service.window_close_pending() {
                 return Err(crate::ipc::Fault::ShuttingDown.into_error());
             }
+            super::limit_handover::check_reset_spawn(&store, &role.id, &row.id, sent.as_ref())?;
             if !admitted
                 && let Some(receipt) = &receipt
                 && let Some(result) = receipt.check(&*store)?
@@ -3326,6 +3332,9 @@ impl Manager {
                 Change::PutTerminal(&row),
                 Change::PutGeneration(&generation),
             ];
+            if let Some(cut) = &cut_restore {
+                changes.push(Change::PutHandover(cut));
+            }
             let saved_role = move_preferences.map(|(model, effort)| AdapterRole {
                 model,
                 effort,
@@ -4348,6 +4357,7 @@ fn plan_launch(
         non_metered: false,
         unnamed: false,
         handover: None,
+        cut_restore: None,
         move_preferences: None,
         recovery: None,
         account_pick: None,

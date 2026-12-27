@@ -1971,9 +1971,18 @@ export const ru: typeof en = {
       /** `stop`: the board's reason, where it was no limit; so in the next ones. */
       moveBlocked: (role: string, stop = "лимит исчерпан") =>
         `${role}: ${stop}. ${noMoveTarget}`,
-      moveCutTurn: (role: string, until: string, reason: string) =>
-        `${role} ждёт сброса лимита Claude Code ${at(until)}. Не перешёл на другую программу: ${reason}`,
+      moveCutTurn: (
+        role: string,
+        program: string,
+        until: string,
+        reason: string,
+      ) =>
+        `${role} ждёт сброса лимита ${program} ${at(until)}. Не перешёл на другую программу: ${reason}`,
       moveCutTurnResetUnknown: "Время сброса неизвестно.",
+      moveCutTurnProgramFailed: (program: string, feminine: boolean) =>
+        `${program} не ${feminine ? "начала" : "начал"} работу.`,
+      cutTurnWillContinue: (until: string) =>
+        `Продолжит после сброса ${at(until)}.`,
       moveNowhere: noMoveTarget,
       moveTriesAgain: (role: string, until: string, stop = "лимит исчерпан") =>
         `${role}: ${stop}, ${appName} попробует снова после ${moment(until)}`,
@@ -2031,7 +2040,7 @@ export const ru: typeof en = {
         metered: "Работа на этом аккаунте может стоить денег.",
       } as Partial<Record<string, string>>,
       autoMoveSkipped: {
-        reset_soon: "До сброса осталось меньше 30 минут.",
+        reset_soon: "до сброса меньше 30 минут.",
         successor_did_not_start: "Новая программа не начала работу.",
         billing_route_unknown: "Не удалось подтвердить оплату по подписке.",
         codex_trust_pending: `В этом аккаунте Codex ещё не подтвердил хуки ${appName}. Запустите в нём агента и подтвердите хуки, когда Codex спросит.`,

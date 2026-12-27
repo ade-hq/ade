@@ -1460,6 +1460,14 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         }
         let stopping = service.clone();
         let prepared = tokio::task::spawn_blocking(move || {
+            if let Some(store) = stopping.store_handle()
+                && crate::pty::lifecycle::limit_handover::mark_close(
+                    &store.lock().expect("store poisoned"),
+                )
+                .is_err()
+            {
+                stopping.trace("account.limit_handover_close_failed");
+            }
             let terminals = stopping.pty.stop_all(&stopping);
             let restore = stopping.commit_window_close();
             if restore.is_err() {

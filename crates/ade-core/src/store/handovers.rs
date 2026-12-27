@@ -67,6 +67,13 @@ pub struct HandoverRequestRecord {
     pub(crate) cut_limit: Option<Millis>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) cut_rollback_settled: bool,
+    /// The exact generation brought back without a prompt after the failed handover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cut_restored_generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) cut_reset_attempted: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) cut_reset_notified: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +107,9 @@ impl HandoverRequestRecord {
             account_from: None,
             cut_limit: None,
             cut_rollback_settled: false,
+            cut_restored_generation: None,
+            cut_reset_attempted: false,
+            cut_reset_notified: false,
             sandbox: None,
             sandbox_saved: None,
             profile: None,
@@ -328,8 +338,9 @@ fn record(row: &Row<'_>) -> Result<HandoverRecord, StoreError> {
 
 /// Insert a handover or update what changes during one: the confirmation's `op_id`, the incoming
 /// generation, the phase and its bounds, the note, the parts, the digest, the kept flag, the
-/// failure and the end. The role, the tab, the relaunch's `op_id`, the kind, the outgoing
-/// generation, the request, the pack's folder and the creation time never change.
+/// failure and the end. The request also carries the cut turn's recovery state. The role, the tab,
+/// the relaunch's `op_id`, the kind, the outgoing generation, the pack's folder and the creation
+/// time never change.
 pub(super) fn put_handover(
     connection: &Connection,
     record: &HandoverRecord,

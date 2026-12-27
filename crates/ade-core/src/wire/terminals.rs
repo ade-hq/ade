@@ -170,6 +170,9 @@ pub struct Terminal {
     pub accounts: Option<Vec<super::accounts::AccountBinding>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account_move_blocked: Option<super::accounts::AccountMoveBlocked>,
+    /// adehq will try to continue the restored turn once after this reset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut_turn_reset_at: Option<Timestamp>,
     /// Until the reset of the limit that the agent left (accounts.md 5.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_move: Option<super::accounts::AccountLimitMove>,

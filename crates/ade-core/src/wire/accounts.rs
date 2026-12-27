@@ -205,6 +205,8 @@ wire_enum!(InstallFailure {
 });
 wire_enum!(MoveSignal {
     ClaudeCutTurnHandover,
+    ClaudeCutTurnCodexFailed,
+    ClaudeCutTurnAntigravityFailed,
     ClaudeStopFailureRateLimit,
     ClaudeUsageLimitLine,
     CodexUsageLimitExceeded,

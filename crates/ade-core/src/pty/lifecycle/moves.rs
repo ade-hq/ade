@@ -1108,6 +1108,21 @@ impl Manager {
             let Ok(Some(adapter)) = store.claude_generation(&session.id, process.generation) else {
                 return;
             };
+            if adapter.carried().is_some()
+                && !matches!(
+                    super::limit_handover::restored_cut(
+                        &store,
+                        &adapter.binding.role_id,
+                        &session.id,
+                        process.generation,
+                    ),
+                    Ok(None)
+                )
+                && !adapter.began_turn()
+            {
+                // The restored turn can only go on through the guarded reset path.
+                return;
+            }
             let switching = store.moves_by_itself(&project).unwrap_or(false);
             if adapter.binding.state != AdapterState::AtLimit || !switching {
                 return;

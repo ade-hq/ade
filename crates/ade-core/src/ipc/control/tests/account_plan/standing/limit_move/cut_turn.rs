@@ -447,6 +447,389 @@ async fn startup_restores_a_cut_turn_whose_successor_never_proved_work() {
     assert_brought_back(&core, &role, &pair, &launches, 3).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restored_cut_turn_goes_on_once_room_is_proved_after_its_reset() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let (pair, mut role, _, _) = setup(&core, &mut owner).await;
+    assert_reset_switch_off(&core, &role);
+    play(&mut role, "menu_open", in_an_hour()).await;
+    let _ = received(&launches);
+    let restored = assert_brought_back(&core, &role, &pair, &launches, 3).await;
+
+    show_room_and_age_proof(&core, &pair, &role, 3).await;
+    assert_continued(&core, &role, &pair, &restored, 4).await;
+    assert_reset_switch_off(&core, &role);
+    assert!(launches.try_recv().is_err());
+}
+
+fn assert_reset_switch_off(core: &Core, role: &Role) {
+    let policy = store(core)
+        .lock()
+        .unwrap()
+        .recovery_policy(role.id.as_str().unwrap())
+        .unwrap();
+    assert!(!policy.is_some_and(|policy| policy.on_reset));
+}
+
+fn age_cut_limit(core: &Core, pair: &Pair, role: &Role, generation: u64) -> i64 {
+    let since = now() - 120 * MINUTE;
+    let reset = now() - 30 * MINUTE;
+    under_lock(&core, || {
+        let aged = core
+            .db()
+            .execute(
+                "UPDATE generations SET launch = json_set(launch,
+                '$.adapter.carried_limit.since', ?2,
+                '$.adapter.carried_limit.resets_at', ?3,
+                '$.adapter.binding.state_since', ?4,
+                '$.adapter.binding.limit.resets_at', ?5)
+             WHERE terminal_id = ?1 AND n = ?6
+               AND json_type(launch, '$.adapter.carried_limit') = 'object'",
+                params![
+                    role.terminal["id"].as_str(),
+                    since,
+                    reset,
+                    timestamp(since),
+                    timestamp(reset),
+                    generation
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            aged, 1,
+            "the previous limit is carried on the restored session"
+        );
+        pair.first.reading_at(core, 100, reset, reset - MINUTE);
+    });
+    reset
+}
+
+async fn show_room_and_age_proof(core: &Core, pair: &Pair, role: &Role, generation: u64) {
+    let reset = age_cut_limit(core, pair, role, generation);
+    two_looks(core).await;
+    assert_no_launch(core);
+    prove_room(core, pair, reset, now()).await;
+    assert_no_launch(core);
+    core.service().pty.age_reset_proofs(MINUTE + 1);
+}
+
+async fn prove_room(core: &Core, pair: &Pair, reset: i64, read_at: i64) {
+    let proofs = traced(core, PROVED);
+    five_hour(core, &pair.first, (20, reset + FIVE_HOURS), read_at);
+    wait("proof of room for the restored Claude session", || {
+        (traced(core, PROVED) > proofs).then_some(())
+    })
+    .await;
+}
+
+async fn assert_continued(
+    core: &Core,
+    role: &Role,
+    pair: &Pair,
+    restored: &Launch,
+    generation: u64,
+) {
+    let continued = last_launch(core);
+    assert_resume(&continued, &pair.first, restored);
+    let line = continuation::line(RecoveryCause::Reset, Language::English);
+    assert_eq!(first_message(&continued), Some(line.as_str()));
+    let terminal = json!({"id":role.terminal["id"],"generation":generation});
+    let _peer = verified_claude(core, &terminal, &continued, true).await;
+    two_looks(core).await;
+    assert_no_launch(core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switching_the_plan_off_holds_a_restored_cut_even_with_reset_recovery_on() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let (pair, mut role, target, _) = setup(&core, &mut owner).await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    play(&mut role, "menu_open", in_an_hour()).await;
+    let _ = received(&launches);
+    let _ = assert_brought_back(&core, &role, &pair, &launches, 3).await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&target, None), (&pair.second, None)],
+        &[],
+        false,
+    );
+
+    show_room_and_age_proof(&core, &pair, &role, 3).await;
+    two_looks(&core).await;
+    assert_no_launch(&core);
+    assert!(terminal_generation(&core, &role.terminal, 4).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restored_cut_requires_a_new_subscription_answer() {
+    for method in ["silent", "api_key"] {
+        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let vendor = with_readings(&mut core);
+        let launches = fake_codex(&core);
+        let mut owner = core.owner().await;
+        let (pair, mut role, _, _) = setup(&core, &mut owner).await;
+        play(&mut role, "menu_open", in_an_hour()).await;
+        let _ = received(&launches);
+        let _ = assert_brought_back(&core, &role, &pair, &launches, 3).await;
+        *vendor.method.lock().unwrap() = Some(method);
+        let refused = traced(&core, "recovery.standing_restart_unpaid");
+        show_room_and_age_proof(&core, &pair, &role, 3).await;
+        wait("the fresh subscription check refused the restart", || {
+            (traced(&core, "recovery.standing_restart_unpaid") > refused).then_some(())
+        })
+        .await;
+        assert_no_launch(&core);
+        assert!(
+            terminal_generation(&core, &role.terminal, 4).is_none(),
+            "{method}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stale_room_does_not_continue_the_restored_cut() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let (pair, mut role, _, _) = setup(&core, &mut owner).await;
+    play(&mut role, "menu_open", in_an_hour()).await;
+    let _ = received(&launches);
+    let restored = assert_brought_back(&core, &role, &pair, &launches, 3).await;
+    let reset = age_cut_limit(&core, &pair, &role, 3);
+    two_looks(&core).await;
+    prove_room(&core, &pair, reset, now() - 20 * MINUTE).await;
+    core.service().pty.age_reset_proofs(MINUTE + 1);
+    two_looks(&core).await;
+    assert_no_launch(&core);
+    five_hour(&core, &pair.first, (20, reset + FIVE_HOURS), now());
+    assert_continued(&core, &role, &pair, &restored, 4).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_cut_turn_continuation_tells_the_person_once() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let (pair, mut role, _, _) = setup(&core, &mut owner).await;
+    play(&mut role, "menu_open", in_an_hour()).await;
+    let _ = received(&launches);
+    let _ = assert_brought_back(&core, &role, &pair, &launches, 3).await;
+    let service = core.service();
+    service.notifications.test_capture(&service);
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let before_stop = service.pty.park_restart_of(terminal);
+    show_room_and_age_proof(&core, &pair, &role, 3).await;
+    assert!(before_stop.parks_within(BOUND));
+    let after_stop = service.pty.park_restart_of(terminal);
+    before_stop.open();
+    assert!(after_stop.parks_within(BOUND));
+    let root = core.root.path();
+    core.machine
+        .move_program(root.join("bin/claude"), root.join("elsewhere/claude"));
+    after_stop.open();
+    let notices = wait("the failed continuation notice", || {
+        let shown = service.notifications.test_shown();
+        (!shown.is_empty()).then_some(shown)
+    })
+    .await;
+    assert_eq!(notices.len(), 1);
+    two_looks(&core).await;
+    assert_eq!(traced(&core, "notifications.cut_turn_reset_failed"), 1);
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_stop_cancels_the_restored_cut_reset() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let (pair, mut role, _, _) = setup(&core, &mut owner).await;
+    play(&mut role, "menu_open", in_an_hour()).await;
+    let _ = received(&launches);
+    let _ = assert_brought_back(&core, &role, &pair, &launches, 3).await;
+    role.terminal["generation"] = json!(3);
+    stopped(&mut owner, &role).await;
+    under_lock(&core, || {
+        // The same persisted stop intent must win if the core died before finishing the stop.
+        core.db()
+            .execute(
+                "UPDATE generations SET end_reason = 'core_crash' WHERE terminal_id = ?1 AND n = 3",
+                [role.terminal["id"].as_str()],
+            )
+            .unwrap();
+    });
+    let reset = age_cut_limit(&core, &pair, &role, 3);
+    five_hour(&core, &pair.first, (20, reset + FIVE_HOURS), now());
+    drop(owner);
+    restart_from_crash_image(&mut core);
+    let _owner = core.owner().await;
+    two_looks(&core).await;
+    assert_no_launch(&core);
+    assert!(terminal_generation(&core, &role.terminal, 4).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_orderly_close_cancels_the_restored_cut_reset_even_after_room_returns() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let (pair, mut role, _, _) = setup(&core, &mut owner).await;
+    play(&mut role, "menu_open", in_an_hour()).await;
+    let _ = received(&launches);
+    let _ = assert_brought_back(&core, &role, &pair, &launches, 3).await;
+    drop(owner);
+    core.restart();
+    let _owner = core.owner().await;
+    let tab = role.terminal["id"].as_str().unwrap();
+    let reason = store(&core)
+        .lock()
+        .unwrap()
+        .recovery_mark(tab, 3)
+        .unwrap()
+        .stop;
+    assert_eq!(reason.as_deref(), Some("window_close"));
+    let reset = age_cut_limit(&core, &pair, &role, 3);
+    five_hour(&core, &pair.first, (20, reset + FIVE_HOURS), now());
+    two_looks(&core).await;
+    assert_no_launch(&core);
+    assert!(terminal_generation(&core, &role.terminal, 4).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_core_crash_preserves_the_one_cut_turn_continuation() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let (pair, mut role, _, _) = setup(&core, &mut owner).await;
+    play(&mut role, "menu_open", in_an_hour()).await;
+    let _ = received(&launches);
+    let restored = assert_brought_back(&core, &role, &pair, &launches, 3).await;
+    drop(owner);
+    restart_from_crash_image(&mut core);
+    let _owner = core.owner().await;
+    let reopened = last_launch(&core);
+    assert_resume(&reopened, &pair.first, &restored);
+    assert_eq!(first_message(&reopened), None);
+    let terminal = json!({"id":role.terminal["id"],"generation":4});
+    let _peer = verified_claude(&core, &terminal, &reopened, true).await;
+    show_room_and_age_proof(&core, &pair, &role, 4).await;
+    assert_continued(&core, &role, &pair, &reopened, 5).await;
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_orderly_shutdown_during_the_evidence_wait_keeps_the_role_stopped() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let (_, mut role, _, _) = setup(&core, &mut owner).await;
+    play(&mut role, "menu_open", in_an_hour()).await;
+    let _ = received(&launches);
+    wait("the successor to be recorded", || {
+        terminal_generation(&core, &role.terminal, 2)
+    })
+    .await;
+    drop(owner);
+    core.restart();
+    assert_closed_cut_turn(&core, &role).await;
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_stop_left_on_disk_owns_the_cut_turn_after_a_crash() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let (_, mut role, _, _) = setup(&core, &mut owner).await;
+    play(&mut role, "menu_open", in_an_hour()).await;
+    let _ = received(&launches);
+    wait("the unconfirmed successor", || {
+        terminal_generation(&core, &role.terminal, 2)
+    })
+    .await;
+    ok(&owner
+        .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
+        .await);
+    // The window never requested a fresh Codex conversation. The captured generation cannot
+    // reopen its unverified session, and startup must not revive Claude instead.
+    restart_from_crash_image(&mut core);
+    assert_closed_cut_turn(&core, &role).await;
+    assert!(launches.try_recv().is_err());
+}
+
+async fn assert_closed_cut_turn(core: &Core, role: &Role) {
+    let _owner = core.owner().await;
+    let marked: Vec<String> = {
+        let db = core.db();
+        let mut select = db
+            .prepare(
+                "SELECT stop_reason FROM recovery_marks
+             WHERE terminal_id = ?1 AND generation IN (1,2) ORDER BY generation",
+            )
+            .unwrap();
+        select
+            .query_map([role.terminal["id"].as_str()], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(marked, ["window_close", "window_close"]);
+    assert_no_launch(core);
+    assert!(terminal_generation(core, &role.terminal, 3).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_restore_tells_the_person_once_and_leaves_the_role_stopped() {
+    for (language, words) in [
+        (
+            "en",
+            "worker is not working: Codex did not begin work, and the Claude Code session could not be brought back. Start the agent yourself.",
+        ),
+        (
+            "ru",
+            "worker не работает: Codex не начал работу, а сеанс Claude Code вернуть не удалось. Запустите агента сами.",
+        ),
+    ] {
+        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let launches = fake_codex(&core);
+        let mut owner = core.owner().await;
+        let (_, mut role, _, _) = setup(&core, &mut owner).await;
+        {
+            let service = core.service();
+            let state = &service.platform.paths.dirs().state;
+            fs::write(
+                state.join("ui-settings.json"),
+                json!({"language":language}).to_string(),
+            )
+            .unwrap();
+            service.notifications.test_capture(&service);
+        }
+        play(&mut role, "menu_open", in_an_hour()).await;
+        let _ = received(&launches);
+        let root = core.root.path();
+        core.machine
+            .move_program(root.join("bin/claude"), root.join("elsewhere/claude"));
+        let notices = wait("the notice that Claude could not be restored", || {
+            let shown = core.service().notifications.test_shown();
+            (!shown.is_empty()).then_some(shown)
+        })
+        .await;
+        assert_eq!(notices, [words]);
+        assert_eq!(traced(&core, "notifications.cut_turn_stopped"), 1);
+        drop(owner);
+        core.restart();
+        let _owner = core.owner().await;
+        assert_no_launch(&core);
+        assert!(launches.try_recv().is_err());
+        assert_eq!(traced(&core, "notifications.cut_turn_stopped"), 1);
+    }
+}
+
 fn restart_from_crash_image(core: &mut Core) {
     // Capture the committed database with Claude already stopped and Codex still provisional.
     // The in-process fixture needs a clean thread teardown. Its shutdown writes cannot be part
@@ -476,9 +859,10 @@ async fn assert_brought_back(
     pair: &Pair,
     launches: &mpsc::Receiver<Launch>,
     generation: u64,
-) {
+) -> Launch {
     let resumed = last_launch(core);
     assert_resume(&resumed, &pair.first, &role.launch);
+    assert_eq!(first_message(&resumed), None);
     let (skipped, active) = wait("the failed handover reason", || blocks(core, role).pop()).await;
     assert!(active);
     assert_eq!(skipped[0]["reason"], "successor_did_not_start");
@@ -492,4 +876,5 @@ async fn assert_brought_back(
         launches.try_recv().is_err(),
         "there was a second handover attempt"
     );
+    resumed
 }

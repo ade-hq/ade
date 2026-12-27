@@ -298,6 +298,7 @@ pub(crate) fn terminal(
     Ok(Terminal {
         accounts: None,
         account_move_blocked: None,
+        cut_turn_reset_at: None,
         limit_move: None,
         waits: None,
         restore_limit: None,

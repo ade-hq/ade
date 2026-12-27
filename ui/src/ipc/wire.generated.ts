@@ -1935,6 +1935,8 @@ export type Common_Terminal = {
     session_id?: Common_AdapterVendorSessionId;
   };
   account_move_blocked?: Common_AccountMoveBlocked;
+  /** Reset after which adehq will try to continue the restored turn once. */
+  cut_turn_reset_at?: Common_Timestamp;
   limit_move?: {
     from_account_id: Common_Uuid7;
     resets_at: Common_Timestamp;
@@ -7250,6 +7252,8 @@ export type Common_AdapterModelChange = {
 export type Common_AccountMoveEvidence = {
   signal:
     | "claude_cut_turn_handover"
+    | "claude_cut_turn_codex_failed"
+    | "claude_cut_turn_antigravity_failed"
     | "claude_stop_failure_rate_limit"
     | "claude_usage_limit_line"
     | "codex_usage_limit_exceeded"

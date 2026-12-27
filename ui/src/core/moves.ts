@@ -347,11 +347,35 @@ function blockedText(
 /** The same with what stopped the agent, for a place that has no other line on it. */
 export function moveBlockedText(terminal: Common_Terminal): string {
   const { title, agent, account_move_blocked: block } = terminal;
-  if (block?.evidence.signal === "claude_cut_turn_handover") {
+  const signal = block?.evidence.signal;
+  const program =
+    signal === "claude_cut_turn_codex_failed"
+      ? strings.accounts.clients.codex
+      : signal === "claude_cut_turn_antigravity_failed"
+        ? strings.accounts.clients.antigravity
+        : undefined;
+  if (block && (program || signal === "claude_cut_turn_handover")) {
     const reset = agent?.limit?.resets_at ?? agent?.gate_stop?.resets_at;
     const reason = block.skipped[0]?.reason;
-    const why = (reason && moveSkipText(reason)) || text.moveNowhere;
-    if (reset) return text.moveCutTurn(title, reset, why);
+    const skip = (reason && moveSkipText(reason)) || text.moveNowhere;
+    const namesProgram = Object.values(strings.accounts.clients).some((name) =>
+      skip.startsWith(name),
+    );
+    const why = program
+      ? text.moveCutTurnProgramFailed(
+          program,
+          signal === "claude_cut_turn_antigravity_failed",
+        )
+      : namesProgram
+        ? skip
+        : skip.replace(/^\p{Lu}/u, (letter) => letter.toLocaleLowerCase());
+    if (reset)
+      return text.moveCutTurn(
+        title,
+        strings.accounts.clients.claude_code,
+        reset,
+        why,
+      );
     return `${title}: ${text.moveCutTurnResetUnknown} ${why}`;
   }
   const stop = stoppedByPlan(terminal);

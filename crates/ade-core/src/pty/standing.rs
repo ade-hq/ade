@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::{
     Failure, Manager, Result, Running, Session, Store, StoreError,
     input::Writer,
-    lifecycle::{SharedStore, check_own_account_pays, paid_elsewhere},
+    lifecycle::{SharedStore, check_own_account_pays, limit_handover, paid_elsewhere},
     store_failure, terminal as terminal_row,
 };
 use crate::{
@@ -228,7 +228,7 @@ impl Manager {
             .lock()
             .expect("standing roles poisoned")
             .contains_key(&role.terminal);
-        let (reading, answer_at, held, spent) = {
+        let (reading, answer_at, held, spent, restored_cut) = {
             let store = store.lock().expect("store poisoned");
             let reading = store
                 .account(&role.account)
@@ -242,7 +242,15 @@ impl Manager {
             };
             let hold = Hold::on(&store, &role.account, now()).map_err(store_failure)?;
             let spent = new && spent(&store, role).map_err(store_failure)?;
-            (reading, answer_at, hold.is_some(), spent)
+            let restored_cut = limit_handover::restored_cut(
+                &store,
+                &role.role_id,
+                &role.terminal,
+                role.generation,
+            )
+            .map_err(store_failure)?
+            .is_some();
+            (reading, answer_at, hold.is_some(), spent, restored_cut)
         };
         let (mut read, proved, stands, undecided) = self.with_standing(role, |one| {
             let at = now();
@@ -258,7 +266,7 @@ impl Manager {
         if stands {
             service.trace("recovery.stands_after_reset");
         }
-        if !role.dialogue {
+        if !role.dialogue || restored_cut {
             read |= self.restart(service, store, role, reading.as_ref())?;
         } else if let Some(reset) = undecided {
             let outcome = self.tell(service, store, role, reset)?;
@@ -363,6 +371,13 @@ impl Manager {
                 }
                 Err(refusal) => {
                     service.trace("recovery.standing_restart_refused");
+                    limit_handover::reset_failed(
+                        service,
+                        store,
+                        &role.role_id,
+                        &role.terminal,
+                        role.generation,
+                    )?;
                     // Only a role that is down by now is looked at there.
                     service.recovery.ended();
                     let Some(obstacle) = refused_for(&refusal) else {
@@ -537,7 +552,22 @@ impl Manager {
         if other {
             return Ok(Some(Obstacle::OtherAuthority));
         }
-        if !policy.is_some_and(|policy| policy.writes_after(RecoveryCause::Reset)) {
+        let cut = limit_handover::restored_cut(store, &binding.role_id, terminal, generation)
+            .map_err(store_failure)?;
+        let allowed = if let Some(cut) = &cut {
+            limit_handover::reset_enabled(store, cut, generation).map_err(store_failure)?
+                && cut.request.from.account_id.as_deref() == Some(account)
+                && cut.request.from.session_id == binding.session.id
+                && !service.window_close_pending()
+                && adapter.carried().is_some_and(|limit| {
+                    !limit.by_person
+                        && limit.generation == cut.from_generation
+                        && limit.resets_at <= now()
+                })
+        } else {
+            policy.is_some_and(|policy| policy.writes_after(RecoveryCause::Reset))
+        };
+        if !allowed {
             return Ok(Some(Obstacle::Off));
         }
         if !matches!(
@@ -634,8 +664,46 @@ impl Manager {
         #[cfg(test)]
         self.pass_gate(&session.id);
         let process = session.running().ok_or_else(look_again)?;
-        if !process.writer.stop_after_return(position) {
-            return Err(look_again());
+        {
+            let mut db = store.lock().expect("store poisoned");
+            let target = (session.id.as_str(), process.generation);
+            let cut = db
+                .role_id(target.0)
+                .map_err(store_failure)?
+                .map(|role| limit_handover::restored_cut(&db, &role, target.0, target.1))
+                .transpose()
+                .map_err(store_failure)?
+                .flatten();
+            if cut.is_some() {
+                self.check_stopping()?;
+                let adapter = db
+                    .claude_generation(target.0, target.1)
+                    .map_err(store_failure)?
+                    .ok_or_else(look_again)?;
+                let since =
+                    parse_limit_timestamp(&adapter.binding.state_since).ok_or_else(look_again)?;
+                let reset = self
+                    .stood(target.0, target.1, since)
+                    .ok_or_else(look_again)?;
+                let account = db
+                    .claude_account(target.0, target.1)
+                    .map_err(store_failure)?
+                    .ok_or_else(look_again)?;
+                if self
+                    .find_obstacle(service, &db, target, reset, &account.account_id)?
+                    .is_some()
+                {
+                    return Err(look_again());
+                }
+            }
+            if !process.writer.stop_after_return(position) {
+                return Err(look_again());
+            }
+            if let Some(mut cut) = cut {
+                cut.request.cut_reset_attempted = true;
+                db.apply(&[Change::PutHandover(&cut)])
+                    .map_err(store_failure)?;
+            }
         }
         let exit = (EndReason::CoreStop, None, self.grace);
         self.finalize(service, store, session, process, exit, None)
@@ -1029,7 +1097,12 @@ impl Manager {
             .map_err(store_failure)?
             .ok_or_else(wait_over)?;
         let binding = &adapter.binding;
-        if super::managed::writes_in_dialogue(&adapter)
+        let core = gates == Gates::Strict;
+        let cut = core
+            && limit_handover::restored_cut(store, &binding.role_id, terminal, generation)
+                .map_err(store_failure)?
+                .is_some();
+        if (super::managed::writes_in_dialogue(&adapter) && !cut)
             || !matches!(
                 binding.client,
                 AccountClient::ClaudeCode | AccountClient::Codex
@@ -1044,7 +1117,6 @@ impl Manager {
             ));
         }
         let since = parse_limit_timestamp(&binding.state_since).ok_or_else(wait_over)?;
-        let core = gates == Gates::Strict;
         let reset = if core {
             // The core restarts a role before anybody waits for the person.
             self.stood(terminal, generation, since)

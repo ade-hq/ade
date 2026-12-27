@@ -376,7 +376,7 @@ async function open(
     reviewerTab?: boolean;
     /** The only other account of the plan is on hold until this moment. */
     heldUntil?: string;
-    /** Claude is waiting after a refused handover of its cut turn. */
+    /** Claude was restored after Codex failed to begin work. */
     cutTurnReset?: string;
   } = {},
 ) {
@@ -406,6 +406,7 @@ async function open(
   };
   const reset = options.cutTurnReset;
   if (reset && terminal.agent) {
+    terminal.cut_turn_reset_at = reset;
     terminal.accounts = [
       { client: "claude_code", account_id: claude.id, resolved_by: "explicit" },
     ];
@@ -424,11 +425,11 @@ async function open(
       client: "claude_code",
       from_account_id: claude.id,
       evidence: {
-        signal: "claude_cut_turn_handover",
+        signal: "claude_cut_turn_codex_failed",
         detail: "The limit cut the turn",
         reading: null,
       },
-      skipped: [{ account_id: active.id, reason: "billing_route_unknown" }],
+      skipped: [{ account_id: active.id, reason: "successor_did_not_start" }],
       created_at: reset,
     };
   }
@@ -1126,7 +1127,7 @@ for (const language of ["ru", "en"] as const)
     [1024, 900],
     [1200, 900],
     [1440, 960],
-  ]) {
+  ] as const) {
     test(`Overview shows a refused Claude handover, ${language} ${width}`, async ({
       page,
     }, info) => {
@@ -1137,11 +1138,17 @@ for (const language of ["ru", "en"] as const)
       });
       const copy = language === "ru" ? ru : en;
       const role = copy.terminal.role;
-      const reason = role.autoMoveSkipped.billing_route_unknown;
-      if (!reason)
-        throw new Error("The billing refusal must have a translation");
+      const reason =
+        language === "ru"
+          ? "Codex не начал работу."
+          : "Codex did not begin work.";
       const waiting = page.getByText(
-        role.moveCutTurn("Worker 1", reset, reason),
+        role.moveCutTurn(
+          "Worker 1",
+          copy.accounts.clients.claude_code,
+          reset,
+          reason,
+        ),
         {
           exact: true,
         },
@@ -1155,6 +1162,22 @@ for (const language of ["ru", "en"] as const)
       await shot(page, {
         path: info.outputPath(
           `ade-744-overview-${language}-${width}x${height}.png`,
+        ),
+        animations: "disabled",
+      });
+      await page.goto(agentTab(terminals[0]!.id));
+      const continuation = page.getByText(role.cutTurnWillContinue(reset), {
+        exact: true,
+      });
+      await expect(continuation).toBeVisible();
+      await continuation.scrollIntoViewIfNeeded();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await shot(page, {
+        path: info.outputPath(
+          `ade-744-restored-${language}-${width}x${height}.png`,
         ),
         animations: "disabled",
       });

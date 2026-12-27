@@ -65,6 +65,7 @@ pub(crate) fn pending(row: &HandoverRecord) -> bool {
 
 /// Persist the obligation to restore before the existing handover stops the source.
 pub(super) fn record_cut(
+    service: &Service,
     db: &Store,
     args: &ManagedHandover<'_>,
     source: &Generation,
@@ -75,6 +76,10 @@ pub(super) fn record_cut(
         && row.request.from.client != row.request.to.client
     {
         let checked = (|| {
+            service.pty.check_stopping()?;
+            if service.window_close_pending() {
+                return Err(crate::ipc::Fault::ShuttingDown.into_error());
+            }
             let account = &args.pick.selected.account_id;
             let reset = reset(source)
                 .filter(|reset| reset.saturating_sub(now()) >= MIN_REMAINING_MS)
@@ -153,7 +158,6 @@ pub(super) fn run(
         if let Some(row) = prior.as_ref().filter(|row| {
             row.request.cut_rollback_settled
                 && row.phase == Phase::Failed
-                && row.request.to.account_id.as_deref() == Some(target.as_str())
                 && row.request.cut_limit.is_some_and(|reset| reset > now())
         }) && let Some(source) = db
             .claude_generation(&row.terminal_id, from)
@@ -194,7 +198,7 @@ pub(super) fn run(
         return Err(failure);
     }
     if !outgoing_stopped(store, &row)? {
-        settle_rollback(service, store, &mut row, &failure, false)?;
+        settle_rollback(service, store, &mut row, &failure, None)?;
         return Err(failure);
     }
     rollback(service, store, &mut row, &failure)?;
@@ -211,6 +215,9 @@ fn wait_for_work(
     let until = Instant::now() + FIRST_WORK;
     loop {
         service.pty.check_stopping()?;
+        if service.window_close_pending() {
+            return Err(crate::ipc::Fault::ShuttingDown.into_error());
+        }
         {
             let db = store.lock().expect("store poisoned");
             let Some(handover) = db.handover(&row.id).map_err(store_failure)?.filter(pending)
@@ -274,19 +281,22 @@ fn rollback(
     cause: &Failure,
 ) -> Result<()> {
     let restored = resume_source(service, store, record, cause);
-    if service.pty.check_stopping().is_err() {
+    if service.pty.check_stopping().is_err() || service.window_close_pending() {
         return Ok(());
     }
     match restored {
         Ok(Some(terminal)) => {
-            settle_rollback(service, store, record, cause, true)?;
+            settle_rollback(service, store, record, cause, Some(terminal.generation))?;
             let db = store.lock().expect("store poisoned");
             service.pty.publish_updated(service, &db, terminal)?;
         }
-        Ok(None) => settle_rollback(service, store, record, cause, false)?,
+        Ok(None) => {
+            settle_rollback(service, store, record, cause, None)?;
+        }
         Err(error) => {
-            settle_rollback(service, store, record, &error, false)?;
-            notify_stopped(service, store, record)?;
+            if settle_rollback(service, store, record, &error, None)? {
+                notify_stopped(service, store, record)?;
+            }
         }
     }
     Ok(())
@@ -308,18 +318,25 @@ fn resume_source(
     let row = terminal(&store.lock().expect("store poisoned"), &record.terminal_id)?;
     let session = service.pty.session(&row)?;
     let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-    let current = {
+    let (current, mut handover) = {
         let mut db = store.lock().expect("store poisoned");
+        service.pty.check_stopping()?;
+        if service.window_close_pending() {
+            return Err(crate::ipc::Fault::ShuttingDown.into_error());
+        }
         let row = terminal(&db, &record.terminal_id)?;
-        let Some(mut handover) = db
-            .handover(&record.id)
-            .map_err(store_failure)?
-            .filter(pending)
-        else {
+        let Some(mut handover) = db.handover(&record.id).map_err(store_failure)? else {
             return Ok(None);
         };
-        if (row.generation != record.from_generation
-            && Some(row.generation) != record.to_generation)
+        let expected = if pending(&handover) {
+            row.generation == record.from_generation
+                || Some(row.generation) == record.to_generation
+                || Some(row.generation) == handover.request.cut_restored_generation
+        } else {
+            Some(row.generation) == handover.request.cut_restored_generation
+                && reset_enabled(&db, &handover, row.generation).map_err(store_failure)?
+        };
+        if !expected
             || row.closed_at.is_some()
             || db
                 .recovery_mark(&row.id, row.generation)
@@ -333,7 +350,7 @@ fn resume_source(
         handovers::fail(&mut handover, cause);
         db.apply(&[Change::PutHandover(&handover)])
             .map_err(store_failure)?;
-        row.generation
+        (row.generation, handover)
     };
     let _replacing = session.replace_running(store);
     service
@@ -408,17 +425,10 @@ fn resume_source(
             codex_rights: None,
         },
     )?;
-    if !super::moves::pin_plan_billing_route(
-        service,
-        &account,
-        &mut launch.plan,
-        CodexBilling::New,
-        false,
-    ) {
-        return Err(super::managed_plan::billing_unverified(&account.account.id));
-    }
+    pin_claude(service, &account, &mut launch)?;
+    handover.request.cut_restored_generation = Some(current.saturating_add(1));
+    launch.cut_restore = Some(handover);
     launch.rollback = true;
-    launch.non_metered = true;
     launch.saves_account = false;
     launch.sandbox = sandbox;
     launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
@@ -428,27 +438,102 @@ fn resume_source(
     terminal(&store.lock().expect("store poisoned"), &record.terminal_id).map(Some)
 }
 
+fn pin_claude(
+    service: &Service,
+    account: &crate::store::AccountRecord,
+    launch: &mut super::roles::RoleLaunch,
+) -> Result<()> {
+    if !super::moves::pin_plan_billing_route(
+        service,
+        account,
+        &mut launch.plan,
+        CodexBilling::New,
+        false,
+    ) {
+        return Err(super::managed_plan::billing_unverified(&account.account.id));
+    }
+    launch.non_metered = true;
+    Ok(())
+}
+
+pub(super) fn pin_reset(
+    service: &Service,
+    store: &SharedStore,
+    launch: &mut super::roles::RoleLaunch,
+    generation: u64,
+) -> Result<()> {
+    let db = store.lock().expect("store poisoned");
+    let Some(cut) =
+        restored_cut(&db, &launch.role.id, &launch.row.id, generation).map_err(store_failure)?
+    else {
+        return Ok(());
+    };
+    let id = cut
+        .request
+        .from
+        .account_id
+        .as_deref()
+        .ok_or_else(internal)?;
+    if launch
+        .account
+        .as_ref()
+        .map(|binding| binding.account_id.as_str())
+        != Some(id)
+    {
+        return Err(super::roles::not_resumable("account_mismatch"));
+    }
+    let account = db
+        .account(id)
+        .map_err(store_failure)?
+        .ok_or_else(|| not_found("account", id))?;
+    drop(db);
+    pin_claude(service, &account, launch)
+}
+
+pub(super) fn check_reset_spawn(
+    db: &Store,
+    role: &str,
+    terminal: &str,
+    sent: Option<&crate::store::HistoryRow>,
+) -> Result<()> {
+    if let Some(from) = sent
+        .filter(|sent| sent.source == crate::wire::agents::RecoverySource::Core)
+        .and_then(|sent| sent.from_generation)
+        && let Some(cut) = restored_cut(db, role, terminal, from).map_err(store_failure)?
+        && !reset_consent(db, &cut, from).map_err(store_failure)?
+    {
+        return Err(error(
+            ErrorCode::Conflict,
+            "The plan no longer allows continuation after the reset",
+            false,
+            json!({"reason": "cut_turn_reset_cancelled"}),
+        ));
+    }
+    Ok(())
+}
+
 fn settle_rollback(
     service: &Service,
     store: &SharedStore,
     row: &mut HandoverRecord,
     cause: &Failure,
-    restored: bool,
-) -> Result<()> {
+    restored: Option<u64>,
+) -> Result<bool> {
     let mut db = store.lock().expect("store poisoned");
     *row = db
         .handover(&row.id)
         .map_err(store_failure)?
         .ok_or_else(internal)?;
     if !pending(row) {
-        return Ok(());
+        return Ok(false);
     }
     row.request.cut_rollback_settled = true;
+    row.request.cut_restored_generation = restored;
     handovers::fail(row, cause);
     db.apply(&[Change::PutHandover(row)])
         .map_err(store_failure)?;
     handovers::cleanup(service, row);
-    if restored {
+    if restored.is_some() {
         let account = row.request.from.account_id.clone().ok_or_else(internal)?;
         let target = row.request.to.account_id.clone().ok_or_else(internal)?;
         let at = now();
@@ -459,7 +544,11 @@ fn settle_rollback(
             client: AccountClient::ClaudeCode,
             from_account_id: account,
             evidence: AccountMoveEvidence {
-                signal: MoveSignal::ClaudeCutTurnHandover,
+                signal: if row.request.to.client == AccountClient::Antigravity {
+                    MoveSignal::ClaudeCutTurnAntigravityFailed
+                } else {
+                    MoveSignal::ClaudeCutTurnCodexFailed
+                },
                 detail: "The successor stopped before it began work".into(),
                 reading: None,
             },
@@ -479,7 +568,7 @@ fn settle_rollback(
                 .and_then(|terminal| terminal.project_id),
         );
     }
-    Ok(())
+    Ok(true)
 }
 
 fn notify_stopped(
@@ -489,19 +578,26 @@ fn notify_stopped(
 ) -> Result<()> {
     let (role, project) = {
         let db = store.lock().expect("store poisoned");
+        let terminal = terminal(&db, &handover.terminal_id)?;
+        db.mark_stop(
+            &terminal.id,
+            terminal.generation,
+            "cut_turn_restore_failed",
+            now(),
+        )
+        .map_err(store_failure)?;
         let role = live_role(&db, &handover.role_id)?;
         let project = role_project_record(&db, &role.project_id)?;
         (role, project)
     };
-    let after = service
+    service
         .pty
-        .told_down(service, store, &handover.terminal_id, false);
-    service.notifications.agent_stopped(
+        .stays_down(service, store, &handover.terminal_id);
+    service.notifications.cut_turn_stopped(
         service,
         (&project.name, role.shown_title()),
         (&handover.terminal_id, &project.id),
-        &crate::notifications::Stopped::CutTurnHandover,
-        &after,
+        handover.request.to.client,
     );
     Ok(())
 }
@@ -518,6 +614,210 @@ fn record_block(db: &Store, block: &AccountMoveBlocked, at: i64) -> Result<()> {
         .map_err(store_failure)
 }
 
+pub(crate) fn restored_cut(
+    db: &Store,
+    role: &str,
+    terminal: &str,
+    generation: u64,
+) -> std::result::Result<Option<HandoverRecord>, crate::store::StoreError> {
+    Ok(db.latest_handover(role)?.filter(|row| {
+        row.terminal_id == terminal && row.request.cut_restored_generation == Some(generation)
+    }))
+}
+
+pub(crate) fn reset_enabled(
+    db: &Store,
+    row: &HandoverRecord,
+    generation: u64,
+) -> std::result::Result<bool, crate::store::StoreError> {
+    Ok(!row.request.cut_reset_attempted && reset_consent(db, row, generation)?)
+}
+
+fn reset_consent(
+    db: &Store,
+    row: &HandoverRecord,
+    generation: u64,
+) -> std::result::Result<bool, crate::store::StoreError> {
+    let Some(tab) = db.terminal(&row.terminal_id)? else {
+        return Ok(false);
+    };
+    let Some(project) = tab.project_id.as_deref() else {
+        return Ok(false);
+    };
+    let plan = db.project_account_plan(project)?;
+    Ok(tab.generation == generation
+        && tab.closed_at.is_none()
+        && plan.mode == crate::store::account_plan::AccountPlanMode::Managed
+        && plan.plan.auto_move
+        && db.recovery_mark(&tab.id, generation)?.stop.is_none())
+}
+
+pub(crate) fn planned_reset(
+    db: &Store,
+    role: &str,
+    tab: &str,
+    generation: u64,
+    adapter: &Generation,
+) -> std::result::Result<Option<i64>, crate::store::StoreError> {
+    if adapter.binding.state != AdapterState::AtLimit {
+        return Ok(None);
+    }
+    let Some(carried) = adapter.carried().filter(|carried| !carried.by_person) else {
+        return Ok(None);
+    };
+    let Some(row) = restored_cut(db, role, tab, generation)? else {
+        return Ok(None);
+    };
+    let policy = db.recovery_policy(role)?;
+    let own_authority = !policy.is_some_and(|policy| {
+        matches!(
+            policy.authority,
+            crate::wire::agents::RecoveryAuthority::Duty
+                | crate::wire::agents::RecoveryAuthority::Outside
+        )
+    });
+    Ok((own_authority && reset_enabled(db, &row, generation)?).then_some(carried.resets_at))
+}
+
+pub(crate) fn reset_failed(
+    service: &Arc<Service>,
+    store: &SharedStore,
+    role: &str,
+    terminal_id: &str,
+    generation: u64,
+) -> Result<()> {
+    if service.pty.check_stopping().is_err() || service.window_close_pending() {
+        return Ok(());
+    }
+    let (role, project, down) = {
+        let mut db = store.lock().expect("store poisoned");
+        let Some(mut row) = restored_cut(&db, role, terminal_id, generation)
+            .map_err(store_failure)?
+            .filter(|row| row.request.cut_reset_attempted && !row.request.cut_reset_notified)
+        else {
+            return Ok(());
+        };
+        let terminal = terminal(&db, terminal_id)?;
+        if db
+            .recovery_mark(terminal_id, generation)
+            .map_err(store_failure)?
+            .stop
+            .is_some()
+            || terminal.closed_at.is_some()
+        {
+            return Ok(());
+        }
+        let role = live_role(&db, role)?;
+        let project = role_project_record(&db, &role.project_id)?;
+        row.request.cut_reset_notified = true;
+        db.apply(&[Change::PutHandover(&row)])
+            .map_err(store_failure)?;
+        let down = !matches!(terminal.state, State::Running | State::Starting);
+        if down {
+            db.mark_stop(
+                terminal_id,
+                terminal.generation,
+                "cut_turn_reset_failed",
+                now(),
+            )
+            .map_err(store_failure)?;
+        }
+        (role, project, down)
+    };
+    if down {
+        service.pty.stays_down(service, store, terminal_id);
+    }
+    service.notifications.cut_turn_reset_failed(
+        service,
+        (&project.name, role.shown_title()),
+        (terminal_id, &project.id),
+    );
+    Ok(())
+}
+
+fn recover_reset(
+    service: &Arc<Service>,
+    store: &SharedStore,
+    row: &mut HandoverRecord,
+) -> Result<()> {
+    let Some(generation) = row.request.cut_restored_generation else {
+        return Ok(());
+    };
+    let eligible = {
+        let db = store.lock().expect("store poisoned");
+        let tab = terminal(&db, &row.terminal_id)?;
+        tab.generation == generation
+            && tab.closed_at.is_none()
+            && db
+                .recovery_mark(&tab.id, generation)
+                .map_err(store_failure)?
+                .stop
+                .is_none()
+            && db
+                .generation(&tab.id, generation)
+                .map_err(store_failure)?
+                .is_some_and(|ended| {
+                    matches!(
+                        ended.end_reason,
+                        Some(EndReason::CoreCrash | EndReason::Reboot | EndReason::CoreStop)
+                    )
+                })
+    };
+    if !eligible {
+        return Ok(());
+    }
+    if row.request.cut_reset_attempted {
+        return reset_failed(service, store, &row.role_id, &row.terminal_id, generation);
+    }
+    let interrupted = failure(
+        ErrorCode::SpawnFailed,
+        "The core stopped while Claude Code waited for its limit",
+    );
+    match resume_source(service, store, row, &interrupted) {
+        Ok(Some(tab)) => {
+            let db = store.lock().expect("store poisoned");
+            service.pty.publish_updated(service, &db, tab)?;
+        }
+        Ok(None) => {}
+        Err(_) if service.pty.check_stopping().is_err() || service.window_close_pending() => {}
+        Err(_) => {
+            row.request.cut_reset_attempted = true;
+            store
+                .lock()
+                .expect("store poisoned")
+                .apply(&[Change::PutHandover(row)])
+                .map_err(store_failure)?;
+            reset_failed(service, store, &row.role_id, &row.terminal_id, generation)?;
+        }
+    }
+    Ok(())
+}
+
+/// An explicit application stop owns the affected generations, including the gap with no PTY.
+pub(crate) fn mark_close(db: &Store) -> std::result::Result<(), crate::store::StoreError> {
+    for row in db.all_handovers()? {
+        let at = now();
+        if pending(&row) {
+            db.mark_stop(&row.terminal_id, row.from_generation, "window_close", at)?;
+            if let Some(to) = row.to_generation {
+                db.mark_stop(&row.terminal_id, to, "window_close", at)?;
+            }
+        }
+        if let Some(generation) = row.request.cut_restored_generation
+            && db
+                .terminal(&row.terminal_id)?
+                .is_some_and(|tab| tab.generation == generation)
+            && db
+                .recovery_mark(&row.terminal_id, generation)?
+                .stop
+                .is_none()
+        {
+            db.mark_stop(&row.terminal_id, generation, "window_close", at)?;
+        }
+    }
+    Ok(())
+}
+
 /// Startup has already stopped or accounted for every surviving process and reconciles this cut
 /// before the general recovery writer can choose what to do with the tab.
 pub(crate) fn recover(service: &Arc<Service>, store: &SharedStore) -> Result<()> {
@@ -526,7 +826,11 @@ pub(crate) fn recover(service: &Arc<Service>, store: &SharedStore) -> Result<()>
         .expect("store poisoned")
         .all_handovers()
         .map_err(store_failure)?;
-    for mut row in rows.into_iter().filter(pending) {
+    for mut row in rows {
+        if !pending(&row) {
+            recover_reset(service, store, &mut row)?;
+            continue;
+        }
         let interrupted = failure(
             ErrorCode::SpawnFailed,
             "The core stopped before the new program began work",
@@ -534,7 +838,7 @@ pub(crate) fn recover(service: &Arc<Service>, store: &SharedStore) -> Result<()>
         if outgoing_stopped(store, &row)? {
             rollback(service, store, &mut row, &interrupted)?;
         } else {
-            settle_rollback(service, store, &mut row, &interrupted, false)?;
+            settle_rollback(service, store, &mut row, &interrupted, None)?;
         }
     }
     Ok(())

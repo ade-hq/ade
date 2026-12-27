@@ -23,6 +23,9 @@ use crate::{
 pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), StoreError> {
     {
         let mut store = store.lock().expect("store poisoned");
+        if !matches!(store.restore_list(), Ok(None)) {
+            crate::pty::lifecycle::limit_handover::mark_close(&store)?;
+        }
         recover_processes(service, &mut store)?;
         store.recover_task_mail()?;
         store.recover_claude()?;

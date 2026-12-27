@@ -1973,9 +1973,18 @@ export const en = {
       /** `stop`: the board's reason, where it was no limit; so in the next ones. */
       moveBlocked: (role: string, stop = "limit reached") =>
         `${role}: ${stop}. ${noMoveTarget}`,
-      moveCutTurn: (role: string, until: string, reason: string) =>
-        `${role} is waiting for Claude Code's limit to reset ${at(until)}. It did not move to another program: ${reason}`,
+      moveCutTurn: (
+        role: string,
+        program: string,
+        until: string,
+        reason: string,
+      ) =>
+        `${role} is waiting for ${program}'s limit to reset ${at(until)}. It did not move to another program: ${reason}`,
       moveCutTurnResetUnknown: "The reset time is unavailable.",
+      moveCutTurnProgramFailed: (program: string, _feminine: boolean) =>
+        `${program} did not begin work.`,
+      cutTurnWillContinue: (until: string) =>
+        `Will continue after the reset ${at(until)}.`,
       moveNowhere: noMoveTarget,
       moveTriesAgain: (role: string, until: string, stop = "limit reached") =>
         `${role}: ${stop}, ${appName} will try again after ${moment(until)}`,
@@ -2031,7 +2040,7 @@ export const en = {
         metered: "Work on this account can cost money.",
       } as Partial<Record<string, string>>,
       autoMoveSkipped: {
-        reset_soon: "Less than 30 minutes remain before the reset.",
+        reset_soon: "less than 30 minutes to the reset.",
         successor_did_not_start: "The new program did not begin work.",
         billing_route_unknown: "Subscription billing could not be verified.",
         codex_trust_pending: `Codex has not approved ${appName}'s hooks in this account. Start an agent in it and trust the hooks when Codex asks.`,

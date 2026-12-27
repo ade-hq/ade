@@ -2228,6 +2228,10 @@
         "account_move_blocked": {
           "$ref": "#/$defs/AccountMoveBlocked"
         },
+        "cut_turn_reset_at": {
+          "description": "Reset after which adehq will try to continue the restored turn once.",
+          "$ref": "#/$defs/Timestamp"
+        },
         "limit_move": {
           "description": "The core moved this agent by itself from an account at its limit to the one it works on now (accounts.md 5.2). Present until that limit resets, while the agent runs there and is not at a limit again. Absent without the accounts feature and from a core older than the field.",
           "type": "object",
@@ -4341,7 +4345,7 @@
       "type": "object",
       "required": ["signal", "detail", "reading"],
       "properties": {
-        "signal": { "enum": ["claude_cut_turn_handover", "claude_stop_failure_rate_limit", "claude_usage_limit_line", "codex_usage_limit_exceeded", "codex_usage_limit_line", "qwen_quota_exhausted", "account_held", "model_overloaded", "slowed"] },
+        "signal": { "enum": ["claude_cut_turn_handover", "claude_cut_turn_codex_failed", "claude_cut_turn_antigravity_failed", "claude_stop_failure_rate_limit", "claude_usage_limit_line", "codex_usage_limit_exceeded", "codex_usage_limit_line", "qwen_quota_exhausted", "account_held", "model_overloaded", "slowed"] },
         "detail": { "type": "string", "maxLength": 512 },
         "reading": { "oneOf": [{ "$ref": "#/$defs/AccountLimitReading" }, { "type": "null" }] }
       }

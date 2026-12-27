@@ -19,8 +19,6 @@ pub(crate) enum Stopped<'a> {
     Removed(Option<&'a str>),
     /// The client stood at its limit, and the plan had no account for it.
     NoSuccessor,
-    /// The next program did not start work and the previous session could not be restored.
-    CutTurnHandover,
     /// The same stop, which also ended a command of the agent's own.
     WithCommand(&'a Stopped<'a>),
     /// The same, where nothing waited for the command since one more turn could cost money.
@@ -76,7 +74,7 @@ impl Notifications {
     }
 
     /// The notice opens the agent's tab.
-    pub(crate) fn agent_stopped(
+    pub(super) fn agent_stopped(
         &self,
         service: &Arc<Service>,
         (project, agent): (&str, &str),
@@ -90,6 +88,63 @@ impl Notifications {
             service,
             language,
             (format!("{project} · {agent}"), text),
+            service.remote.terminal_link(terminal, project_id),
+        );
+    }
+
+    pub(crate) fn cut_turn_stopped(
+        &self,
+        service: &Arc<Service>,
+        (project, role): (&str, &str),
+        (terminal, project_id): (&str, &str),
+        target: AccountClient,
+    ) {
+        let language = Language::chosen(service);
+        let began = if target == AccountClient::Antigravity {
+            "начала"
+        } else {
+            "начал"
+        };
+        let target = client_name(target);
+        let claude = client_name(AccountClient::ClaudeCode);
+        let text = match language {
+            Language::English => format!(
+                "{role} is not working: {target} did not begin work, and the {claude} session could not be brought back. Start the agent yourself."
+            ),
+            Language::Russian => format!(
+                "{role} не работает: {target} не {began} работу, а сеанс {claude} вернуть не удалось. Запустите агента сами."
+            ),
+        };
+        service.trace("notifications.cut_turn_stopped");
+        self.deliver(
+            service,
+            language,
+            (format!("{project} · {role}"), text),
+            service.remote.terminal_link(terminal, project_id),
+        );
+    }
+
+    pub(crate) fn cut_turn_reset_failed(
+        &self,
+        service: &Arc<Service>,
+        (project, role): (&str, &str),
+        (terminal, project_id): (&str, &str),
+    ) {
+        let language = Language::chosen(service);
+        let claude = client_name(AccountClient::ClaudeCode);
+        let text = match language {
+            Language::English => format!(
+                "{role} could not continue after the {claude} limit reset. Start the agent yourself."
+            ),
+            Language::Russian => format!(
+                "{role} не смог продолжить работу после сброса лимита {claude}. Запустите агента сами."
+            ),
+        };
+        service.trace("notifications.cut_turn_reset_failed");
+        self.deliver(
+            service,
+            language,
+            (format!("{project} · {role}"), text),
             service.remote.terminal_link(terminal, project_id),
         );
     }
@@ -231,9 +286,6 @@ impl Stopped<'_> {
     fn english(&self) -> String {
         use LimitGateKind as Gate;
         let why = match self {
-            Self::CutTurnHandover => {
-                return "The new program did not begin work and the Claude Code session could not be restored".into();
-            }
             Self::NoSuccessor => {
                 return "Stopped at the account limit: the project plan has no account to move to"
                     .into();
@@ -266,9 +318,6 @@ impl Stopped<'_> {
     fn russian(&self) -> String {
         use LimitGateKind as Gate;
         let why = match self {
-            Self::CutTurnHandover => {
-                return "Новая программа не начала работу, а сеанс Claude Code не удалось восстановить".into();
-            }
             Self::NoSuccessor => {
                 return "Остановлен на лимите аккаунта: в плане проекта нет аккаунта для переноса"
                     .into();

@@ -435,7 +435,7 @@ impl Store {
         };
         let mut by_person = false;
         let mut resets_at = None;
-        let interrupted = if binding.client == AccountClient::ClaudeCode {
+        let cut = if binding.client == AccountClient::ClaudeCode {
             self.role_id(terminal)?
                 .map(|role| self.latest_handover(&role))
                 .transpose()?
@@ -444,16 +444,20 @@ impl Store {
                     handover.request.cut_limit.is_some()
                         && handover.phase != crate::wire::agents::AdapterHandoverPhase::Done
                         && handover.terminal_id == terminal
-                        && handover.to_generation == generation.checked_sub(1)
-                        && handover.from_generation.checked_add(2) == Some(generation)
                         && handover.request.from.client == binding.client
                         && handover.request.from.session_id == binding.id
                         && handover.request.from.account_id.as_deref() == account
                 })
-                .and_then(|handover| handover.to_generation)
         } else {
             None
         };
+        let interrupted = cut
+            .as_ref()
+            .filter(|cut| {
+                cut.to_generation == generation.checked_sub(1)
+                    && cut.from_generation.checked_add(2) == Some(generation)
+            })
+            .and_then(|cut| cut.to_generation);
         for n in (1..generation).rev() {
             if interrupted == Some(n) {
                 continue;
@@ -475,6 +479,20 @@ impl Store {
                     && !self.ended_by_move(&row)?);
             let bound = self.claude_account(terminal, n)?;
             let same = bound.is_some_and(|bound| Some(bound.account_id.as_str()) == account);
+            if same
+                && n + 1 == generation
+                && cut.as_ref().is_some_and(|cut| {
+                    cut.request.cut_restored_generation == Some(n)
+                        && past
+                            .carried()
+                            .is_some_and(|limit| limit.generation == cut.from_generation)
+                })
+                && let Some(carried) = past.carried()
+            {
+                let mut carried = carried.clone();
+                carried.by_person |= by_person;
+                return Ok(Some(carried));
+            }
             let codex = past.binding.client == AccountClient::Codex;
             let ended = if codex {
                 crate::agents::codex_binding::own_turn_ended_at(&past)

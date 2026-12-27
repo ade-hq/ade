@@ -840,6 +840,9 @@ function AgentWaiting(props: {
         (props.proposals?.rows.length ?? 0)
       }
     >
+      <Show when={props.terminal?.cut_turn_reset_at}>
+        {(reset) => <p>{strings.terminal.role.cutTurnWillContinue(reset())}</p>}
+      </Show>
       <Show when={props.wait}>
         {(wait) => (
           <ul class="ov-rows">
