@@ -139,7 +139,7 @@ impl Method {
 }
 
 impl Service {
-    pub(super) fn account_registered(&self, account: Account) {
+    pub(super) fn account_registered(&self, account: &Account) {
         if reads_sign_in(account.client) {
             self.refresh_when(&account.id, After::Registration, reads_sign_in);
         }

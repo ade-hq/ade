@@ -593,9 +593,10 @@ impl Service {
             &result,
             &save_changes(&row, previous.as_ref()),
         )?;
-        self.added(&store, &row, previous);
+        self.added(&row, previous);
         drop(store);
-        self.account_registered(row.account);
+        self.account_registered(&row.account);
+        self.follow_added_limit_account(&row.account.id);
         Ok(result)
     }
 
@@ -684,9 +685,10 @@ impl Service {
             &result,
             &save_changes(&row, previous.as_ref()),
         )?;
-        self.added(&store, &row, previous);
+        self.added(&row, previous);
         drop(store);
-        self.account_registered(row.account);
+        self.account_registered(&row.account);
+        self.follow_added_limit_account(&row.account.id);
         Ok(result)
     }
 
@@ -1144,13 +1146,23 @@ impl Service {
         account
     }
 
-    fn added(&self, store: &Store, row: &AccountRecord, previous: Option<AccountRecord>) {
+    fn added(&self, row: &AccountRecord, previous: Option<AccountRecord>) {
         if let Some(previous) = previous {
             self.publish_account(previous, false);
         }
         self.publish_account(row.clone(), true);
-        if crate::supervisor::duty::limit_successor_eligible(row) {
-            self.pty.follow_limit_account(self, store, &row.account.id);
+    }
+
+    // Registration can answer signed out synchronously. Only consider the account
+    // for stopped tabs after that answer has been applied, or the probe had no answer.
+    fn follow_added_limit_account(&self, id: &str) {
+        let Some(store) = self.store_handle() else {
+            return;
+        };
+        let store = store.lock().expect("store poisoned");
+        if get(&store, id).is_ok_and(|row| crate::supervisor::duty::limit_successor_eligible(&row))
+        {
+            self.pty.follow_limit_account(self, &store, id);
         }
     }
 
