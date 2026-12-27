@@ -1,6 +1,7 @@
 //! Settings that name another payer than the plan (docs/contracts/accounts.md 1.7), for the cases of
 //! each road, and the search for what stands in them.
 use super::{holds::store, *};
+use std::io::{Read as _, Seek as _, SeekFrom};
 
 /// What stands in the settings in place of a key, a token or an address. It may be seen nowhere else.
 /// Put together here, so that no program holds it whole: on Windows the launchers in the data folder
@@ -136,7 +137,7 @@ pub(super) fn assert_stays_in(value: &str, file: &Path, core: &Core, answers: &[
             if kind.is_dir() {
                 folders.push(path);
             } else if kind.is_file() && path != file {
-                let bytes = fs::read(&path)
+                let bytes = read_beside_locks(&path)
                     .unwrap_or_else(|error| panic!("{} is not searched: {error}", path.display()));
                 assert!(!holds(&bytes, value), "{} tells it", path.display());
                 stored |= holds(&bytes, "adehq") || holds(&bytes, "SQLite format 3");
@@ -144,6 +145,21 @@ pub(super) fn assert_stays_in(value: &str, file: &Path, core: &Core, answers: &[
         }
     }
     assert!(stored, "the search has read what the core stored");
+}
+
+/// The whole file. Of SQLite's `-shm` all but the bytes 120 to 127, which are set aside for its
+/// eight file locks and which it neither reads nor writes (sqlite.org/walformat.html, 2.1.3): on
+/// Windows a read across a locked one fails.
+fn read_beside_locks(path: &Path) -> std::io::Result<Vec<u8>> {
+    const LOCKS: std::ops::Range<u64> = 120..128;
+    if !path.to_string_lossy().ends_with("-shm") {
+        return fs::read(path);
+    }
+    let (file, mut bytes) = (fs::File::open(path)?, Vec::new());
+    (&file).take(LOCKS.start).read_to_end(&mut bytes)?;
+    (&file).seek(SeekFrom::Start(LOCKS.end))?;
+    (&file).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// As if this session had only been brought back with its window, and nobody had asked it for
