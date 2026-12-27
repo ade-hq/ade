@@ -323,30 +323,63 @@ enum Press {
 }
 
 impl Press {
+    /// The account that it leads to.
+    fn account(self, case: &Case) -> &Account {
+        match self {
+            Self::Move => &case.other,
+            _ => &case.own,
+        }
+    }
+
+    /// The press with the card that the person has approved, if any: its answer, and what it has
+    /// started by then. A move answers only once the client has reported its session there.
     async fn made(
         self,
         case: &Case,
         lead: &mut Client,
         (cwd, role): &(Value, Working),
-        key: &str,
-    ) -> Value {
-        if self != Self::NewAgent {
-            return role.relaunch(lead, 1, json!({"session": "resume"})).await;
+        (key, card): (&str, Option<&Value>),
+    ) -> (Value, Option<Launch>) {
+        let (op, args) = if self == Self::NewAgent {
+            let new = json!({"project_id": case.project, "role": {"key": key, "title": key},
+                "client": "claude_code", "account_id": case.own.id, "cwd": cwd,
+                "control": {"set": "worker"}});
+            ("agent.start", new)
+        } else {
+            let same = json!({"session": "resume"});
+            ("agent.relaunch", role.args(1, same))
+        };
+        lead.id += 1;
+        let mut request = json!({"t": "req", "id": lead.id, "op": op, "op_id": Uuid::now_v7(),
+            "args": args});
+        if let Some(id) = card {
+            request["approval"] = json!({"approval_id": id});
         }
-        let new = json!({"project_id": case.project, "role": {"key": key, "title": key},
-            "client": "claude_code", "account_id": case.own.id, "cwd": cwd,
-            "control": {"set": "worker"}});
-        lead.mutation("agent.start", new, Uuid::now_v7()).await
+        println!("{self:?} {key}: asks, with a card {}", card.is_some());
+        lead.send(&request).await;
+        let answer = lead.read();
+        tokio::pin!(answer);
+        let launch = tokio::select! {
+            answer = &mut answer => return (answer, None),
+            launch = wait("a start or the answer", || case.core.launches.try_recv().ok()) => launch,
+        };
+        println!("{self:?} {key}: {} has started", launch.session);
+        let _proof = if self == Self::Move {
+            let current = json!({"id": role.terminal()["id"], "generation": 2});
+            let proof = verified_claude(&case.core, &current, &launch, true).await;
+            println!("{self:?} {key}: the client has reported its session");
+            Some(proof)
+        } else {
+            None
+        };
+        (answer.await, Some(launch))
     }
 
     /// Exactly this has started, and nothing else.
-    fn started(self, case: &Case, answer: &Value, role: &Working) {
-        let account = match self {
-            Self::Move => &case.other,
-            _ => &case.own,
-        };
-        assert_account(ok(answer), account);
-        let launch = case.launched();
+    fn started(self, case: &Case, (answer, launch): (Value, Option<Launch>), role: &Working) {
+        let account = self.account(case);
+        assert_account(ok(&answer), account);
+        let launch = launch.unwrap_or_else(|| case.launched());
         assert_home(&launch, account);
         let same = launch.session == role.launch.session;
         assert_eq!(same, self != Self::NewAgent, "{answer}");
@@ -354,56 +387,96 @@ impl Press {
     }
 }
 
+/// The person has one card about this start: why it waits, the account that it would be on, and the
+/// file where that one hides who pays. Gives the card's id.
+async fn asks_the_person(
+    case: &mut Case,
+    answer: &Value,
+    (account, reason): (&str, &str),
+    file: &Path,
+) -> Value {
+    assert_eq!(reasons(answer), json!([reason]), "{answer}");
+    let listed = case.owner.req("control.approval.list", json!({})).await;
+    let listed = ok(&listed)["approvals"].as_array().unwrap();
+    let [card] = listed.as_slice() else {
+        panic!("one card: {listed:?}");
+    };
+    assert_eq!(card["id"], answer["error"]["details"]["approval_id"]);
+    assert_eq!(card["reasons"], json!([reason]), "{card}");
+    let terms = &card["subject"]["terms"];
+    assert_eq!(terms["account_id"], json!(account), "{card}");
+    let named = &terms["paid_elsewhere"];
+    if reason == "api_account" {
+        assert!(named.is_null(), "{card}");
+    } else {
+        Names::Address.is_named(named, file);
+    }
+    assert_stays_in(&value(), file, &case.core, &[answer, card]);
+    card["id"].clone()
+}
+
 /// A key, then another address, stands in the main checkout's local settings alone. The press
-/// starts nobody, and once the file is gone the same press goes through.
+/// starts nobody. Once the file is gone the same press goes through, and beside the file it does
+/// where the person has said yes to the card.
 async fn held_in_a_worktree(press: Press) {
+    // No card is made about the session's own account: the plan has looked for another one.
+    let ways: &[bool] = match press {
+        Press::OwnSession => &[false],
+        Press::Move | Press::NewAgent => &[false, true],
+    };
     for (variable, reason) in [
         ("ANTHROPIC_API_KEY", "api_account"),
         ("ANTHROPIC_BASE_URL", "payer_unknown"),
     ] {
-        let mut case = Case::new(AccountClient::ClaudeCode).await;
-        let mut lead = case.lead().await;
-        plan(&case.core, &case.project, &[(&case.own, None)], &[], false);
-        let worker = in_a_worktree(&mut case).await;
-        let role = &worker.1;
-        if press == Press::Move {
-            let both = [(&case.own, None), (&case.other, None)];
-            plan(&case.core, &case.project, &both, &[], false);
-            let id = &role.started["role"]["id"];
-            super::super::choice::choose(&case.core, id, &case.other);
-        }
-        let file = in_the_main_checkout(&case, variable);
-        let answer = press.made(&case, &mut lead, &worker, "another").await;
-        println!("{press:?}, {variable}: {answer}");
-        if !read_from_a_worktree() {
-            press.started(&case, &answer, role);
-            continue;
-        }
-        match press {
-            Press::OwnSession => held_by_the_payer(&answer, &case.own),
-            Press::Move => {
-                let details = &answer["error"]["details"];
-                assert_eq!(details["account_id"], json!(case.other.id), "{answer}");
-                assert_eq!(details["reason"], "billing_unverified", "{answer}");
+        for &by_the_persons_yes in ways {
+            let mut case = Case::new(AccountClient::ClaudeCode).await;
+            let mut lead = case.lead().await;
+            plan(&case.core, &case.project, &[(&case.own, None)], &[], false);
+            let worker = in_a_worktree(&mut case).await;
+            let role = &worker.1;
+            if press == Press::Move {
+                let both = [(&case.own, None), (&case.other, None)];
+                plan(&case.core, &case.project, &both, &[], false);
+                let id = &role.started["role"]["id"];
+                super::super::choice::choose(&case.core, id, &case.other);
             }
-            Press::NewAgent => {
-                assert_eq!(reasons(&answer), json!([reason]), "{answer}");
-                if reason == "payer_unknown" {
-                    names_the_file(&mut case, &answer, &file).await;
-                    let listed = case.owner.req("control.approval.list", json!({})).await;
-                    let terms = &ok(&listed)["approvals"][0]["subject"]["terms"];
-                    Names::Address.is_named(&terms["paid_elsewhere"], &file);
-                }
+            let file = in_the_main_checkout(&case, variable);
+            let made = press
+                .made(&case, &mut lead, &worker, ("another", None))
+                .await;
+            println!("{press:?}, {variable}: {}", made.0);
+            if !read_from_a_worktree() {
+                press.started(&case, made, role);
+                continue;
             }
-        }
-        role.assert_untouched(&case.core, 1);
-        case.nobody_launched();
+            let (answer, launch) = made;
+            let card = if press == Press::OwnSession {
+                held_by_the_payer(&answer, &case.own);
+                Value::Null
+            } else {
+                let on = press.account(&case).id.clone();
+                asks_the_person(&mut case, &answer, (on.as_str(), reason), &file).await
+            };
+            assert!(launch.is_none(), "{answer}");
+            role.assert_untouched(&case.core, 1);
+            case.nobody_launched();
 
-        fs::remove_file(file).unwrap();
-        // The first request still waits for the person, so a new agent has a name of its own.
-        let answer = press.made(&case, &mut lead, &worker, "second").await;
-        println!("{press:?}, {variable} is gone: {answer}");
-        press.started(&case, &answer, role);
+            let again = if by_the_persons_yes {
+                let yes = json!({"approval_id": card, "decision": "approve"});
+                ok(&case.owner.req("control.approval.decide", yes).await);
+                ("another", Some(&card))
+            } else {
+                fs::remove_file(file).unwrap();
+                // The first request still waits for the person, so a new agent has a name of its own.
+                ("second", None)
+            };
+            let made = press.made(&case, &mut lead, &worker, again).await;
+            println!(
+                "{press:?}, {variable}, again, the person's yes {by_the_persons_yes}: {}",
+                made.0
+            );
+            press.started(&case, made, role);
+        }
     }
 }
 
