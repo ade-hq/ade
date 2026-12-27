@@ -973,10 +973,13 @@ async fn an_agent_asks(client: AccountClient, roads: &[Road]) {
             let (case, mut lead, role) = chosen(client, road, now_stands).await;
             let account = road.account(&case);
             let before = asked_who(account);
+            let began = Instant::now();
             let answer = asks_for(&case, &mut lead, &role, road).await;
+            let took = began.elapsed().as_millis();
             // Only the stand-in for Claude Code counts the questions.
             let asked = (client == AccountClient::ClaudeCode).then(|| asked_who(account) - before);
-            println!("{client:?}, {road:?}, {now_stands:?}: asked {asked:?}, {answer}");
+            println!("TOOK {took} ms, {client:?}, {road:?}, {now_stands:?}: asked {asked:?}");
+            println!("{answer}");
             let details = &answer["error"]["details"];
             let outcome = if answer["error"].is_null() {
                 assert_account(ok(&answer), account);
@@ -998,13 +1001,17 @@ async fn an_agent_asks(client: AccountClient, roads: &[Road]) {
             };
             let stored = said(&case.core, account)[3].clone();
             came.push((road, now_stands, outcome, asked, stored));
-            // The account's page and the next start go by what the client has just said.
+            // What Claude Code names is only remembered, and the launch of Codex stores its answer.
+            let key = match client {
+                AccountClient::Codex => keys[0],
+                _ => by_plan,
+            };
             let (outcome, stored) = match now_stands {
                 // One request names both, and the person is not asked twice.
                 Now::Key if road == Road::Promoted => {
-                    (json!(["standing_role", "api_account"]), keys[0])
+                    (json!(["standing_role", "api_account"]), key)
                 }
-                Now::Key => (json!(["api_account"]), keys[0]),
+                Now::Key => (json!(["api_account"]), key),
                 // There is no plan to keep to, so the person decides.
                 Now::Silent if road.in_no_plan() => (json!(["payer_unknown"]), by_plan),
                 Now::Silent => (json!("sign_in_unanswered"), by_plan),
@@ -1100,7 +1107,7 @@ async fn the_persons_word_starts_an_agent_where_the_client_never_says_who_pays()
 
 /// Event: an agent names another account for a session that would go on there, and a key pays there
 /// by now, or its client does not say who is signed in. No session goes to an account that costs
-/// money, whoever is asked, and a silent client is named as the reason.
+/// money, whoever is asked, and a silent client is named as the reason. Codex has no such move at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_session_goes_to_an_account_that_an_agent_names_where_a_key_pays_by_now() {
     let road = Road::NamedAndTakenElsewhere;
@@ -1109,7 +1116,10 @@ async fn no_session_goes_to_an_account_that_an_agent_names_where_a_key_pays_by_n
             let (case, mut lead, role) = chosen(client, road, now_stands).await;
             let answer = asks_for(&case, &mut lead, &role, road).await;
             println!("{client:?}, {now_stands:?}: {answer}");
-            if now_stands == Now::Key {
+            if client == AccountClient::Codex {
+                let reason = &answer["error"]["details"]["reason"];
+                assert_eq!(reason, "client_not_yet", "{answer}");
+            } else if now_stands == Now::Key {
                 assert_eq!(answer["error"]["code"], "metered_target", "{answer}");
             } else {
                 let reason = &answer["error"]["details"]["reason"];
@@ -1132,11 +1142,6 @@ async fn an_account_by_a_token_starts_as_before_where_an_agent_names_it() {
         println!("{road:?}: {answer}");
         assert_account(ok(&answer), account);
         case.launched();
-        assert_said(
-            &case.core,
-            account,
-            ("subscription", "none", Some("oauth_token")),
-        );
     }
 }
 

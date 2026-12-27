@@ -879,10 +879,10 @@ impl Service {
         Ok(())
     }
 
-    /// Who is signed in now, before a start that an agent asked for on the account that the person chose
-    /// or that the agent named (accounts.md 4.4). Nothing is refused for what the account costs: the
-    /// start goes on to the approval, which goes by what is known of the account. For that the client's
-    /// answer is stored as the account's own check stores it.
+    /// Who is signed in now, before a start that an agent asked for (accounts.md 4.4). Nothing is refused
+    /// for what the account costs: the start goes on to the approval, which goes by what is known of the
+    /// account. A key that Claude Code names is remembered for that (`Proofs`) and not stored, so that
+    /// the next question can take it back.
     pub(crate) fn ask_agents_payer(
         &self,
         row: &AccountRecord,
@@ -908,7 +908,10 @@ impl Service {
             Err(cause) => return Err(left_out(row, cause)),
         };
         match live.state {
-            SignInState::SignedIn => self.store_live_sign_in(row, live),
+            SignInState::SignedIn if row.account.client == AccountClient::Codex => {
+                self.store_live_sign_in(row, live)
+            }
+            SignInState::SignedIn => Ok(()),
             SignInState::Unknown => Err(left_out(row, RouteFailure::Wait("sign_in_check"))),
             _ => {
                 let cause = RouteFailure::GiveUp(RecoveryEndReason::SignIn);
@@ -917,13 +920,9 @@ impl Service {
         }
     }
 
-    /// Only over the sign-in that the client was asked about. Of Claude Code only news of who pays is
-    /// written. Codex would be asked once more by the launch without the time of this answer.
+    /// Only over the sign-in that the client was asked about. The launch of Codex stores its answer too,
+    /// and would ask once more without the time of this one.
     fn store_live_sign_in(&self, row: &AccountRecord, live: AccountSignIn) -> Result<()> {
-        let claude = row.account.client == AccountClient::ClaudeCode;
-        if claude && row.account.sign_in.method == live.method {
-            return Ok(());
-        }
         let handle = self.store_handle().ok_or_else(internal)?;
         let mut store = handle.lock().expect("store poisoned");
         let mut current = get(&store, &row.account.id)?;

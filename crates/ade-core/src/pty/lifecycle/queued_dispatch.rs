@@ -32,7 +32,8 @@ use std::{
 use uuid::Uuid;
 
 /// How often a task that waits in the queue is tried while Codex does not answer (adapters.md
-/// 2.1.2), or the client does not say who is signed in (accounts.md 4.4). Then the one who gave the task is told, as after any other refusal.
+/// 2.1.2), or the client does not say who is signed in (accounts.md 4.4). Then the one who gave the
+/// task is told, as after any other refusal.
 const ASKED_AT_MOST: u32 = 10;
 /// In delays of a failed recovery attempt: a minute between two tries.
 const ASK_AGAIN_AFTER: i64 = 6;
