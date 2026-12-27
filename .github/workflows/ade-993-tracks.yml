@@ -1,0 +1,66 @@
+name: ADE-993 compare intrinsic and fractional tracks
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-993-tracks
+
+permissions:
+  contents: read
+
+jobs:
+  tracks:
+    name: Linux Chromium and WebKit track comparison
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux packages and Bun
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - name: Build with the original product tracks
+        run: |
+          git merge-base --is-ancestor 64bd536e326a24716514336db1e53b6bdcb94d74 HEAD
+          git diff --exit-code 64bd536e326a24716514336db1e53b6bdcb94d74 HEAD -- ui/src/overview
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Measure and check both candidates
+        shell: bash
+        run: |
+          mkdir -p ade-993-tracks
+          passing=0
+          for candidate in fraction fit-content; do
+            both=1
+            for engine in chromium webkit; do
+              log="ade-993-tracks/$candidate-$engine.log"
+              bun run e2e:browser --project="$engine" --workers=2 --retries=0 --reporter=list \
+                --grep="ADE-993 tracks $candidate " ui/e2e/ade-993-probe.spec.ts \
+                2>&1 | tee "$log" || both=0
+              count=$(grep -c '^ADE993_TRACKS ' "$log" || true)
+              if [[ "$count" != 10 ]]; then exit 1; fi
+            done
+            if [[ "$both" == 1 ]]; then
+              printf 'TRACKS passed in both engines: %s\n' "$candidate"
+              passing=1
+            fi
+          done
+          exit "$((1-passing))"
+      - name: Save measurements
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-993-track-measurements
+          path: ade-993-tracks/
+          if-no-files-found: error
+          retention-days: 7

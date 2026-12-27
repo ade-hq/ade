@@ -194,3 +194,71 @@ for (const [width, name] of [
     await frame(page, info, `installed-ru-${width}-${name}-folded`);
   });
 }
+
+const trackCandidates = {
+  fraction: ["minmax(max-content, 0.001fr)", "max-content"],
+  "fit-content": ["max-content", "fit-content(0px)"],
+} as const;
+
+for (const [candidate, [above, last]] of Object.entries(trackCandidates)) {
+  for (const width of [1200, 1440]) {
+    for (const name of [
+      "two-of-eight",
+      "three-alone",
+      "three-notes",
+      "three-with-idle",
+      "four-alone",
+    ] as const) {
+      test(`ADE-993 tracks ${candidate} ${width} ${name}`, async ({
+        page,
+      }, info) => {
+        await scene(page, true, name, width, "ru");
+        const baseline = await measure(page);
+        await page.locator(".ov-grid").evaluate(
+          (node, { above, last }) => {
+            const grid = node as HTMLElement;
+            const property = "--ov-shared-limit-rows";
+            const tracks = grid.style
+              .getPropertyValue(property)
+              .match(/[a-z-]+\([^)]*\)|[a-z-]+/g)!;
+            const first =
+              Number.parseInt(
+                grid
+                  .querySelector<HTMLElement>('[data-block="limits"]')!
+                  .style.getPropertyValue("--ov-row"),
+              ) - 1;
+            tracks.splice(first, 4, above, above, above, last);
+            grid.style.setProperty(property, tracks.join(" "));
+          },
+          { above, last },
+        );
+        const sizes = await measure(page);
+        console.log(
+          "ADE993_TRACKS " +
+            JSON.stringify({
+              candidate,
+              engine: info.project.name,
+              width,
+              name,
+              originalBand: baseline.band,
+              ...sizes,
+            }),
+        );
+        if (sizes.spendBeside) {
+          expect(sizes.added).toEqual([0, 0, 0]);
+          return;
+        }
+        expect(sizes.modelsHeight).toBe(baseline.modelsHeight);
+        expect(
+          Math.abs(sizes.band!),
+          "shared columns end level",
+        ).toBeLessThanOrEqual(1);
+        for (const added of sizes.added)
+          expect(
+            Math.abs(added - Math.max(sizes.naturalStrip, 0) / 3),
+            "each card gets one third",
+          ).toBeLessThanOrEqual(1);
+      });
+    }
+  }
+}
