@@ -729,6 +729,10 @@ impl Service {
                 return Ok(revokes.then_some(row.account.id));
             }
         }
+        let asked = match &row.account.limits {
+            Some(reading) => store.limit_evidence_at(&row.account.id, reading)?,
+            None => None,
+        };
         let reading =
             self.accounts
                 .limits
@@ -737,7 +741,8 @@ impl Service {
             return Ok(revokes.then_some(row.account.id));
         }
         let id = row.account.id.clone();
-        if verdict(&row) == before {
+        // The same room says more to an agent that has stopped since the last question.
+        if verdict(&row) == before && !store.stopped_at_limit_between(&id, asked, at)? {
             self.publish_account(row, false);
         } else {
             // Agents that stopped at this account's limit can now know that it is over.

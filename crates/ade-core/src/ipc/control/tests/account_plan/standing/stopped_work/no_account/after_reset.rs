@@ -5,12 +5,16 @@ use super::*;
 /// The agent has stopped at the limit of its only account, and nothing brings it back.
 async fn stays_stopped() -> (Core, Client, Pair, Worker) {
     let (core, mut owner, pair, worker) = team().await;
-    recovers(&core, &mut owner, &worker, false).await;
-    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
-    pair.first.reading(&core, 100, now() + 3 * HOUR);
-    check_gates(&core, &pair.project);
-    stopped(&core, &worker.started["terminal"]).await;
+    stops_for_good(&core, &mut owner, &pair, &worker).await;
     (core, owner, pair, worker)
+}
+
+async fn stops_for_good(core: &Core, owner: &mut Client, pair: &Pair, worker: &Worker) {
+    recovers(core, owner, worker, false).await;
+    plan(core, &pair.project, &[(&pair.first, None)], &[], false);
+    pair.first.reading(core, 100, now() + 3 * HOUR);
+    check_gates(core, &pair.project);
+    stopped(core, &worker.started["terminal"]).await;
 }
 
 fn ended_at(core: &Core, worker: &Worker) -> i64 {
@@ -70,6 +74,42 @@ async fn the_limit_tab_hears_of_room_from_a_status_line_of_its_account() {
             rooms(&mut events, terminal).await,
             heard,
             "after a status line with {used} percent"
+        );
+    }
+}
+
+/// Event: the agent has stopped, and the room that is stored for its account was read just before
+/// that. A session of the account in another project says the same room after the stop: only now the
+/// tab knows that the limit is over. The next status line with room says nothing new.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limit_tab_hears_of_the_first_room_that_was_read_after_the_stop() {
+    let (core, mut owner, pair, worker) = team().await;
+    let project = core.project("another");
+    let (another, _launch) = core
+        .launch(&mut owner, &project, &pair.first.id, "another", "worker")
+        .await;
+    stops_for_good(&core, &mut owner, &pair, &worker).await;
+    let ended = ended_at(&core, &worker);
+    under_lock(&core, || {
+        pair.first.reading_at(&core, 20, now() + HOUR, ended - 1)
+    });
+    let mut events = limit_tab_events(&core).await;
+    let tab = tab_after_limit(&mut events, &pair, &worker).await;
+    assert_eq!(tab["limit_goes_on"], false, "{tab}");
+    assert!(
+        tab.get("limit_room").is_none(),
+        "older than the stop: {tab}"
+    );
+
+    let mut last = ended;
+    for (used, heard) in [(20, vec![json!(true)]), (21, vec![])] {
+        wait("a later moment", || (now() > last).then_some(())).await;
+        last = now();
+        status_line(&core, &pair.first, &another["terminal"], used, last);
+        assert_eq!(
+            rooms(&mut events, &worker.started["terminal"]).await,
+            heard,
+            "room of {used} percent from another session, after room from before the stop"
         );
     }
 }
