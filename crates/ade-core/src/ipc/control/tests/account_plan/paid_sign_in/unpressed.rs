@@ -1311,6 +1311,83 @@ async fn an_account_by_a_token_starts_as_before_where_an_agent_names_it() {
     }
 }
 
+/// Event: nobody has said whether the account can charge extra, so an agent's start there waits for
+/// the person anyway, where it names no account and where it names the one of a token. Since adehq last
+/// heard of the account, it was signed in with a key or its client says nothing. The person sees one
+/// request, which tells of the key where there is one, and their yes to it starts the agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_nobody_answered_for_and_a_key_since_make_one_request() {
+    let (mut came, mut expected) = (Vec::new(), Vec::new());
+    for by_token in [false, true] {
+        let (stored, as_before) = if by_token {
+            ("oauth_token", Now::Token)
+        } else {
+            ("claude.ai", Now::Plan)
+        };
+        for now_stands in [as_before, Now::Key, Now::Silent] {
+            let mut case = Case::new(AccountClient::ClaudeCode).await;
+            works_on_all(&case.core, &case.project);
+            let (_, process) = (case.core)
+                .launch(&mut case.owner, &case.project, &case.other.id, "pm", "pm")
+                .await;
+            let mut lead = case.core.capability(&process).await.0;
+            case.seat = Some(process);
+            case.since_the_reading(&case.own, now_stands);
+            // The lead works on an account that takes nobody without its name.
+            let paid = ("subscription", "possible", Some("claude.ai"));
+            stands(&case.core, &case.other, paid);
+            let open = ("subscription", "unknown", Some(stored));
+            stands(&case.core, &case.own, open);
+
+            let mut args = json!({"project_id": case.project, "client": "claude_code",
+                "role": {"key": "another", "title": "another"}, "cwd": {"kind": "project"},
+                "control": {"set": "worker"}});
+            if by_token {
+                args["account_id"] = json!(case.own.id);
+            }
+            let before = asked_who(&case.own);
+            let answer = lead
+                .mutation("agent.start", args.clone(), Uuid::now_v7())
+                .await;
+            let asked = asked_who(&case.own) - before;
+            println!("by a token {by_token}, {now_stands:?}: asked {asked}, {answer}");
+            case.nobody_launched();
+            let list = case.owner.req("control.approval.list", json!({})).await;
+            let cards = ok(&list)["approvals"].as_array().unwrap().clone();
+            let details = &answer["error"]["details"];
+            let why = match &details["reasons"] {
+                Value::Null => details["reason"].clone(),
+                reasons => reasons.clone(),
+            };
+            came.push((by_token, now_stands, why, asked, cards.len()));
+            let (why, requests) = match now_stands {
+                Now::Key => (json!(["api_account"]), 1),
+                Now::Silent => (json!("sign_in_unanswered"), 0),
+                _ => (json!(["overage_account"]), 1),
+            };
+            expected.push((by_token, now_stands, why, 1, requests));
+
+            let [card] = cards.as_slice() else {
+                continue;
+            };
+            let yes = json!({"approval_id": card["id"], "decision": "approve"});
+            ok(&case.owner.req("control.approval.decide", yes).await);
+            lead.id += 1;
+            let again = json!({"t": "req", "id": lead.id, "op": "agent.start",
+                "op_id": Uuid::now_v7(), "approval": {"approval_id": card["id"]}, "args": args});
+            lead.send(&again).await;
+            let started = lead.read().await;
+            println!("after the yes: {started}");
+            assert_account(ok(&started), &case.own);
+            assert_home(&case.launched(), &case.own);
+        }
+    }
+    assert_eq!(
+        came, expected,
+        "by a token, what the client says, why, the questions to it, the requests"
+    );
+}
+
 /// Event: an agent names an account of Antigravity, which can never say who pays. The kind that the
 /// person gave it counts, and the start waits for no answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
