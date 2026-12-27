@@ -1165,7 +1165,7 @@ for (const language of ["ru", "en"] as const)
         ),
         animations: "disabled",
       });
-      await page.goto(agentTab(terminals[0]!.id));
+      await goInside(page, agentTab(workerTerminal));
       const continuation = page.getByText(role.cutTurnWillContinue(reset), {
         exact: true,
       });

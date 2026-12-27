@@ -1935,7 +1935,6 @@ export type Common_Terminal = {
     session_id?: Common_AdapterVendorSessionId;
   };
   account_move_blocked?: Common_AccountMoveBlocked;
-  /** Reset after which adehq will try to continue the restored turn once. */
   cut_turn_reset_at?: Common_Timestamp;
   limit_move?: {
     from_account_id: Common_Uuid7;

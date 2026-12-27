@@ -347,7 +347,7 @@ function blockedText(
 /** The same with what stopped the agent, for a place that has no other line on it. */
 export function moveBlockedText(terminal: Common_Terminal): string {
   const { title, agent, account_move_blocked: block } = terminal;
-  const signal = block?.evidence.signal;
+  const signal = block?.evidence?.signal;
   const program =
     signal === "claude_cut_turn_codex_failed"
       ? strings.accounts.clients.codex

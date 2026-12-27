@@ -493,7 +493,7 @@ fn age_cut_limit(core: &Core, pair: &Pair, role: &Role, generation: u64) -> i64 
                     reset,
                     timestamp(since),
                     timestamp(reset),
-                    generation
+                    i64::try_from(generation).unwrap()
                 ],
             )
             .unwrap();

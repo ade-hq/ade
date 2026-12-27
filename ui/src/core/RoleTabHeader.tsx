@@ -1117,6 +1117,14 @@ export function RoleTabHeader(props: {
     }
     const reached = reachedLimit();
     if (!reached) return undefined;
+    const cutReset = props.terminal.cut_turn_reset_at;
+    if (cutReset)
+      return {
+        line: text.cutTurnWillContinue(cutReset),
+        restore: false,
+        limit: true,
+        describes: false,
+      };
     const line = text.limitLine(currentAccountLabel(), reached.resetsAt);
     const stopped = props.terminal.state !== "running";
     const more = lineHoldsMove()
