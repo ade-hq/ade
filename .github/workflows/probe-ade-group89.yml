@@ -1,0 +1,161 @@
+name: Group 89 launch consent and saved starts
+on:
+  push:
+    branches: ["DXVSI/probe-ade-group89"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "1"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  DELIVERY: 3e16d24fb239c5c43c3b6d300087f8ad4359cfe9
+jobs:
+  clippy:
+    name: Workspace and loopback Clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - name: Verify the pinned source
+        run: bash scripts/ci/probe-ade-group89.sh verify
+      - name: Set up Bun and system libraries
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Prepare the pinned source
+        id: prepare
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Workspace Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Loopback and sandbox Clippy
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+  page:
+    needs: clippy
+    name: Page types and unit tests
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - name: Verify the pinned source
+        run: bash scripts/ci/probe-ade-group89.sh verify
+      - name: Set up Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        id: prepare
+        run: bun install --frozen-lockfile
+      - name: TypeScript
+        run: bun run types
+      - name: Page unit tests
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: bun run test:ui
+  core:
+    name: Launch admission and billing (${{ matrix.os }})
+    needs: clippy
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/probe-ade-group89.sh verify
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Prepare the pinned source
+        id: prepare
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Windows loopback and sandbox Clippy
+        if: runner.os == 'Windows'
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Compile the loopback cases
+        id: compile
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: Named launch, consent, and billing cases
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: bash scripts/ci/probe-ade-group89.sh cases
+      - name: Without the final queued-credit check Codex is admitted
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: bash scripts/ci/probe-ade-group89.sh queued-control
+  browser:
+    name: Saved-role and consent questions (${{ matrix.engine }})
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    needs: clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/probe-ade-group89.sh verify
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - name: Named saved-role and page-owned consent cases
+        shell: bash
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+          bun run e2e:browser --project=${{ matrix.engine }} --reporter=list \
+            --grep 'a saved PM retries on the sole full account|a saved waiting PM can ask about unknown limits|leaving an unknown-limit question' \
+            ui/e2e/unknown-limit.spec.ts ui/e2e/full-limit.spec.ts | tee dialog.log
+          grep -F 'a saved PM retries on the sole full account' dialog.log
+          grep -E '[1-9][0-9]* passed' dialog.log
