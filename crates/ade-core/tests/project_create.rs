@@ -590,7 +590,7 @@ fn clone_setup(server: &HttpsGit, askpass: Option<&Path>) -> Setup {
 #[test]
 fn populated_store_preserves_creations_and_admits_the_clone_kind() {
     const PREVIOUS: u32 = 13;
-    const CURRENT: u32 = 39;
+    const CURRENT: u32 = 41;
     let root = tempfile::tempdir().unwrap();
     let (platform, _) =
         ade_platform::fake::platform(ade_platform::fake::FakeConfig::new(root.path())).unwrap();
@@ -2581,4 +2581,212 @@ fn a_removal_before_the_final_write_leaves_the_creation_failed() {
         "{creations:?}"
     );
     assert!(core.projects().is_empty());
+}
+
+/// Event: a new person connects one subscription, answers nothing about extra charges, and makes a
+/// project whose first agent starts at once. The project works on all subscriptions.
+#[test]
+fn the_wizards_first_agent_starts_on_the_only_unchecked_subscription() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let overage: String = core
+        .database()
+        .query_row("SELECT overage FROM accounts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(overage, "unknown");
+
+    let response = core.create(&team("first", None));
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "done", "{creation}");
+    until_launches(&mut core, 1);
+    let project = response["result"]["project"]["id"].as_str().unwrap();
+    let (all, listed): (i64, i64) = core
+        .database()
+        .query_row(
+            "SELECT all_accounts, (SELECT count(*) FROM project_accounts WHERE project_id = ?1)
+             FROM project_account_settings WHERE project_id = ?1",
+            [project],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((all, listed), (1, 0));
+    let roles = core.roles(project);
+    let pm = roles.iter().find(|role| role["key"] == "pm").unwrap();
+    assert_eq!(
+        core.role_account(pm["id"].as_str().unwrap()).as_deref(),
+        Some(account.as_str())
+    );
+}
+
+/// Event: the same with a paid key as the program's default. No launch goes to the key.
+#[test]
+fn the_wizards_first_agent_never_starts_on_a_paid_default_beside_a_subscription() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let home = core.home.join("paid-home");
+    fs::create_dir_all(&home).unwrap();
+    let key = core.mutate(
+        "account.register",
+        json!({"client": "claude_code", "kind": "api_key", "path": home, "label": "Paid"}),
+    );
+    assert_eq!(key["ok"], true, "{key}");
+    let key = key["result"]["account"]["id"].as_str().unwrap().to_owned();
+    let default = core.call("account.set_default", json!({"account_id": key}));
+    assert_eq!(default["ok"], true, "{default}");
+
+    let response = core.create(&team("paid", None));
+    assert_eq!(response["ok"], true, "{response}");
+    until_launches(&mut core, 1);
+    let project = response["result"]["project"]["id"].as_str().unwrap();
+    let roles = core.roles(project);
+    let pm = roles.iter().find(|role| role["key"] == "pm").unwrap();
+    assert_eq!(
+        core.role_account(pm["id"].as_str().unwrap()).as_deref(),
+        Some(account.as_str())
+    );
+}
+
+/// Event: the same person has chosen all accounts for new projects themselves.
+#[test]
+fn the_wizards_first_agent_starts_by_a_template_of_all_accounts() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let writer = Connection::open(core.state.join("ade.sqlite3")).unwrap();
+    writer
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let overage: String = writer
+        .query_row("SELECT overage FROM accounts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(overage, "unknown");
+    let all = json!({"accounts": "all", "auto_move": true, "allowed": [], "overflow": []});
+    writer
+        .execute(
+            "UPDATE account_plan_default SET plan = ?1, revision = revision + 1",
+            [all.to_string()],
+        )
+        .unwrap();
+    drop(writer);
+
+    let response = core.create(&team("first", None));
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "done", "{creation}");
+    until_launches(&mut core, 1);
+    let project = response["result"]["project"]["id"].as_str().unwrap();
+    let all: i64 = core
+        .database()
+        .query_row(
+            "SELECT all_accounts FROM project_account_settings WHERE project_id = ?1",
+            [project],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(all, 1);
+    let roles = core.roles(project);
+    let pm = roles.iter().find(|role| role["key"] == "pm").unwrap();
+    assert_eq!(
+        core.role_account(pm["id"].as_str().unwrap()).as_deref(),
+        Some(account.as_str())
+    );
+}
+
+/// What is stored of the account: extra charges, the way of signing in, and how many accounts have
+/// given a number.
+fn stands(core: &Core, account: &str) -> (String, String, i64) {
+    let row = "SELECT overage, json_extract(sign_in, '$.method'),
+                      (SELECT count(*) FROM account_readings
+                       WHERE json_extract(reading, '$.numbered') = 1
+                          OR json_array_length(reading, '$.windows') > 0)
+               FROM accounts WHERE id = ?1";
+    (core.database())
+        .query_row(row, [account], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap()
+}
+
+/// Event: a new person connects one subscription on its plan's own sign-in and says that it has no
+/// extra charges, and the service has given no number of its limits yet. Nothing stands in the way of
+/// their first project: its plan names the account by itself, and the PM starts there.
+#[test]
+fn the_wizards_first_agent_starts_on_the_only_subscription_without_a_number() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let none = json!({"account_id": account, "overage": "none"});
+    let updated = core.call("account.update", none);
+    assert_eq!(updated["ok"], true, "{updated}");
+    // The fixture gives numbers to the first question alone, which was the check of the account.
+    let writer = Connection::open(core.state.join("ade.sqlite3")).unwrap();
+    writer
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let forget = "DELETE FROM account_readings WHERE account_id = ?1";
+    writer.execute(forget, [&account]).unwrap();
+    drop(writer);
+    let unread = ("none".to_owned(), "claude.ai".to_owned(), 0);
+    assert_eq!(stands(&core, &account), unread);
+
+    let first = team("unread", None);
+    let (plan, _) = core.plan(&first);
+    println!("the plan of the first project: {plan}");
+    assert_eq!(plan["problems"], json!([]), "{plan}");
+    assert_eq!(plan["roles"][0]["account_id"], json!(account), "{plan}");
+
+    let response = core.create(&first);
+    println!("the first project: {response}");
+    assert_eq!(response["ok"], true, "{response}");
+    let creation = &response["result"]["creation"];
+    assert_eq!(creation["state"], "done", "{creation}");
+    until_launches(&mut core, 1);
+    let project = response["result"]["project"]["id"].as_str().unwrap();
+    let roles = core.roles(project);
+    let pm = roles.iter().find(|role| role["key"] == "pm").unwrap();
+    assert_eq!(
+        core.role_account(pm["id"].as_str().unwrap()).as_deref(),
+        Some(account.as_str())
+    );
+    assert_eq!(stands(&core, &account), unread);
+}
+
+/// Event: the only subscription is signed in with a token, which adehq takes only when the person
+/// names the account. The plan of the first project says which one that is.
+#[test]
+fn the_wizard_names_the_account_that_only_the_person_starts() {
+    let Some(mut core) = Core::start() else {
+        return;
+    };
+    let account = core.account("Main");
+    let writer = Connection::open(core.state.join("ade.sqlite3")).unwrap();
+    writer
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let token = "UPDATE accounts SET overage = 'none', sign_in = json_patch(sign_in,
+                 json_object('state', 'signed_in', 'method', 'oauth_token')) WHERE id = ?1";
+    assert_eq!(writer.execute(token, [&account]).unwrap(), 1);
+    // The check of the account got the numbers that the fixture gives to the first question.
+    let forget = "DELETE FROM account_readings WHERE account_id = ?1";
+    writer.execute(forget, [&account]).unwrap();
+    drop(writer);
+    let unread = ("none".to_owned(), "oauth_token".to_owned(), 0);
+    assert_eq!(stands(&core, &account), unread);
+
+    let (plan, _) = core.plan(&team("token", None));
+    let problems = plan["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "{plan}");
+    assert_eq!(problems[0]["code"], "no_account", "{plan}");
+    assert_eq!(problems[0]["details"]["by_hand"], json!(account), "{plan}");
+
+    let (named, _) = core.plan(&team("token", Some(&account)));
+    assert_eq!(named["problems"], json!([]), "{named}");
+    assert_eq!(stands(&core, &account), unread);
 }

@@ -124,7 +124,7 @@ pub(crate) fn capture(
         list.roles.push(RestoreRole {
             role_id: role.id.clone(),
             project_id: role.project_id.clone(),
-            title: role.title.clone(),
+            title: role.shown_title().into(),
             terminal_id: row.id,
             generation: row.generation,
             client: binding.client,
@@ -474,7 +474,7 @@ impl Manager {
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
-                asked: false,
+                gates: Gates::Strict,
                 codex_rights: None,
             },
         )?;

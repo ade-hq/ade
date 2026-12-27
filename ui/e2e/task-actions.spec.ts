@@ -1109,3 +1109,80 @@ for (const why of ["repository", "rules"] as const) {
     },
   );
 }
+
+test(
+  "dispatch shows distinct labels for two roles saved as Лид",
+  {
+    tag: "@chromium",
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const worker = roles.find(({ id }) => id === workerRole)!;
+    const terminal = terminals.find(({ id }) => id === worker.terminal_id)!;
+    const secondRole = uuid(4);
+    const secondTerminal = uuid(5);
+    await addCoreBridge<Setup>(page, bridge, {
+      phone: false,
+      denyDispatch: false,
+      supportsDiff: true,
+      truncated: false,
+      epoch,
+      task,
+      check,
+      roles: [
+        { ...worker, title: "Лид", legacy_title: "Lead 2" },
+        {
+          ...worker,
+          id: secondRole,
+          key: "second-worker",
+          title: "Лид",
+          legacy_title: "Lead 3",
+          terminal_id: secondTerminal,
+        },
+      ],
+      terminals: [
+        { ...terminal, title: "Lead 2", title_user: "Лид" },
+        {
+          ...terminal,
+          id: secondTerminal,
+          title: "Lead 3",
+          title_user: "Лид",
+          agent: { ...terminal.agent!, role_id: secondRole },
+        },
+      ],
+      projects: [teamProject],
+      assignment: uuid(3),
+    });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "en"),
+    );
+    await page.goto(`/?project=${teamId}&tab=tasks`);
+    await page
+      .getByRole("button", { name: `${task.key} ${task.title}`, exact: true })
+      .click();
+    const dispatch = page.locator("details.task-journal-action");
+    await dispatch.getByText(labels.en.dispatch, { exact: true }).click();
+    await dispatch.getByRole("button", { name: labels.en.choose }).click();
+    const select = dispatch.getByRole("combobox", { name: labels.en.agent });
+    await expect(
+      select.getByRole("option", { name: "Lead 2", exact: true }),
+    ).toHaveAttribute("value", workerRole);
+    await expect(
+      select.getByRole("option", { name: "Lead 3", exact: true }),
+    ).toHaveAttribute("value", secondRole);
+    await select.selectOption({ label: "Lead 3" });
+    await dispatch
+      .getByRole("button", { name: labels.en.send, exact: true })
+      .click();
+    await expect
+      .poll(() => actionRequests(page))
+      .toContainEqual(
+        expect.objectContaining({
+          op: "task.dispatch",
+          args: expect.objectContaining({
+            to: { kind: "role", role_id: secondRole },
+          }),
+        }),
+      );
+  },
+);

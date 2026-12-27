@@ -10,6 +10,8 @@ use crate::{
     },
 };
 
+mod unpressed;
+
 const HOUR: i64 = 3_600_000;
 const SOL: &str = "gpt-6.2-sol";
 const CLIENTS: [AccountClient; 2] = [AccountClient::ClaudeCode, AccountClient::Codex];
@@ -105,7 +107,12 @@ struct Case {
 impl Case {
     /// Two accounts of the client with room, in a project of their own.
     async fn new(client: AccountClient) -> Self {
-        let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        Self::configured(client, "").await
+    }
+
+    async fn configured(client: AccountClient, config: &str) -> Self {
+        let settings = Some(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut core = Core::start_fixture(FakeContainment::Cgroup, config, settings);
         let answer: Answer = Arc::new(Mutex::new(Some(methods(client).0)));
         if client == AccountClient::ClaudeCode {
             fake_claude(&mut core, answer.clone());
@@ -258,6 +265,38 @@ impl Case {
     }
 }
 
+/// The account is on a plan of an organisation, for which the service gives no numbers. The stored
+/// ones stay only if a session has `told` them by its status line.
+pub(super) fn on_a_plan_without_numbers(core: &Core, account: &Account, told: bool) {
+    let handle = store(core);
+    let mut store = handle.lock().unwrap();
+    if told {
+        let source = "UPDATE account_readings
+                      SET reading = json_set(reading, '$.source', 'claude_statusline')
+                      WHERE account_id = ?1";
+        assert_eq!(core.db().execute(source, [&account.id]).unwrap(), 1);
+    }
+    let mut row = store.account(&account.id).unwrap().unwrap();
+    let why = crate::wire::usage::UsageNoneWhy::ClaudePlanUnsupported;
+    (store.save_claude_limit_failure(&mut row, why, now())).unwrap();
+    assert_eq!(row.account.limits.is_some(), told);
+}
+
+const UNREAD: &str = "unread ";
+
+/// In the account's folder: this Claude was asked for its limits and gave an answer nobody can read.
+const GAVE_UNREAD: &str = "claude-gave-unread-limits";
+
+/// The answer of a client on a plan of an organisation, and the mark that it was given.
+const ORGANISATION: &str = "organisation";
+const GAVE_AN_ORGANISATION: &str = "claude-named-an-organisation";
+
+/// The client has no new numbers, only those of two hours ago, and does not say who is signed in.
+const OLD_NUMBERS: &str = "old numbers";
+
+/// In the account's folder: how this one is signed in, whatever the others answer.
+const CLAUDE_SIGNED_IN_WITH: &str = "claude-signed-in-with";
+
 /// A Claude whose sign-in is `answer`.
 fn fake_claude(core: &mut Core, answer: Answer) {
     let (send, launches) = mpsc::channel();
@@ -267,28 +306,56 @@ fn fake_claude(core: &mut Core, answer: Answer) {
         Arc::new(move |ctx: ProcCtx, args| {
             let words: Vec<_> = args.iter().map(String::as_str).collect();
             let told = *answer.lock().unwrap();
+            // A client whose limits nobody can read, and which still says who is signed in.
+            let unread = told.is_some_and(|told| told.starts_with(UNREAD));
+            let told = told.map(|told| told.trim_start_matches(UNREAD));
+            let age = if told == Some(OLD_NUMBERS) {
+                2 * HOUR
+            } else {
+                0
+            };
             match words.as_slice() {
                 ["--version"] => ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap(),
                 ["auth", "status"] => {
-                    let Some(method) = told else {
+                    let Some(method) =
+                        told.filter(|method| !["silent", OLD_NUMBERS].contains(method))
+                    else {
                         ctx.exit(2);
                         return;
                     };
                     let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                    let of_this = home.and_then(|home| {
+                        fs::read_to_string(Path::new(home).join(CLAUDE_SIGNED_IN_WITH)).ok()
+                    });
+                    let method = of_this.as_deref().unwrap_or(method);
                     let status = json!({"authMethod": method,
                                         "configDirectory": home.map(PathBuf::from)});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }
                 _ if claude_answers::asked(&args) => match told {
-                    Some(_) => claude_answers::answer_with(
+                    Some(ORGANISATION) => {
+                        if let Some(request) = claude_answers::request(&ctx) {
+                            let (mut plan, _) = claude_answers::Limits::recorded(now()).told();
+                            plan["response"]["response"]["subscription_type"] = json!("team");
+                            let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                            let mark = Path::new(home.unwrap()).join(GAVE_AN_ORGANISATION);
+                            fs::write(mark, "").unwrap();
+                            claude_answers::reply(&ctx, &request, plan);
+                        }
+                    }
+                    Some(_) if !unread => claude_answers::answer_with(
                         &ctx,
                         claude_answers::Limits {
-                            given: now(),
+                            given: now() - age,
                             five_hour: (20, now() + HOUR),
                             seven_day: None,
                         },
                     ),
-                    None => ctx.write_out(b"unreadable\n").unwrap(),
+                    _ => {
+                        let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+                        fs::write(Path::new(home.unwrap()).join(GAVE_UNREAD), "").unwrap();
+                        ctx.write_out(b"unreadable\n").unwrap();
+                    }
                 },
                 _ => {
                     let session = args

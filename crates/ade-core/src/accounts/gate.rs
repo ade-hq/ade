@@ -11,7 +11,10 @@ use super::{Result, get, store_error};
 use crate::{
     ipc::error,
     pick::Hold,
-    store::{AccountRecord, Store, StoreError},
+    store::{
+        AccountRecord, Store, StoreError,
+        account_plan::{AccountPlan, AccountPlanSource},
+    },
     supervisor::{Service, duty, now, timestamp},
     wire::{
         accounts::{
@@ -19,7 +22,7 @@ use crate::{
             AccountLimitReading, AccountLimitWindow, AccountPlanGate, AccountProjectShare,
             LimitGateState, LimitVerdict, Payer, parse_limit_timestamp,
         },
-        common::{Error, ErrorCode},
+        common::{Error, ErrorCode, Principal, PrincipalKind},
         projects::ProjectOrigin,
         usage::UsageWindowClass,
     },
@@ -45,8 +48,27 @@ pub(crate) const VENDOR_UNKNOWN: &str = "vendor_limit_unknown";
 pub(crate) enum Gates {
     Skipped,
     Strict,
-    /// Somebody asked for this start (`asked_checks`).
+    /// An agent asked for this start (`asked_checks`).
     Asked,
+    /// The same without a name of an account, on the one that this agent works on itself.
+    AskedOnOwn,
+    /// A person did.
+    Pressed,
+}
+
+impl Gates {
+    /// By whoever asks. What adehq starts by itself passes strictly.
+    pub(crate) fn of(principal: &Principal) -> Self {
+        match principal.kind {
+            PrincipalKind::Duty => Self::Strict,
+            PrincipalKind::Owner | PrincipalKind::Phone => Self::Pressed,
+            _ => Self::Asked,
+        }
+    }
+
+    pub(crate) fn asked(self) -> bool {
+        matches!(self, Self::Asked | Self::AskedOnOwn | Self::Pressed)
+    }
 }
 
 impl Check {
@@ -478,6 +500,18 @@ pub(crate) fn checks(
     at: i64,
     fresh_ms: i64,
 ) -> std::result::Result<Vec<Check>, StoreError> {
+    checks_by(store, row, (project, None), (at, fresh_ms), false)
+}
+
+/// `checks` by a plan of the project that is not saved yet, or by the saved one. `unread`: the
+/// account has given no number yet and the start may go there (`Service::never_numbered`).
+fn checks_by(
+    store: &Store,
+    row: &AccountRecord,
+    (project, draft): (Option<&str>, Option<&AccountPlan>),
+    (at, fresh_ms): (i64, i64),
+    unread: bool,
+) -> std::result::Result<Vec<Check>, StoreError> {
     let mut checks = Vec::new();
     if row.account.kind != AccountKind::Subscription {
         return Ok(checks);
@@ -494,26 +528,26 @@ pub(crate) fn checks(
             .as_ref()
             .is_some_and(|row| row.removed_at.is_none())
     }) {
-        Some(project) => {
-            let plan = store.effective_account_plan(project)?;
-            (plan.source == crate::store::account_plan::AccountPlanSource::Project)
-                .then_some((project, plan))
-        }
+        Some(project) => match draft {
+            Some(draft) => Some((project, draft.clone())),
+            None => {
+                let saved = store.effective_account_plan(project)?;
+                (saved.source == AccountPlanSource::Project).then_some((project, saved.plan))
+            }
+        },
         _ => None,
     };
-    if let Some((project, saved)) = &managed
-        && let Some(entry) = managed::entry(&saved.plan, &row.account.id)
+    if let Some((project, plan)) = &managed
+        && let Some(entry) = managed::entry(plan, &row.account.id)
     {
-        return Ok(managed::project(store, row, project, entry, at, fresh_ms)?
-            .gates
+        // On all accounts, one that nobody has checked for extra charges starts as in a project
+        // without a plan, where a limit that nobody has read refuses nothing (accounts.md 3.4).
+        // So does one that has given no number yet.
+        let open =
+            plan.accounts.is_some() && (unread || super::moves::metered_refusal(row).is_some());
+        return Ok(listed_checks(store, row, (project, entry), at, fresh_ms)?
             .into_iter()
-            .filter_map(|gate| {
-                Some(Check {
-                    kind: gate.kind,
-                    limit: gate.limit_percent?,
-                    gate: gate.gate,
-                })
-            })
+            .filter(|check| !(open && check.reason() == Some(VENDOR_UNKNOWN)))
             .collect());
     }
     if let Some(limit) = row.account.limit_ceiling_percent
@@ -536,6 +570,37 @@ pub(crate) fn checks(
         });
     }
     Ok(checks)
+}
+
+/// The gates of an account by its entry of a plan.
+fn listed_checks(
+    store: &Store,
+    row: &AccountRecord,
+    (project, entry): (&str, managed::Entry<'_>),
+    at: i64,
+    fresh_ms: i64,
+) -> std::result::Result<Vec<Check>, StoreError> {
+    let gates = managed::project(store, row, project, entry, at, fresh_ms)?.gates;
+    let checks = gates.into_iter().filter_map(|gate| {
+        Some(Check {
+            kind: gate.kind,
+            limit: gate.limit_percent?,
+            gate: gate.gate,
+        })
+    });
+    Ok(checks.collect())
+}
+
+/// The refusal of a start by a plan that no project has yet, for a gate known as reached.
+pub(crate) fn reached(
+    store: &Store,
+    row: &AccountRecord,
+    plan: (&str, managed::Entry<'_>),
+    at: i64,
+    fresh_ms: i64,
+) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
+    let checks = listed_checks(store, row, plan, at, fresh_ms)?;
+    Ok(stopping(checks).and_then(|check| check.refusal(&row.account.id)))
 }
 
 /// The first gate that stops a running generation: only `at` stops one.
@@ -579,26 +644,27 @@ pub(crate) fn is_waived(item: &AccountPlanGate) -> bool {
 /// as used up holds until its reset, and the record is judged as `judged` gives it. A share, a
 /// ceiling and a maximum hold as ever. So they do where a key pays by the client's last word, which
 /// can be an old one: only the vendor's own limit is not asked for there. Any other account is judged
-/// by `checks`.
-pub(crate) fn asked_checks(
+/// by `checks`, and `unread` says of it what `checks_by` says.
+fn asked_checks(
     limits: &super::limits::Policy,
     store: &Store,
     row: &AccountRecord,
-    project: Option<&str>,
+    plan: (Option<&str>, Option<&AccountPlan>),
     at: i64,
-    fresh_ms: i64,
+    unread: bool,
 ) -> std::result::Result<Vec<Check>, StoreError> {
+    let times = (at, limits.fresh_ms);
     if row.account.payer() == Payer::Key {
-        let mut found = checks(store, row, project, at, fresh_ms)?;
+        let mut found = checks_by(store, row, plan, times, false)?;
         found.retain(|check| check.kind != GateKind::VendorLimit);
         return Ok(found);
     }
     if !duty::cannot_be_asked(row) {
-        return checks(store, row, project, at, fresh_ms);
+        return checks_by(store, row, plan, times, unread);
     }
     let judged = judged(limits, row, at);
     let held = used_up(&judged, at);
-    let mut found = checks(store, &judged, project, at, fresh_ms)?;
+    let mut found = checks_by(store, &judged, plan, times, false)?;
     found.retain_mut(|check| {
         if check.kind != GateKind::VendorLimit || check.gate.state != LimitGateState::Unknown {
             return true;
@@ -645,19 +711,23 @@ pub(crate) fn used_up(row: &AccountRecord, at: i64) -> Option<AccountLimitGate> 
     })
 }
 
-/// `start_refusal` for a start that somebody asked for.
+/// `start_refusal` for a start that somebody asked for on an account that they or the plan named.
 pub(crate) fn asked_refusal(
-    limits: &super::limits::Policy,
+    service: &Service,
     store: &Store,
     row: &AccountRecord,
     project: Option<&str>,
     at: i64,
-    fresh_ms: i64,
+    gates: Gates,
 ) -> std::result::Result<Option<Error<ErrorCode>>, StoreError> {
-    Ok(asked_checks(limits, store, row, project, at, fresh_ms)?
-        .into_iter()
-        .find_map(|check| check.refusal(&row.account.id))
-        .map(|refusal| says_unaskable(row, refusal)))
+    let unread = service.never_numbered(store, row, at, gates)?;
+    let limits = &service.accounts.limits;
+    Ok(
+        asked_checks(limits, store, row, (project, None), at, unread)?
+            .into_iter()
+            .find_map(|check| check.refusal(&row.account.id))
+            .map(|refusal| says_unaskable(row, refusal)),
+    )
 }
 
 /// A refusal for a share or a ceiling that cannot be checked says so where the account can never
@@ -738,6 +808,33 @@ pub(crate) fn start_blockers(
 }
 
 impl Service {
+    /// Whether the vendor has said nothing yet of the account's limits, so that not knowing them
+    /// does not hold a start that somebody asked for in a project on all accounts (accounts.md 3.4).
+    /// A subscription pays, without extra charges by a person's word. No number was ever read for
+    /// this sign-in, and nothing says that a limit is used up: no agent stands at one, and the
+    /// client did not name a full window without its time. The token of a subscription passes for a
+    /// person, and for an agent on the account that it works on itself.
+    pub(crate) fn never_numbered(
+        &self,
+        store: &Store,
+        row: &AccountRecord,
+        at: i64,
+        gates: Gates,
+    ) -> std::result::Result<bool, StoreError> {
+        let pays = match row.account.payer() {
+            Payer::Plan => gates.asked(),
+            Payer::Token => matches!(gates, Gates::Pressed | Gates::AskedOnOwn),
+            Payer::Key | Payer::Untold => false,
+        };
+        let full =
+            (self.undated_verdict(row)).is_some_and(|(verdict, _)| verdict == LimitVerdict::Full);
+        Ok(pays
+            && !row.account.is_metered()
+            && !full
+            && !store.has_given_numbers(&row.account.id)?
+            && !store.limit_told_by_an_agent(&row.account.id, at)?)
+    }
+
     /// Refuse a start on an account whose ceiling or project share is reached
     /// or unknown, after one fresh read for an unknown gate (accounts.md 4.4).
     pub(crate) fn check_start_gates(
@@ -753,8 +850,13 @@ impl Service {
                 let store = handle.lock().expect("store poisoned");
                 let row = get(&store, id)?;
                 let (limits, at) = (&self.accounts.limits, now());
-                let checks = if gates == Gates::Asked {
-                    asked_checks(limits, &store, &row, project, at, limits.fresh_ms)
+                let checks = if gates.asked() {
+                    // The client is asked once before its silence counts for nothing.
+                    let unread = !first
+                        && self
+                            .never_numbered(&store, &row, at, gates)
+                            .map_err(store_error)?;
+                    asked_checks(limits, &store, &row, (project, None), at, unread)
                 } else {
                     checks(&store, &row, project, at, limits.fresh_ms)
                 }
@@ -764,7 +866,7 @@ impl Service {
                 };
                 if first && check.gate.state == LimitGateState::Unknown {
                     None
-                } else if gates == Gates::Asked {
+                } else if gates.asked() {
                     check
                         .refusal(id)
                         .map(|refusal| says_unaskable(&row, refusal))
@@ -795,6 +897,26 @@ impl Service {
             .filter(|check| check.gate.state != LimitGateState::Unknown)
             .find_map(|check| check.refusal(id));
         refusal.map_or(Ok(()), Err)
+    }
+
+    /// The gates of a start that somebody would ask for once this draft is saved. As in
+    /// `plan_start_gates`, what the press can still learn by asking refuses nothing here.
+    pub(crate) fn draft_start_gates(
+        &self,
+        id: &str,
+        (project, draft): (&str, &AccountPlan),
+    ) -> Result<()> {
+        let handle = self.store_handle().ok_or_else(crate::ipc::internal)?;
+        let store = handle.lock().expect("store poisoned");
+        let row = get(&store, id)?;
+        let unaskable = duty::cannot_be_asked(&row);
+        let (limits, plan) = (&self.accounts.limits, (Some(project), Some(draft)));
+        let refusal = asked_checks(limits, &store, &row, plan, now(), false)
+            .map_err(store_error)?
+            .into_iter()
+            .filter(|check| unaskable || check.gate.state != LimitGateState::Unknown)
+            .find_map(|check| check.refusal(id));
+        refusal.map_or(Ok(()), |refusal| Err(says_unaskable(&row, refusal)))
     }
 
     /// The project's current share of every live subscription (accounts.md 4.4).

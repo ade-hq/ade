@@ -15,7 +15,7 @@ mod mail_wake;
 pub(crate) use lifecycle::client_prompts;
 pub(crate) use lifecycle::roles::worktree_sandbox_availability;
 pub(crate) use lifecycle::terminal_environment;
-pub(crate) use lifecycle::{RecoveryAttempt, SESSION_OPEN};
+pub(crate) use lifecycle::{RecoveryAttempt, SESSION_OPEN, SIGN_IN_CHECK};
 mod managed;
 mod open_wait;
 pub(crate) use lifecycle::window_close;
@@ -1133,6 +1133,11 @@ impl Manager {
             {
                 terminal.title = title.clone();
             }
+        }
+        if crate::role_titles::alias(&terminal.title).is_some()
+            && let Some(title) = store.legacy_tab_title(&terminal.id, &terminal.title)?
+        {
+            terminal.title = title;
         }
         if let Some(mut adapter) = adapter {
             terminal.return_stop_pending =

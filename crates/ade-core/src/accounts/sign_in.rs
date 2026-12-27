@@ -593,6 +593,9 @@ impl Service {
             }
         };
         let told = output.and_then(|output| self.told_by_status(row, at, show_who, &output));
+        if let Some(live) = &told {
+            self.accounts.proofs.told(row, live);
+        }
         Some(told.unwrap_or_else(|| unknown(at)))
     }
 
@@ -703,12 +706,7 @@ impl Service {
 /// Whether the client's own sign-in sets this account up. OpenCode's one command takes a provider's
 /// sign-in or its key, so there the kind says only who pays (accounts.md 1.8).
 fn signs_in_by_tab(account: &Account) -> bool {
-    account.client == AccountClient::OpenCode2
-        || (account.kind == AccountKind::Subscription
-            && !matches!(
-                account.sign_in.method.as_deref(),
-                Some("apiKey" | "api_key" | "api_key_helper" | "third_party")
-            ))
+    account.client == AccountClient::OpenCode2 || !account.has_no_plan()
 }
 
 fn login_args(client: AccountClient) -> Option<&'static [&'static str]> {

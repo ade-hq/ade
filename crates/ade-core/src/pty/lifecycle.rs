@@ -16,7 +16,7 @@ pub(crate) mod roles;
 mod worktree_sandbox;
 pub(super) use queued_dispatch::Unanswered;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
-pub(crate) use roles::recovery::{Attempt as RecoveryAttempt, SESSION_OPEN};
+pub(crate) use roles::recovery::{Attempt as RecoveryAttempt, SESSION_OPEN, SIGN_IN_CHECK};
 pub(crate) use roles::window_close;
 
 pub(super) use gates::Returns;
@@ -24,6 +24,7 @@ pub(crate) use gates::{GateClock, GateScope};
 pub(crate) use handovers::{
     cleanup as cleanup_handover, recovered_failure as recovered_handover_failure,
 };
+pub(super) use moves::check_own_account_pays;
 
 use std::{
     collections::HashSet,
@@ -644,6 +645,15 @@ impl Manager {
             })
             .map(|limit| limit.resets_at);
         let agent = project_name.and_then(|project| {
+            let legacy_title = row.title_user.as_deref().and_then(|title| {
+                crate::role_titles::alias(title)?;
+                store
+                    .lock()
+                    .expect("store poisoned")
+                    .legacy_tab_title(&row.id, title)
+                    .ok()
+                    .flatten()
+            });
             crate::notifications::Agent::launch(
                 service,
                 &row,
@@ -659,6 +669,7 @@ impl Manager {
                             .contains(&crate::wire::agents::AdapterNote::ManagedDialogue)
                     }),
                 ),
+                legacy_title,
             )
         });
 

@@ -374,16 +374,6 @@ export function useRoleRecovery(
   };
 }
 
-/** Older PM titles still use the interface label until their alias is available. */
-export function rosterTitle(
-  title: string,
-  control: Common_ControlRole | undefined,
-): string {
-  return control?.set === "pm" && title === "ПМ"
-    ? strings.control.sets.pm
-    : title;
-}
-
 /**
  * control.md 6.4: a launch that should have reported but has no confirmation yet.
  * An agent at its limit has started. Its state stays `at_limit` after the reset

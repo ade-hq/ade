@@ -606,6 +606,42 @@ describe("the palette's lists", () => {
     expect(named[1]?.rows.map((row) => row.id)).toContain("role.stop");
   });
 
+  it("finds English role titles by their former Russian names in both palette scopes", () => {
+    setLanguage("ru");
+    flush();
+    const { ctx } = fixture({ core: true, connected: true });
+    const titles = { lead: "Lead", review: "Reviewer" } as const;
+    const withEnglishTitles: ActionContext = {
+      ...ctx,
+      roles: ctx.roles.map((role) =>
+        role.roleId === "lead" || role.roleId === "review"
+          ? { ...role, title: titles[role.roleId] }
+          : role,
+      ),
+    };
+    for (const [query, label, roleId] of [
+      ["лид", "Lead", "lead"],
+      ["ревьюер", "Reviewer", "review"],
+    ] as const) {
+      for (const scope of ["all", "agents"] as const) {
+        for (const name of [query, label]) {
+          const group = paletteGroups(withEnglishTitles, name, scope, {
+            kind: "search",
+          }).find((group) => group.id === "agents");
+          expect(group?.rows).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                id: "role.open",
+                label,
+                target: { kind: "role", projectId: "lotos", roleId },
+              }),
+            ]),
+          );
+        }
+      }
+    }
+  });
+
   it("show the current agent's main actions with an empty query", () => {
     setLanguage("ru");
     flush();

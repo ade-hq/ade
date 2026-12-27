@@ -30,6 +30,7 @@ import { Dropdown } from "../shell/Dropdown";
 import { createPress } from "../shell/press";
 import { strings } from "../strings";
 import { FirstTaskField, TeamRoleField } from "../team/FirstMessage";
+import { shownRoleTitle } from "../team/role-titles";
 import { availableRoleName } from "../team/team-source";
 import { firstMessage, type Introduced } from "../team/first-message";
 import { RoleForm } from "../team/RoleForm";
@@ -68,6 +69,7 @@ import {
   createUnnamedPress,
   isPaused,
   planClient,
+  chargedHint,
   planItem,
   planPick,
   shownAccount,
@@ -152,6 +154,8 @@ export function CoreRoleForm(props: {
   const clientStaysId = createUniqueId();
   const accountId = createUniqueId();
   const planPickId = createUniqueId();
+  const chargedId = createUniqueId();
+  const unchosenId = createUniqueId();
   const pausedAccountId = createUniqueId();
   const confirmStopHintId = createUniqueId();
   const warningId = createUniqueId();
@@ -228,12 +232,7 @@ export function CoreRoleForm(props: {
   const choose = (kind: Introduced) => {
     draft.kind[1](kind);
     if (kind === "pm" && !draft.name[0]().trim())
-      draft.name[1](
-        availableRoleName(
-          "PM",
-          team().map(({ title }) => title),
-        ),
-      );
+      draft.name[1](availableRoleName("PM", team().map(shownRoleTitle)));
   };
   const [prompt, setPrompt] = draft.task;
   const [confirmed, setConfirmed] = createSignal(false);
@@ -356,6 +355,14 @@ export function CoreRoleForm(props: {
   const byPlan = press.hold(
     () => !local() && planned() && !resume() && !selectedAccount(),
   );
+  /** Only the person starts on these accounts, so the field asks for one. */
+  const charged = press.hold(() =>
+    byPlan() && !planAccount() ? chargedHint(launch.preview()) : undefined,
+  );
+  const [unchosen, setUnchosen] = createSignal(false);
+  createEffect(charged, (line) => {
+    if (!line) setUnchosen(false);
+  });
   /** The client a press starts, which the rest of the form follows. */
   const startClient = press.hold(() =>
     local()
@@ -570,7 +577,10 @@ export function CoreRoleForm(props: {
             !expected
           ) {
             setAsked((times) => times + 1);
-            unnamed.made();
+            if (charged()) {
+              setUnchosen(true);
+              document.getElementById(accountId)?.focus();
+            } else unnamed.made();
             return;
           }
           const chosenModel =
@@ -760,14 +770,21 @@ export function CoreRoleForm(props: {
                       selectedAccount() && shownPaused()
                         ? pausedAccountId
                         : undefined,
+                      charged() && unchosen() ? unchosenId : undefined,
+                      charged() ? chargedId : undefined,
                     ]
                       .filter(Boolean)
                       .join(" ") || undefined
                   }
                   value={unoffered()?.id ?? selectedAccount()}
+                  invalid={!!charged() && unchosen()}
                   disabled={busy()}
                   options={[
-                    { value: "", label: firstAccount() },
+                    {
+                      value: "",
+                      label: firstAccount(),
+                      disabled: !!charged(),
+                    },
                     ...accountOptions(accounts(), planGivesClient()),
                     ...goneOption(unoffered()),
                   ]}
@@ -786,6 +803,18 @@ export function CoreRoleForm(props: {
                       {line()}
                     </small>
                   )}
+                </Show>
+                <Show when={charged()}>
+                  {(line) => (
+                    <small id={chargedId} class="handover-why">
+                      {line()}
+                    </small>
+                  )}
+                </Show>
+                <Show when={charged() && unchosen()}>
+                  <p id={unchosenId} class="role-error" role="alert">
+                    {strings.accounts.extraCharges.unchosen}
+                  </p>
                 </Show>
                 {/* The plan's item says it itself. */}
                 <Show when={selectedAccount() && shownPaused()}>

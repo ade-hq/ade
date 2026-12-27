@@ -9,11 +9,16 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    Failure, Manager, Result, Running, Session, Store, StoreError, input::Writer,
-    lifecycle::SharedStore, store_failure, terminal as terminal_row,
+    Failure, Manager, Result, Running, Session, Store, StoreError,
+    input::Writer,
+    lifecycle::{SharedStore, check_own_account_pays},
+    store_failure, terminal as terminal_row,
 };
 use crate::{
-    accounts::{gate, moves::metered_refusal},
+    accounts::{
+        gate::{self, Gates},
+        moves::{metered_refusal, no_answer},
+    },
     agents::{
         codex_binding,
         continuation::{self, leaves_standing},
@@ -300,6 +305,15 @@ impl Manager {
         if read {
             return Ok(true);
         }
+        // Asked under no lock, and the agent stands meanwhile: a key can have been signed in outside
+        // adehq since the last check.
+        let obstacle = match obstacle {
+            Some(obstacle) => Some(obstacle),
+            None => self.payer_obstacle(service, store, role)?.inspect(|_| {
+                service.trace("recovery.standing_restart_unpaid");
+                retry_at = Some(now().saturating_add(RETRY_MS));
+            }),
+        };
         let obstacle = match obstacle {
             Some(obstacle) => obstacle,
             None => match self.press(service, store, role) {
@@ -331,6 +345,40 @@ impl Manager {
             self.wait_changed(&role.terminal, role.generation);
         }
         Ok(false)
+    }
+
+    /// What the settings, the environment and the client itself say now against a turn that the plan
+    /// pays for.
+    fn payer_obstacle(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        role: &AtLimit,
+    ) -> Result<Option<Obstacle>> {
+        let (record, session, cwd) = {
+            let store = store.lock().expect("store poisoned");
+            let adapter = store
+                .claude_generation(&role.terminal, role.generation)
+                .map_err(store_failure)?
+                .ok_or_else(look_again)?;
+            let record = (store.account(&role.account).map_err(store_failure)?)
+                .ok_or_else(|| not_found("account", &role.account))?;
+            let session = adapter.binding.session.id.ok_or_else(look_again)?;
+            let cwd = terminal_row(&store, &role.terminal)?.cwd_canonical;
+            (record, session, cwd)
+        };
+        let checked = check_own_account_pays(service, &record, &session, cwd.as_path());
+        Ok(checked.err().map(|cause| {
+            let skipped = cause.details.get("skipped");
+            let reason = skipped.and_then(|skipped| skipped["reason"].as_str());
+            if no_answer(&cause) {
+                Obstacle::NoReading
+            } else if matches!(reason, Some("billing_route_unknown" | "metered")) {
+                Obstacle::Metered
+            } else {
+                Obstacle::Refused
+            }
+        }))
     }
 
     /// The restart of `agent.relaunch` with `go_on`, asked for by the core.
@@ -882,14 +930,14 @@ impl Manager {
     }
 
     /// Everything that can refuse the restart, asked before the process is stopped: the wait still
-    /// holds, and the account may start a turn. `core` says that nobody pressed the button: then
+    /// holds, and the account may start a turn. `Strict` says that nobody pressed the button: then
     /// nothing may stand in the way of the core's own restart. Returns the reset.
     pub(super) fn check_go_on(
         &self,
         service: &Service,
         store: &Store,
         (terminal, generation): (&str, u64),
-        (wait, core): (&str, bool),
+        (wait, gates): (&str, Gates),
         account: Option<&str>,
     ) -> Result<i64> {
         let adapter = store
@@ -912,6 +960,7 @@ impl Manager {
             ));
         }
         let since = parse_limit_timestamp(&binding.state_since).ok_or_else(wait_over)?;
+        let core = gates == Gates::Strict;
         let reset = if core {
             // The core restarts a role before anybody waits for the person.
             self.stood(terminal, generation, since)
@@ -936,12 +985,17 @@ impl Manager {
                 return Err(refusal);
             }
             let project = terminal_row(store, terminal)?.project_id;
-            let (project, limits) = (project.as_deref(), &service.accounts.limits);
-            let fresh_ms = limits.fresh_ms;
+            let (project, at) = (project.as_deref(), now());
             let refused = if core {
-                gate::start_refusal(store, &record, project, now(), fresh_ms)
+                gate::start_refusal(
+                    store,
+                    &record,
+                    project,
+                    at,
+                    service.accounts.limits.fresh_ms,
+                )
             } else {
-                gate::asked_refusal(limits, store, &record, project, now(), fresh_ms)
+                gate::asked_refusal(service, store, &record, project, at, gates)
             };
             if let Some(refusal) = refused.map_err(store_failure)? {
                 return Err(refusal);

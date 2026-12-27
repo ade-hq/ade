@@ -1360,6 +1360,43 @@ async fn a_new_core_starts_no_key_signed_in_outside_adehq() {
     }
 }
 
+/// Event: the account stands with the token of a subscription, as it did when its numbers were read,
+/// and the announced time passes. The agent goes on there as with the plan's own sign-in, once the
+/// client names the token now. Where it names a key, or gives no answer, the stored token starts
+/// nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn by_the_time_an_agent_goes_on_where_the_client_names_its_token_now() {
+    for &way in unasked_ways() {
+        for method in ["oauth_token", "api_key", "silent"] {
+            let (core, pair, worker, reset) = waiting_in_a_new_core(way).await;
+            let told = "UPDATE accounts SET sign_in = json_set(sign_in, '$.method', 'oauth_token')
+                        WHERE id = ?1";
+            let changed = under_lock(&core, || core.db().execute(told, [&pair.first.id]));
+            assert_eq!(changed.unwrap(), 1);
+            client_says(&pair.first, method);
+            eprintln!("ran: a stored token, {way:?}, the client says {method}");
+            let since = now();
+            past_reset(&core, reset, || {}).await;
+            if method == "oauth_token" {
+                assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+                assert_eq!(questions(&pair.first), 1, "{way:?}");
+                continue;
+            }
+            let started = judged(&core, &pair.first).await;
+            shows(&core, &pair, &worker, &format!("a stored token, {method}")).await;
+            assert!(started.is_none(), "{way:?}, {method}");
+            assert!(questions(&pair.first) > 0, "{way:?}, {method}");
+            if method == "silent" {
+                waits_for_an_answer(&core, since).await;
+                assert_eq!(waiting(&core).1.as_deref(), Some("sign_in_check"));
+            } else {
+                let ended = "recovery_episodes WHERE state = 'failed' AND reason = 'billing_route'";
+                assert_eq!(counted_rows(&core, ended), 1, "{way:?}");
+            }
+        }
+    }
+}
+
 /// Event: the three tries on the second account have failed, and something wakes the recovery before
 /// the announced reset of the first one. The second account has room, and its stored sign-in still
 /// names the plan, but its client says that a key pays, or gives no answer. That try rests on no
@@ -1919,4 +1956,84 @@ fn tells(core: &Core, what: &str) {
             eprintln!("ran: {what} {table} {}", row.unwrap());
         }
     }
+}
+
+/// Event: an agent that adehq stopped at the project's share waits, and another account can be asked
+/// for its limits. The stored reading of it shows room, of this moment, one minute old or four, and
+/// the person has signed that account in with a key outside adehq since. A reading says nothing of
+/// who pays: the client is asked, and nothing is started. By the plan that the client names the
+/// agent goes on there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reading_with_room_takes_no_agent_to_an_account_that_a_key_pays() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut all, mut expected) = (Vec::new(), Vec::new());
+    for ago in [0, MINUTE, 4 * MINUTE] {
+        for method in ["api_key", "claude.ai"] {
+            let (core, pair, worker, _) = stopped_with_nowhere_to_go(false).await;
+            // What the client said at the registration is as old as the reading.
+            core.service().accounts.proofs.age(ago);
+            client_says(&pair.second, method);
+            under_lock(&core, || {
+                pair.second.reading_at(&core, 20, far_reset(), now() - ago);
+                looks_again(&core);
+            });
+            let mut started = wait("the question to the other account or a start there", || {
+                if let Ok(launch) = core.launches.try_recv() {
+                    return Some(Some(launch));
+                }
+                (questions(&pair.second) > 0).then_some(None)
+            })
+            .await;
+            if started.is_none() {
+                // Time for the start that follows the answer.
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                started = core.launches.try_recv().ok();
+            }
+            let asked = questions(&pair.second);
+            let times = usize::from(started.is_some());
+            eprintln!(
+                "ran: a reading with room, {ago} ms old, the client says {method}: {times} \
+                 started, asked {asked}"
+            );
+            if let Some(launch) = started.filter(|_| method == "claude.ai") {
+                assert_resume(&launch, &pair.second, &worker.launch);
+            }
+            all.push((ago, method, times, asked > 0));
+            expected.push((ago, method, usize::from(method == "claude.ai"), true));
+        }
+    }
+    assert_eq!(all, expected);
+}
+
+/// Event: the same agent, and the client of the other account says nothing of who is signed in. The
+/// agent is not started there, its tab says that a sign-in is waited for, and the known reset of its
+/// own account keeps the day from running in which nothing is known. The next look asks again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_other_account_is_asked_again_and_never_ends_the_recovery() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, pair, worker, _) = stopped_with_nowhere_to_go(false).await;
+    client_says(&pair.second, "silent");
+    under_lock(&core, || {
+        pair.second.reading(&core, 20, far_reset());
+        looks_again(&core);
+    });
+    wait("the wait for the sign-in", || {
+        let (attempts, reason, due) = waiting_now(&core)?;
+        (reason.as_deref() == Some("sign_in_check")).then(|| assert_eq!((attempts, due), (0, None)))
+    })
+    .await;
+    assert!(questions(&pair.second) > 0);
+    let day = "SELECT wait_started_at FROM recovery_episodes WHERE closed_at IS NULL";
+    let day = (core.db()).query_row(day, [], |row| row.get::<_, Option<i64>>(0));
+    assert_eq!(day.unwrap(), None, "the day in which nothing is known runs");
+    assert!(core.launches.try_recv().is_err());
+
+    client_says(&pair.second, "claude.ai");
+    under_lock(&core, || looks_again(&core));
+    let launch = (core.launches.recv_timeout(BOUND)).expect("the agent goes on");
+    assert_resume(&launch, &pair.second, &worker.launch);
 }

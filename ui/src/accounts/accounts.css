@@ -1058,6 +1058,78 @@
   }
 }
 
+.account > .accounts-note > .ov-button {
+  justify-self: start;
+}
+
+/* ADE-946: one window asks about extra charges on every account. */
+.core-dialog.extra-charges {
+  max-block-size: calc(100dvh - 2 * var(--space-4));
+  padding-block-end: 0;
+  overflow-y: auto;
+}
+
+.extra-charges h2 {
+  margin-block-end: var(--space-2);
+}
+
+.extra-charges section {
+  display: grid;
+  gap: var(--space-2);
+  margin-block-start: var(--space-4);
+}
+
+.extra-charges h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.extra-charges fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-4);
+  min-inline-size: 0;
+  margin: 0;
+  padding: var(--space-2) 0;
+  border: 0;
+  overflow-wrap: anywhere;
+}
+
+.extra-charges :is(legend, fieldset > p) {
+  flex: 1 1 100%;
+  padding: 0;
+}
+
+.extra-charges legend {
+  float: inline-start;
+  font-weight: 600;
+}
+
+.extra-charges label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: var(--touch-target);
+  cursor: pointer;
+}
+
+/* The answers scroll under the buttons, which stay in sight. */
+.extra-charges-actions {
+  position: sticky;
+  inset-block-end: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-block: var(--space-3) var(--space-6);
+  background: var(--surface);
+}
+
+.extra-charges-actions > .core-error {
+  flex: 1 1 100%;
+}
+
 .core-dialog.account-import {
   inline-size: min(42rem, calc(100vw - 2 * var(--space-3)));
   max-block-size: calc(100dvh - 2 * var(--space-3));

@@ -1,4 +1,5 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { en } from "../src/i18n/en";
 import type { ClientFrame, Result } from "../src/ipc/wire";
 import type { Wire } from "../src/ipc/wire.generated";
 import {
@@ -343,16 +344,33 @@ function bridge(setup: Setup) {
         }
         const account = setup.accounts[0]!;
         return reply(id, {
-          active:
-            setup.scenario === "preview"
-              ? { account_id: account.id, client: account.client }
-              : null,
+          active: null,
           next: null,
           reason: null,
           retry_at: null,
           auto_move: false,
           skipped: [],
-          limits: [],
+          limits:
+            setup.scenario === "preview"
+              ? [
+                  {
+                    account_id: account.id,
+                    gates: [
+                      {
+                        kind: "ceiling",
+                        limit_percent: 80,
+                        vendor_percent: null,
+                        gate: {
+                          state: "at",
+                          percent: 80,
+                          window: null,
+                          resets_at: null,
+                        },
+                      },
+                    ],
+                  },
+                ]
+              : [],
         });
       }
       case "role.list":
@@ -457,6 +475,10 @@ const counts = (page: Page) =>
 const answer = (page: Page, code?: Wire["error"]["code"]) =>
   page.evaluate((code) => window.ADE_PLAN_READ_PROBE.answer(code), code);
 
+const goesOn = /^When a limit runs out, continue on another subscription/;
+/** What the answer to a draft says in the account's row. */
+const ceilingReached = en.accounts.gate.ceilingReached(80, null);
+
 test("@chromium @nightly-webkit ADE-944 slow reads coalesce team events and show an answer while events continue", async ({
   page,
 }, info) => {
@@ -502,9 +524,7 @@ test("@chromium @nightly-webkit ADE-944 slow reads coalesce team events and show
     }, 30);
   });
   try {
-    const switching = plan.getByRole("checkbox", {
-      name: "Switch when the project limit or account limit is reached",
-    });
+    const switching = plan.getByRole("switch", { name: goesOn });
     for (const revision of [1, 2, 3]) {
       await page.evaluate(async (revision) => {
         const probe = window.ADE_PLAN_READ_PROBE;
@@ -530,7 +550,7 @@ test("@chromium @nightly-webkit ADE-944 a refused plan read retries with the pre
 }) => {
   const plan = await open(page);
   await answer(page);
-  const edit = plan.getByRole("button", { name: "Set up account plan" });
+  const edit = plan.getByRole("button", { name: "Choose accounts" });
   await expect(edit).toBeVisible();
   await page.evaluate(() => window.ADE_PLAN_READ_PROBE.event("account", 1));
   await expect.poll(() => counts(page)).toMatchObject({ asks: 2, open: 1 });
@@ -561,7 +581,7 @@ test("@chromium @nightly-webkit ADE-944 a core refusal without localized words l
       },
     ]);
   await expect(plan.getByRole("alert")).toHaveText(
-    "The account plan is too large for the core to send.",
+    "The list of the project’s accounts is too long for adehq to show.",
   );
 });
 
@@ -570,17 +590,19 @@ test("@chromium @nightly-webkit ADE-944 a refused changed draft clears the previ
 }) => {
   const plan = await open(page, "preview");
   await answer(page);
-  await plan.getByRole("button", { name: "Edit plan" }).click();
-  const switchAccounts = plan.getByRole("checkbox", {
-    name: "Switch when the project limit or account limit is reached",
-  });
+  const switchAccounts = plan.getByRole("switch", { name: goesOn });
   await switchAccounts.check();
   const drafts = () =>
     page.evaluate(() => window.ADE_PLAN_READ_PROBE.previewDrafts);
   await expect.poll(drafts).toContain(true);
-  await plan.locator(".account-plan-preview summary").click();
-  const preview = plan.locator(".account-plan-status");
-  const previous = preview.getByText("Current", { exact: true });
+  // The switch is off as saved, so another tick keeps the draft a draft.
+  await plan
+    .getByRole("checkbox", { name: accounts[1]!.label, exact: true })
+    .check();
+  await expect
+    .poll(async () => (await drafts()).filter((moves) => moves === true).length)
+    .toBeGreaterThan(1);
+  const previous = plan.getByText(ceilingReached, { exact: true });
   await expect(previous).toBeVisible();
   await page.evaluate(() => window.ADE_PLAN_READ_PROBE.refuseNextPreview());
   await switchAccounts.uncheck();
@@ -589,8 +611,8 @@ test("@chromium @nightly-webkit ADE-944 a refused changed draft clears the previ
     previous,
     "a refused edit must clear the earlier draft's preview",
   ).toHaveCount(0);
-  await expect(preview.getByRole("alert")).toHaveText(
-    "The account plan is too large for the core to send.",
+  await expect(plan.getByRole("alert")).toHaveText(
+    "The list of the project’s accounts is too long for adehq to show.",
   );
 });
 
@@ -600,11 +622,15 @@ test("@chromium @nightly-webkit ADE-944 a first preview window error keeps check
   const plan = await open(page, "preview");
   await page.evaluate(() => {
     const stringify = JSON.stringify;
+    document.addEventListener(
+      "previews-fit",
+      () => (JSON.stringify = stringify),
+      { once: true },
+    );
     JSON.stringify = new Proxy(stringify, {
       apply(target, receiver, args) {
         const [value] = args;
         if (value?.t === "req" && value.op === "account.plan.preview") {
-          JSON.stringify = stringify;
           throw new Error("IPC request exceeds the negotiated limit");
         }
         return Reflect.apply(target, receiver, args);
@@ -612,9 +638,7 @@ test("@chromium @nightly-webkit ADE-944 a first preview window error keeps check
     });
   });
   await answer(page);
-  await plan.getByRole("button", { name: "Edit plan" }).click();
-  await plan.locator(".account-plan-preview summary").click();
-  const preview = plan.locator(".account-plan-status");
+  await plan.getByRole("switch", { name: goesOn }).check();
   await expect
     .poll(() => page.evaluate(() => window.ADE_PLAN_READ_PROBE.log))
     .toContainEqual(
@@ -624,11 +648,12 @@ test("@chromium @nightly-webkit ADE-944 a first preview window error keeps check
       }),
     );
   await expect(
-    preview.getByRole("status"),
+    plan.getByRole("status").filter({ hasText: en.accounts.plan.checking }),
     "an unanswered preview still shows progress",
-  ).toHaveText("Checking account eligibility…");
-  await expect(preview.getByText("Current", { exact: true })).toBeVisible();
-  await expect(preview.getByRole("alert")).toHaveCount(0);
+  ).toBeVisible();
+  await page.evaluate(() => document.dispatchEvent(new Event("previews-fit")));
+  await expect(plan.getByText(ceilingReached, { exact: true })).toBeVisible();
+  await expect(plan.getByRole("alert")).toHaveCount(0);
 });
 
 test("@chromium @nightly-webkit ADE-944 a permanent plan refusal waits for manual reload", async ({
@@ -640,7 +665,7 @@ test("@chromium @nightly-webkit ADE-944 a permanent plan refusal waits for manua
     window.ADE_PLAN_READ_PROBE.answer("response_too_large", undefined, false),
   );
   await expect(plan.getByRole("alert")).toHaveText(
-    "The account plan is too large for the core to send.",
+    "The list of the project’s accounts is too long for adehq to show.",
   );
   await page.clock.runFor(2_000);
   expect(
@@ -650,26 +675,33 @@ test("@chromium @nightly-webkit ADE-944 a permanent plan refusal waits for manua
     asks: 1,
     open: 0,
   });
-  await plan.getByRole("button", { name: "Reload plan" }).click();
+  await plan.getByRole("button", { name: "Load again" }).click();
   await expect.poll(() => counts(page)).toMatchObject({ asks: 2, open: 1 });
   await answer(page);
   await expect(
-    plan.getByRole("button", { name: "Set up account plan" }),
+    plan.getByRole("button", { name: "Choose accounts" }),
   ).toBeVisible();
 });
+
+async function untickAll(plan: Locator) {
+  await expect(plan.getByRole("checkbox").first()).toBeVisible();
+  for (const tick of await plan.getByRole("checkbox", { checked: true }).all())
+    await tick.uncheck();
+}
 
 test("@chromium @nightly-webkit ADE-945 a running team's empty plan cannot be saved", async ({
   page,
 }) => {
   const plan = await open(page);
   await answer(page);
-  await plan.getByRole("button", { name: "Set up account plan" }).click();
+  await plan.getByRole("button", { name: "Choose accounts" }).click();
+  await untickAll(plan);
   await expect(
     plan.getByRole("button", { name: "Save", exact: true }),
     "saving an empty plan would remove the running agent's account",
   ).toBeDisabled();
   await expect(
-    plan.getByText("Add an account to save the plan."),
+    plan.getByText(en.accounts.choice.nobody, { exact: true }),
   ).toBeVisible();
   await expect(
     plan.getByText("No eligible account", { exact: false }),
@@ -685,28 +717,18 @@ test("@chromium @nightly-webkit ADE-945 a previously empty plan can be filled an
   const plan = await open(page, "empty");
   await answer(page);
   await expect(plan.getByText(noAccount)).toBeVisible();
-  await plan
-    .getByRole("button", { name: "Add an account", exact: true })
-    .click();
-  await expect(
-    plan
-      .getByRole("region", { name: "Primary accounts" })
-      .getByRole("combobox", { name: "Account", exact: true }),
-  ).toHaveAttribute("aria-expanded", "true");
-  await page.keyboard.press("Escape");
+  const tick = plan.getByRole("checkbox", {
+    name: "Claude, основной",
+    exact: true,
+  });
+  await tick.check();
   await plan.getByRole("button", { name: "Cancel", exact: true }).click();
-  await plan.getByRole("button", { name: "Edit plan" }).click();
-  const primary = plan.getByRole("region", { name: "Primary accounts" });
-  await primary.getByRole("combobox", { name: "Account", exact: true }).click();
-  await page.getByRole("option", { name: /Claude, основной/ }).click();
-  await primary
-    .getByRole("button", { name: "Add account", exact: true })
-    .click();
+  await expect(tick).not.toBeChecked();
+  await expect(plan.getByText(noAccount)).toBeVisible();
+  await tick.check();
   await plan.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(plan.getByRole("button", { name: "Edit plan" })).toBeVisible();
-  await expect(
-    plan.getByText("Claude, основной", { exact: true }),
-  ).toBeVisible();
+  await expect(plan.getByText("Saved.", { exact: true })).toBeVisible();
+  await expect(tick).toBeChecked();
   await expect(plan.getByText(noAccount)).toHaveCount(0);
 });
 
@@ -717,8 +739,13 @@ test("@chromium @nightly-webkit ADE-945 removed entries leave the project withou
   await answer(page);
   await expect(plan.getByText(noAccount)).toBeVisible();
   await expect(
-    plan.getByText("Account removed", { exact: true }).first(),
-  ).toBeVisible();
+    plan.getByRole("checkbox", { checked: true }),
+    "no other account takes the tick of a removed one",
+  ).toHaveCount(0);
+  await expect(
+    plan.locator(`li[data-account="${accounts[0]!.id}"]`),
+    "a removed account is no row",
+  ).toHaveCount(0);
 });
 
 async function openRemoval(page: Page, scenario: PlanScenario) {
@@ -781,7 +808,9 @@ test("@chromium @nightly-webkit ADE-945 a paused alternative is still an account
 }) => {
   const plan = await open(page, "none");
   await answer(page);
-  await expect(plan.getByRole("button", { name: "Edit plan" })).toBeVisible();
+  await expect(
+    plan.getByRole("checkbox", { name: accounts[1]!.label, exact: true }),
+  ).toBeChecked();
   await expect(plan.getByText(noAccount)).toHaveCount(0);
   const removal = await removalQuestion(page);
   await expect(
@@ -830,20 +859,15 @@ test("@chromium @nightly-webkit ADE-945 a draft with only a removed account cann
   page,
 }) => {
   const plan = await open(page, "mixed");
-  // The desktop actions fit next to each row at this width.
-  await page.setViewportSize({ width: 1440, height: 900 });
   await answer(page);
-  await plan.getByRole("button", { name: "Edit plan", exact: true }).click();
-  const live = plan
-    .getByRole("region", { name: "Primary accounts" })
-    .getByRole("listitem")
-    .filter({ hasText: accounts[1]!.label });
-  await live.getByRole("button", { name: "Remove", exact: true }).click();
+  await plan
+    .getByRole("checkbox", { name: accounts[1]!.label, exact: true })
+    .uncheck();
   await expect(
     plan.getByRole("button", { name: "Save", exact: true }),
   ).toBeDisabled();
   await expect(
-    plan.getByText("Add an account to save the plan."),
+    plan.getByText(en.accounts.choice.nobody, { exact: true }),
   ).toBeVisible();
 });
 
@@ -855,13 +879,11 @@ test("@chromium @nightly-webkit ADE-945 a project that inherited removed account
   await expect(plan.getByText(noAccount)).toBeVisible();
   await expect(plan.locator(".accounts-warning")).toContainText(noAccount);
   await plan
-    .getByRole("button", { name: "Add an account", exact: true })
-    .click();
+    .getByRole("checkbox", { name: accounts[1]!.label, exact: true })
+    .check();
   await expect(
-    plan
-      .getByRole("region", { name: "Primary accounts" })
-      .getByRole("combobox", { name: "Account", exact: true }),
-  ).toHaveAttribute("aria-expanded", "true");
+    plan.getByRole("button", { name: "Save", exact: true }),
+  ).toBeEnabled();
 });
 
 test("@chromium @nightly-webkit ADE-945 a reopened removal check can answer while the old one is silent", async ({

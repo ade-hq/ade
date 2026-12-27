@@ -112,6 +112,7 @@ import {
   createNamedModel,
   createUnnamedPress,
   planClient,
+  chargedHint,
   planItem,
   planPick,
   type LaunchPair,
@@ -1184,6 +1185,7 @@ export function StartForm(props: {
     clientStays: createUniqueId(),
     account: createUniqueId(),
     planPick: createUniqueId(),
+    charged: createUniqueId(),
     folder: createUniqueId(),
     goneAccount: createUniqueId(),
     goneFolder: createUniqueId(),
@@ -1302,9 +1304,17 @@ export function StartForm(props: {
       !account() &&
       !plannedAccount(),
   );
+  /** Only the person starts on these accounts, so the field asks for one. */
+  const charged = press.hold(() =>
+    !local() && !past.selected() && !account() && !plannedAccount()
+      ? chargedHint(selection()?.preview)
+      : undefined,
+  );
   const unnamedWhy = press.hold(() =>
     unnamed.waiting() && !naming()
-      ? unnamedReason(selection()?.preview, pickedClient())
+      ? charged()
+        ? strings.accounts.extraCharges.unchosen
+        : unnamedReason(selection()?.preview, pickedClient())
       : undefined,
   );
   /** On the plan's item the plan sets the model, the effort and a client that nobody picked. */
@@ -1598,13 +1608,19 @@ export function StartForm(props: {
                         ? ids.goneAccount
                         : !unoffered() && planLine()
                           ? ids.planPick
-                          : undefined
+                          : charged()
+                            ? ids.charged
+                            : undefined
                     }
                     name="account"
                     value={unoffered()?.id ?? account()}
                     disabled={busy()}
                     options={[
-                      { value: "", label: launchOrder() },
+                      {
+                        value: "",
+                        label: launchOrder(),
+                        disabled: !!charged(),
+                      },
                       ...accountOptions(accounts(), planGivesClient()),
                       ...goneOption(unoffered()),
                     ]}
@@ -1622,6 +1638,13 @@ export function StartForm(props: {
                   <Show when={!unoffered() && planLine()}>
                     {(line) => (
                       <small id={ids.planPick} class="handover-why">
+                        {line()}
+                      </small>
+                    )}
+                  </Show>
+                  <Show when={charged()}>
+                    {(line) => (
+                      <small id={ids.charged} class="handover-why">
                         {line()}
                       </small>
                     )}

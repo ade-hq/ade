@@ -265,7 +265,9 @@ impl Manager {
             senders.insert(
                 id,
                 match (from, role) {
-                    (_, Some(role)) => DialogueSender::Role { title: role.title },
+                    (_, Some(role)) => DialogueSender::Role {
+                        title: role.shown_title().into(),
+                    },
                     (Some(TaskActor::Cli { session }), _) => DialogueSender::Session { session },
                     // The notice itself is adehq's, also when the person wrote the letter.
                     _ => DialogueSender::Core,

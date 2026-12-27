@@ -125,6 +125,34 @@ const again = (until?: string) =>
 const skillsAndRules = (skills: number, rules: number) =>
   `${counted(skills, { one: "навык", few: "навыка", many: "навыков", other: "навыка" })}, ${counted(rules, { one: "правило", few: "правила", many: "правил", other: "правила" })}`;
 
+/** «А», «Б» и «В»; of four and more the first three. */
+const namedAccounts = (accounts: readonly string[]) => {
+  const quoted = accounts.map((name) => `«${name}»`);
+  if (quoted.length > 3)
+    return `${quoted.slice(0, 3).join(", ")} и ещё ${numbers.format(quoted.length - 3)}`;
+  return [quoted.slice(0, -1).join(", "), ...quoted.slice(-1)]
+    .filter(Boolean)
+    .join(" и ");
+};
+
+/** Names in the order in which they are used. */
+const orderedAccounts = (accounts: readonly string[]) =>
+  accounts.length > 3
+    ? namedAccounts(accounts)
+    : accounts.map((name) => `«${name}»`).join(", ");
+
+/** Up to three names, then how many more. */
+const firstNames = (names: readonly string[]) =>
+  names.length > 3
+    ? `${names.slice(0, 3).join(", ")} и ещё ${numbers.format(names.length - 3)}`
+    : names.join(", ");
+
+/** ADE-946: only the person starts an agent on an account that can charge extra. */
+const leftToPerson = (accounts: readonly string[]) =>
+  accounts.length === 1
+    ? `На аккаунте ${namedAccounts(accounts)} возможна доплата сверх подписки, поэтому adehq не выбирает его сам`
+    : `На аккаунтах ${namedAccounts(accounts)} возможна доплата сверх подписки, поэтому adehq не выбирает их сам`;
+
 /** ADE-519: when a start is possible after a slowdown near a limit. */
 const startable = (until?: string) =>
   until ? ` Запустить можно будет после ${moment(until)}.` : "";
@@ -1047,8 +1075,6 @@ export const ru: typeof en = {
     launchAccount: {
       byPlan: (account: string) => `По плану проекта: «${account}»`,
       byPlanNone: "По плану проекта: сейчас нет аккаунта с запасом",
-      byPlanNobody:
-        "В плане проекта нет аккаунта для этой роли. Выберите аккаунт в списке.",
       byPlanNoneUntil: (until: string) =>
         `По плану проекта: сейчас нет аккаунта с запасом.${startable(until)}`,
       /** ADE-620: the person picked the client, and the plan cannot start it. */
@@ -1175,6 +1201,9 @@ export const ru: typeof en = {
       other: (running: boolean, until?: string, replacing?: boolean) =>
         `${refusedStart(running, replacing)}: план проекта не смог выбрать аккаунт.${startable(until)}`,
     },
+    /** ADE-946: after a refusal of the plan, the account that only the person starts on. */
+    startByHand: (account: string) =>
+      `Агента можно запустить на «${account}», если выбрать этот аккаунт вручную.`,
     /** ADE-631: without a plan, the client has accounts and none is the default. */
     noDefaultAccount:
       "Аккаунт по умолчанию не выбран. Выберите аккаунт для запуска или назначьте аккаунт по умолчанию в «Настройках» → «Аккаунты».",
@@ -1911,6 +1940,11 @@ export const ru: typeof en = {
       sentence: (stop = "лимит исчерпан") => `${capitalized(stop)}.`,
       moveKeepsReserve: (account: string, until: string) =>
         `Аккаунт «${account}» бережёт запас, ${appName} попробует перенести на него агента после ${moment(until)}.`,
+      /** The client of the account it would go to did not say who is signed in. */
+      moveAsksAgain: (program: string, until: string) =>
+        `${program} не ответил, кто вошёл в аккаунт. ${appName} спросит ещё раз ${at(until)}.`,
+      moveUnanswered: (program: string) =>
+        `Агент не перешёл на другой аккаунт: ${program} не ответил, кто в него вошёл. Запустите агента сами.`,
       moveHeld: (role: string, until: string) =>
         `${role} не может продолжить: аккаунт на паузе до ${moment(until)}.`,
       moveHoldEnded: (role: string) =>
@@ -3183,6 +3217,8 @@ export const ru: typeof en = {
       noAccountUntil: (time: string) => `нет свободного аккаунта до ${time}`,
       noAccountGoesOn: (time: string | null) =>
         `нет свободного аккаунта, ${appName} попробует снова${time ? ` после ${time}` : ""}`,
+      unanswered: (program: string) =>
+        `не перешёл на другой аккаунт: ${program} не ответил, кто в него вошёл`,
       waitOver: "пауза закончилась, запустите агента снова",
       tryFailed: "попытка после сброса лимита не удалась, запустите агента",
       /** The bounds that a person set; what follows stands behind one. */
@@ -3955,6 +3991,14 @@ export const ru: typeof en = {
         enableTeamHint:
           "В командном режиме в проекте может быть несколько ролей.",
         waiting: "Ждёт запуска",
+        /** A role in the sentences below; its own title can be any word. */
+        agentNamed: (title: string) => `Агент «${title}»`,
+        /** None of the project's accounts starts the role's program. */
+        nobody: (title: string, client: string) =>
+          `${title} не запущен: среди аккаунтов проекта нет доступного для ${client}. Выберите аккаунт.`,
+        /** The project's accounts are only full, so the role waits for a person. */
+        full: (title: string, until?: string) =>
+          `${title} не запущен: лимит аккаунтов проекта закончился.${until ? ` Запустить можно после ${moment(until)}.` : ""}`,
         accountAtLaunch: "Выберем при запуске",
         start: (title: string) => `Запустить «${title}»`,
         startShort: "Запустить",
@@ -4226,7 +4270,7 @@ export const ru: typeof en = {
         other: "своя область: назовите её ниже",
       } satisfies Record<RoleArea, string>,
       name: "Название роли",
-      nameHint: "До 40 знаков, например «Поддержка».",
+      nameHint: "До 40 знаков, например «Support».",
       model: "Программа и модель",
       modelHint:
         "Сначала стоит Claude Opus: его adehq берёт для постоянных ролей, если вы не выберете другую модель.",
@@ -4438,6 +4482,11 @@ export const ru: typeof en = {
       deferStart: {
         button: "Создать без запуска агента",
         hint: "Агента запустите потом, когда добавите аккаунт.",
+        /** Without a title it is the project's one agent. */
+        hintFull: (title?: string, until?: string) =>
+          `Запустите ${title ?? "агента"} на странице проекта${until ? ` после ${moment(until)}` : ", когда лимит обновится"}.`,
+        hintCharged: (title?: string) =>
+          `Запустите ${title ?? "агента"} на странице проекта.`,
       },
       clone: "Клонировать по ссылке",
       cloneHint: "Git-репозиторий по HTTPS или SSH",
@@ -4510,6 +4559,11 @@ export const ru: typeof en = {
           "Укажите HTTPS- или SSH-ссылку без пароля, параметров и фрагмента. Имя пользователя допускается только для SSH.",
         key: (reason: string) => `Имя папки не подходит: ${reason}`,
         noAccount: (client: string) => `Для ${client} нет аккаунта`,
+        /** The accounts that the new project will work on have none for the role. */
+        listNone: (title: string, client: string) =>
+          `${title} не запустится: среди аккаунтов для новых проектов нет доступного для ${client}. Выберите аккаунт для него или запустите его позже.`,
+        listFull: (title: string) =>
+          `${title} сейчас не запустится: лимит аккаунтов для новых проектов закончился.`,
       },
       blocked: "Сначала решите то, что мешает.",
       changed: "План изменился. Проверьте новый план и подтвердите снова.",
@@ -6247,6 +6301,137 @@ export const ru: typeof en = {
   },
   /** S10-c: the accounts screen in «Настройках» (accounts.md). */
   accounts: {
+    /** ADE-946: whether a subscription can charge extra after its limit, asked for all at once. */
+    extraCharges: {
+      /** The whole sentence of a form with a list of accounts; `charged` stands beside buttons. */
+      leftToPerson,
+      /** At the account field of a form that was sent without one. */
+      unchosen: "Выберите аккаунт.",
+      charged: (accounts: readonly string[]) =>
+        `${leftToPerson(accounts)}. ${accounts.length === 1 ? "Можно запустить на нём" : "Можно запустить на одном из них"} или сначала проверить доплату.`,
+      mark: "возможна доплата",
+      unchecked:
+        "Не проверено, возможна ли на этом аккаунте доплата после лимита.",
+      startOn: (account: string) => `Запустить на «${account}»`,
+      check: "Проверить",
+      title: "Возможна ли доплата после лимита?",
+      lead: "Загляните в настройки каждого аккаунта. Если доплаты нет, adehq сможет сам запускать на нём агентов. Если есть или вы не уверены, будет запускать только по вашей просьбе.",
+      signedIn: "Вход выполнен:",
+      inBrowser: "Войдите в браузере в этот аккаунт.",
+      where: {
+        claude_code: "раздел Usage credits должен быть выключен.",
+        codex:
+          "Settings, Usage: на балансе нет кредитов, автопополнение выключено.",
+        antigravity: "Команда /settings: поле Use AI Credits выключено.",
+      },
+      answers: {
+        none: "Доплаты нет",
+        possible: "Возможна",
+        unknown: "Не проверено",
+      },
+      save: "Сохранить ответы",
+      saving: "Сохраняю…",
+      later: "Не сейчас",
+    },
+    /** ADE-946: which accounts a project works on. */
+    choice: {
+      title: "На каких аккаунтах работает проект",
+      template: "На каких аккаунтах работают новые проекты",
+      lead: "adehq запускает агентов этого проекта только на этих аккаунтах.",
+      nowLead:
+        "Здесь видно, где запускаются агенты проекта и сколько там осталось.",
+      templateLead:
+        "Новый проект начнёт с этого выбора. Проекты, которые уже есть, не изменятся.",
+      all: "На всех подключённых подписках",
+      allHint:
+        "И на тех, что вы подключите потом. Платные ключи сюда не входят.",
+      chosen: "Только на выбранных",
+      chosenHint: "Отметьте нужные и расставьте по порядку.",
+      pick: "adehq выбирает модель под задачу и берёт первый сверху аккаунт, где она есть и остался лимит.",
+      move: "Когда лимит кончится, продолжать на другой подписке",
+      moveHint:
+        "Доплат не будет. Если свободна только подписка другой программы, агент начнёт там новую сессию и получит записи о прошлой.",
+      moveOff: "Сейчас выключено: агент останавливается и ждёт сброса.",
+      moveUnsaved: "Сейчас выключено. Включится, когда вы сохраните.",
+      nowhere:
+        "Перейти пока некуда: другого проверенного аккаунта нет. Когда лимит кончится, агент остановится и подождёт сброса.",
+      now: "Сейчас агент запускается на аккаунте, где работал в прошлый раз, а новый на аккаунте по умолчанию для своей программы. Если лимит кончился, агент ждёт сброса.",
+      nowListed: (accounts: readonly string[], moves: boolean) =>
+        `Порядок аккаунтов: ${orderedAccounts(accounts)}. Агент запускается там, где работал в прошлый раз, а новый на первом из них для своей программы. Когда лимит кончится, ${moves ? "агент переходит на другой из них" : "агент ждёт сброса"}.`,
+      nowLimit: (percent: number) =>
+        `Сейчас проект тратит не больше ${percentOf(percent)} на каждом аккаунте.`,
+      toAll: "Перейти на все подписки",
+      toChosen: "Выбрать аккаунты",
+      toAllNote:
+        "После перехода adehq сам выберет программу, модель и аккаунт с остатком для запусков, где вы их не назвали, и продолжит работу на другой подписке, когда лимит кончится.",
+      few: (checked: number, of: number) =>
+        `adehq сам выбирает только ${numbers.format(checked)} из ${numbers.format(of)} аккаунтов. На остальных не проверено, возможна ли доплата после лимита.`,
+      noneChecked:
+        "Не проверено, возможна ли на аккаунтах доплата после лимита. Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает.",
+      oneUnchecked:
+        "Не проверено, возможна ли на этом аккаунте доплата после лимита. Агентов запускать можно, а сам adehq его пока не выбирает.",
+      unchecked:
+        "adehq не берёт его сам: не проверено, возможна ли здесь доплата после лимита.",
+      possible:
+        "adehq не берёт его сам: здесь возможна доплата сверх подписки.",
+      held: (until: string) =>
+        `На паузе до ${moment(until)}. До этого adehq его не берёт.`,
+      unmeasured:
+        "adehq не видит, сколько здесь осталось, и сам этот аккаунт не берёт.",
+      key: "Платный ключ. Здесь платят за каждый запрос, поэтому во «все подписки» он не входит.",
+      keys: "Платные ключи",
+      spare: "Запасной",
+      spareNote: "Берётся, когда на остальных отмеченных нет места.",
+      makeSpare: "Сделать запасным",
+      makeMain: "Не держать запасным",
+      setLimit: "Задать предел",
+      limitWeek: "За неделю этот проект потратит здесь не больше",
+      limitFive: "За 5 часов не больше",
+      limitSpare: "Брать, пока у аккаунта израсходовано не больше",
+      limitNote:
+        "На пределе новые агенты здесь не запустятся, а работающие закончат ход. Другие проекты продолжат работать.",
+      dropLimit: "Убрать предел",
+      limitIs: (percent: number, period: string) =>
+        `Предел проекта: ${percentOf(percent)} (${period})`,
+      spareIs: (percent: number, period: string) =>
+        `Берётся, пока у аккаунта израсходовано не больше ${percentOf(percent)} (${period})`,
+      spareOver: (percent: number, period: string, reset: string | null) =>
+        `На аккаунте израсходовано больше ${percentOf(percent)} (${period}), поэтому сейчас adehq его не берёт${reset ? `. Сброс ${moment(reset)}` : ""}.`,
+      showAll: (count: number) => `Показать все (${numbers.format(count)})`,
+      showLess: "Показать только нужные",
+      moves: (names: readonly string[]) =>
+        `Эти агенты закончат ход и перейдут на другой отмеченный аккаунт, а если места нет, остановятся: ${firstNames(names)}.`,
+      movesAll: (names: readonly string[]) =>
+        `Эти агенты закончат ход и перейдут на другую подписку, а если места нет, остановятся: ${firstNames(names)}.`,
+      stops: (names: readonly string[]) =>
+        `Остановятся в конце хода: ${firstNames(names)}.`,
+      unticked: (accounts: readonly string[]) =>
+        accounts.length === 1
+          ? `Их аккаунт ${namedAccounts(accounts)} больше не отмечен.`
+          : `Их аккаунты ${namedAccounts(accounts)} больше не отмечены.`,
+      keyLeft: (accounts: readonly string[]) =>
+        accounts.length === 1
+          ? `Их аккаунт ${namedAccounts(accounts)} не входит во «все подписки».`
+          : `Их аккаунты ${namedAccounts(accounts)} не входят во «все подписки».`,
+      unstopped: (client: string) =>
+        `Работающего агента ${client} ${appName} не остановит. Остановите его сами.`,
+      limitEnds: (percent: number) =>
+        `Предел ${percentOf(percent)} на каждом аккаунте перестанет действовать. Чтобы сохранить его, выберите «Только на выбранных».`,
+      limitsEnd:
+        "Пределы на аккаунтах перестанут действовать. Чтобы сохранить их, выберите «Только на выбранных».",
+      nobody: "Отметьте хотя бы один аккаунт, чтобы сохранить.",
+      save: "Сохранить",
+      saving: "Сохраняю…",
+      again: "Повторить",
+      cancel: "Отмена",
+      saved: "Сохранено.",
+      savedAll: "Сохранено. Проект работает на всех подключённых подписках.",
+      failed:
+        "Не удалось сохранить. Всё осталось как было, ваши правки на месте.",
+      conflict:
+        "Выбор изменили в другом окне. Покажем новый, а ваши правки не сохранятся.",
+      showNew: "Показать новый",
+    },
     plan: {
       primaryAvailable: "Есть доступные основные аккаунты",
       reviewVendor: "Для ревью нужен другой поставщик моделей",
@@ -6271,17 +6456,7 @@ export const ru: typeof en = {
         overloaded: "прежняя была перегружена",
       },
       title: "План аккаунтов",
-      template: "План для новых проектов",
-      templateHint: "Новый проект получит копию этого плана.",
-      unset: "Шаблон не задан",
-      clear: "Очистить шаблон",
-      legacy:
-        "Проект использует прежние настройки аккаунтов до сохранения плана. Проверьте пределы проекта на неделю и при необходимости задайте отдельные пределы на 5 часов.",
-      adopt: "Настроить план аккаунтов",
-      edit: "Изменить план",
-      primary: "Основные аккаунты",
-      overflow: "Резервные аккаунты",
-      overflowHint: "Используются, когда ни один основной аккаунт не подходит.",
+      edit: "Изменить аккаунты проекта",
       empty: "В списке нет аккаунтов",
       automatic:
         "Переключать при достижении предела проекта или лимита аккаунта",
@@ -6290,15 +6465,11 @@ export const ru: typeof en = {
         "Если агент Claude Code упирается в лимит посреди работы, он остаётся в Claude Code и ждёт сброса лимита или свободного аккаунта Claude.",
       weekly: "Предел проекта на неделю",
       short: "Предел проекта на 5 часов",
-      maximum: "Максимум общего расхода",
       window: "Период лимита",
       weekWindow: "Неделя",
       shortWindow: "5 часов",
       unlimited: "Без предела",
-      advanced: "Дополнительно",
       preview: "Предпросмотр для роли",
-      ranking:
-        "Сначала adehq выбирает модель под задачу, потом берёт первый аккаунт из списка, где эта модель есть.",
       current: "Сейчас",
       /** After the account in that row: the person picked it for this agent. */
       youChose: "выбрали вы",
@@ -6306,7 +6477,6 @@ export const ru: typeof en = {
       account: "Аккаунт",
       choose: "Выберите аккаунт",
       add: "Добавить аккаунт",
-      addOverflow: "Добавить резервный аккаунт",
       remove: "Удалить",
       up: "Выше",
       down: "Ниже",
@@ -6314,19 +6484,23 @@ export const ru: typeof en = {
       actions: "Действия с аккаунтом",
       save: "Сохранить",
       cancel: "Отмена",
-      reload: "Загрузить план заново",
-      conflict:
-        "План изменился в другом окне настроек. Загрузите его заново и проверьте изменения перед сохранением.",
-      loading: "Загрузка плана аккаунтов…",
-      emptySave: "Добавьте аккаунт, чтобы сохранить план.",
-      addFromEmpty: "Добавить аккаунт",
+      reload: "Загрузить заново",
+      loading: "Загружаем аккаунты проекта…",
+      emptySave: "Отметьте хотя бы один аккаунт, чтобы сохранить.",
       noProjectAccount:
         "У агентов проекта нет доступного аккаунта. Добавьте аккаунт, на котором они будут работать.",
-      retrying: "Повторяем загрузку плана аккаунтов…",
+      retrying: "Повторяем загрузку аккаунтов проекта…",
       readTooLarge:
-        "План аккаунтов слишком большой, ядро не может его передать.",
-      readRefused: (code: string) =>
-        `Ядро отказало в загрузке плана аккаунтов (${code}).`,
+        "Список аккаунтов проекта слишком большой, adehq не может его показать.",
+      readRefused: "Не удалось загрузить аккаунты проекта.",
+      /** The same lines where the list is the one that new projects start with. */
+      forNew: {
+        loading: "Загружаем аккаунты для новых проектов…",
+        retrying: "Повторяем загрузку аккаунтов для новых проектов…",
+        readTooLarge:
+          "Список аккаунтов для новых проектов слишком большой, adehq не может его показать.",
+        readRefused: "Не удалось загрузить аккаунты для новых проектов.",
+      },
       checking: "Проверяем доступность аккаунтов…",
       unknown: "Нет данных",
       unavailable: "Аккаунт недоступен",
@@ -6345,7 +6519,6 @@ export const ru: typeof en = {
       overloaded: "Модель сейчас перегружена у поставщика",
       paused: "Проект на паузе",
       noCandidate: "Нет доступного аккаунта",
-      noRoles: "Добавьте роль, чтобы посмотреть выбор аккаунта.",
       resume: (program: string | undefined) =>
         program
           ? `Сессия продолжится, если ${program} подтвердит перенос`
@@ -6356,8 +6529,6 @@ export const ru: typeof en = {
       use: (name: string, value: number, cap: number | null) =>
         `На этом проекте (${name.toLowerCase()}): ${percentOf(value)}${cap === null ? "" : ` из ${percentOf(cap)}`}`,
       reset: (when: string) => `Сброс: ${when}`,
-      skipped: (model: string) =>
-        `Пропущен: для этой роли выбрана модель ${model}`,
       blocked: (role: string, why: string) => `${role}: ${why}`,
       worker: (number: string) => `Исполнитель ${number}`,
     },
@@ -6955,8 +7126,6 @@ export const ru: typeof en = {
         `Максимум на этом аккаунте не проверяется: расход ${client} не измерить.`,
       zero: (clients: readonly string[]) =>
         `Предел ${percentOf(0)} не остановит работающего агента ${[clients.slice(0, -1).join(", "), ...clients.slice(-1)].filter(Boolean).join(" или ")}. Остановите его сами.`,
-      removed: (client: string) =>
-        `Работающего агента ${client} ${appName} не остановит, когда вы уберёте его аккаунт из плана. Остановите его сами.`,
     },
     ceiling: {
       title: "Потолок подписки",

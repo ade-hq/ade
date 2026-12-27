@@ -14,9 +14,7 @@ import {
   emptyProjectPlanText,
   projectPlanHasNoAccounts,
 } from "../accounts/empty-project-plan";
-import { useControlActions } from "../core/ApprovalRows";
-import { rosterTitle } from "../core/RoleControl";
-import { ProjectsSourceContext, runsByHand } from "../data/projects-source";
+import { ProjectsSourceContext } from "../data/projects-source";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { ArrowRight } from "../shell/icons";
 import { followInApp } from "../shell/section-list";
@@ -33,6 +31,7 @@ import { runningAccounts, worstFirst } from "./limit-rings";
 import type { ModelsPlacement } from "./layout";
 import { ProjectLimitRow, projectLimitWindows } from "./ProjectLimitRow";
 import { Card, ListPreview, NoData, ShowAll } from "./parts";
+import { namesByAccount, workingAgents } from "./working-agents";
 
 const text = strings.overview.limits;
 const usage = strings.usage;
@@ -72,7 +71,6 @@ export function LimitsCard(props: {
   );
   const listId = createUniqueId();
   const core = useContext(ProjectsSourceContext).core;
-  const control = useControlActions();
   const actions = () => core?.accounts();
   const terminals = () =>
     props.terminals ?? core?.terminals(props.projectId) ?? [];
@@ -153,60 +151,15 @@ export function LimitsCard(props: {
     return Boolean(accountActions && !accountActions.planAvailable());
   };
 
-  const workingNames = createMemo(() => {
-    const roles = new Map(
-      (core?.liveRoles?.(props.projectId) ?? []).map((role) => [role.id, role]),
-    );
-    const rows = terminals().flatMap((terminal) => {
-      const agent = terminal.agent;
-      const roleId = agent?.role_id;
-      const binding =
-        agent &&
-        terminal.accounts?.find(({ client }) => client === agent.client);
-      if (
-        roleId &&
-        binding &&
-        running().has(binding.account_id) &&
-        (terminal.state === "starting" || terminal.state === "running")
-      ) {
-        const role = roles.get(roleId);
-        return [
-          {
-            id: roleId,
-            accountId: binding.account_id,
-            created: role?.created_at,
-            name: rosterTitle(
-              terminal.title,
-              control()?.role(roleId) ?? role?.control,
-            ),
-          },
-        ];
-      }
-      const hand = terminal.hand_session?.account_id;
-      return hand && runsByHand(terminal)
-        ? [
-            {
-              id: terminal.id,
-              accountId: hand,
-              created: terminal.created_at,
-              name: terminal.title,
-            },
-          ]
-        : [];
-    });
-    rows.sort(
-      (left, right) =>
-        (left.created ?? "\uffff").localeCompare(right.created ?? "\uffff") ||
-        left.id.localeCompare(right.id),
-    );
-    const names = new Map<string, string[]>();
-    for (const { accountId, name } of rows) {
-      const list = names.get(accountId);
-      if (list) list.push(name);
-      else names.set(accountId, [name]);
-    }
-    return names;
-  });
+  const workingNames = createMemo(() =>
+    namesByAccount(
+      workingAgents({
+        terminals: terminals(),
+        roles: core?.liveRoles?.(props.projectId) ?? [],
+        running: running(),
+      }),
+    ),
+  );
   const ordered = createMemo<{
     projectId: string;
     rows: LimitsAccount[];

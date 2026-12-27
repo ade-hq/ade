@@ -1,6 +1,7 @@
 // What a press on a role that waits for its first start would start, in a project with a plan
 // (accounts.md 3.4). Its row in the project's list and in the common one say the same.
-import { createEffect, createSignal, onSettled } from "solid-js";
+import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
+import { chargedAccounts, someFull } from "../accounts/extra-charges";
 import { usePlanMode } from "../accounts/AccountPlanStatus";
 import { reportedKind } from "../accounts/clients";
 import type { AccountActions, CoreActions } from "../data/projects-source";
@@ -13,6 +14,8 @@ import type {
 import type { Hold } from "../shell/press";
 import { strings } from "../strings";
 import { signedIn } from "../wizard/creation";
+import { onReturn } from "../wizard/plan-check";
+import { isFullReason } from "./holds";
 import {
   accountName,
   createLaunchPreview,
@@ -263,10 +266,26 @@ export function createWaitingLaunch(
     if (mode() === "none") return own;
     return newSessionPair(preview(), own) ?? (own.model ? own : undefined);
   };
+  /** The plan's answer that it starts nobody, where nobody chose an account for the role. */
+  const refusal = () => {
+    const shown = preview();
+    if (!shown || mode() === "none" || naming()) return;
+    if (account() || isPaused(shown) || shown.choice?.applies) return;
+    return shown;
+  };
   return {
     naming,
     preview,
     account,
+    refusal,
+    /** The same where the project's accounts are only full: nothing to set up, only to wait. */
+    full: () => {
+      const refused = refusal();
+      return refused &&
+        (isFullReason(refused.reason ?? "") || someFull(refused.skipped))
+        ? refused
+        : undefined;
+    },
     accountRefusal: () => refusedBeforePress(preview(), role().id),
     pair,
     /** The pair in the list's words. */
@@ -317,6 +336,8 @@ export function createWaitingLaunch(
       );
     }),
     asked,
+    /** Asks the plan again, as a press that starts nobody does. */
+    askAgain: () => setAsked((times) => times + 1),
     /** Why the last press started nothing. */
     why: () =>
       unnamed.waiting() && !naming() ? unnamedReason(preview()) : undefined,
@@ -354,6 +375,41 @@ export function createWaitingLaunch(
   };
 }
 
+/** A computer that slept keeps no exact time, so a far reset is asked about each hour. */
+const LONGEST_WAIT_MS = 3_600_000;
+
+/**
+ * Stands for a start that is off until a reset. The core tells no page that the reset has passed,
+ * so the plan is asked at that time, each minute after it while there is still no room, and when
+ * the person comes back to the window.
+ */
+export function askAtReset(
+  launch: Pick<WaitingLaunch, "askAgain">,
+  until: () => string | undefined,
+) {
+  const reset = createMemo(until);
+  onReturn(() => {
+    if (reset()) launch.askAgain();
+  });
+  createEffect(reset, (time) => {
+    if (!time) return;
+    const at = Date.parse(time);
+    let timer: ReturnType<typeof setTimeout>;
+    const wait = () => {
+      const left = at - Date.now();
+      timer = setTimeout(
+        () => {
+          launch.askAgain();
+          wait();
+        },
+        left > 0 ? Math.min(left + 1_000, LONGEST_WAIT_MS) : 60_000,
+      );
+    };
+    wait();
+    return () => clearTimeout(timer);
+  });
+}
+
 const NOBODY = new Set(["no_eligible_option", "no_account_in_plan"]);
 /** The plan answered that it has nobody for the role at all. Any other reason passes. */
 export const plansNobody = (preview: LaunchPreview | undefined) =>
@@ -372,7 +428,8 @@ const NOT_SIGNED_IN = new Set([
  * Another's does once no account can start it. Without a plan: the registry has none for its
  * client, or what there is still awaits the sign-in, and the row then stays so. Under a plan the
  * plan's answer decides: it has nobody for the role, whatever the registry holds, since an account
- * picked outside the plan still starts, or the account it gives awaits its sign-in. No room now or
+ * picked outside the plan still starts, it leaves the account to the person for its extra charges,
+ * or the account it gives awaits its sign-in. No room now or
  * a failed answer is not «no account»: the row goes back once the plan can start it, but not while
  * `setInUse` says a person is at work in its card. `place`: the row on the screen.
  */
@@ -416,6 +473,9 @@ export function createListLaunch(
       return account && waits(account);
     }
     if (plansNobody(preview)) return true;
+    // Only the person starts there, and the card says so with both ways out.
+    if (chargedAccounts(preview.skipped, role().client, list).length > 0)
+      return true;
     return own.length > 0 && none && NOT_SIGNED_IN.has(preview.reason ?? "");
   };
   createEffect(

@@ -72,6 +72,9 @@ pub(crate) enum Attempt {
     Later,
 }
 
+/// The client of an account did not say who is signed in: it is asked again.
+pub(crate) const SIGN_IN_CHECK: &str = "sign_in_check";
+
 impl Attempt {
     /// Something was slow or busy and passes.
     fn busy(account: &str) -> Self {
@@ -111,6 +114,29 @@ impl Attempt {
                 evidence,
                 account,
             },
+            // The other account can answer at any moment, and the known end of the own one stands:
+            // until then the day in which nothing is known does not run.
+            Self::Wait {
+                until: until @ Some(_),
+                evidence: true,
+                account,
+                ..
+            } if matches!(
+                other,
+                Self::Wait {
+                    reason: SIGN_IN_CHECK,
+                    until: None,
+                    ..
+                }
+            ) =>
+            {
+                Self::Wait {
+                    reason: SIGN_IN_CHECK,
+                    until,
+                    evidence: true,
+                    account,
+                }
+            }
             Self::Wait { until, .. } if until.is_none() || until <= *free => self,
             _ => other,
         }
@@ -299,11 +325,12 @@ struct RouteAnswer {
 /// What Claude Code answered to one question, and when.
 type TimedAnswer = (i64, std::result::Result<(), RouteFailure>);
 
-/// What Claude Code said in this attempt, asked for a start by an announced time: the choice of
-/// another account is made again after every question, and one try asks each account once.
+/// What Claude Code said in this attempt of an account, and whether it was asked for a start by an
+/// announced time: the choice of another account is made again after every question, and one try asks
+/// each account once.
 #[derive(Default)]
 struct Timed {
-    answers: std::collections::BTreeMap<String, TimedAnswer>,
+    answers: std::collections::BTreeMap<(String, bool), TimedAnswer>,
     /// The account that was left gave no answer, so it is left out of this look.
     left_silent: bool,
 }
@@ -331,11 +358,7 @@ impl Heard {
                     codex_openai_thread: question.codex_openai_thread,
                 };
                 let (account, cwd) = (&question.account, &question.cwd);
-                let told = if question.on_time {
-                    service.time_route(account, cwd, billing)
-                } else {
-                    service.recovery_route(account, cwd, billing)
-                };
+                let told = service.own_recovery_route(account, cwd, billing, question.on_time);
                 self.route = Some(RouteAnswer {
                     route: route_key(&question.account),
                     on_time: question.on_time,
@@ -430,7 +453,9 @@ impl Admission {
             return Err(refused("plan_changed"));
         }
         if let Some(plan) = plan
-            && gate::managed::entry(&plan.plan, &self.account_id).is_none()
+            && store
+                .outside_plan(&plan.plan, &self.episode.role_id, &self.account_id)
+                .map_err(store_failure)?
         {
             return Err(refused("account_policy"));
         }
@@ -860,7 +885,7 @@ impl Manager {
                 // stands in the way of the other.
                 return Ok(match attempt {
                     Attempt::GiveUp(_) if timed.left_silent => Attempt::Wait {
-                        reason: "sign_in_check",
+                        reason: SIGN_IN_CHECK,
                         until: None,
                         evidence: false,
                         account: None,
@@ -1140,7 +1165,7 @@ impl Manager {
             && let Some(left) = spare
             && self.tried_after(store, episode, left.reset)?
         {
-            return replace(wait("sign_in_check", None, false));
+            return replace(wait(SIGN_IN_CHECK, None, false));
         }
         // The try that was kept for an account that was left goes here only because the announced
         // time of that account has passed: it rests on the time too. Nor does the stored sign-in of
@@ -1168,7 +1193,7 @@ impl Manager {
                 return Ok(Attempt::busy(source));
             }
             // The account changed each time.
-            None => Err(RouteFailure::Wait("sign_in_check")),
+            None => Err(RouteFailure::Wait(SIGN_IN_CHECK)),
         };
         match told {
             Ok(()) => {}
@@ -1221,7 +1246,7 @@ impl Manager {
                 // look here could ask the client under the project's lock.
                 gated: false,
                 gates_judged: false,
-                asked: false,
+                gates: Gates::Strict,
                 codex_rights: None,
             },
         ) {
@@ -1238,7 +1263,7 @@ impl Manager {
         // The route the check proved is the one this spawn gets: the billing
         // preparation edits the launch's own environment, as R3 does for its
         // target, before the admission commits.
-        if !super::super::moves::pin_billing_route(
+        if !super::super::moves::pin_own_billing_route(
             service,
             &account,
             &mut launch.plan,
@@ -1379,7 +1404,8 @@ impl Manager {
             let db = store.lock().expect("store poisoned");
             duty::left_proven_by_time(service, &db, episode).map_err(store_failure)?
         };
-        let mut unanswered = false;
+        // Why it is waited for an account that was left out only because its client said nothing.
+        let mut unanswered = None;
         let mut fetch = managed_package::Fetch::default();
         loop {
             let pick = match managed_plan::choose_after_reset(
@@ -1401,9 +1427,13 @@ impl Manager {
                         .filter_map(|skip| parse_limit_timestamp(skip.until.as_deref()?))
                         .min();
                     self.recovery_waits_for_hold(service, store, episode, skipped)?;
-                    // An account was left out only because its Codex said nothing this time.
-                    if unanswered {
-                        return Ok(Some(Attempt::busy(&exact.source)));
+                    if let Some(reason) = unanswered {
+                        return Ok(Some(Attempt::Wait {
+                            reason,
+                            until: None,
+                            evidence: false,
+                            account: Some(exact.source.clone()),
+                        }));
                     }
                     return Ok(free.map(|until| Attempt::overloaded(until, &exact.source)));
                 }
@@ -1443,13 +1473,12 @@ impl Manager {
             }
             let proven = by_time.as_deref() == Some(account.account.id.as_str());
             // Asked under no lock, right before the start. The choice itself has just asked Codex.
+            // A reading that shows room says nothing of who pays by now.
+            let on_time =
+                proven || spare.is_some() && by_time.is_some() || duty::cannot_be_asked(&account);
             let mut asked_at = None;
-            if client == AccountClient::ClaudeCode
-                && (proven
-                    || spare.is_some() && by_time.is_some()
-                    || duty::cannot_be_asked(&account))
-            {
-                let key = route_key(&account);
+            if client == AccountClient::ClaudeCode {
+                let key = (route_key(&account), on_time);
                 let kept = timed
                     .answers
                     .get(&key)
@@ -1464,7 +1493,11 @@ impl Manager {
                             codex_openai_thread: false,
                         };
                         let cwd = exact.location.cwd.as_path();
-                        let told = service.time_route(&account, cwd, billing);
+                        let told = if on_time {
+                            service.time_route(&account, cwd, billing)
+                        } else {
+                            service.unpressed_route(&account, cwd, billing)
+                        };
                         let at = now();
                         timed.answers.insert(key, (at, told.clone()));
                         // A person can read why the account that was left was passed over.
@@ -1494,13 +1527,19 @@ impl Manager {
                         excluded.insert(account.account.id);
                         continue;
                     }
-                    Err(RouteFailure::Wait(reason)) => {
+                    Err(RouteFailure::Wait(reason)) if on_time => {
                         return Ok(Some(Attempt::Wait {
                             reason,
                             until: None,
                             evidence: false,
                             account: None,
                         }));
+                    }
+                    // Another account can take the agent now. With none, all are asked again.
+                    Err(RouteFailure::Wait(_)) => {
+                        unanswered = Some(SIGN_IN_CHECK);
+                        excluded.insert(account.account.id);
+                        continue;
                     }
                     Err(RouteFailure::GiveUp(_)) => {
                         excluded.insert(account.account.id);
@@ -1513,7 +1552,7 @@ impl Manager {
                 && self.tried_after(store, episode, left.reset)?
             {
                 return Ok(Some(Attempt::Wait {
-                    reason: "sign_in_check",
+                    reason: SIGN_IN_CHECK,
                     until: None,
                     evidence: false,
                     account: None,
@@ -1617,7 +1656,11 @@ impl Manager {
             {
                 return Ok(Some(refused));
             }
-            unanswered |= codex_rights::unanswered(&cause);
+            if crate::accounts::moves::no_answer(&cause) {
+                unanswered = Some(SIGN_IN_CHECK);
+            } else if codex_rights::unanswered(&cause) {
+                unanswered = unanswered.or(Some("busy"));
+            }
             // One held since the choice stays in the plan, so the next choice names its hold.
             if !managed_plan::held_since_choice(&cause) {
                 excluded.insert(account.account.id);
@@ -1696,7 +1739,7 @@ impl Manager {
                 resume: Some(&exact.binding),
                 gated: true,
                 gates_judged: admission.by_time,
-                asked: false,
+                gates: Gates::Strict,
                 codex_rights: None,
             },
         ) {
@@ -1939,10 +1982,13 @@ impl Manager {
         {
             return give_up(RecoveryEndReason::BindingChanged);
         }
-        let refusal = if plan
-            .as_ref()
-            .is_some_and(|plan| gate::managed::entry(&plan.plan, &source).is_none())
-        {
+        let outside = match &plan {
+            Some(plan) => store
+                .outside_plan(&plan.plan, &role.id, &source)
+                .map_err(store_failure)?,
+            None => false,
+        };
+        let refusal = if outside {
             Some(RecoveryEndReason::AccountPolicy)
         } else {
             match &account {

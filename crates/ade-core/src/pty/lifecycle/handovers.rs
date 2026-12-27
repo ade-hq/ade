@@ -441,7 +441,7 @@ impl Manager {
         let project = role_project(store, args.role_id)?;
         let operations = self.project_role_operations(&project);
         let id = Uuid::now_v7();
-        if args.source.stands() {
+        if args.source.stands() || matches!(args.source, ManagedSource::Gate) {
             self.check_successor(service, store, &args, (&project, id))?;
         }
         let mut flow = {
@@ -535,7 +535,12 @@ impl Manager {
                 (ManagedSource::Gate, None) => {
                     check_respawn(&current, args.generation)?;
                     let account = snapshot.from.account_id.as_deref().ok_or_else(stale)?;
-                    if !managed_plan::source_blocked(service, &db, &project, account)? {
+                    if !managed_plan::source_blocked(
+                        service,
+                        &db,
+                        (&project, args.role_id),
+                        account,
+                    )? {
                         return Err(stale());
                     }
                 }
@@ -593,7 +598,9 @@ impl Manager {
     /// Whatever can refuse the new agent's start is asked while the old one still stands: the
     /// sign-in of the account, its room, who pays and the launch itself. A client can take a
     /// quarter of a minute to answer, so nothing is held meanwhile. `managed_handover` then looks
-    /// at the agent, its input and the plan once more before it stops anything.
+    /// at the agent, its input and the plan once more before it stops anything. For an agent that a
+    /// gate has stopped only the account is asked about: its own session can have been refused there
+    /// because of who pays, and a new one would cost the same money.
     fn check_successor(
         &self,
         service: &Service,
@@ -612,7 +619,9 @@ impl Manager {
             (role, terminal, location, record, row)
         };
         #[cfg(test)]
-        self.pass_gate(args.role_id);
+        if args.source.stands() {
+            self.pass_gate(args.role_id);
+        }
         let pick = &args.pick;
         let account = || {
             let db = store.lock().expect("store poisoned");
@@ -636,7 +645,15 @@ impl Manager {
                 env: &env,
                 codex_openai_thread: false,
             };
-            service.check_new_session(&account()?, location.cwd.as_path(), billing)?;
+            let cwd = location.cwd.as_path();
+            if args.source.stands() {
+                service.check_new_session(&account()?, cwd, billing)?;
+            } else {
+                service.check_payer(&account()?, cwd, billing)?;
+            }
+        }
+        if !args.source.stands() {
+            return Ok(());
         }
         let judged = by_time(args.recovery.as_ref());
         let mut launch = plan_successor(service, role, terminal, location, &record, &row, judged)?;
@@ -671,7 +688,7 @@ impl Manager {
                     // A person's press by the plan is a start they asked for (accounts.md 4.4).
                     // One that takes the role's earlier kept choice passes as for a move.
                     let asked = args.by_plan && !by_core(&receipt.request.principal);
-                    let gates = if asked { Gates::Asked } else { Gates::Strict };
+                    let gates = if asked { Gates::Pressed } else { Gates::Strict };
                     let press =
                         managed_plan::route::Press::relaunch(service, &db, receipt, args, gates)?;
                     let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
@@ -1655,7 +1672,7 @@ fn plan_successor(
     role.effort.clone_from(&to.effort);
     role.patch_profile(request.profile);
     let prompt = handover::first_prompt(
-        &role.title,
+        role.shown_title(),
         &request.from,
         Uuid::parse_str(&row.id).map_err(|_| internal())?,
         row.note.state == NoteState::Received,
@@ -1684,7 +1701,7 @@ fn plan_successor(
             resume: None,
             gated: true,
             gates_judged,
-            asked,
+            gates: if asked { Gates::Pressed } else { Gates::Strict },
             codex_rights: None,
         },
     )?;

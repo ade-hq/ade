@@ -113,6 +113,8 @@ export function stopWords(
       return words.limitReset;
     case "no_account":
       if (why.goes_on) return words.noAccountGoesOn(until);
+      if (why.unanswered)
+        return words.unanswered(strings.accounts.clients[why.unanswered]);
       if (why.wait_over) return words.waitOver;
       return until ? words.noAccountUntil(until) : words.noAccount;
     case "gate_stop":

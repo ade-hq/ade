@@ -3,7 +3,6 @@
 //! agent again, so each is told from here.
 use super::*;
 use crate::{
-    accounts::gate::managed,
     store::{EndReason, Episode, GenerationRecord, account_plan::AccountPlanMode},
     supervisor::{duty, now},
     wire::{
@@ -497,7 +496,7 @@ fn left_the_plan(store: &Store, episode: &Episode) -> Result<bool, StoreError> {
     };
     let saved = store.project_account_plan(&episode.project_id)?;
     Ok(saved.mode == AccountPlanMode::Managed
-        && managed::entry(&saved.plan, &account.account_id).is_none())
+        && store.outside_plan(&saved.plan, &episode.role_id, &account.account_id)?)
 }
 
 /// Whether the recovery of the agent which ended as generation `n` waits for a sign-in: no time is
@@ -633,6 +632,8 @@ pub(crate) struct AfterStop {
     pub(crate) no_account: bool,
     pub(crate) goes_on: bool,
     pub(crate) until: Option<Timestamp>,
+    /// The client of another account that did not say who is signed in there.
+    pub(crate) unanswered: Option<AccountClient>,
 }
 
 /// Whether no start of this client can be made now: its program is not found. There is nothing to
@@ -672,6 +673,7 @@ pub(crate) fn after_stop(
             no_account: true,
             goes_on: way.goes_on,
             until: way.until,
+            unanswered: way.unanswered,
         });
     }
     // While the recovery waits for a sign-in no return is promised, as in the record.
@@ -686,6 +688,7 @@ pub(crate) fn after_stop(
         no_account: false,
         goes_on,
         until: own.and_then(|own| own.until),
+        unanswered: None,
     })
 }
 

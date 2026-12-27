@@ -2,6 +2,7 @@
 // from `project.list`/`worktree.list` state, kept live by one
 // `events.subscribe` (core-ipc.md 7.4), and the core's actions on them.
 import { createMemo, createSignal, untrack } from "solid-js";
+import { shownRoleTitle } from "../team/role-titles";
 import { showLocalIcons } from "../clients/marks";
 import { nameAccounts } from "../core/comes-back";
 import { readStoreStartup, type StoreStartup } from "../core/store-diagnostics";
@@ -893,6 +894,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     shownConnection: shown,
     planAvailable: () =>
       untrack(shown)?.welcome.features.includes("account_plan") ?? false,
+    planAllAvailable: () =>
+      untrack(shown)?.welcome.features.includes("account_plan_all") ?? false,
     getPlan: (projectId) =>
       ask("account.plan.get", projectId ? { project_id: projectId } : {}),
     savePlan: (args) => ask("account.plan.set", args),
@@ -990,8 +993,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       await live().request("control.session.end", { name });
     },
     role: (roleId) => store.roles().find((role) => role.id === roleId)?.control,
-    roleTitle: (roleId) =>
-      store.roles().find((role) => role.id === roleId)?.title,
+    roleTitle: (roleId) => {
+      const role = store.roles().find((role) => role.id === roleId);
+      return role && shownRoleTitle(role);
+    },
     localRoleSettings: () => client?.welcome.principal.kind === "owner",
     standingRole: (roleId) =>
       !!store.roles().find((role) => role.id === roleId)?.standing,
@@ -1008,10 +1013,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         .filter(
           (role) => role.project_id === projectId && role.removed_at === null,
         )
-        .map(({ id, title, control }) => ({
-          id,
-          title,
-          duty: control?.set === "duty",
+        .map((role) => ({
+          id: role.id,
+          title: shownRoleTitle(role),
+          duty: role.control?.set === "duty",
         })),
     async setRecovery(args) {
       await live().request("role.recovery.set", args, ({ role }) =>

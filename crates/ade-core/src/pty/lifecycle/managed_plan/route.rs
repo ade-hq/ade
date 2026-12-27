@@ -108,8 +108,11 @@ pub(in crate::pty::lifecycle) struct Press {
     full: Option<String>,
     /// Absent for a preview, which writes nothing.
     asked: Option<Asked>,
-    /// `Gates::Asked` where somebody asked for the press, which a preview answers for.
+    /// `Gates::Pressed` for a preview: it answers for the person's press.
     gates: Gates,
+    asker: Asker,
+    /// An agent asked for the start and no person: the client says first who pays.
+    unpressed: bool,
 }
 
 /// The person's choice, looked at for this press.
@@ -198,7 +201,7 @@ fn unusable(account: &str, reason: &str) -> super::super::Failure {
 }
 
 /// Whether the account cannot start now, unlike a failure to find that out.
-fn stands_in_the_way(cause: &super::super::Failure) -> bool {
+pub(super) fn stands_in_the_way(cause: &super::super::Failure) -> bool {
     matches!(
         cause.code,
         ErrorCode::AccountUnusable
@@ -212,7 +215,7 @@ fn stands_in_the_way(cause: &super::super::Failure) -> bool {
 
 /// The checks of a start on a named account: its hold, home, sign-in and gates. A preview reads
 /// what is stored and asks no vendor.
-fn startable(
+pub(super) fn startable(
     service: &Service,
     db: &SharedStore,
     project: &str,
@@ -227,7 +230,7 @@ fn startable(
     };
     // A preview drops what is unknown, which a press may learn by asking. Of an account that
     // nobody can ask there is nothing to learn: the form shows what the press will judge.
-    let stored = preview && !(gates == Gates::Asked && unaskable);
+    let stored = preview && !(gates.asked() && unaskable);
     service.resolve_account_gated(
         &ResolveArgs {
             client,
@@ -243,6 +246,24 @@ fn startable(
         service.plan_start_gates(account, Some(project))?;
     }
     Ok(())
+}
+
+/// The same for a form, by the plan that it shows and that nobody has saved yet.
+pub(super) fn startable_by_draft(
+    service: &Service,
+    db: &SharedStore,
+    (project, draft): (&str, &AccountPlan),
+    (client, account): (AccountClient, &str),
+) -> Result<()> {
+    gate::refuse_held(&db.lock().expect("store poisoned"), account)?;
+    let args = ResolveArgs {
+        client,
+        account_id: Some(account.into()),
+        role_id: None,
+        project_id: Some(project.into()),
+    };
+    service.resolve_account_gated(&args, Gates::Skipped, true)?;
+    service.draft_start_gates(account, (project, draft))
 }
 
 /// The checks of a start on the account the person chose earlier.
@@ -297,6 +318,14 @@ impl Press {
         let mut press = Self::of(service, store, role, plan)?;
         press.asked = Some(asked);
         press.gates = gates;
+        press.asker = match gates {
+            // A press that passes as a move takes no account without a number.
+            Gates::Strict | Gates::Skipped => Asker::Core,
+            Gates::Asked | Gates::AskedOnOwn | Gates::Pressed => {
+                Asker::of(store, &request.principal)?
+            }
+        };
+        press.unpressed = !is_person(&request.principal);
         if args.session == AdapterSessionMode::Resume {
             // A session outside the registered accounts stays where the launch finds it.
             if !press.goes_on(store)? {
@@ -360,7 +389,9 @@ impl Press {
             managed: false,
             stays: false,
             asked: None,
-            gates: Gates::Asked,
+            gates: Gates::Pressed,
+            asker: Asker::Person,
+            unpressed: false,
         })
     }
 
@@ -402,12 +433,13 @@ impl Press {
     /// The account this press starts on, or why it starts on none.
     pub fn route(&self, service: &Service, db: &SharedStore) -> Result<Route> {
         if let Some(source) = self.source.as_ref().filter(|_| self.stays) {
+            let unchecked = self.unchecked(service, db)?.is_some();
             // The caller weighs it with the wait that this restart answers (`check_go_on`).
             return Ok(Route {
                 account_id: source.account_id.clone(),
                 client: source.client,
                 pick: None,
-                non_metered: true,
+                non_metered: !unchecked,
             });
         }
         if let Some(chosen) = self.chosen(service, db, false)?
@@ -534,7 +566,32 @@ impl Press {
             return Err(unusable(id, "metered"));
         }
         self.own_account(service, db, source, preview)?;
-        self.own_room(service, db, source, preview)
+        self.own_room(service, db, source, preview)?;
+        if self.unpressed && !preview {
+            // Last, so that nothing waits between the answer and the start.
+            self.own_account_pays(service, db, source)?;
+        }
+        Ok(())
+    }
+
+    /// A key would pay for the session's own account: it does not go on there by the plan. A client
+    /// that gives no answer sends the session nowhere.
+    fn own_account_pays(&self, service: &Service, db: &SharedStore, source: &Source) -> Result<()> {
+        let id = source.account_id.as_str();
+        let row = {
+            let store = db.lock().expect("store poisoned");
+            store.account(id).map_err(store_failure)?
+        };
+        let row = row.ok_or_else(changed)?;
+        moves::check_own_account_pays(service, &row, &source.id, &self.cwd).map_err(|cause| {
+            if accounts::moves::no_answer(&cause) {
+                payer_unanswered(id)
+            } else if stands_in_the_way(&cause) {
+                unusable(id, "billing_unverified")
+            } else {
+                cause
+            }
+        })
     }
 
     /// Room on the session's own account by the start bound. A reading that stays unknown sends
@@ -597,9 +654,60 @@ impl Press {
             && moves::check_resume_history(service, adapter, &to, &source.id).is_ok())
     }
 
+    /// The account of a project on all accounts where no checked one can do this work
+    /// (`unchecked_account`). A session goes on where it is.
+    fn unchecked(
+        &self,
+        service: &Service,
+        db: &SharedStore,
+    ) -> Result<Option<(AccountClient, String)>> {
+        let plan = &self.plan.plan;
+        if plan.accounts.is_none() {
+            return Ok(None);
+        }
+        let (kind, _) = active_route(db, &self.role)?;
+        let source = self.source.as_ref();
+        if source.is_some_and(|source| gate::managed::entry(plan, &source.account_id).is_none()) {
+            return Ok(None);
+        }
+        let bound = source.map(|source| source.client).or(self.client);
+        let store = db.lock().expect("store poisoned");
+        let project = (self.role.project_id.as_str(), plan);
+        let clients = (bound, Some(self.role.client));
+        let found = super::unchecked_account(service, &store, project, kind, clients)?;
+        let Some(source) = source else {
+            return Ok(found);
+        };
+        let own = store.account(&source.account_id).map_err(store_failure)?;
+        let open = own.as_ref().is_some_and(accounts::moves::unchecked);
+        Ok(found
+            .filter(|_| open)
+            .map(|_| (source.client, source.account_id.clone())))
+    }
+
     /// The account without the person's choice: the session's own one while it has room, then the
     /// plan's pick. The pick stands from here on, whatever other account gets better meanwhile.
     fn by_plan(&self, service: &Service, db: &SharedStore, preview: bool) -> Result<Route> {
+        if let Some((client, account_id)) = self.unchecked(service, db)? {
+            if let Some(source) = &self.source {
+                self.own_account(service, db, source, preview)?;
+            } else {
+                let to = (client, account_id.as_str());
+                startable(
+                    service,
+                    db,
+                    &self.role.project_id,
+                    to,
+                    (preview, self.gates),
+                )?;
+            }
+            return Ok(Route {
+                account_id,
+                client,
+                pick: None,
+                non_metered: false,
+            });
+        }
         let mut excluded = BTreeSet::new();
         let mut own = None;
         if let Some(source) = &self.source {
@@ -662,7 +770,9 @@ impl Press {
                         refresh: !preview,
                         own: own.clone(),
                         proven: None,
-                        unasked: self.gates == Gates::Asked,
+                        asker: self.asker.clone(),
+                        new_agent: false,
+                        new_project: false,
                     },
                     self.asked.clone(),
                 ),
@@ -691,6 +801,20 @@ impl Press {
                     excluded.insert(id);
                     continue;
                 }
+            }
+            // A session that goes to another account has just been admitted there by the same question.
+            if self.source.is_none()
+                && self.unpressed
+                && !preview
+                && let Err(cause) = check_unpressed(service, db, &pick, &self.cwd)
+            {
+                if accounts::moves::no_answer(&cause) {
+                    forbidden = Some(payer_unanswered(&id));
+                } else if !stands_in_the_way(&cause) {
+                    return Err(cause);
+                }
+                excluded.insert(id);
+                continue;
             }
             return Ok(Route {
                 account_id: id,
@@ -809,7 +933,10 @@ pub(in crate::pty::lifecycle) fn again(
         refresh: true,
         own: None,
         proven: None,
-        unasked: asked,
+        // Only a person replaces an agent so.
+        asker: if asked { Asker::Person } else { Asker::Core },
+        new_agent: false,
+        new_project: false,
     };
     // It goes on with the decision the replacement was admitted with.
     choose_with(service, db, plan, request, review, cwd, (scan, None)).map(Some)
@@ -853,7 +980,7 @@ pub(super) fn preview_launch(
             "retry_at": details.and_then(until_of),
         })
     });
-    let (mut overloaded, mut slowed) = (None, None);
+    let (mut overloaded, mut slowed, mut skipped) = (None, None, Vec::new());
     let (next, reason, retry_at) = match press.by_plan(service, db, true) {
         Ok(route) => {
             // Only a model that the person named starts anyway, and then they have to know.
@@ -881,6 +1008,7 @@ pub(super) fn preview_launch(
         }
         Err(cause) if cause.code == ErrorCode::NoAccount || stands_in_the_way(&cause) => {
             slowed = cause.details.get(SLOWED_FROM).cloned();
+            skipped = passed_over(&cause);
             (None, Some(reason_of(&cause)), until_of(&cause.details))
         }
         Err(cause) => return Err(cause),
@@ -899,7 +1027,7 @@ pub(super) fn preview_launch(
         None => (reason, retry_at),
     };
     let mut answer = crate::ipc::object(json!({
-        "outcome": null, "active": null, "limits": [], "skipped": [],
+        "outcome": null, "active": null, "limits": [], "skipped": skipped,
         "next": next, "reason": reason, "retry_at": retry_at,
         "auto_move": press.plan.plan.auto_move,
         "choice": choice,
@@ -908,19 +1036,36 @@ pub(super) fn preview_launch(
     Ok(answer)
 }
 
-/// The reason that stands in the way, for a refusal of the plan the first of its accounts.
-fn reason_of(cause: &super::super::Failure) -> String {
-    let first = cause
+/// The accounts that a refusal of the plan weighed, each with the first reason against it.
+fn weighed(cause: &super::super::Failure) -> impl Iterator<Item = (&str, &str)> {
+    cause
         .details
         .get("candidates")
         .and_then(serde_json::Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|item| item["account_id"].is_string())
-        .find_map(|item| {
+        .filter_map(|item| {
             let reasons = item["reasons"].as_array()?;
-            reasons.iter().find(|reason| *reason != EXCLUDED)?.as_str()
-        });
+            let reason = reasons
+                .iter()
+                .find(|reason| *reason != EXCLUDED)?
+                .as_str()?;
+            Some((item["account_id"].as_str()?, reason))
+        })
+}
+
+/// The same for a form: every account once, though it was weighed with several models.
+fn passed_over(cause: &super::super::Failure) -> Vec<serde_json::Value> {
+    let mut seen = BTreeSet::new();
+    weighed(cause)
+        .filter(|(id, _)| seen.insert(*id))
+        .map(|(id, reason)| json!({"account_id": id, "reason": reason}))
+        .collect()
+}
+
+/// The reason that stands in the way, for a refusal of the plan the first of its accounts.
+pub(super) fn reason_of(cause: &super::super::Failure) -> String {
+    let first = weighed(cause).next().map(|(_, reason)| reason);
     first
         .or_else(|| cause.details.get("reason")?.as_str())
         // A refused move target names its reason per account.
@@ -930,7 +1075,7 @@ fn reason_of(cause: &super::super::Failure) -> String {
         .to_owned()
 }
 
-fn until_of(details: &crate::wire::JsonObject) -> Option<String> {
+pub(super) fn until_of(details: &crate::wire::JsonObject) -> Option<String> {
     ["until", "retry_at", "resets_at"]
         .into_iter()
         .find_map(|name| details.get(name)?.as_str())

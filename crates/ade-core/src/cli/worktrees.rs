@@ -700,8 +700,8 @@ fn why(folder: &Value, plan: &Value, names: &Names, args: &Args) -> Vec<String> 
         "in_use" => {
             let found = of("terminal_ids", &|id| {
                 let terminal = find(&names.terminals["terminals"], "id", id)?;
-                let title = terminal["title_user"].as_str();
-                title.or(terminal["title"].as_str()).map(str::to_owned)
+                let title = terminal["title"].as_str();
+                title.or(terminal["title_user"].as_str()).map(str::to_owned)
             });
             match found.as_slice() {
                 [] => "A terminal is open here. Finish the work in it.".into(),

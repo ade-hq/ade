@@ -21,6 +21,7 @@ import {
   launchErrorText,
   launchLine,
   newSessionPair,
+  chargedHint,
   planItem,
   planPick,
   refusedBeforePress,
@@ -28,6 +29,7 @@ import {
   shownArgs,
   startsNobody,
   unnamedReason,
+  withCharged,
   type AttemptedLaunch,
   type LaunchPreview,
 } from "./launch-account";
@@ -457,4 +459,56 @@ test("the client field says nothing of a limit until the plan is read", () => {
   );
   expect(clientAtLimit("keeps_client", undefined, true)).toBeUndefined();
   expect(clientAtLimit("changes_client", undefined, false)).toBeUndefined();
+});
+
+// ADE-946: the only account has room, and only the person starts an agent on it.
+test("a plan that leaves its account to the person says so, not that none has room", () => {
+  const listed = (id: string) =>
+    ({
+      id,
+      label: name(id),
+      kind: "subscription",
+      client: "claude_code",
+      overage: "possible",
+      sign_in: { state: "signed_in", method: "claude.ai" },
+    }) as Common_Account;
+  const answer = (ids: string[], retry_at: string | null = null) =>
+    withCharged(
+      {
+        next: null,
+        reason: "metered",
+        retry_at,
+        skipped: ids.map((account_id) => ({ account_id, reason: "metered" })),
+      } as unknown as Parameters<typeof withCharged>[0],
+      { list: () => ids.map(listed) },
+    );
+  const { leftToPerson } = strings.accounts.extraCharges;
+  const one = answer(["a"]);
+  for (const chosen of [undefined, "claude_code"] as const) {
+    // The list asks for an account, and the sentence stands under it.
+    expect(planItem(one, name, chosen)).toBe(strings.wizard.core.pickAccount);
+    expect(unnamedReason(one, chosen)).toBe(`${leftToPerson(["A"])}.`);
+  }
+  expect(chargedHint(one)).toBe(`${leftToPerson(["A"])}.`);
+  expect(chargedHint(preview("a"))).toBeUndefined();
+  expect(launchLine(one, "new", undefined, name)).toBe(
+    `${leftToPerson(["A"])}.`,
+  );
+  // Another account waits for its limit: the person can act on this one now, so only it is named.
+  expect(unnamedReason(answer(["a"], until))).toBe(`${leftToPerson(["A"])}.`);
+  // An answer with an account has nothing to explain.
+  const named = preview("a");
+  expect(withCharged(named, { list: () => [listed("a")] })).toBe(named);
+});
+
+test("the names of the accounts are joined, and of many only three are said", () => {
+  const { leftToPerson } = ru.accounts.extraCharges;
+  expect(leftToPerson(["A", "B"])).toContain("На аккаунтах «A» и «B» возможна");
+  expect(leftToPerson(["A", "B", "C"])).toContain("«A», «B» и «C» возможна");
+  expect(leftToPerson(["A", "B", "C", "D", "E"])).toContain(
+    "«A», «B», «C» и ещё 2 возможна",
+  );
+  expect(en.accounts.extraCharges.leftToPerson(["A", "B"])).toContain(
+    "on “A” and “B”, so",
+  );
 });

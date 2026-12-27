@@ -183,7 +183,7 @@ fn require_idle(store: &Store, id: &str) -> Result<()> {
 fn agent(role: &AdapterRole) -> Agent {
     Agent {
         role_id: role.id.clone(),
-        title: role.title.clone(),
+        title: role.shown_title().into(),
         client: role.client,
     }
 }
@@ -390,7 +390,9 @@ pub(crate) fn set(
             TaskMailbox::Owner,
             format!(
                 "{} bound «{}» to Run: {}",
-                role.title, binding.label, binding.command
+                role.shown_title(),
+                binding.label,
+                binding.command
             ),
         )
     });

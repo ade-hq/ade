@@ -315,7 +315,7 @@ pub(crate) fn apply(
         let profile = entities::role_profile(connection, &role.row.id)?;
         result.permissions.push(ImportedPermission {
             role_id: role.row.id.clone(),
-            title: role.row.title.clone(),
+            title: role.row.shown_title().into(),
             permission: profile.unwrap_or_default().permission,
         });
     }

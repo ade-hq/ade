@@ -449,7 +449,7 @@ impl Build<'_> {
     fn header(&self) -> String {
         format!(
             "# Handover for {}\n\nProject: {}\nWorktree: {}\nFrom: {} ({}, effort {}, account {}, session {})\nTo: {} ({}, effort {}, account {})\nTime: {}\nHandover: {}\n",
-            self.role.title,
+            self.role.shown_title(),
             self.project_name,
             self.root.display(),
             wire_name(self.from.client),
@@ -470,7 +470,7 @@ impl Build<'_> {
         let mut text = format!(
             "Key: {}\nTitle: {}\nAgent mode: {}\n",
             self.role.key,
-            self.role.title,
+            self.role.shown_title(),
             wire_name(self.mode)
         );
         if let Some(standing) = self.role.standing {
@@ -575,7 +575,7 @@ impl Build<'_> {
     }
 
     fn prompt(&self, has_note: bool) -> String {
-        first_prompt(&self.role.title, self.from, self.id, has_note)
+        first_prompt(self.role.shown_title(), self.from, self.id, has_note)
     }
 }
 

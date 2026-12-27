@@ -269,8 +269,8 @@ impl Notifications {
             .and_then(|id| store.project(id).ok().flatten());
         let project = project.map_or_else(|| "adehq".into(), |project| project.name);
         let agent = match &card.requester {
-            ControlRequester::Role { title, .. } => title.clone(),
-            ControlRequester::Cli { .. } => "CLI".into(),
+            ControlRequester::Role { title, .. } => title,
+            ControlRequester::Cli { .. } => "CLI",
         };
         let language = Language::chosen(service);
         let (text, label) = Asks::Permission.words(language);

@@ -8,49 +8,60 @@ import {
   onCleanup,
   onSettled,
   untrack,
+  useContext,
 } from "solid-js";
-import type { AccountActions, CoreActions } from "../data/projects-source";
 import { ErrorMessage, createAction, createAnswerView } from "../core/parts";
 import { sameStamp } from "../data/kept";
-import { ClientName } from "../clients/ClientMark";
+import type { AccountActions, CoreActions } from "../data/projects-source";
+import { cutShort } from "../data/start-reason";
 import { CoreError } from "../ipc/client";
 import type {
-  Common_AccountPlan as Plan,
-  Common_AccountPlanLimits as Limits,
+  Common_AccountProjectSettings as OldSettings,
   Common_account_plan_result as Saved,
+  Pick_hold as Hold,
 } from "../ipc/wire.generated";
-import { Dropdown } from "../shell/Dropdown";
-import { ChevronDown, TrashIcon } from "../shell/icons";
-import { MoreMenu } from "../shell/MoreMenu";
+import { runningAccounts } from "../overview/limit-rings";
+import { namesByAccount, workingAgents } from "../overview/working-agents";
 import { strings } from "../strings";
-import {
-  emptyProjectPlanText,
-  planHasNoAccounts,
-  projectPlanHasNoAccounts,
-} from "./empty-project-plan";
 import { createPacer, LIMITS_MS } from "../usage/refresh";
+import { UsageSourceContext } from "../usage/usage-source";
 import {
-  AccountPlanStatus,
+  accountsOf,
+  changed,
+  choiceOf,
+  chosenIds,
+  endedLimits,
+  leaving,
+  moved,
+  outsideBefore,
+  pickable,
+  planOf,
+  rowOrder,
+  samePlan,
+  toggled,
+  uncheckedCharges,
+  withAll,
+  type AccountChoice,
+} from "./account-choice";
+import { AccountChoiceRow } from "./AccountChoiceRow";
+import {
   PLAN_RETRY_MS,
   planReadRefusal,
-  PlanGate,
-  planReason,
-  roleTitle,
   usePlanPreview,
 } from "./AccountPlanStatus";
 import {
-  limitLeavesOut,
-  notCounted,
-  notStopped,
-  rowNote,
-  unmeasured,
-  unmeasuredName,
-  zeroLimitNote,
-} from "./unmeasured";
+  emptyProjectPlanText,
+  projectPlanHasNoAccounts,
+} from "./empty-project-plan";
+import { ExtraChargesDialog } from "./ExtraCharges";
+import { unmeasured, unmeasuredName } from "./unmeasured";
 
 const text = strings.accounts.plan;
-const empty: Plan = { auto_move: false, allowed: [], overflow: [] };
-type Pool = "allowed" | "overflow";
+const words = strings.accounts.choice;
+/** More rows than this fold behind «Показать все» where the list is only to read. */
+const foldFrom = 4;
+const idleShown = 3;
+const SLOW_CHECK_MS = 500;
 
 export function PercentField(props: {
   label: string;
@@ -96,15 +107,25 @@ export function PercentField(props: {
   );
 }
 
+interface Draft {
+  revision: number;
+  choice: AccountChoice;
+  /** It differs from what was saved when it was last edited. */
+  changed: boolean;
+}
+
+/** «На каких аккаунтах работает проект», and the same choice for new projects. */
 export function AccountPlanEditor(props: {
   core: CoreActions;
   actions: AccountActions;
+  /** Absent for new projects. */
   projectId?: string;
-  legacy?: () => import("@solidjs/web").JSX.Element;
 }) {
   const title = createUniqueId();
-  const emptySaveHint = createUniqueId();
-  const primaryAccountChoice = createUniqueId();
+  const modeName = createUniqueId();
+  const listId = createUniqueId();
+  const nobodyId = createUniqueId();
+  let section: HTMLElement | undefined;
   onSettled(() => {
     if (props.projectId && location.hash === "#project-account-plan")
       document.getElementById("project-account-plan")?.scrollIntoView();
@@ -112,61 +133,160 @@ export function AccountPlanEditor(props: {
   const action = createAction(props.core);
   const answer = createAnswerView(action.error, action.running);
   const [saved, setSaved] = createSignal<Saved>();
-  const [draft, setDraft] = createSignal<{
-    revision: number;
-    plan: Plan | null;
-  }>();
+  /** The settings of before this choice, for a project that has none; null: this core has none. */
+  const [old, setOld] = createSignal<OldSettings | null>();
+  const [holds, setHolds] = createSignal<readonly Hold[]>([]);
+  const [draft, setDraft] = createSignal<Draft>();
+  const [note, setNote] = createSignal<string>();
   const [loadError, setLoadError] = createSignal<CoreError>();
   const [retrying, setRetrying] = createSignal(false);
   const [readAfterConflict, setReadAfterConflict] = createSignal(false);
-  const [role, setRole] = createSignal("");
-  const [drag, setDrag] = createSignal<{ pool: Pool; id: string }>();
-  const account = (id: string) =>
-    props.actions.list().find((row) => row.id === id);
-  const accountName = (id: string) => account(id)?.label ?? text.removed;
-  const plan = () => (draft() ? draft()?.plan : saved()?.plan) ?? empty;
-  const emptyDraft = () => {
-    const edited = draft()?.plan;
-    return edited != null && planHasNoAccounts(edited, props.actions.list());
-  };
-  const clients = () =>
-    new Set(
-      [...plan().allowed, ...plan().overflow]
-        .map((row) => row.client)
-        .filter(Boolean),
-    );
+  const [limitOpen, setLimitOpen] = createSignal<string>();
+  const [all, setAll] = createSignal(false);
+  const [asking, setAsking] = createSignal(false);
+  const [drag, setDrag] = createSignal<string>();
+
   const projectId = () => props.projectId;
-  const roles = () => saved()?.roles ?? [];
-  const roleId = () =>
-    roles().find((item) => item.id === role())?.id ?? roles()[0]?.id;
-  const previewPlan = createMemo(() => {
-    const edited = draft()?.plan;
-    const current = saved();
-    // Opening a managed plan for editing leaves its preview inputs intact.
-    return current?.mode === "managed" && edited === current.plan
+  const accounts = () => props.actions.list();
+  const accountById = (id: string) => accounts().find((row) => row.id === id);
+  const read = () => (projectId() ? text : text.forNew);
+  /** A refusal without words of its own says nothing beside the line that the read repeats. */
+  const shownError = () => {
+    const error = loadError();
+    if (!error || !retrying()) return error;
+    const { code, details } = error.payload;
+    return planReadRefusal(code, details, read()) === read().readRefused
       ? undefined
-      : (edited ?? undefined);
+      : error;
+  };
+  const legacy = () => saved()?.mode === "legacy";
+  /** The accounts that the project had chosen before there was this choice, in their order. */
+  const oldList = createMemo(
+    () =>
+      (legacy() ? (old()?.allowed ?? []) : [])
+        .map((row) => row.account_id)
+        .filter((id) => accountById(id)),
+    { equals: sameStamp },
+  );
+  const base = createMemo(() => {
+    const choice = choiceOf(saved()?.plan ?? null, accounts(), oldList());
+    // A core that does not know «all» has only the list.
+    return choice.all && !props.actions.planAllAvailable()
+      ? { ...choice, all: false }
+      : choice;
   });
+  const dirty = () => !!draft()?.changed;
+  const choice = () => {
+    const edited = draft();
+    return edited && (edited.changed || edited.revision === saved()?.revision)
+      ? edited.choice
+      : base();
+  };
+  /** Before any choice was made: the page says how it is now. */
+  const now = () => legacy() && !dirty();
+  const choosing = () => !now() && !choice().all;
+  const oldLimit = () => old()?.limit_share_percent ?? null;
+  /** The old limit stood on what is measured. */
+  const limitFor = (id: string) => {
+    const account = accountById(id);
+    return legacy() && account?.kind === "subscription" && !unmeasured(account)
+      ? oldLimit()
+      : null;
+  };
+
+  /** The answer to a save was lost, and the plan read anew is the one that was sent. */
+  const arrived = () => {
+    const edited = draft();
+    const value = saved();
+    return (
+      !!edited?.changed &&
+      !!value &&
+      value.mode !== "legacy" &&
+      value.revision !== edited.revision &&
+      samePlan(edited.choice, base(), accounts())
+    );
+  };
+  const conflict = () =>
+    !arrived() &&
+    ((dirty() && saved()?.revision !== draft()?.revision) ||
+      (action.error() instanceof CoreError &&
+        (action.error() as CoreError).code === "conflict"));
+  const nobody = () =>
+    dirty() && !choice().all && chosenIds(choice(), accounts()).length === 0;
+  const locked = () =>
+    action.running() || readAfterConflict() || !!loadError() || !!conflict();
+
+  const usage = useContext(UsageSourceContext);
+  const watch = usage.watchLimits(() => {
+    const project = projectId();
+    return project ? { projectId: project, reads: "all" } : null;
+  });
+  const readings = () => watch.result()?.accounts ?? [];
+  const limitsOf = (id: string) =>
+    readings().find(({ account_id }) => account_id === id);
+  const terminals = () => {
+    const project = projectId();
+    return project ? props.core.terminals(project) : [];
+  };
+  const agents = createMemo(() => {
+    const project = projectId();
+    const result = watch.result();
+    if (!project) return [];
+    return workingAgents({
+      terminals: terminals(),
+      roles: props.core.liveRoles?.(project) ?? [],
+      ...(result
+        ? {
+            running: runningAccounts(readings(), {
+              projectId: project,
+              terminals: terminals(),
+            }),
+          }
+        : {}),
+    });
+  });
+  const working = createMemo(() => namesByAccount(agents()));
+  const heldUntil = (id: string) =>
+    holds().find(
+      (hold) =>
+        hold.account_id === id &&
+        !hold.lifted &&
+        Date.parse(hold.until) > Date.now(),
+    )?.until;
+
+  const sent = createMemo(
+    () => (dirty() && !nobody() ? planOf(choice(), accounts()) : undefined),
+    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
   const preview = usePlanPreview({
-    actions: () => props.actions,
+    actions: () => (sent() ? props.actions : null),
     projectId,
-    roleId,
-    plan: previewPlan,
+    roleId: () => saved()?.roles[0]?.id,
+    plan: sent,
     version: () => [
       saved(),
-      props.actions.list(),
+      accounts(),
       ...(props.core.liveRoles?.(projectId() ?? "") ?? []),
       props.core.terminalClient(),
     ],
   });
-  const limits = () =>
-    preview.result()?.limits ??
-    (draft() && preview.error() ? [] : (saved()?.limits ?? []));
-  const status = (id: string) => limits().find((row) => row.account_id === id);
-  const conflict = () =>
-    (draft() && saved()?.revision !== draft()?.revision) ||
-    (action.error() instanceof CoreError &&
-      (action.error() as CoreError).code === "conflict");
+  /** Said only when the answer is late: most come at once, and a line that flashes tells nothing. */
+  const [slowCheck, setSlowCheck] = createSignal(false);
+  createEffect(
+    () => !!sent() && preview.loading() && !preview.result(),
+    (waits) => {
+      setSlowCheck(false);
+      if (!waits) return;
+      const timer = setTimeout(() => setSlowCheck(true), SLOW_CHECK_MS);
+      return () => clearTimeout(timer);
+    },
+  );
+  const status = (id: string) =>
+    (dirty()
+      ? (preview.result()?.limits ??
+        (preview.error() ? [] : (saved()?.limits ?? [])))
+      : (saved()?.limits ?? [])
+    ).find((row) => row.account_id === id);
 
   let active = true;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -190,9 +310,32 @@ export function AccountPlanEditor(props: {
     const wanted = () =>
       active &&
       sameStamp(untrack(inputs).slice(0, 3), [actions, project, client]);
+    // The row is only without its line where the holds cannot be read.
+    if (project)
+      client.request("pick.hold.list", {}).then(
+        (reply) => {
+          if (wanted()) setHolds(reply.holds ?? []);
+        },
+        () => undefined,
+      );
     try {
       const value = await actions.getPlan(project);
+      const settings =
+        value.mode === "legacy" && project
+          ? await actions.getProject(project).then(
+              (reply) => reply.settings,
+              (error: unknown) => {
+                if (
+                  error instanceof CoreError &&
+                  error.payload.retryable === false
+                )
+                  return null;
+                throw error;
+              },
+            )
+          : null;
       if (!wanted()) return;
+      setOld(settings);
       setSaved((current) =>
         current && current.revision > value.revision ? current : value,
       );
@@ -225,7 +368,11 @@ export function AccountPlanEditor(props: {
     ) {
       if (previous && !sameStamp(previous.slice(0, 2), [actions, project])) {
         setSaved(undefined);
-        setDraft(undefined);
+        setOld(undefined);
+        setHolds([]);
+        drop();
+        setNote(undefined);
+        setAll(false);
         setReadAfterConflict(false);
       }
       setLoadError(undefined);
@@ -235,789 +382,665 @@ export function AccountPlanEditor(props: {
       pacer.poke();
     }
   });
+  // A reset changes the rings by the clock alone, with no event: the lines under them, which the
+  // core answers with the plan, are read again with them. Else a row says that a limit is used up
+  // beside a ring that has room.
+  createEffect(
+    () => watch.result()?.as_of,
+    (readAt, before) => {
+      if (before && readAt && before !== readAt) pacer.poke();
+    },
+  );
   onCleanup(() => {
     active = false;
     clearTimeout(retry);
     pacer.stop();
   });
 
-  function change(update: (plan: Plan) => Plan) {
-    setDraft(
-      (current) =>
-        current && { ...current, plan: update(current.plan ?? empty) },
-    );
-  }
-
-  function move(pool: Pool, id: string, target: number) {
-    change((current) => {
-      const rows = [...current[pool]];
-      const index = rows.findIndex((row) => row.account_id === id);
-      if (index < 0 || target < 0 || target >= rows.length || index === target)
-        return current;
-      const [row] = rows.splice(index, 1);
-      if (row) rows.splice(target, 0, row);
-      return { ...current, [pool]: rows };
-    });
-  }
-
-  function patchPrimary(
-    id: string,
-    key: "limit_share_percent" | "five_hour_share_percent",
-    value: number | null,
-  ) {
-    change((current) => ({
-      ...current,
-      allowed: current.allowed.map((row) =>
-        row.account_id === id ? { ...row, [key]: value } : row,
+  // Who keeps an account outside the choice is known to the core alone.
+  const [named, setNamed] = createSignal<Readonly<Record<string, boolean>>>({});
+  const before = createMemo(
+    () =>
+      new Set(
+        accountsOf(
+          legacy() ? { ...base(), all: true } : base(),
+          accounts(),
+        ).map(({ id }) => id),
       ),
-    }));
-  }
-
-  function maximum(id: string, value: Plan["overflow"][number]["maximum"]) {
-    change((current) => ({
-      ...current,
-      overflow: current.overflow.map((row) =>
-        row.account_id === id ? { ...row, maximum: value } : row,
-      ),
-    }));
-  }
-
-  function add(pool: Pool, id: string) {
-    const row = account(id);
-    if (!row || !available().some((item) => item.value === id)) return;
-    change((current) =>
-      pool === "allowed"
-        ? {
-            ...current,
-            allowed: [
-              ...current.allowed,
-              {
-                account_id: id,
-                client: row.client,
-                spend_cap: null,
-                limit_share_percent: null,
-                five_hour_share_percent: null,
-              },
-            ],
-          }
-        : {
-            ...current,
-            overflow: [
-              ...current.overflow,
-              {
-                account_id: id,
-                client: row.client,
-                maximum: null,
-              },
-            ],
-          },
-    );
-  }
-
-  const available = () => {
-    const used = new Set(
-      [...plan().allowed, ...plan().overflow].map((row) => row.account_id),
-    );
-    return props.actions
-      .list()
-      .filter((row) => !used.has(row.id))
-      .map((row) => ({
-        value: row.id,
-        label: `${row.label} · ${strings.accounts.clients[row.client]}`,
-      }));
-  };
-  const windowOptions = (id: string, selected?: string) => {
-    const windows =
-      account(id)?.limits?.windows.map((window) => window.name) ?? [];
-    const names = [
-      ...new Set([
-        ...(windows.length ? windows : ["seven_day"]),
-        ...(selected ? [selected] : []),
-      ]),
-    ];
-    return names.map((value) => ({
-      value,
-      label:
-        value === "seven_day"
-          ? text.weekWindow
-          : value === "five_hour"
-            ? text.shortWindow
-            : value,
-    }));
+  );
+  const unsure = createMemo(
+    () =>
+      dirty() ? outsideBefore(choice(), before(), accounts(), agents()) : [],
+    { equals: sameStamp },
+  );
+  const asked = new Set<string>();
+  createEffect(unsure, (roles) => {
+    const project = untrack(projectId);
+    if (roles.length === 0) {
+      asked.clear();
+      setNamed({});
+      return;
+    }
+    if (!project) return;
+    for (const role_id of roles) {
+      if (asked.has(role_id)) continue;
+      asked.add(role_id);
+      const know = (kept: boolean) => {
+        if (active) setNamed((known) => ({ ...known, [role_id]: kept }));
+      };
+      untrack(() => props.actions)
+        .previewPlan({ project_id: project, role_id })
+        .then(
+          (reply) => know(reply.active?.chosen_by === "person"),
+          () => know(false),
+        );
+    }
+  });
+  const leaves = createMemo(() =>
+    leaving(
+      choice(),
+      before(),
+      accounts(),
+      dirty()
+        ? agents().filter(
+            ({ roleId }) =>
+              !roleId ||
+              !unsure().includes(roleId) ||
+              named()[roleId] !== undefined,
+          )
+        : [],
+      (roleId) => named()[roleId] ?? false,
+    ),
+  );
+  /** «На всех» has no limits of its own, so those of now end with the save. */
+  const lostLimits = () => {
+    if (!dirty() || !choice().all) return null;
+    const lost = legacy()
+      ? oldLimit()
+      : base().all
+        ? null
+        : endedLimits(base());
+    if (lost === null) return null;
+    return lost === "several" ? words.limitsEnd : words.limitEnds(lost);
   };
 
-  function startEdit() {
+  function edit(update: (choice: AccountChoice) => AccountChoice) {
     const value = saved();
-    if (!value || readAfterConflict()) return;
+    if (!value || locked()) return;
     action.clear();
-    setDraft({ revision: value.revision, plan: value.plan ?? empty });
-  }
-
-  function startAddingAccount() {
-    startEdit();
-    queueMicrotask(() => {
-      const choice = document.getElementById(primaryAccountChoice);
-      if (!choice) return;
-      // Explicit scrolling follows the shell's measured sticky-header padding.
-      choice.scrollIntoView({ block: "nearest", inline: "nearest" });
-      choice.focus({ preventScroll: true });
-      choice.click();
+    setNote(undefined);
+    const held = draft();
+    const next = update(choice());
+    setDraft({
+      revision: held?.changed ? held.revision : value.revision,
+      choice: next,
+      changed: value.mode === "legacy" || !samePlan(next, base(), accounts()),
     });
   }
-
-  function cancel() {
-    const refresh = conflict();
+  function drop() {
     setDraft(undefined);
+    setLimitOpen(undefined);
     setDrag(undefined);
     action.clear();
+  }
+  const setMode = (to: boolean) => {
+    const listed = oldList();
+    const first = [
+      ...listed,
+      ...accounts()
+        .map(({ id }) => id)
+        .filter((id) => working().has(id) && !listed.includes(id)),
+    ];
+    setLimitOpen(undefined);
+    edit((held) =>
+      withAll(held, to, accounts(), first, (id) => ({
+        week: limitFor(id),
+        spendCap:
+          old()?.allowed.find((row) => row.account_id === id)?.spend_cap ??
+          null,
+      })),
+    );
+  };
+  /** The button that was pressed is gone, so the focus goes to what it opened. */
+  const start = (to: boolean) => {
+    setMode(to);
+    queueMicrotask(() =>
+      section
+        ?.querySelector<HTMLElement>(
+          "input[type=radio]:checked, .account-choice-tick input",
+        )
+        ?.focus({ preventScroll: true }),
+    );
+  };
+  function cancel() {
+    const refresh = conflict();
+    drop();
     if (refresh) {
       setReadAfterConflict(true);
       reload();
     }
   }
+  const savedNote = (value: Saved) =>
+    value.plan?.accounts === "all" && projectId()
+      ? words.savedAll
+      : words.saved;
+  createEffect(arrived, (done) => {
+    const value = untrack(saved);
+    if (!done || !value || untrack(action.running)) return;
+    drop();
+    setNote(savedNote(value));
+  });
 
   function save(event: SubmitEvent) {
     event.preventDefault();
-    const current = draft();
-    if (
-      !current ||
-      emptyDraft() ||
-      conflict() ||
-      action.running() ||
-      loadError()
-    )
-      return;
+    const edited = draft();
+    if (!edited?.changed || nobody() || locked()) return;
+    const project = projectId();
     void action.run(async () => {
       const result = await props.actions.savePlan({
-        ...(projectId() ? { project_id: projectId() } : {}),
-        revision: current.revision,
-        plan: current.plan,
+        ...(project ? { project_id: project } : {}),
+        revision: edited.revision,
+        plan: planOf(edited.choice, accounts()),
       });
+      if (projectId() !== project) return;
       setSaved(result);
       setDraft(undefined);
+      setLimitOpen(undefined);
+      setNote(savedNote(result));
     });
   }
 
-  function rowStatus(id: string, projected: Limits | undefined) {
-    const result = preview.result();
-    const active = result?.active?.account_id === id;
-    const next = result?.next?.account_id === id;
-    const reason = result?.skipped.find((row) => row.account_id === id)?.reason;
-    const selected = result?.active ?? result?.next;
-    const client = account(id)?.client;
-    if (projected?.unavailable) return planReason(projected.unavailable);
-    if (reason && reason !== "account_model_unavailable")
-      return planReason(reason, client);
-    if (active || next || !selected || !client || selected.client === client)
-      return undefined;
-    const prior = plan().allowed.findIndex((row) => row.account_id === id);
-    const choice = plan().allowed.findIndex(
-      (row) => row.account_id === selected.account_id,
+  const order = createMemo(() => rowOrder(choice().order, accounts()), {
+    equals: sameStamp,
+  });
+  const isSubscription = (id: string) =>
+    accountById(id)?.kind === "subscription";
+  const rows = createMemo(
+    () => (choosing() ? order() : order().filter(isSubscription)),
+    { equals: sameStamp },
+  );
+  const keys = createMemo(
+    () => (choosing() ? [] : order().filter((id) => !isSubscription(id))),
+    { equals: sameStamp },
+  );
+  const needed = (id: string) => {
+    const state = accountById(id)?.sign_in.state;
+    return (
+      working().has(id) ||
+      (now() && oldList().includes(id)) ||
+      !!heldUntil(id) ||
+      state === "signed_out" ||
+      state === "expired"
     );
-    if (prior >= 0 && (choice < 0 || prior < choice))
-      return text.skipped(strings.accounts.clients[selected.client]);
-    return reason ? planReason(reason, client) : undefined;
-  }
-
-  /** The clients of the accounts that the draft takes out of the plan and adehq cannot stop. */
-  const removedRunning = () => {
-    const before = saved()?.plan;
-    const after = draft()?.plan;
-    if (!before || !after) return [];
-    const kept = new Set(
-      [...after.allowed, ...after.overflow].map((row) => row.account_id),
+  };
+  const folds = () => !choosing() && rows().length > foldFrom;
+  /** Those that work or need the person stand first; the rest keep their order. */
+  const listed = createMemo(
+    () => {
+      if (!folds()) return rows();
+      return [...rows().filter(needed), ...rows().filter((id) => !needed(id))];
+    },
+    { equals: sameStamp },
+  );
+  const shownCount = () => rows().filter(needed).length || idleShown;
+  /** The ticked neighbour of the same part, up or down. */
+  const neighbour = (id: string, step: -1 | 1) => {
+    const row = choice().chosen[id];
+    if (!row) return undefined;
+    const same = chosenIds(choice(), accounts()).filter(
+      (one) => choice().chosen[one]!.spare === row.spare,
     );
-    const names = [...before.allowed, ...before.overflow]
-      .filter((row) => !kept.has(row.account_id))
-      .flatMap((row) => {
-        const client = account(row.account_id)?.client ?? row.client;
-        return client && notStopped(client) ? [unmeasuredName(client)] : [];
-      });
-    return [...new Set(names)];
+    return same[same.indexOf(id) + step];
+  };
+  const move = (id: string, target: string | undefined) =>
+    target && target !== id
+      ? () => edit((held) => moved(held, id, target))
+      : undefined;
+  const rowOf = (target: EventTarget | null) =>
+    target instanceof Element
+      ? (target.closest<HTMLElement>("li[data-account]")?.dataset.account ??
+        undefined)
+      : undefined;
+  /** Where the dragged row may land. */
+  const landing = (event: DragEvent) => {
+    const from = drag();
+    const to = rowOf(event.target);
+    const chosen = choice().chosen;
+    return from &&
+      to &&
+      !locked() &&
+      chosen[to] &&
+      chosen[to].spare === chosen[from]?.spare
+      ? { from, to }
+      : undefined;
   };
 
-  function List(list: { pool: Pool; label: string }) {
-    const [candidate, setCandidate] = createSignal("");
-    const ids = () => plan()[list.pool].map((row) => row.account_id);
+  const charges = createMemo(() =>
+    uncheckedCharges(accountsOf(choice(), accounts())),
+  );
+  const few = () => {
+    const { unchecked, checked, of } = charges();
+    if (now() || !projectId() || unchecked === 0) return null;
+    if (of === 1) return words.oneUnchecked;
+    return checked === 0 ? words.noneChecked : words.few(checked, of);
+  };
+  const moveHint = () => {
+    if (!choice().autoMove) return words.moveOff;
+    return accountsOf(choice(), accounts()).filter(pickable).length > 1
+      ? words.moveHint
+      : words.nowhere;
+  };
+  /** Agents of an old list with two accounts move already, before there is a choice to save. */
+  const movesNow = () =>
+    saved()?.plan?.auto_move ?? (oldList().length > 1 && !!old()?.auto_move);
+  const staysWithClient = () => {
+    const clients = new Set(
+      accountsOf(choice(), accounts()).map(({ client }) => client),
+    );
+    return clients.size > 1 && clients.has("claude_code");
+  };
+  const failed = () =>
+    conflict() || cutShort(action.error()) ? null : action.error();
+
+  function Row(row: { id: string; hidden: boolean }) {
     return (
-      <section class="account-plan-list" aria-label={list.label}>
-        <h5>{list.label}</h5>
-        <Show when={list.pool === "overflow"}>
-          <p class="muted">{text.overflowHint}</p>
-        </Show>
-        <Show when={ids().length === 0}>
-          <p class="muted">{text.empty}</p>
-        </Show>
-        <ol>
-          <For each={ids()}>
-            {(id, index) => {
-              const primary = () =>
-                plan().allowed.find((row) => row.account_id === id);
-              const overflow = () =>
-                plan().overflow.find((row) => row.account_id === id);
-              const client = () =>
-                account(id)?.client ?? primary()?.client ?? overflow()?.client;
-              const hasFiveHourWindow = () =>
-                account(id)?.limits?.windows.some(
-                  (window) =>
-                    window.window_minutes === 300 ||
-                    (window.window_minutes === null &&
-                      window.name === "five_hour"),
-                );
-              const held = () => {
-                const kind = client();
-                return kind
-                  ? {
-                      client: kind,
-                      kind: account(id)?.kind ?? ("subscription" as const),
-                    }
-                  : undefined;
-              };
-              const zeroNote = () => {
-                const row = primary();
-                const one = held();
-                return one &&
-                  (row?.limit_share_percent === 0 ||
-                    row?.five_hour_share_percent === 0)
-                  ? zeroLimitNote([one])
-                  : null;
-              };
-              const projected = () => status(id);
-              const reason = () => rowStatus(id, projected());
-              const editing = () => !!draft() && !action.running();
-              const remove = () =>
-                change((current) => ({
-                  ...current,
-                  [list.pool]: current[list.pool].filter(
-                    (row) => row.account_id !== id,
-                  ),
-                }));
-              return (
-                <li
-                  class="account-plan-row"
-                  data-account-id={id}
-                  onDragOver={(event) => {
-                    if (editing() && drag()?.pool === list.pool)
-                      event.preventDefault();
-                  }}
-                  onDrop={(event) => {
-                    const from = drag();
-                    if (!editing() || from?.pool !== list.pool) return;
-                    event.preventDefault();
-                    move(list.pool, from.id, index());
-                    setDrag(undefined);
-                  }}
-                >
-                  <div class="account-plan-row-head">
-                    <Show when={editing()}>
-                      <span
-                        class="account-plan-grip"
-                        draggable="true"
-                        aria-label={text.drag}
-                        title={text.drag}
-                        onDragStart={(event) => {
-                          event.dataTransfer?.setData("text/plain", id);
-                          setDrag({ pool: list.pool, id });
-                        }}
-                        onDragEnd={() => setDrag(undefined)}
-                      >
-                        ⠿
-                      </span>
-                    </Show>
-                    <strong>
-                      <Show when={client()} fallback={accountName(id)}>
-                        {(kind) => (
-                          <ClientName client={kind()}>
-                            {accountName(id)}
-                          </ClientName>
-                        )}
-                      </Show>
-                    </strong>
-                    <Show when={preview.result()?.active?.account_id === id}>
-                      <span class="ov-badge">{text.current}</span>
-                    </Show>
-                    <Show when={preview.result()?.next?.account_id === id}>
-                      <span class="ov-badge">{text.next}</span>
-                    </Show>
-                    <Show when={editing()}>
-                      <div class="account-plan-actions">
-                        <button
-                          type="button"
-                          class="icon-button quiet"
-                          data-move="-1"
-                          aria-label={text.up}
-                          title={text.up}
-                          disabled={index() === 0}
-                          onClick={() => move(list.pool, id, index() - 1)}
-                        >
-                          <ChevronDown />
-                        </button>
-                        <button
-                          type="button"
-                          class="icon-button quiet"
-                          aria-label={text.down}
-                          title={text.down}
-                          disabled={index() === ids().length - 1}
-                          onClick={() => move(list.pool, id, index() + 1)}
-                        >
-                          <ChevronDown />
-                        </button>
-                        <button
-                          type="button"
-                          class="icon-button quiet"
-                          aria-label={text.remove}
-                          title={text.remove}
-                          onClick={remove}
-                        >
-                          <TrashIcon />
-                        </button>
-                      </div>
-                      <MoreMenu
-                        class="account-plan-menu"
-                        label={`${text.actions} · ${accountName(id)}`}
-                      >
-                        <button
-                          type="button"
-                          disabled={index() === 0}
-                          onClick={() => move(list.pool, id, index() - 1)}
-                        >
-                          {text.up}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={index() === ids().length - 1}
-                          onClick={() => move(list.pool, id, index() + 1)}
-                        >
-                          {text.down}
-                        </button>
-                        <button type="button" onClick={remove}>
-                          {text.remove}
-                        </button>
-                      </MoreMenu>
-                    </Show>
-                  </div>
-                  <Show when={reason()}>
-                    {(why) => <p class="muted">{why()}</p>}
-                  </Show>
-                  <Show
-                    when={rowNote(held(), [
-                      primary()?.limit_share_percent,
-                      primary()?.five_hour_share_percent,
-                    ])}
-                  >
-                    {(note) => <p class="muted">{note()}</p>}
-                  </Show>
-                  <Show when={zeroNote()}>
-                    {(note) => <p class="muted">{note()}</p>}
-                  </Show>
-                  <Show when={primary()}>
-                    {(row) => (
-                      <>
-                        <Show
-                          when={draft()}
-                          fallback={
-                            <p>
-                              {text.weekly} ·{" "}
-                              {formatPercent(row().limit_share_percent)}
-                            </p>
-                          }
-                        >
-                          <PercentField
-                            label={text.weekly}
-                            value={row().limit_share_percent}
-                            disabled={action.running()}
-                            change={(value) =>
-                              patchPrimary(id, "limit_share_percent", value)
-                            }
-                          />
-                        </Show>
-                        <For
-                          each={projected()?.gates.filter(
-                            (gate) =>
-                              gate.kind === "project_share" &&
-                              !notCounted(gate),
-                          )}
-                        >
-                          {(gate) => <PlanGate value={gate} />}
-                        </For>
-                        <Show
-                          when={
-                            hasFiveHourWindow() ||
-                            row().five_hour_share_percent !== null
-                          }
-                        >
-                          <details>
-                            <summary>{text.advanced}</summary>
-                            <Show
-                              when={draft() && hasFiveHourWindow()}
-                              fallback={
-                                <p>
-                                  {text.short} ·{" "}
-                                  {formatPercent(row().five_hour_share_percent)}
-                                </p>
-                              }
-                            >
-                              <PercentField
-                                label={text.short}
-                                value={row().five_hour_share_percent}
-                                disabled={action.running()}
-                                change={(value) =>
-                                  patchPrimary(
-                                    id,
-                                    "five_hour_share_percent",
-                                    value,
-                                  )
-                                }
-                              />
-                            </Show>
-                            <For
-                              each={projected()?.gates.filter(
-                                (gate) =>
-                                  gate.kind === "five_hour_share" &&
-                                  !notCounted(gate),
-                              )}
-                            >
-                              {(gate) => <PlanGate value={gate} />}
-                            </For>
-                          </details>
-                        </Show>
-                      </>
-                    )}
-                  </Show>
-                  <Show when={overflow()}>
-                    {(row) => (
-                      <>
-                        <Show
-                          when={draft()}
-                          fallback={
-                            <p>
-                              {text.maximum} ·{" "}
-                              {formatPercent(
-                                row().maximum?.max_percent ?? null,
-                              )}
-                              {row().maximum &&
-                                ` · ${windowOptions(id, row().maximum?.window).find((option) => option.value === row().maximum?.window)?.label}`}
-                            </p>
-                          }
-                        >
-                          <PercentField
-                            label={text.maximum}
-                            value={row().maximum?.max_percent ?? null}
-                            disabled={action.running()}
-                            change={(value) =>
-                              maximum(
-                                id,
-                                value === null
-                                  ? null
-                                  : {
-                                      max_percent: value,
-                                      window:
-                                        row().maximum?.window ??
-                                        (
-                                          windowOptions(id).find(
-                                            (option) =>
-                                              option.value === "seven_day",
-                                          ) ?? windowOptions(id)[0]
-                                        )?.value ??
-                                        "seven_day",
-                                    },
-                              )
-                            }
-                          />
-                          <Show when={row().maximum}>
-                            {(value) => (
-                              <Dropdown
-                                label={text.window}
-                                value={value().window}
-                                disabled={action.running()}
-                                options={windowOptions(id, value().window)}
-                                onChange={(window) =>
-                                  maximum(id, { ...value(), window })
-                                }
-                              />
-                            )}
-                          </Show>
-                        </Show>
-                        <For
-                          each={projected()?.gates.filter(
-                            (gate) =>
-                              gate.kind === "overflow_maximum" &&
-                              !notCounted(gate),
-                          )}
-                        >
-                          {(gate) => <PlanGate value={gate} />}
-                        </For>
-                        <Show
-                          when={
-                            limitLeavesOut([row().maximum?.max_percent]) &&
-                            unmeasured(held()) &&
-                            held()
-                          }
-                        >
-                          {(one) => (
-                            <p class="muted">
-                              {strings.accounts.unmeasured.maximum(
-                                unmeasuredName(one().client),
-                              )}
-                            </p>
-                          )}
-                        </Show>
-                      </>
-                    )}
-                  </Show>
-                </li>
-              );
+      <Show when={accountById(row.id)}>
+        {(account) => (
+          <AccountChoiceRow
+            account={account()}
+            projectId={projectId()}
+            limits={limitsOf(row.id)}
+            noReading={
+              account().kind !== "subscription" ||
+              unmeasured(account()) ||
+              (!limitsOf(row.id) &&
+                (!projectId() || !!watch.problem() || !!watch.result()))
+            }
+            reading={watch.reading(row.id)}
+            readFailed={watch.readFailed(row.id)}
+            working={working().get(row.id)}
+            hidden={row.hidden}
+            choosing={choosing()}
+            chosen={choosing() ? choice().chosen[row.id] : undefined}
+            now={now()}
+            heldUntil={heldUntil(row.id)}
+            status={status(row.id)}
+            disabled={locked()}
+            limitOpen={limitOpen() === row.id}
+            onToggle={() => {
+              if (limitOpen() === row.id) setLimitOpen(undefined);
+              edit((held) => toggled(held, row.id, limitFor(row.id)));
             }}
-          </For>
-        </ol>
-        <Show when={draft() && ids().length < 64 && available().length > 0}>
-          <div class="account-plan-add">
-            <Dropdown
-              id={list.pool === "allowed" ? primaryAccountChoice : undefined}
-              label={text.account}
-              value={candidate()}
-              disabled={action.running()}
-              options={[
-                { value: "", label: text.choose, disabled: true },
-                ...available(),
-              ]}
-              onChange={setCandidate}
-            />
-            <button
-              type="button"
-              class="quiet"
-              disabled={!candidate() || action.running()}
-              onClick={() => {
-                add(list.pool, candidate());
-                setCandidate("");
-              }}
-            >
-              {list.pool === "allowed" ? text.add : text.addOverflow}
-            </button>
-          </div>
-        </Show>
-      </section>
+            onChange={(part) => edit((held) => changed(held, row.id, part))}
+            onLimit={(open) => setLimitOpen(open ? row.id : undefined)}
+            up={move(row.id, neighbour(row.id, -1))}
+            down={move(row.id, neighbour(row.id, 1))}
+          />
+        )}
+      </Show>
     );
   }
 
   return (
-    <>
-      <section
-        class="account-plan settings-section"
-        id={projectId() ? "project-account-plan" : undefined}
-        aria-labelledby={title}
+    <section
+      class="account-plan settings-section"
+      id={projectId() ? "project-account-plan" : undefined}
+      aria-labelledby={title}
+      ref={(element) => (section = element)}
+    >
+      <h4 id={title}>{projectId() ? words.title : words.template}</h4>
+      <Show when={shownError()}>
+        {(error) => (
+          <div>
+            <ErrorMessage
+              error={error()}
+              plain
+              texts={(code, details) => planReadRefusal(code, details, read())}
+            />
+            <button type="button" class="quiet" onClick={reload}>
+              {text.reload}
+            </button>
+          </div>
+        )}
+      </Show>
+      <Show
+        when={
+          retrying() &&
+          (saved() || shownError()) &&
+          props.core.connection().state === "live"
+        }
       >
-        <h4 id={title}>{projectId() ? text.title : text.template}</h4>
-        <Show when={!projectId()}>
-          <p class="muted">{text.templateHint}</p>
-        </Show>
-        <Show when={loadError()}>
-          {(error) => (
-            <div>
-              <ErrorMessage error={error()} plain texts={planReadRefusal} />
-              <button type="button" class="quiet" onClick={reload}>
-                {text.reload}
-              </button>
-            </div>
-          )}
-        </Show>
-        <Show
-          when={
-            retrying() &&
-            (saved() || loadError()) &&
-            props.core.connection().state === "live"
-          }
-        >
-          <p class="muted" role="status">
-            {text.retrying}
-          </p>
-        </Show>
-        <Show
-          when={saved()}
-          fallback={
-            <Show when={!loadError()}>
-              <p role="status">
-                {props.core.connection().state === "live"
-                  ? retrying()
-                    ? text.retrying
-                    : text.loading
-                  : strings.handover.disconnected}
-              </p>
+        <p class="muted" role="status">
+          {read().retrying}
+        </p>
+      </Show>
+      <Show
+        when={saved()}
+        fallback={
+          <Show when={!shownError()}>
+            <p role="status">
+              {props.core.connection().state === "live"
+                ? retrying()
+                  ? read().retrying
+                  : read().loading
+                : strings.handover.disconnected}
+            </p>
+          </Show>
+        }
+      >
+        {(value) => (
+          <form class="account-plan-form" onSubmit={save}>
+            <p class="muted">
+              {projectId()
+                ? now()
+                  ? words.nowLead
+                  : words.lead
+                : words.templateLead}
+            </p>
+            <Show
+              when={
+                projectId() &&
+                !dirty() &&
+                projectPlanHasNoAccounts(value(), accounts())
+              }
+            >
+              <p class="accounts-warning">{emptyProjectPlanText()}</p>
             </Show>
-          }
-        >
-          {(value) => (
-            <form class="account-plan-form" onSubmit={save}>
-              <Show when={value().mode === "legacy"}>
-                <p class="muted">{text.legacy}</p>
-              </Show>
+            <Show
+              when={!now()}
+              fallback={
+                <div class="account-choice-now">
+                  <p>
+                    {oldList().length > 0
+                      ? words.nowListed(
+                          oldList().map((id) => accountById(id)!.label),
+                          movesNow(),
+                        )
+                      : words.now}
+                  </p>
+                  <Show when={oldLimit() !== null}>
+                    <p>{words.nowLimit(oldLimit()!)}</p>
+                  </Show>
+                  <div class="account-choice-buttons">
+                    <Show when={props.actions.planAllAvailable()}>
+                      <button
+                        type="button"
+                        class="ov-button primary"
+                        disabled={locked()}
+                        onClick={() => start(true)}
+                      >
+                        {words.toAll}
+                      </button>
+                    </Show>
+                    <button
+                      type="button"
+                      class="ov-button quiet"
+                      disabled={locked()}
+                      onClick={() => start(false)}
+                    >
+                      {words.toChosen}
+                    </button>
+                  </div>
+                  <Show when={props.actions.planAllAvailable()}>
+                    <p class="muted">{words.toAllNote}</p>
+                  </Show>
+                </div>
+              }
+            >
               <Show
-                when={
-                  projectId() &&
-                  !draft() &&
-                  projectPlanHasNoAccounts(value(), props.actions.list())
-                }
+                when={props.actions.planAllAvailable()}
+                fallback={<p class="muted">{words.chosenHint}</p>}
               >
-                <div class="accounts-warning">
-                  <p>{emptyProjectPlanText()}</p>
-                  <button
-                    type="button"
-                    class="quiet"
-                    disabled={readAfterConflict()}
-                    onClick={startAddingAccount}
-                  >
-                    {text.addFromEmpty}
-                  </button>
+                <div
+                  class="account-choice-modes"
+                  role="radiogroup"
+                  aria-labelledby={title}
+                >
+                  <For each={[true, false]}>
+                    {(one) => (
+                      <label class="account-choice-mode">
+                        <input
+                          type="radio"
+                          name={modeName}
+                          checked={choice().all === one}
+                          disabled={locked()}
+                          onChange={() => setMode(one)}
+                        />
+                        <span>
+                          <span>{one ? words.all : words.chosen}</span>
+                          <span class="muted">
+                            {one ? words.allHint : words.chosenHint}
+                          </span>
+                        </span>
+                      </label>
+                    )}
+                  </For>
                 </div>
               </Show>
-              <Show
-                when={
-                  (value().mode === "managed" || !!value().plan || !!draft()) &&
-                  (!draft() || draft()?.plan !== null) &&
-                  (value().mode !== "legacy" || !!draft())
-                }
-                fallback={
-                  <Show when={value().mode === "template"}>
-                    <p>{text.unset}</p>
+              <label class="settings-switch">
+                <span class="settings-switch-text">
+                  <span>{words.move}</span>
+                  <Show when={dirty() && choice().autoMove && !movesNow()}>
+                    <span class="muted">{words.moveUnsaved}</span>
                   </Show>
-                }
-              >
-                <label class="account-plan-switch">
-                  <input
-                    type="checkbox"
-                    checked={plan().auto_move}
-                    disabled={!draft() || action.running()}
-                    onChange={(event) => {
-                      const auto_move = event.currentTarget.checked;
-                      change((current) => ({ ...current, auto_move }));
-                    }}
-                  />
-                  {text.automatic}
-                </label>
-                <Show when={clients().size > 1}>
-                  <p class="muted">{text.handover}</p>
-                  <Show when={clients().has("claude_code")}>
-                    <p class="muted">{text.staysWithClient}</p>
+                  <span class="muted">{moveHint()}</span>
+                  <Show when={choice().autoMove && staysWithClient()}>
+                    <span class="muted">{text.staysWithClient}</span>
                   </Show>
-                </Show>
-                <List pool="allowed" label={text.primary} />
-                <List pool="overflow" label={text.overflow} />
-                <For each={removedRunning()}>
-                  {(name) => (
-                    <p class="muted" role="status">
-                      {strings.accounts.unmeasured.removed(name)}
-                    </p>
-                  )}
-                </For>
-                <Show when={projectId()}>
-                  <details class="account-plan-preview">
-                    <summary>{text.advanced}</summary>
-                    <p class="muted">{text.ranking}</p>
-                    <Show
-                      when={roles().length}
-                      fallback={<p>{text.noRoles}</p>}
-                    >
-                      <Dropdown
-                        label={text.preview}
-                        value={roleId() ?? ""}
-                        options={roles().map((item) => ({
-                          value: item.id,
-                          label: roleTitle(item.title),
-                        }))}
-                        onChange={setRole}
-                      />
-                      <AccountPlanStatus
-                        preview={preview}
-                        name={accountName}
-                        role={roleTitle(
-                          roles().find((item) => item.id === roleId())?.title ??
-                            "",
-                        )}
-                      />
-                    </Show>
-                  </details>
-                </Show>
-              </Show>
-              <div class="account-plan-footer">
-                <Show
-                  when={draft()}
-                  fallback={
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={choice().autoMove}
+                  disabled={locked()}
+                  onChange={({ currentTarget }) => {
+                    const autoMove = currentTarget.checked;
+                    edit((held) => ({ ...held, autoMove }));
+                  }}
+                />
+              </label>
+              <Show when={few()}>
+                {(line) => (
+                  <div class="account-choice-few">
+                    <p>{line()}</p>
                     <button
                       type="button"
-                      class="quiet"
-                      disabled={readAfterConflict()}
-                      onClick={startEdit}
+                      class="ov-button"
+                      onClick={() => setAsking(true)}
                     >
-                      {value().mode === "legacy" ? text.adopt : text.edit}
+                      {strings.accounts.extraCharges.check}
                     </button>
-                  }
-                >
-                  <button
-                    type="submit"
-                    class="ov-button"
-                    aria-describedby={emptyDraft() ? emptySaveHint : undefined}
-                    disabled={
-                      emptyDraft() ||
-                      action.running() ||
-                      !!conflict() ||
-                      !!loadError()
-                    }
-                  >
-                    {text.save}
-                  </button>
-                  <button
-                    type="button"
-                    class="quiet"
-                    disabled={action.running()}
-                    onClick={cancel}
-                  >
-                    {text.cancel}
-                  </button>
-                  <Show when={!projectId() && value().plan && draft()?.plan}>
-                    <button
-                      type="button"
-                      class="quiet"
-                      disabled={action.running()}
-                      onClick={() =>
-                        setDraft(
-                          (current) => current && { ...current, plan: null },
-                        )
-                      }
-                    >
-                      {text.clear}
-                    </button>
-                  </Show>
-                </Show>
-              </div>
-              <Show when={emptyDraft()}>
-                <p id={emptySaveHint} class="muted">
-                  {text.emptySave}
-                </p>
-              </Show>
-              <Show when={conflict()}>
-                <p class="press-answer" role="alert" ref={answer.place}>
-                  {text.conflict}
-                </p>
-                <button type="button" class="quiet" onClick={cancel}>
-                  {text.reload}
-                </button>
-              </Show>
-              <Show when={!conflict() && action.error()}>
-                {(error) => (
-                  <ErrorMessage error={error()} plain place={answer.place} />
+                  </div>
                 )}
               </Show>
-            </form>
-          )}
-        </Show>
-      </section>
-      <Show when={saved()?.mode === "legacy" && !draft()}>
-        {props.legacy?.()}
+            </Show>
+            <Show when={projectId() || !choice().all}>
+              <Show when={listed().length > 0}>
+                <ul
+                  class="ov-limit-list account-choice-list"
+                  id={listId}
+                  onDragStart={(event) => {
+                    const id = rowOf(event.target);
+                    if (!id || !choice().chosen[id] || locked()) return;
+                    event.dataTransfer?.setData("text/plain", id);
+                    setDrag(id);
+                  }}
+                  onDragOver={(event) => {
+                    if (landing(event)) event.preventDefault();
+                  }}
+                  onDrop={(event) => {
+                    const place = landing(event);
+                    if (!place) return;
+                    event.preventDefault();
+                    setDrag(undefined);
+                    move(place.from, place.to)?.();
+                  }}
+                  onDragEnd={() => setDrag(undefined)}
+                >
+                  <For each={listed()}>
+                    {(id, index) => (
+                      <Row
+                        id={id}
+                        hidden={folds() && !all() && index() >= shownCount()}
+                      />
+                    )}
+                  </For>
+                </ul>
+              </Show>
+              <Show when={folds()}>
+                <button
+                  type="button"
+                  class="ov-button quiet ov-show-all"
+                  aria-expanded={all() ? "true" : "false"}
+                  aria-controls={listId}
+                  onClick={() => setAll((shown) => !shown)}
+                >
+                  {all() ? words.showLess : words.showAll(rows().length)}
+                </button>
+              </Show>
+              <Show when={!now()}>
+                <p class="muted">{words.pick}</p>
+              </Show>
+              <Show when={keys().length > 0}>
+                <h5>{words.keys}</h5>
+                <ul class="ov-limit-list account-choice-list">
+                  <For each={keys()}>
+                    {(id) => <Row id={id} hidden={false} />}
+                  </For>
+                </ul>
+              </Show>
+            </Show>
+            <Show when={dirty() || conflict() || action.error()}>
+              <div class="account-choice-bar">
+                <Show when={!conflict() && leaves().names.length > 0}>
+                  <div class="account-choice-warning" role="status">
+                    <strong>
+                      {leaves().goOn
+                        ? choice().all
+                          ? words.movesAll(leaves().names)
+                          : words.moves(leaves().names)
+                        : words.stops(leaves().names)}
+                    </strong>
+                    <p>
+                      {choice().all
+                        ? words.keyLeft(leaves().accounts)
+                        : words.unticked(leaves().accounts)}
+                    </p>
+                  </div>
+                </Show>
+                <Show when={!conflict()}>
+                  <For each={leaves().unstopped}>
+                    {(client) => (
+                      <p role="status">
+                        {words.unstopped(unmeasuredName(client))}
+                      </p>
+                    )}
+                  </For>
+                  <Show when={lostLimits()}>
+                    {(line) => (
+                      <p class="account-choice-warning" role="status">
+                        {line()}
+                      </p>
+                    )}
+                  </Show>
+                  <Show when={slowCheck()}>
+                    <p class="muted" role="status">
+                      {text.checking}
+                    </p>
+                  </Show>
+                  <Show when={preview.error()}>
+                    {(error) => (
+                      <ErrorMessage
+                        error={error()}
+                        plain
+                        texts={planReadRefusal}
+                      />
+                    )}
+                  </Show>
+                </Show>
+                <Show when={conflict()}>
+                  <div
+                    class="account-choice-warning press-answer"
+                    role="alert"
+                    ref={answer.place}
+                  >
+                    <p>{words.conflict}</p>
+                    <button
+                      type="button"
+                      class="ov-button quiet"
+                      onClick={cancel}
+                    >
+                      {words.showNew}
+                    </button>
+                  </div>
+                </Show>
+                <Show when={!conflict() && action.error()}>
+                  {(error) => (
+                    <ErrorMessage
+                      error={error()}
+                      plain
+                      place={answer.place}
+                      {...(failed() ? { note: words.failed } : {})}
+                    />
+                  )}
+                </Show>
+                <Show when={nobody()}>
+                  <p id={nobodyId} class="muted">
+                    {words.nobody}
+                  </p>
+                </Show>
+                <Show when={dirty() && !conflict()}>
+                  <div class="account-choice-buttons">
+                    <button
+                      type="submit"
+                      class="ov-button primary"
+                      aria-describedby={nobody() ? nobodyId : undefined}
+                      disabled={nobody() || locked()}
+                    >
+                      {action.running()
+                        ? words.saving
+                        : failed()
+                          ? words.again
+                          : words.save}
+                    </button>
+                    <button
+                      type="button"
+                      class="ov-button quiet"
+                      disabled={action.running()}
+                      onClick={cancel}
+                    >
+                      {words.cancel}
+                    </button>
+                  </div>
+                </Show>
+              </div>
+            </Show>
+            <Show when={note()}>
+              {(line) => (
+                <p
+                  role="status"
+                  tabindex={-1}
+                  ref={(element) =>
+                    queueMicrotask(() => {
+                      // «Сохранить» is gone with its bar, and the focus with it.
+                      if (document.activeElement === document.body)
+                        element.focus({ preventScroll: true });
+                    })
+                  }
+                >
+                  {line()}
+                </p>
+              )}
+            </Show>
+          </form>
+        )}
       </Show>
-    </>
+      <Show when={asking()}>
+        <ExtraChargesDialog
+          actions={props.actions}
+          onClose={() => setAsking(false)}
+        />
+      </Show>
+    </section>
   );
-}
-
-function formatPercent(value: number | null) {
-  return value === null ? text.unlimited : strings.percentOf(value);
 }

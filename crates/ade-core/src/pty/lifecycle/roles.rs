@@ -93,8 +93,8 @@ pub(super) struct RoleLaunch {
     replaces_running: bool,
     /// The start checks the ceiling and the share again before the spawn.
     pub(super) gated: bool,
-    /// Somebody asked for it (`LaunchOptions::asked`).
-    asked: bool,
+    /// Who asked for it (`LaunchOptions::gates`).
+    gates: Gates,
     /// A move's rollback resumes the binding the move began with, which the
     /// role's current one may no longer be.
     pub(super) rollback: bool,
@@ -203,7 +203,7 @@ impl RoleLaunch {
         store: &Store,
         approval: &LaunchApproval,
     ) -> Result<Checked> {
-        let terms = approval.terms(store, &self.role, &self.row)?;
+        let terms = approval.terms(service, store, &self.role, &self.row)?;
         let checked = service
             .approvals
             .check(service, store, &approval.request, terms.clone())?;
@@ -232,14 +232,13 @@ impl RoleLaunch {
                 .ok_or_else(|| not_found("account", &binding.account_id))?;
             service.require_account_home(&account)?;
             gate::refuse_held(store, &binding.account_id)?;
-            let limits = &service.accounts.limits;
             if let Some(refusal) = gate::asked_refusal(
-                limits,
+                service,
                 store,
                 &account,
                 self.row.project_id.as_deref(),
                 now(),
-                limits.fresh_ms,
+                Gates::of(principal),
             )
             .map_err(store_failure)?
             {
@@ -274,9 +273,9 @@ pub(super) struct LaunchOptions<'a> {
     /// The admission of a recovery has judged those gates on the account's record as it stands
     /// after an announced reset, which the stored reading cannot show: planning does not ask them.
     pub(super) gates_judged: bool,
-    /// Somebody asked for this start, so it passes the gates as `gate::asked_checks` judges them.
-    /// What adehq starts by itself passes them strictly.
-    pub(super) asked: bool,
+    /// How this start passes the gates when it does (`gated`, `gates_judged`): `Strict` for what
+    /// adehq starts by itself.
+    pub(super) gates: Gates,
     /// What Codex said a resume of this role goes on with, read before the source of a move was
     /// stopped. Without it the plan step asks.
     pub(super) codex_rights: Option<&'a ResumeRights>,
@@ -496,12 +495,16 @@ fn generated_title(set: ControlSet, started_in_role: bool, roles: &[AdapterRole]
     let mut number = 2;
     while roles
         .iter()
-        .any(|role| role.title.eq_ignore_ascii_case(&title))
+        .any(|role| same_title(role.shown_title(), &title))
     {
         title = format!("{base} {number}");
         number += 1;
     }
     title
+}
+
+fn same_title(one: &str, other: &str) -> bool {
+    one.trim().eq_ignore_ascii_case(other.trim())
 }
 
 pub(crate) fn worktree_sandbox_availability(
@@ -626,6 +629,40 @@ pub(super) fn sandbox_account_preflight(
         drop(worktree_sandbox::start_proxy(platform).map_err(sandbox_io)?);
     }
     Ok(())
+}
+
+/// The kind of work a start will be, before its role is made: only the choice of clients that can
+/// do it depends on that here.
+fn start_kind(
+    store: &Store,
+    caller: &crate::ipc::Caller,
+    args: &StartArgs,
+    principal: &crate::wire::common::Principal,
+    had: Option<crate::pick::Kind>,
+) -> Result<crate::pick::Kind> {
+    use crate::pick::Kind;
+    use crate::wire::{control::ControlStartedBy, tasks::TaskDispatchPurpose};
+    let owner = crate::ipc::control::grants::started_by(principal) == ControlStartedBy::Owner;
+    let set = match &args.control {
+        Some(control) => control.set,
+        None if owner => ControlSet::for_owner_key(&args.role.key),
+        None => ControlSet::Worker,
+    };
+    let kind = had.unwrap_or(match set {
+        ControlSet::Pm | ControlSet::Lead | ControlSet::Duty => Kind::Standing,
+        _ => Kind::Implementation,
+    });
+    let Some(task) = &args.task else {
+        return Ok(kind);
+    };
+    if task.purpose == TaskDispatchPurpose::Review {
+        return Ok(Kind::Review);
+    }
+    if kind == Kind::Standing {
+        return Ok(kind);
+    }
+    let task = crate::tasks::chain::find(store, caller, "agent.start", &task.task_id)?;
+    Ok(super::managed_plan::task_kind(task.summary.kind))
 }
 
 impl Manager {
@@ -1090,12 +1127,9 @@ impl Manager {
         {
             return Err(invalid("/args/by_plan"));
         }
-        let gates = if by_core(&receipt.request.principal) {
-            Gates::Strict
-        } else {
-            Gates::Asked
-        };
+        let gates = Gates::of(&receipt.request.principal);
         let mut held_client = None;
+        let mut unchecked = None;
         let (managed_plan, chosen) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -1115,6 +1149,8 @@ impl Manager {
                     .map_err(store_failure)?
                     .into_iter()
                     .find(|role| role.key == args.role.key);
+                let had = role.as_ref().map(super::managed_plan::kind);
+                let usual = role.as_ref().map(|role| role.client);
                 // A person's start says itself whether they choose a client. Every other one that
                 // names nothing stays on the client they chose before.
                 if let Some(role) = &role
@@ -1138,12 +1174,26 @@ impl Manager {
                 let bound = held_client.or(args.client.filter(|_| bound));
                 let chosen =
                     chosen.filter(|(client, _)| bound.is_none_or(|bound| bound == *client));
-                (plan.filter(|_| chosen.is_none()), chosen)
+                let mut plan = plan.filter(|_| chosen.is_none());
+                if let Some(all) = plan.as_ref().filter(|plan| plan.plan.accounts.is_some()) {
+                    let kind = start_kind(&store, caller, args, &receipt.request.principal, had)?;
+                    unchecked = super::managed_plan::unchecked_account(
+                        service,
+                        &store,
+                        (&project.id, &all.plan),
+                        kind,
+                        (bound, args.client.or(usual)),
+                    )?;
+                    if unchecked.is_some() {
+                        plan = None;
+                    }
+                }
+                (plan, chosen)
             } else {
                 (None, None)
             }
         };
-        if args.by_plan && managed_plan.is_none() {
+        if args.by_plan && managed_plan.is_none() && unchecked.is_none() {
             return Err(route::no_plan());
         }
         // Only the plan or the person's account gives the client, and neither says whose a named
@@ -1154,7 +1204,7 @@ impl Manager {
                     "A model or an account needs its client named",
                 ));
             }
-            if managed_plan.is_none() && chosen.is_none() {
+            if managed_plan.is_none() && chosen.is_none() && unchecked.is_none() {
                 return Err(client_required(
                     "Without an account plan in the project the start has to name a client",
                 ));
@@ -1185,6 +1235,18 @@ impl Manager {
                 ..args.clone()
             };
             &own_account
+        } else {
+            args
+        };
+        // Nobody chose this account, so it is saved for the role as nobody's choice.
+        let open_account;
+        let args = if let Some((client, account)) = &unchecked {
+            open_account = StartArgs {
+                client: Some(*client),
+                account_id: Some(account.clone()),
+                ..args.clone()
+            };
+            &open_account
         } else {
             args
         };
@@ -1354,6 +1416,22 @@ impl Manager {
             if existing.is_none() && mode == AdapterAgentMode::Single && set != ControlSet::Agent {
                 return Err(control_invalid("/args/control/set", "single_agent_project"));
             }
+            if existing.is_none()
+                && let Some(title) = &args.role.title
+                && let Some(taken) = roles.iter().find(|role| {
+                    role.removed_at.is_none()
+                        && role.legacy_title.is_some()
+                        && same_title(role.shown_title(), title)
+                })
+            {
+                return Err(error(
+                    ErrorCode::Conflict,
+                    "A role already uses this displayed title",
+                    false,
+                    json!({"reason": "role_title_taken", "key": taken.key,
+                        "title": taken.shown_title()}),
+                ));
+            }
             if let Some(role) = &existing {
                 crate::ipc::control::grants::sandbox_preference(
                     &store,
@@ -1427,6 +1505,7 @@ impl Manager {
                 title: args.role.title.clone().unwrap_or_else(|| {
                     generated_title(set, principal.kind == PrincipalKind::Role, &roles)
                 }),
+                legacy_title: None,
                 client,
                 model: None,
                 effort: None,
@@ -1583,20 +1662,45 @@ impl Manager {
                 )?
                 .at(location.worktree.as_deref(), task)
             };
-            let choose = if gates == Gates::Asked {
-                super::managed_plan::choose_asked
-            } else {
-                super::managed_plan::choose
+            let asker = {
+                let db = store.lock().expect("store poisoned");
+                super::managed_plan::Asker::of(&db, &receipt.request.principal)?
             };
-            let pick = choose(
-                service,
-                store,
-                plan,
-                request,
-                offered,
-                location.cwd.as_path(),
-                (Default::default(), Some(asked)),
-            )?;
+            let cwd = location.cwd.as_path();
+            let mut excluded = std::collections::BTreeSet::new();
+            let mut unanswered = None;
+            let mut token = false;
+            let pick = loop {
+                let choice = (asker.clone(), excluded.clone(), asked.clone());
+                let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
+                let pick = match super::managed_plan::choose_asked(
+                    service, store, plan, request, offered, cwd, choice,
+                ) {
+                    Ok(pick) => pick,
+                    Err(cause) => return Err(unanswered.unwrap_or(cause)),
+                };
+                if super::managed_plan::is_person(&receipt.request.principal) {
+                    break pick;
+                }
+                let id = pick.selected.account_id.clone();
+                match super::managed_plan::check_unpressed(service, store, &pick, cwd) {
+                    Ok(()) => break pick,
+                    Err(cause) if cause.code != ErrorCode::NoMoveTarget => return Err(cause),
+                    Err(cause) => {
+                        if crate::accounts::moves::no_answer(&cause) {
+                            unanswered = Some(super::managed_plan::payer_unanswered(&id));
+                        }
+                        // Once: the next choice knows of the token and keeps to its rule.
+                        if !token
+                            && super::managed_plan::token_named(service, store, &pick, &asker)?
+                        {
+                            token = true;
+                        } else {
+                            excluded.insert(id);
+                        }
+                    }
+                }
+            };
             pick.apply(&mut role);
             if role.client != client {
                 if args.managed == Some(true) {
@@ -1766,7 +1870,7 @@ impl Manager {
             let db = store.lock().expect("store poisoned");
             let mut proposed = row.clone();
             proposed.worktree_id.clone_from(&location.worktree);
-            let terms = approval.terms(&db, &role, &proposed)?;
+            let terms = approval.terms(service, &db, &role, &proposed)?;
             service
                 .approvals
                 .check(service, &db, &approval.request, terms)?;
@@ -1791,7 +1895,7 @@ impl Manager {
                     .or_else(|| past.as_ref().map(|s| &s.binding)),
                 gated: true,
                 gates_judged: false,
-                asked: gates == Gates::Asked,
+                gates: (account_pick.as_ref()).map_or(gates, |pick| pick.gates(gates)),
                 codex_rights: None,
             },
             past.as_ref(),
@@ -1810,7 +1914,8 @@ impl Manager {
             let principal = &receipt.request.principal;
             launch.client_choice = Choice::of(principal, args.client_chosen, !args.client_chosen);
         }
-        launch.saves_account = chosen.is_none() && launch.role.local.is_none();
+        launch.saves_account =
+            chosen.is_none() && unchecked.is_none() && launch.role.local.is_none();
         launch.non_metered = past.as_ref().is_some_and(past::Selection::moving);
         launch.past = past;
         if let Some(pick) = account_pick {
@@ -1900,6 +2005,7 @@ impl Manager {
         }
         // Nobody pressed: the core restarts a role that stands after its limit has reset.
         let core = by_core(&receipt.request.principal);
+        let gates = Gates::of(&receipt.request.principal);
         let (project, prepare) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -1972,7 +2078,6 @@ impl Manager {
                     // Keep the caller's arguments so relaunchable can check the evidence again.
                     None
                 } else {
-                    let gates = if core { Gates::Strict } else { Gates::Asked };
                     route::Press::relaunch(service, &store, receipt, args, gates)?
                 }
             } else {
@@ -2075,7 +2180,7 @@ impl Manager {
                 }
                 if let Some(wait) = &args.go_on {
                     let target = (row.id.as_str(), row.generation);
-                    reset = Some(self.check_go_on(service, &store, target, (wait, core), None)?);
+                    reset = Some(self.check_go_on(service, &store, target, (wait, gates), None)?);
                 }
                 // The route has weighed it for the session's own account.
                 if route.is_none() || args.go_on.is_some() {
@@ -2197,7 +2302,7 @@ impl Manager {
             let db = store.lock().expect("store poisoned");
             let mut proposed = row.clone();
             proposed.worktree_id.clone_from(&location.worktree);
-            let terms = approval.terms(&db, &role, &proposed)?;
+            let terms = approval.terms(service, &db, &role, &proposed)?;
             service
                 .approvals
                 .check(service, &db, &approval.request, terms)?;
@@ -2218,7 +2323,7 @@ impl Manager {
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
-                asked: !core,
+                gates,
                 codex_rights: None,
             },
             None,
@@ -2302,7 +2407,7 @@ impl Manager {
                 service,
                 store,
                 (launch.row.id.as_str(), args.expect_generation),
-                (wait, core),
+                (wait, gates),
                 Some(&account.account_id),
             )
             .map(|_| ())
@@ -2859,7 +2964,7 @@ impl Manager {
             by_person,
             replaces_running,
             gated,
-            asked,
+            gates,
             rollback,
             non_metered,
             mut handover,
@@ -2966,10 +3071,9 @@ impl Manager {
                             admission.start_refusal(service, &store, &record, project)?
                         }
                         None => {
-                            let (limits, at) = (&service.accounts.limits, now());
-                            let fresh_ms = limits.fresh_ms;
-                            if asked {
-                                gate::asked_refusal(limits, &store, &record, project, at, fresh_ms)
+                            let (fresh_ms, at) = (service.accounts.limits.fresh_ms, now());
+                            if gates.asked() {
+                                gate::asked_refusal(service, &store, &record, project, at, gates)
                             } else {
                                 gate::start_refusal(&store, &record, project, at, fresh_ms)
                             }
@@ -3029,7 +3133,7 @@ impl Manager {
                     approval.recheck(service, &store, &role, &row)?;
                     None
                 } else {
-                    let terms = approval.terms(&store, &role, &row)?;
+                    let terms = approval.terms(service, &store, &role, &row)?;
                     let checked = service.approvals.check(
                         service,
                         &store,
@@ -3813,10 +3917,10 @@ fn plan_launch(
         if options.gated {
             service.refresh_role_account(&resolve);
         }
-        let gates = match (options.gated && !options.gates_judged, options.asked) {
-            (false, _) => Gates::Skipped,
-            (true, false) => Gates::Strict,
-            (true, true) => Gates::Asked,
+        let gates = if options.gated && !options.gates_judged {
+            options.gates
+        } else {
+            Gates::Skipped
         };
         let account = LaunchAccount::resolve(service, &resolve, cwd, &env, gates, managed)?;
         if role.client == AccountClient::QwenCode {
@@ -3938,7 +4042,7 @@ fn plan_launch(
         model: role.model.as_deref(),
         effort: role.effort.as_deref(),
         prompt,
-        title: &role.title,
+        title: role.shown_title(),
         forwarder: &forwarder,
         generation_dir: &generation_dir,
     };
@@ -4119,7 +4223,7 @@ fn plan_launch(
         by_person: false,
         replaces_running: false,
         gated: options.gated,
-        asked: options.asked,
+        gates: options.gates,
         rollback: false,
         non_metered: false,
         handover: None,

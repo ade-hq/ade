@@ -72,6 +72,25 @@
       }
     },
     {
+      "name": "a plan takes all accounts or a list, nothing else",
+      "ref": "accounts.schema.json#/$defs/plan_set_request",
+      "message": {
+        "t": "req",
+        "id": 803,
+        "op": "account.plan.set",
+        "args": {
+          "project_id": "01a254bc-f780-7000-8000-5eed00000001",
+          "revision": 5,
+          "plan": {
+            "accounts": "every",
+            "auto_move": true,
+            "allowed": [],
+            "overflow": []
+          }
+        }
+      }
+    },
+    {
       "name": "plan set requires a revision",
       "ref": "accounts.schema.json#/$defs/plan_set_request",
       "message": {

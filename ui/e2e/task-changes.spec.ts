@@ -945,3 +945,45 @@ test(
     await expect(commits).toHaveCount(0);
   },
 );
+
+test(
+  "a diff comment names the assigned role among two saved as Лид",
+  {
+    tag: "@chromium",
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const worker = roles.find(({ id }) => id === workerRole)!;
+    const lead = roles.find(({ id }) => id === leadRole)!;
+    await addCoreBridge<Setup>(page, bridge, {
+      language: "en",
+      welcome: fixtureWelcome,
+      project: teamProject,
+      roster: [
+        { ...worker, title: "Лид", legacy_title: "Lead 2" },
+        { ...lead, title: "Лид", legacy_title: "Lead 3" },
+      ],
+      diff,
+      assignment,
+      role: workerRole,
+      epoch,
+    });
+    await page.goto(`/?project=${teamId}&tab=code`);
+    const panel = page.locator(".project-panel-code .task-changes");
+    const picker = panel.getByRole("combobox");
+    await expect(picker).toBeVisible();
+    await picker.press("End");
+    await picker.press("Enter");
+    await panel.getByRole("button", { name: /Head 7/ }).click();
+    await expect(panel.locator(".tc-comment-recipient bdi")).toHaveText(
+      "Lead 2",
+    );
+    const comment = panel.getByRole("textbox");
+    await comment.fill("Check the selected line");
+    const send = panel.getByRole("button", { name: "Send comment" });
+    await send.click();
+    await expect(panel.getByRole("status")).toContainText("does not allow");
+    await send.click();
+    await expect(panel.getByRole("status")).toContainText("queued");
+  },
+);

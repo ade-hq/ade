@@ -26,6 +26,8 @@ pub(crate) fn strip_receipt_bindings(operation: &mut super::common::Operation) {
 pub use super::agents::AccountClient;
 pub const FEATURE: &str = "accounts";
 pub(crate) const PLAN_FEATURE: &str = "account_plan";
+/// `accounts: "all"` in a plan. A window offers it only where the core names it.
+pub(crate) const PLAN_ALL_FEATURE: &str = "account_plan_all";
 const PLAN_GET: &str = "account.plan.get";
 const PLAN_SET: &str = "account.plan.set";
 const PLAN_PREVIEW: &str = "account.plan.preview";
@@ -657,6 +659,17 @@ pub struct AccountMoveSkip {
     /// reading is still to come.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<Timestamp>,
+    /// `reading_unknown`: the account's client did not say who is signed in. With `until` the core
+    /// asks it again then; without, it asks no more, and the person has to start the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unanswered: Option<UnansweredSignIn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnansweredSignIn {
+    pub client: AccountClient,
+    /// When the client was silent for the first time.
+    pub since: Timestamp,
 }
 
 impl AccountMoveSkip {

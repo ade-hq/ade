@@ -20,6 +20,8 @@ pub(super) struct WayOn {
     /// A hold or an overload is over, no other one has an end to wait for, and nobody goes on: a new
     /// start can help now.
     pub(super) wait_over: bool,
+    /// Another account is left out since this client did not say who is signed in there.
+    pub(super) unanswered: Option<AccountClient>,
 }
 
 impl WayOn {
@@ -110,7 +112,17 @@ impl WayOn {
                     )
             })
         });
+        let passes = names(MoveSkipReason::AccountHeld)
+            || names(MoveSkipReason::ModelOverloaded)
+            || names(MoveSkipReason::Slowed);
+        let unanswered = block.filter(|_| !passes && !recovers).and_then(|block| {
+            block
+                .skipped
+                .iter()
+                .find_map(|skip| skip.unanswered.as_ref())
+        });
         Ok(Self {
+            unanswered: unanswered.map(|unanswered| unanswered.client),
             wait_over: over && until.is_none() && !goes_on,
             until,
             goes_on,
@@ -186,6 +198,7 @@ fn follow_account(service: &Service, store: &mut Store, terminal: &str) -> Resul
             until: way.until,
             goes_on: way.goes_on.then_some(true),
             wait_over: way.wait_over.then_some(true),
+            unanswered: way.unanswered,
             ..previous.clone()
         };
         if ended != *previous {

@@ -120,6 +120,7 @@ impl LaunchApproval {
 
     pub(in crate::pty::lifecycle) fn terms(
         &self,
+        service: &Service,
         store: &Store,
         role: &AdapterRole,
         row: &TerminalRecord,
@@ -193,9 +194,14 @@ impl LaunchApproval {
             subject.terms.account_id = Some(id);
             subject.terms.account_kind = Some(account.account.kind);
             subject.terms.overage = Some(account.account.overage);
-            terms
-                .reasons
-                .extend(consent::launch_reasons(store, &role.project_id, &account)?);
+            let mut reasons = consent::launch_reasons(store, &role.project_id, &account)?;
+            // The client has named a key, and what is stored does not say it yet.
+            if !reasons.contains(&ControlApprovalReason::ApiAccount)
+                && service.accounts.proofs.names_a_key(&account)
+            {
+                reasons = vec![ControlApprovalReason::ApiAccount];
+            }
+            terms.reasons.extend(reasons);
         }
         Ok(terms)
     }
@@ -225,6 +231,6 @@ impl LaunchApproval {
         row: &TerminalRecord,
     ) -> Result<()> {
         let checked = self.checked.as_ref().ok_or_else(internal)?;
-        checked.recheck(service, &self.terms(store, role, row)?)
+        checked.recheck(service, &self.terms(service, store, role, row)?)
     }
 }

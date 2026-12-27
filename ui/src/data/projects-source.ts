@@ -706,6 +706,8 @@ export interface AccountActions {
   /** Changes when the window shows a new connection, even if the account list is the same. */
   shownConnection(): unknown;
   planAvailable(): boolean;
+  /** Whether the core knows a project on all connected subscriptions. */
+  planAllAvailable(): boolean;
   getPlan(projectId?: string): Promise<Result<"account.plan.get">>;
   savePlan(args: Args<"account.plan.set">): Promise<Result<"account.plan.set">>;
   previewPlan(

@@ -1393,7 +1393,7 @@ impl Service {
                 object(result)
             }
             Request::AccountResolve(call) => {
-                object(self.resolve_account_gated(&call.args, Gates::Asked, false)?)
+                object(self.resolve_account_gated(&call.args, Gates::of(principal), false)?)
             }
             Request::AccountCheckSignIn(call) => {
                 let id = &call.args.account_id;
@@ -1964,6 +1964,7 @@ fn dispatch_module(
                 &mut store.lock().expect("store poisoned"),
                 principal,
                 &call.args,
+                features.features.account_plan_all,
             )?;
             if let Some(project) = &call.args.project_id {
                 service

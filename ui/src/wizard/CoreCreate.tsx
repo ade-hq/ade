@@ -21,6 +21,7 @@ import {
   createModelOptions,
   heldModelOptions,
 } from "../clients/ModelPicker";
+import { ExtraChargesDialog } from "../accounts/ExtraCharges";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { RoleFieldRow } from "../core/RoleFieldRow";
 import { usesAccountLaunchOrder } from "../core/launch-account";
@@ -61,21 +62,26 @@ import {
 } from "../team/team-source";
 import { ClientSetup } from "./ClientSetup";
 import {
+  accountsToName,
   addedTitle,
   agentIntroduction,
   canDeferStarts,
+  chargedProblem,
   clientsToSetUp,
   creationLine,
+  deferHint,
   draftArgs,
   failedLine,
   failureActions,
   failureText,
   failedStart,
+  fullList,
   planChanges,
   isSetUp,
   repositoryChanges,
   plannedSteps,
   problemActions,
+  problemRole,
   problemText,
   repositoryLine,
   roleTitle,
@@ -382,7 +388,7 @@ function AgentRow(props: {
                 describedBy={own().length === 0 ? ids.accountHint : undefined}
                 value={props.pick.account}
                 options={[
-                  { value: "", label: text.launchOrder },
+                  { value: "", label: strings.terminal.single.launchOrder },
                   ...own().map((account) => ({
                     value: account.id,
                     label: account.label,
@@ -966,14 +972,40 @@ function Problems(props: {
   defer?: () => void;
   planning: boolean;
   onAction: (action: ProblemAction) => void;
+  /** An account the person names for the role that the project's accounts do not start. */
+  onAccount: (role: string, account: string) => void;
+  /** Opens the one window about extra charges. */
+  onCheck: () => void;
 }) {
   const title = createUniqueId();
-  const deferHint = createUniqueId();
-  const actions = (problem: Common_ProjectCreatePlan["problems"][number]) =>
-    problemActions(problem, props.plan.roles).filter(
-      (action) =>
-        props.editable || (action.kind !== "step" && action.kind !== "agent"),
-    );
+  const deferId = createUniqueId();
+  const accountId = createUniqueId();
+  type Problem = Common_ProjectCreatePlan["problems"][number];
+  const naming = (problem: Problem) => {
+    const role = problemRole(problem, props.plan.roles);
+    if (!props.editable || !role) return null;
+    const options = accountsToName(problem, role.client, props.accounts);
+    // The button names the only one.
+    const named = options.length === 1 && charged(problem)?.only;
+    return options.length > 0 && !named ? { role, options } : null;
+  };
+  const charged = (problem: Problem) => {
+    const role = problemRole(problem, props.plan.roles);
+    const found = role
+      ? chargedProblem(problem, role.client, props.accounts)
+      : [];
+    if (!role || found.length === 0) return null;
+    const only = props.editable && found.length === 1 ? found[0] : undefined;
+    return { role, only };
+  };
+  const actions = (problem: Problem) =>
+    props.editable && charged(problem)
+      ? []
+      : problemActions(problem, props.plan.roles).filter(
+          (action) =>
+            props.editable ||
+            (action.kind !== "step" && action.kind !== "agent"),
+        );
   const label = (action: ProblemAction) => {
     if (action.kind === "setup") return setupLabel(action.need);
     if (action.kind === "agent") return text.setup.other;
@@ -989,10 +1021,66 @@ function Problems(props: {
           {(problem, index) => (
             <li>
               <p id={index() === 0 ? props.firstId : undefined}>
-                {problemText(problem, props.accounts)}
+                {problemText(
+                  problem,
+                  props.accounts,
+                  problemRole(problem, props.plan.roles),
+                )}
               </p>
-              <Show when={actions(problem).length > 0}>
+              <Show when={naming(problem)}>
+                {(named) => (
+                  <div class="single-agent-field wizard-name-account">
+                    <label for={`${accountId}-${index()}`}>
+                      {text.chooseFor(named().role.title)}
+                    </label>
+                    <Dropdown
+                      id={`${accountId}-${index()}`}
+                      label={text.chooseFor(named().role.title)}
+                      value=""
+                      options={[
+                        { value: "", label: text.pickAccount, disabled: true },
+                        ...named().options,
+                      ]}
+                      disabled={props.planning}
+                      onChange={(account) => {
+                        if (account) props.onAccount(named().role.key, account);
+                      }}
+                    />
+                  </div>
+                )}
+              </Show>
+              <Show when={actions(problem).length > 0 || charged(problem)}>
                 <div class="wizard-problem-actions">
+                  <Show when={charged(problem)}>
+                    {(found) => (
+                      <>
+                        <Show when={found().only}>
+                          {(account) => (
+                            <button
+                              type="button"
+                              class="ov-button"
+                              disabled={props.planning}
+                              onClick={() =>
+                                props.onAccount(found().role.key, account().id)
+                              }
+                            >
+                              {strings.accounts.extraCharges.startOn(
+                                account().label,
+                              )}
+                            </button>
+                          )}
+                        </Show>
+                        <button
+                          type="button"
+                          class="ov-button"
+                          aria-haspopup="dialog"
+                          onClick={() => props.onCheck()}
+                        >
+                          {strings.accounts.extraCharges.check}
+                        </button>
+                      </>
+                    )}
+                  </Show>
                   <For each={actions(problem)}>
                     {(action) => (
                       <button
@@ -1012,14 +1100,14 @@ function Problems(props: {
                       <button
                         type="button"
                         class="ov-button"
-                        aria-describedby={`${deferHint}-${index()}`}
+                        aria-describedby={`${deferId}-${index()}`}
                         disabled={props.planning}
                         onClick={() => props.defer?.()}
                       >
                         {text.deferStart.button}
                       </button>
-                      <p id={`${deferHint}-${index()}`} class="muted">
-                        {text.deferStart.hint}
+                      <p id={`${deferId}-${index()}`} class="muted">
+                        {deferHint(fullList(props.plan, props.accounts))}
                       </p>
                     </div>
                   </Show>
@@ -1158,6 +1246,7 @@ export function CorePlanStep(props: {
   const setSetup = (client: Common_AccountClient | null) =>
     changeDraft({ setup: client });
   const [defaultOffer, setDefaultOffer] = createSignal(false);
+  const [checkingCharges, setCheckingCharges] = createSignal(false);
   /** The plan asked again by itself found nothing left to set up. */
   const [solved, setSolved] = createSignal(false);
 
@@ -1562,7 +1651,17 @@ export function CorePlanStep(props: {
     setPlanned(null);
     setChanges(null);
     focusAfterPlan = ids.plan;
-    changeDraft({ deferStart: true, setup: null });
+    changeDraft({
+      deferStart: true,
+      deferFull: fullList(shown.plan, accounts()),
+      setup: null,
+    });
+  }
+
+  function nameAccount(role: string, account: string) {
+    if (planning() || bound() || (role !== "pm" && role !== "agent")) return;
+    focusAfterPlan = ids.plan;
+    changeAgent(role, { account });
   }
 
   function onNext(next: string, creation: Common_ProjectCreation) {
@@ -1739,7 +1838,7 @@ export function CorePlanStep(props: {
                 blockedStart={!bound() && canDeferStarts(shown().plan)}
               />
               <Show when={!reviewing() && draft().deferStart}>
-                <p class="muted">{text.deferStart.hint}</p>
+                <p class="muted">{deferHint(draft().deferFull)}</p>
               </Show>
               <Show when={shown().plan.problems.length > 0}>
                 <Problems
@@ -1754,9 +1853,22 @@ export function CorePlanStep(props: {
                   }
                   planning={planning()}
                   onAction={onProblem}
+                  onAccount={nameAccount}
+                  onCheck={() => setCheckingCharges(true)}
                 />
               </Show>
             </>
+          )}
+        </Show>
+        <Show when={checkingCharges() && props.accounts}>
+          {(actions) => (
+            <ExtraChargesDialog
+              actions={actions()}
+              onClose={() => {
+                setCheckingCharges(false);
+                focusOn(ids.plan);
+              }}
+            />
           )}
         </Show>
         <Show when={setup()} keyed>

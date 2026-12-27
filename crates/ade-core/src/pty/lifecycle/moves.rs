@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::{
     accounts::{
         billing_route,
+        gate::Gates,
         moves::{BillingCheck, TargetRequest, skipped},
     },
     agents::{
@@ -242,14 +243,38 @@ pub(super) fn pin_billing_route(
     plan: &mut LaunchPlan,
     codex_openai_thread: bool,
 ) -> bool {
-    if !service.prepare_move_billing(
+    let proven = service.prepare_move_billing(
         target,
         &plan.spec.cwd,
         &mut plan.spec.env,
         codex_openai_thread,
-    ) {
-        return false;
+    );
+    if proven {
+        pin_provider(target, plan);
     }
+    proven
+}
+
+/// `pin_billing_route` for a session that goes on under the account it is on.
+pub(super) fn pin_own_billing_route(
+    service: &Service,
+    account: &crate::store::AccountRecord,
+    plan: &mut LaunchPlan,
+    codex_openai_thread: bool,
+) -> bool {
+    let proven = service.prepare_own_billing(
+        account,
+        &plan.spec.cwd,
+        &mut plan.spec.env,
+        codex_openai_thread,
+    );
+    if proven {
+        pin_provider(account, plan);
+    }
+    proven
+}
+
+fn pin_provider(target: &crate::store::AccountRecord, plan: &mut LaunchPlan) {
     if target.account.client == AccountClient::Codex {
         let provider = ["-c", "model_provider=\"openai\""];
         plan.spec.args.splice(0..0, provider.map(Into::into));
@@ -268,13 +293,41 @@ pub(super) fn pin_billing_route(
                 .collect::<Vec<_>>()
         );
     }
-    true
 }
 
 pub(super) fn billing_environment(service: &Service, client: AccountClient) -> Result<Environment> {
     let mut env = terminal_environment(service)?;
     billing_route::subscription_environment(client, &mut env);
     Ok(env)
+}
+
+/// Whether the plan pays for the session on the account it is on, before a start that nobody pressed
+/// (accounts.md 5.3): the settings of the account and of the project and the environment name no key,
+/// and neither does the client, which is asked now. Called with no store lock held.
+pub(in crate::pty) fn check_own_account_pays(
+    service: &Service,
+    row: &crate::store::AccountRecord,
+    session: &str,
+    cwd: &Path,
+) -> Result<()> {
+    let client = row.account.client;
+    // These have no report of who pays, and go by the kind that the person gave them.
+    if matches!(
+        client,
+        AccountClient::Antigravity | AccountClient::OpenCode2
+    ) {
+        return Ok(());
+    }
+    let env = billing_environment(service, client)?;
+    let billing = BillingCheck {
+        env: &env,
+        // The sessions of a folder that adehq did not create are not in its store, so the provider
+        // that such a session was begun with is not looked up.
+        codex_openai_thread: client == AccountClient::Codex
+            && (crate::accounts::plain_home(&row.account)
+                || billing_route::codex_saved_openai(service, session)),
+    };
+    service.check_own_payer(row, cwd, billing)
 }
 
 /// Whether a move by hand to `target` is known to be paid by its subscription: what the form
@@ -343,6 +396,7 @@ fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
         account_id,
         reason,
         until,
+        unanswered: None,
     }
 }
 
@@ -574,6 +628,7 @@ impl Manager {
         generation: u64,
         boundary: ManagedBoundary,
     ) -> Result<bool> {
+        let at_limit = matches!(boundary, ManagedBoundary::Gate(_));
         let (row, role, adapter, source, plan, session) = {
             let db = store.lock().expect("store poisoned");
             let row = terminal(&db, terminal_id)?;
@@ -617,7 +672,6 @@ impl Manager {
         else {
             return Ok(false);
         };
-        let at_limit = matches!(boundary, ManagedBoundary::Gate(_));
         let Apart {
             mut excluded,
             waited,
@@ -650,6 +704,8 @@ impl Manager {
             let asked = managed_plan::history::Asked::core(&db, &role)?;
             (asked, request)
         };
+        // Left out after the choice, since the client did not say who is signed in.
+        let mut silent = BTreeSet::new();
         loop {
             let pick = match managed_plan::choose(
                 service,
@@ -671,12 +727,28 @@ impl Manager {
                             stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
                         });
                     let mut db = store.lock().expect("store poisoned");
+                    let from = source.account_id.as_str();
+                    let over = at_limit
+                        && managed_plan::silence::mark(
+                            &db,
+                            &role.id,
+                            (terminal_id, generation),
+                            silent,
+                            &mut skipped,
+                        )?;
+                    if over {
+                        managed_plan::silence::end(
+                            service, &mut db, &role, generation, from, skipped,
+                        )?;
+                        return Err(cause);
+                    }
+                    let waits = waits || managed_plan::waits_for(&skipped).is_some();
                     managed_plan::wait_for_account(
                         service,
                         &mut db,
                         &role,
                         generation,
-                        &source.account_id,
+                        from,
                         managed_plan::Looked::AtStop(None),
                         skipped,
                     )?;
@@ -778,6 +850,11 @@ impl Manager {
                     self.return_later(service, store, &session, here, (*left, *revision, cause))?;
                     return Ok(false);
                 }
+                if at_limit
+                    && matches!(&result, Err(cause) if crate::accounts::moves::no_answer(cause))
+                {
+                    silent.insert(candidate.clone());
+                }
                 // One held since the choice stays in the plan, so the next choice names its hold.
                 if !matches!(&result, Err(cause) if managed_plan::held_since_choice(cause)) {
                     excluded.insert(candidate.clone());
@@ -802,7 +879,7 @@ impl Manager {
                     if !managed_plan::source_blocked(
                         service,
                         &db,
-                        &role.project_id,
+                        (&role.project_id, &role.id),
                         &source.account_id,
                     )? || session.running().is_some()
                         || !db
@@ -1030,6 +1107,8 @@ impl Manager {
                 return false;
             };
             let recovers = || !matches!(store.open_episode(&adapter.binding.role_id), Ok(None));
+            // The person has stopped it since: nothing starts it but the person.
+            let ordered = || !matches!(store.recovery_mark(&row.id, row.generation), Ok(mark) if mark.stop.is_none());
             match process {
                 // A line that stands unsent is left alone, and its limit gets a try of its own.
                 Some(process) => match prompt_key(&adapter, &process, now()) {
@@ -1037,7 +1116,7 @@ impl Manager {
                     None => return false,
                 },
                 // A recovery that is open looks for an account by itself.
-                None if !adapter.stopped_by_plan() || recovers() => return false,
+                None if !adapter.stopped_by_plan() || recovers() || ordered() => return false,
                 None => None,
             }
         };
@@ -1348,6 +1427,7 @@ impl Manager {
                             account_id,
                             reason: MoveSkipReason::CodexTrustPending,
                             until: None,
+                            unanswered: None,
                         });
                     }
                 }
@@ -1424,6 +1504,7 @@ impl Manager {
                                         account_id: account_id.clone(),
                                         reason: MoveSkipReason::Unavailable,
                                         until: None,
+                                        unanswered: None,
                                     });
                                     excluded.insert(account_id);
                                     continue;
@@ -2643,7 +2724,7 @@ impl Run {
                 // agent has been stopped, so only the look right before the spawn is left.
                 gated: false,
                 gates_judged: false,
-                asked: false,
+                gates: Gates::Strict,
                 codex_rights: if rollback {
                     self.codex_rights.source.as_ref()
                 } else {

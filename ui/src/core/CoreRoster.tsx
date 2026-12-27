@@ -2,6 +2,7 @@
 // same terminals the role tabs in «Терминалы» read, and the roles that wait
 // for their first start (`role.list`, projects.md 5). Agents seen in plain
 // terminals share the roster with the managed role rows.
+import { shownRoleTitle } from "../team/role-titles";
 import {
   For,
   Show,
@@ -44,7 +45,6 @@ import type { RoleDraft } from "./start-draft";
 import type { RoleAdoption } from "./RoleAdoption";
 import {
   RoleControlLine,
-  rosterTitle,
   unverifiedLaunch,
   useRoleControl,
   useRoleRecovery,
@@ -78,7 +78,11 @@ import {
 import { hasSet, onlyPm } from "./sent-role";
 import { StartError } from "./StartError";
 import { SavedRoleStart } from "./SavedRoleStart";
-import { createListLaunch, type WaitingLaunch } from "./waiting-launch";
+import {
+  askAtReset,
+  createListLaunch,
+  type WaitingLaunch,
+} from "./waiting-launch";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
 
 const text = strings.team;
@@ -200,7 +204,7 @@ function RoleRow(props: {
   const agent = () => props.terminal.agent!;
   const live = useRoleControl(() => agent().role_id);
   const control = () => (props.gone ? props.gone.control : live());
-  const title = () => rosterTitle(props.terminal.title, control());
+  const title = () => props.terminal.title;
   const now = createMinuteClock(() => Boolean(props.terminal.background));
   const { bound, account } = createRoleAccount(
     props.controls,
@@ -504,8 +508,8 @@ function RosterLaunch(props: {
   terminal: Common_Terminal;
   onScreen: (terminalId: string) => void;
 }) {
-  const control = useRoleControl(() => props.roleId);
   const words = strings.control.role;
+  const control = useRoleControl(() => props.roleId);
   return (
     <Show
       when={
@@ -519,9 +523,7 @@ function RosterLaunch(props: {
         </span>
         <button
           type="button"
-          aria-label={words.openTabLabel(
-            rosterTitle(props.terminal.title, control()),
-          )}
+          aria-label={words.openTabLabel(props.terminal.title)}
           onClick={() => props.onScreen(props.terminal.id)}
         >
           {words.openTab}
@@ -548,10 +550,17 @@ function WaitingRow(props: {
   const modelId = createUniqueId();
   const live = text.roster.live;
   const control = useRoleControl(() => props.role.id);
-  const title = () => rosterTitle(props.role.title, control());
+  const title = () => shownRoleTitle(props.role);
   const { launch } = props;
   const { naming } = launch;
   const [asking, setAsking] = createSignal(false);
+  /** The card below says whose account it is, so the head does not say that the launch chooses. */
+  const [decided, setDecided] = createSignal(false);
+  /** Until then no account of the plan has room, and a press would start nobody. */
+  const until = props.hold(() =>
+    props.asks ? undefined : (launch.full()?.retry_at ?? undefined),
+  );
+  askAtReset(launch, () => (props.open ? until() : undefined));
   let removeButton: HTMLButtonElement | undefined;
   let confirmButton: HTMLButtonElement | undefined;
   const remove = () => {
@@ -619,7 +628,7 @@ function WaitingRow(props: {
             {props.role.local
               ? strings.terminal.single.local.source
               : props.asks
-                ? live.accountAtLaunch
+                ? !decided() && live.accountAtLaunch
                 : launch.line()}
             <Show when={!props.asks && launch.cost()}>
               {(cost) => <small class="role-launch-cost">{cost()}</small>}
@@ -641,11 +650,15 @@ function WaitingRow(props: {
               disabled={props.controls.busy()}
               // The way to the role focuses this button once, maybe before the
               // name is in, and a disabled one takes no focus.
-              aria-disabled={naming() ? "true" : undefined}
+              aria-disabled={naming() || until() ? "true" : undefined}
               aria-busy={naming() ? "true" : undefined}
               aria-label={live.start(title())}
-              aria-describedby={launch.resolved() ? launchAccountId : undefined}
-              onClick={() => launch.start()}
+              aria-describedby={
+                launch.resolved() || until() ? launchAccountId : undefined
+              }
+              onClick={() => {
+                if (!until()) launch.start();
+              }}
             >
               {live.startShort}
             </button>
@@ -673,6 +686,7 @@ function WaitingRow(props: {
             launch={launch}
             hold={props.hold}
             onInUse={props.onInUse}
+            onDecided={setDecided}
           />
         </Show>
         <Show when={roleModel(launch.pair())}>
@@ -1235,8 +1249,8 @@ export function CoreRoster(props: {
       branchNumbers(tree().under.get(id()) ?? [], needsPerson),
     );
     const title = () => {
-      const { terminal, waiting: waits, control: own } = row();
-      return rosterTitle(terminal?.title ?? waits?.title ?? "", own);
+      const { terminal, waiting } = row();
+      return terminal?.title ?? (waiting ? shownRoleTitle(waiting) : "");
     };
     return (
       <li class="roster-fold">

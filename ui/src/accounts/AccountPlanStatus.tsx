@@ -42,8 +42,9 @@ export const PLAN_RETRY_MS = 1_500;
 export function planReadRefusal(
   code: string,
   details: Record<string, unknown>,
+  said: Pick<typeof text, "readTooLarge" | "readRefused"> = text,
 ) {
-  if (code === "response_too_large") return text.readTooLarge;
+  if (code === "response_too_large") return said.readTooLarge;
   const error = new CoreError({
     code,
     details,
@@ -52,7 +53,7 @@ export function planReadRefusal(
     admitted: false,
   });
   const words = describeError(error, true).text;
-  return words === strings.core.unexpected ? text.readRefused(code) : words;
+  return words === strings.core.unexpected ? said.readRefused : words;
 }
 
 export function accountSettingsId(accountId: string) {
@@ -178,7 +179,8 @@ export function usePlanPreview(input: {
       if (!stillWanted()) return;
       // A single change can wait for its own reply. During a stream of changes,
       // let a completed preview through after at most one superseded reply.
-      if (latest !== asked && untrack(result) && !skippedDirtyReply) {
+      // A draft stands on the page without a reply too, so its first one is no exception.
+      if (latest !== asked && (untrack(result) || plan) && !skippedDirtyReply) {
         skippedDirtyReply = true;
         return;
       }

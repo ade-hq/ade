@@ -40,7 +40,7 @@ impl Service {
             .roles(Some(project), false)
             .map_err(store_error)?
             .into_iter()
-            .map(|role| json!({"id": role.id, "title": role.title}))
+            .map(|role| json!({"id": role.id, "title": role.shown_title()}))
             .collect();
         Ok(object(json!({
             "revision": saved.revision, "mode": saved.mode, "plan": plan,
@@ -82,17 +82,33 @@ impl Service {
         store: &mut Store,
         principal: &Principal,
         args: &AccountPlanSetArgs,
+        knows_all: bool,
     ) -> Result<JsonObject> {
         let _pass = self
             .lan
             .fence
             .pass(principal)
             .map_err(|_| Fault::CapabilityRevoked.into_error())?;
-        if args
-            .plan
-            .as_ref()
-            .is_some_and(|plan| plan.allowed.is_empty() && plan.overflow.is_empty())
+        // A window that was open before the update shows all accounts as the list of now. Saving
+        // that would leave out every account connected later, and nobody asked for it.
+        if !knows_all
+            && args
+                .plan
+                .as_ref()
+                .is_some_and(|plan| plan.accounts.is_none())
+            && works_on_all(store, args.project_id.as_deref())?
         {
+            return Err(error(
+                ErrorCode::InvalidArgument,
+                "All connected accounts are chosen here. Restart adehq or reload the page to change it.",
+                false,
+                json!({"pointer": "/args/plan", "reason": "account_plan_all"}),
+            ));
+        }
+        // All accounts are written with both lists empty.
+        if args.plan.as_ref().is_some_and(|plan| {
+            plan.accounts.is_none() && plan.allowed.is_empty() && plan.overflow.is_empty()
+        }) {
             return Err(empty_plan_error());
         }
         let Some(project) = args.project_id.as_deref() else {
@@ -131,6 +147,22 @@ impl Service {
     ) -> Result<JsonObject> {
         managed_plan::preview(self, db, args)
     }
+}
+
+fn works_on_all(store: &Store, project: Option<&str>) -> Result<bool> {
+    let plan = match project {
+        Some(project) => {
+            validate_project(store, project)?;
+            Some(
+                store
+                    .project_account_plan(project)
+                    .map_err(store_error)?
+                    .plan,
+            )
+        }
+        None => store.default_account_plan().map_err(store_error)?.plan,
+    };
+    Ok(plan.is_some_and(|plan| plan.accounts.is_some()))
 }
 
 fn plan_error(cause: StoreError) -> Error<ErrorCode> {

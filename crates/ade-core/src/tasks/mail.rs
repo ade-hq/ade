@@ -1149,7 +1149,7 @@ impl RoleMessages for Service {
                     TaskActor::Role { role_id, .. } => store
                         .mail_role(role_id)
                         .map_err(unreadable)?
-                        .map_or_else(|| "a removed role".into(), |(key, ..)| key),
+                        .map_or_else(|| "a removed role".into(), |(_, title, _)| title),
                 };
                 Ok(format!(
                     "Message {} from {from}, sent {}:\n{}",

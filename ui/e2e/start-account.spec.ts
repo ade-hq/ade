@@ -3120,7 +3120,7 @@ test(
     });
     await expect(choice).toBeVisible();
     await expect(start).toHaveCount(0);
-    await expect(card).toContainText(view.words.byPlanNobody);
+    await expect(card).toContainText("среди аккаунтов проекта нет доступного");
     await card.scrollIntoViewIfNeeded();
     await shot(page, {
       path: info.outputPath("ade-809-outside-plan-ru-390.png"),
@@ -3258,10 +3258,66 @@ test(
         exact: true,
       }),
     ).toBeVisible();
-    await expect(card).toContainText(view.words.byPlanNone);
-    await expect(card).not.toContainText(view.words.byPlanNobody);
+    await expect(card).toContainText(
+      "не запущен: лимит аккаунтов проекта закончился.",
+    );
+    await expect(card).not.toContainText(view.words.byPlanNone);
+    await expect(card).not.toContainText(
+      "среди аккаунтов проекта нет доступного",
+    );
   },
 );
+
+// ADE-946: a press would start nobody before the reset, so it is off, as in the PM's card.
+test.describe("a waiting role while every limit is used up", () => {
+  test.use({ timezoneId: "UTC" });
+
+  test("@chromium Its start is off until the reset and comes on by itself", async ({
+    page,
+  }, info) => {
+    await page.clock.install({ time: today.now });
+    await addLateAnswers(page);
+    const view = await open(
+      page,
+      "ru",
+      1440,
+      {
+        previews: {
+          ...byPlan,
+          new: { ...preview(null, "start"), retry_at: today.next },
+        },
+        roles: [upperRole],
+      },
+      "agents",
+    );
+    const { row, model, start } = waitingRow(page, "ru", upperRole);
+    const why = `${view.words.byPlanNone}.${startable.ru}`;
+    await expect(row).toContainText(why);
+    await expect(start).toBeDisabled();
+    await expect(start).toHaveAccessibleDescription(why);
+    // The button keeps the focus, and a key starts nothing either.
+    await start.focus();
+    await page.keyboard.press("Enter");
+    await expect(row).toContainText(why);
+    await shot(page, { path: info.outputPath("ade-946-row-off-ru-1440.png") });
+
+    await answerWith(page, planOp, preview(planned, "start"));
+    await page.clock.fastForward(
+      Date.parse(today.next) - today.now.getTime() + 60_000,
+    );
+    await expect(row).toContainText(view.words.newByPlan(planned.label));
+    await expect(model).toHaveText("Codex · GPT-5.6");
+    await expect(start).toBeEnabled();
+    await expect(start).toBeFocused();
+    expect(await view.changed()).toEqual([]);
+    await start.click();
+    await expect.poll(view.changed).toEqual(["agent.start"]);
+    expect((await view.changes())[0]!.args).toMatchObject({
+      role: { key: upperRole.key },
+      expect_account_id: planned.id,
+    });
+  });
+});
 
 for (const width of [390, 1440]) {
   test(`A waiting role pressed as the question of the row above comes starts alone, ${width}`, async ({
@@ -3588,6 +3644,85 @@ for (const [language, width] of listSizes) {
     else await expect(model).toBeHidden();
   });
 }
+
+// ADE-946 (accounts.md 3.4): the plan refuses, and one account starts once the person chooses it.
+for (const language of ["ru", "en"] as const)
+  for (const width of [390, 1200])
+    test(
+      `A refused start names the account to choose by hand, ${language} ${width}`,
+      {
+        tag: "@webkit",
+        annotation: [
+          {
+            type: "why-widths",
+            description: "the sentence wraps on the phone and is a line beside",
+          },
+          {
+            type: "why-languages",
+            description: "the PM reads the frames of both",
+          },
+        ],
+      },
+      async ({ page }, info) => {
+        const refused = (by_hand: string): Refusal => ({
+          code: "no_account",
+          details: {
+            reason: "no_eligible_option",
+            client: "codex",
+            retry_at: null,
+            by_hand,
+            candidates: [
+              {
+                account_id: planned.id,
+                client: "codex",
+                reasons: ["vendor_limit_reached"],
+              },
+            ],
+          },
+        });
+        const unknown = "01a254bc-f780-7999-8000-946000000000";
+        await open(
+          page,
+          language,
+          width,
+          {
+            previews: byPlan,
+            refusals: [refused(chosen.id), refused(unknown)],
+          },
+          "agents",
+        );
+        const words = catalogs[language];
+        const { roleForm, roster } = words.team;
+        await page
+          .getByRole("button", { name: roster.add, exact: true })
+          .click();
+        const form = page.getByRole("form", { name: roleForm.title });
+        await form
+          .getByRole("radio", { name: roleForm.areas.design, exact: true })
+          .check();
+        const start = form.getByRole("button", {
+          name: roster.live.startShort,
+          exact: true,
+        });
+        await start.click();
+        const lines = page.getByRole("alert").locator("p");
+        const line = words.core.startByHand(chosen.label);
+        const none = words.core.launchAccount.chosenClient.noRoom("Codex");
+        await expect(lines.first()).toHaveText(none);
+        await expect(lines.nth(1)).toHaveText(line);
+        await lines.nth(1).scrollIntoViewIfNeeded();
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth),
+        ).toBeLessThanOrEqual(width);
+        await shot(page, {
+          path: info.outputPath(`ade-946-by-hand-${language}-${width}.png`),
+        });
+        // The window does not know the account of the next refusal.
+        await start.click();
+        await expect(page.getByText(line)).toHaveCount(0);
+        await expect(lines.first()).toHaveText(none);
+      },
+    );
 
 // ADE-560 (pick.md, "An overloaded model"): the provider has no capacity for the model. Each place
 // says so with the time of the next try, and none blames an account, its room or its limit.
