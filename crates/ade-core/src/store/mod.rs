@@ -524,6 +524,7 @@ pub enum Change<'a> {
     /// The client that a person chose for the role of this tab, or `None` for the plan's.
     SetChosenClient(&'a str, Option<crate::wire::agents::AccountClient>),
     PutClaudeLaunch(&'a claude::PreparedLaunch),
+    PutAdapterState(&'a str, &'a crate::claude::Generation),
     PutMove(&'a MoveRecord),
     PutDeparture(Departure<'a>),
     PutTaskPolicy(&'a str, &'a crate::wire::tasks::TaskPolicy),
@@ -568,6 +569,13 @@ pub enum Change<'a> {
     PutProjectRun(&'a crate::project_run::Run),
     /// A recovery policy, episode, history rows and notice written together (recovery.md).
     PutRecovery(RecoveryWrite<'a>),
+    /// A running role generation ended during an orderly core drain (recovery.md).
+    RecoveryDrain {
+        terminal: &'a str,
+        generation: u64,
+        at: Millis,
+        at_limit: bool,
+    },
     /// A generation ended while its adapter held a verified limit (recovery.md).
     RecoveryLimit {
         terminal: &'a str,
@@ -605,5 +613,11 @@ pub struct Store {
 impl Store {
     pub(crate) fn hold_instance(&mut self, guard: Arc<InstanceGuard>) {
         self._instance = Some(guard);
+    }
+
+    pub(crate) fn close_for_shutdown(self) -> Result<(), StoreError> {
+        self.connection
+            .close()
+            .map_err(|(_, error)| StoreError::Sqlite(error))
     }
 }

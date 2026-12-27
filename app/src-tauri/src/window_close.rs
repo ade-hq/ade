@@ -3,12 +3,18 @@ use std::sync::{
     Mutex, MutexGuard,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::{Duration, Instant};
+use std::{
+    future::Future,
+    time::{Duration, Instant},
+};
 
-use ade_platform::APP_OUTLIVES_WINDOW;
+use ade_platform::{APP_OUTLIVES_WINDOW, ShutdownReady};
 use tauri::{AppHandle, Manager, RunEvent, State, Window, ipc::Channel};
 
-use crate::{bridge::Bridge, window_frame};
+use crate::{
+    bridge::{Bridge, StopTarget, shutdown_ready},
+    window_frame,
+};
 
 /// A quit this soon after a close request that the page has not answered joins that request, as a
 /// double Cmd+Q or the Dock's «Quit» right after it does; a later one passes a page that does not
@@ -189,6 +195,17 @@ pub fn window_close_response(state: State<'_, CloseRequests>, handled: bool) {
     state.respond(handled);
 }
 
+async fn ready_to_close(
+    stopping: impl Future<Output = Result<(), String>>,
+    ready: impl Future<Output = Option<ShutdownReady>>,
+) -> Result<(), String> {
+    tokio::select! {
+        biased;
+        result = stopping => result,
+        Some(_) = ready => Ok(()),
+    }
+}
+
 #[tauri::command]
 pub async fn window_finish_close(
     window: Window,
@@ -205,20 +222,55 @@ pub async fn window_finish_close(
         .core_starts
         .begin_close()
         .map_err(|error| error.to_string())?;
-    let app = window.app_handle().clone();
-    let closing = tauri::async_runtime::spawn_blocking(move || {
-        let platform = app
-            .state::<Bridge>()
-            .platform()
-            .map_err(|error| format!("{error:?}"))?;
-        closing.stop(&platform).map_err(|error| error.to_string())?;
-        Ok::<_, String>(closing)
-    })
-    .await
-    .map_err(|error| error.to_string())??;
+    let platform = bridge.platform().map_err(|error| format!("{error:?}"))?;
+    let lifetime = platform.lifetime.clone();
+    let stop = closing.stopper();
+    let (target, watch) = StopTarget::watch();
+    let stopping = tauri::async_runtime::spawn_blocking(move || stop(&platform, target));
+    ready_to_close(
+        async {
+            stopping
+                .await
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())
+        },
+        shutdown_ready(lifetime, watch),
+    )
+    .await?;
     window.destroy().map_err(|error| error.to_string())?;
     closing.keep_closed();
     Ok(())
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ade_971_window_closes_while_the_old_process_is_still_waiting() {
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            ready_to_close(
+                std::future::pending(),
+                std::future::ready(Some(ShutdownReady {
+                    held_client: Some("claude_code".into()),
+                })),
+            ),
+        )
+        .await
+        .expect("the window can close while the process is still running")
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn ade_971_stop_error_keeps_the_window_open() {
+        let failed = ready_to_close(
+            std::future::ready(Err("could not stop".into())),
+            std::future::ready(None),
+        )
+        .await;
+        assert_eq!(failed, Err("could not stop".into()));
+    }
 }
 
 #[cfg(test)]

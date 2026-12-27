@@ -447,6 +447,7 @@ export const en = {
       },
     },
     connecting: "Connecting to the adehq core…",
+    waitingForPreviousCore: "Waiting for the previous adehq to close…",
     /** One browser holds one connection: another window has it (ADE-748). */
     elsewhere: {
       line: "adehq is open in another window. This one is not being updated.",
@@ -1019,6 +1020,9 @@ export const en = {
       confirmRestart: "Yes, restart",
       cancel: "Cancel",
       restarting: "Restarting the core and waiting for the new one…",
+      waitingForSignIn: (client: string) =>
+        `The agents have stopped. Waiting for ${client} to finish checking sign-in. This can take up to 35 seconds.`,
+      waitingForExit: "The agents have stopped. Waiting for the core to close…",
       development:
         "This window is a development build working with the installed core. There is no need to restart the core from here.",
       reopen:
@@ -2877,15 +2881,19 @@ export const en = {
         "it is not known whether background commands are left",
       limit_again: "the account's limit is used up again",
       no_reading: "there is no fresh limit reading",
+      sign_in_unanswered: (program: string | undefined) =>
+        `${program ?? "the agent program"} did not say who is signed in to the account`,
       gate: "the account's ceiling or the project's limit is reached",
       paused: "the project is paused",
       refused: "a start is not allowed right now",
     } satisfies Record<
-      Exclude<Common_RestartObstacle, "unsupported">,
+      Exclude<Common_RestartObstacle, "unsupported" | "sign_in_unanswered">,
       string
-    > & {
-      unsupported: (program: string | undefined) => string;
-    },
+    > &
+      Record<
+        "unsupported" | "sign_in_unanswered",
+        (program: string | undefined) => string
+      >,
     asksAboutHooks: (role: string) =>
       `${role}: Codex asks about ${appName}'s hooks`,
     answerInTerminal: "Answer in the terminal",
@@ -5767,6 +5775,16 @@ export const en = {
     list: (parts: readonly string[]) => parts.join(", "),
     moment: (time: string) => moment(time),
     limits: {
+      accountsTitle: "Accounts",
+      periodSpend: "Spend for the period",
+      liveForecast: "Current limits and forecast",
+      currentWithMonth:
+        "Limits and forecasts are current. The period only changes spend.",
+      countedThroughAde: "Spend counts only work through adehq.",
+      noRecordedSpend: "No spend recorded for this period",
+      spendDetails: "Spend by model, role and task kind",
+      matrixTotalsNote:
+        "The matrix total can also include spend from removed accounts and spend without an account.",
       observations: {
         codexCredits: "Codex credits",
         fullResets: "Full resets",
@@ -5799,6 +5817,11 @@ export const en = {
         lasts_until_reset: "Lasts until reset",
         runs_out_before_reset: "Runs out before reset",
         not_enough_data: "Forecast: not enough data",
+        short: {
+          lasts_until_reset: "Lasts until reset",
+          runs_out_before_reset: "Runs out early",
+          not_enough_data: "Not enough data",
+        },
         riskShort: (time: string | null) =>
           time ? `runs out ${at(time)}` : "runs out before reset",
         pace: (rate: number, minutes: number) =>
@@ -5842,6 +5865,8 @@ export const en = {
       reading: "reading…",
       read: "Refresh",
       readLabel: (account: string) => `Refresh limits: ${account}`,
+      agyOpenForRefresh:
+        "No limits. Check that agy is installed and signed in. Open the account, then select Refresh.",
       usedLabel: "used",
       readFailed: "Could not read this account's limits.",
       qwenOpen: "Open Qwen window",
@@ -7422,6 +7447,15 @@ export const en = {
     /** ADE-749: the check came back with the time of the one before. */
     noNewAnswer: (client: string) =>
       `${client} has not given a new answer yet. Check again in a minute.`,
+    /** ADE-967: nobody was asked who is signed in, because of this settings file. */
+    settingsInTheWay: {
+      unreadable: (path: string) =>
+        `Not checked: adehq cannot read the settings file ${path}. Mend or remove it and check again.`,
+      names_key: (path: string) =>
+        `The settings file ${path} sets an API key, and that key pays for the work on this account. To have the subscription pay, remove the key and check the sign-in again.`,
+      names_key_command: (path: string) =>
+        `The settings file ${path} names a command that gives an API key, and that key pays for the work on this account. To have the subscription pay, remove the command and check the sign-in again.`,
+    },
     checkClientMissing: (client: string) =>
       `${client} was not found on this computer.`,
     openingSignIn: "Opening the sign-in terminal",
@@ -8388,7 +8422,7 @@ export const en = {
         no_account: "the role has no account",
         account_policy: "the account is not allowed here",
         account_removed: "the account was removed",
-        metered: "the account can spend past its plan",
+        metered: "work on this account can cost money",
         sign_in: "the account needs a sign-in",
         checkout: "the worktree is gone",
         identity_mismatch: "another session answered",

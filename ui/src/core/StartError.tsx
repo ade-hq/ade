@@ -9,6 +9,7 @@ import {
   unmeasured,
 } from "../accounts/unmeasured";
 import type { AccountActions } from "../data/projects-source";
+import { requireFreshEnter } from "../shell/press";
 import { strings } from "../strings";
 import type { ErrorTexts } from "./errors";
 import {
@@ -150,6 +151,7 @@ function LaunchRefusal(props: {
               type="button"
               class="primary"
               disabled={props.controls.busy()}
+              ref={requireFreshEnter}
               onClick={() =>
                 props.byPlan({
                   by_plan: true,

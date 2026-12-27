@@ -516,6 +516,7 @@ impl Selection {
             permission,
             // Only the person opens a past session.
             by_hand: true,
+            by_agent: false,
         })?;
         // The actual Claude copy waits for the launch-time gate checks.
         if !self.carries_file()

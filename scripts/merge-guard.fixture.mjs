@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { browserShards } from "./ci/browser-shards.mjs";
 
 test("merge guard accepts only this repository's gate on a hosted runner", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "ade-merge-guard-"));
@@ -75,6 +76,8 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     "Unit tests (core library, loopback)",
     "Unit tests (core library tasks, loopback)",
     "Unit tests (core library control)",
+    "Unit tests (core library standing)",
+    "Unit tests (core library standing, loopback)",
   ];
   const gateCheck = { id: 1, name: "gate" };
   const unitChecks = [
@@ -84,6 +87,8 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     { id: 5, name: libraryJobs[2] },
     { id: 6, name: "Unit tests (loopback and desktop)" },
     { id: 7, name: libraryJobs[3] },
+    { id: 8, name: libraryJobs[4] },
+    { id: 9, name: libraryJobs[5] },
   ];
   const shardChecks = (engine, total, id) =>
     Array.from({ length: total }, (_, index) => ({
@@ -91,7 +96,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
       name: `Browser e2e (${engine}) shard ${index + 1}/${total}`,
     }));
   const webkitChecks = shardChecks("WebKit", 6, 30);
-  const chromiumChecks = shardChecks("Chromium", 5, 40);
+  const chromiumChecks = shardChecks("Chromium", browserShards.chromium, 40);
   const browserChecks = [...webkitChecks, ...chromiumChecks];
   const nativeChecks = [
     { id: 50, name: "Windows check and unit tests" },
@@ -236,7 +241,7 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
         ...webkitChecks,
         ...shardChecks("Chromium", 4, 40),
       ],
-      lacks("Browser e2e (Chromium) shard 1/5"),
+      lacks(chromiumChecks[0].name),
     ],
     [
       // Jobs without a matrix keep their names when the plan skips them.

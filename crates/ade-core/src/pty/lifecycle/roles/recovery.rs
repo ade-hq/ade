@@ -281,6 +281,13 @@ fn refused_start(failure: &Failure, account: Option<&str>) -> Option<Attempt> {
             Attempt::Cancel(RecoveryEndReason::Superseded)
         }
         _ if failure.code == ErrorCode::AccountUnusable => wait("gate"),
+        // Who pays became known since the look, and the end is the one that the look would give.
+        _ if crate::accounts::moves::no_plan_pays(failure) => {
+            Attempt::GiveUp(RecoveryEndReason::BillingRoute)
+        }
+        _ if failure.code == ErrorCode::MeteredTarget => {
+            Attempt::GiveUp(RecoveryEndReason::Metered)
+        }
         _ if failure.retryable => wait("busy"),
         _ => return None,
     })
@@ -1559,6 +1566,13 @@ impl Manager {
                         .filter(|skip| skip.reason == MoveSkipReason::ModelOverloaded)
                         .filter_map(|skip| parse_limit_timestamp(skip.until.as_deref()?))
                         .min();
+                    managed_plan::kept_off::tell_in_recovery(
+                        service,
+                        &mut store.lock().expect("store poisoned"),
+                        (&exact.role, &exact.source, episode),
+                        &excluded,
+                        skipped.clone(),
+                    )?;
                     self.recovery_waits_for_hold(service, store, episode, skipped)?;
                     if let Some(reason) = unanswered {
                         return Ok(Some(Attempt::Wait {
@@ -2507,4 +2521,38 @@ fn name(value: RecoveryAuthority) -> String {
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Event: the start of a recovery is refused before any try is made. Each final refusal ends the
+    /// recovery with a word that the person can read, also one that became true since the last look.
+    #[test]
+    fn a_start_refused_for_good_ends_the_recovery_with_a_word_of_its_own() {
+        let costs = |details| {
+            error(
+                ErrorCode::MeteredTarget,
+                "It may cost money",
+                false,
+                details,
+            )
+        };
+        for (refusal, word) in [
+            (refused("account_policy"), "account_policy"),
+            (refused("attempts"), "attempts"),
+            (refused("deadline"), "deadline"),
+            (refused("crash_budget"), "crash_budget"),
+            (costs(json!({"no_plan": true})), "billing_route"),
+            (costs(json!({})), "metered"),
+        ] {
+            let Some(Attempt::GiveUp(reason)) = refused_start(&refusal, Some("account")) else {
+                panic!("the recovery does not end: {word}");
+            };
+            assert_eq!(reason.code(), word);
+            let forwarded = matches!(reason, RecoveryEndReason::Forwarded(_));
+            assert!(!forwarded, "{word}");
+        }
+    }
 }

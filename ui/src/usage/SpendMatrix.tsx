@@ -10,6 +10,11 @@ const text = strings.usage.matrix;
 const projectBatch = 12;
 const accountBatch = 12;
 const orders = ["client", "api"] as const;
+export type AccountOrder = (typeof orders)[number];
+
+export function accountOrderRank(order: AccountOrder, kind?: string): number {
+  return order === "api" && (kind === "api_key" || kind === "prepaid") ? 0 : 1;
+}
 
 function Amount(props: { value: Common_UsageMatrixAmount | undefined }) {
   return (
@@ -30,8 +35,10 @@ function Amount(props: { value: Common_UsageMatrixAmount | undefined }) {
 export function SpendMatrix(props: {
   result: SpendResult;
   matrix: NonNullable<SpendResult["matrix"]>;
+  accountIds: readonly string[];
+  order: AccountOrder;
+  onOrder: (order: AccountOrder) => void;
 }) {
-  const [order, setOrder] = createSignal<(typeof orders)[number]>("client");
   const [sort, setSort] = createSignal("total");
   const [page, setPage] = createSignal(0);
   const [shown, setShown] = createSignal(projectBatch);
@@ -41,16 +48,23 @@ export function SpendMatrix(props: {
     if (scroll) setOverflow(scroll.scrollWidth > scroll.clientWidth);
   });
   onCleanup(() => observer.disconnect());
-  const columns = () =>
-    props.matrix.columns
+  const columns = () => {
+    const ranks = new Map(props.accountIds.map((id, index) => [id, index]));
+    return props.matrix.columns
       .map((column, index) => ({ column, index }))
       .sort((a, b) => {
-        const rank = ({ column }: typeof a) =>
-          order() === "api" &&
-          (column.account_kind === "api_key" ||
-            column.account_kind === "prepaid")
-            ? 0
-            : 1;
+        const rank = ({ column }: typeof a) => {
+          const live =
+            column.key.kind === "account"
+              ? ranks.get(column.key.id)
+              : undefined;
+          return (
+            live ??
+            (accountOrderRank(props.order, column.account_kind) === 0
+              ? -1
+              : ranks.size)
+          );
+        };
         const client = (item: typeof a) =>
           "client" in item.column.key ? clientName(item.column.key.client) : "";
         return (
@@ -59,6 +73,7 @@ export function SpendMatrix(props: {
           keyLabel(a.column.key).localeCompare(keyLabel(b.column.key))
         );
       });
+  };
   const lastPage = () =>
     Math.max(0, Math.ceil(columns().length / accountBatch) - 1);
   const currentPage = () => Math.min(page(), lastPage());
@@ -111,10 +126,10 @@ export function SpendMatrix(props: {
       <div class="usage-matrix-controls">
         <Choice
           label={text.order}
-          value={order()}
+          value={props.order}
           options={orders.map((id) => ({ id, label: text[id] }))}
           onChange={(next) => {
-            setOrder(next);
+            props.onOrder(next);
             setPage(0);
           }}
         />
@@ -177,6 +192,9 @@ export function SpendMatrix(props: {
                 {({ column }) => (
                   <th
                     scope="col"
+                    data-account-heading={
+                      column.key.kind === "account" ? "" : undefined
+                    }
                     aria-sort={
                       sort() === keyId(column.key) ? "descending" : undefined
                     }

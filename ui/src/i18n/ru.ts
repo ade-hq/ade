@@ -454,6 +454,7 @@ export const ru: typeof en = {
       },
     },
     connecting: "Подключаемся к ядру adehq…",
+    waitingForPreviousCore: "Ждём, пока закроется прежний adehq…",
     /** One browser holds one connection: another window has it (ADE-748). */
     elsewhere: {
       line: "adehq открыт в другом окне. Здесь данные не обновляются.",
@@ -1020,6 +1021,9 @@ export const ru: typeof en = {
       confirmRestart: "Да, перезапустить",
       cancel: "Отмена",
       restarting: "Перезапускаем ядро и ждём новое…",
+      waitingForSignIn: (client: string) =>
+        `Агенты остановлены. Ждём, пока ${client} закончит проверку входа, это до 35 секунд.`,
+      waitingForExit: "Агенты остановлены. Ждём, пока закроется ядро…",
       development:
         "Это окно из сборки для разработки и работает с установленным ядром. Перезапускать ядро отсюда не нужно.",
       reopen:
@@ -2864,6 +2868,10 @@ export const ru: typeof en = {
       background_unknown: "неизвестно, остались ли фоновые команды",
       limit_again: "лимит аккаунта снова исчерпан",
       no_reading: "нет свежих данных о лимите",
+      sign_in_unanswered: (program: string | undefined) =>
+        program
+          ? `${program} не ответил, кто вошёл в аккаунт`
+          : "программа агента не ответила, кто вошёл в аккаунт",
       gate: "достигнут потолок аккаунта или предел проекта",
       paused: "проект на паузе",
       refused: "запуск сейчас не разрешён",
@@ -5816,6 +5824,16 @@ export const ru: typeof en = {
     list: (parts: readonly string[]) => parts.join(", "),
     moment: (time: string) => moment(time),
     limits: {
+      accountsTitle: "Аккаунты",
+      periodSpend: "Расход за период",
+      liveForecast: "Лимиты сейчас и прогноз",
+      currentWithMonth:
+        "Лимиты и прогноз показаны на сейчас, период меняет только расход.",
+      countedThroughAde: "В расходе учитывается только работа через adehq.",
+      noRecordedSpend: "Записей о расходе за этот период нет",
+      spendDetails: "Расход по моделям, ролям и видам задач",
+      matrixTotalsNote:
+        "В итог матрицы также может входить расход удалённых аккаунтов и расход без аккаунта.",
       observations: {
         codexCredits: "Кредиты Codex",
         fullResets: "Полные сбросы",
@@ -5848,6 +5866,11 @@ export const ru: typeof en = {
         lasts_until_reset: "Хватит до сброса",
         runs_out_before_reset: "Исчерпается до сброса",
         not_enough_data: "Прогноз: мало данных",
+        short: {
+          lasts_until_reset: "Хватит до сброса",
+          runs_out_before_reset: "Кончится раньше",
+          not_enough_data: "Мало данных",
+        },
         riskShort: (time: string | null) =>
           time ? `кончится ${at(time)}` : "кончится до сброса",
         pace: (rate: number, minutes: number) =>
@@ -5891,6 +5914,8 @@ export const ru: typeof en = {
       reading: "читаю…",
       read: "Обновить",
       readLabel: (account: string) => `Обновить лимиты: ${account}`,
+      agyOpenForRefresh:
+        "Лимитов нет. Проверьте установку agy и вход. Откройте аккаунт и нажмите «Обновить».",
       usedLabel: "занято",
       readFailed: "Не удалось прочитать лимиты этого аккаунта.",
       qwenOpen: "Открыть окно Qwen",
@@ -7462,6 +7487,15 @@ export const ru: typeof en = {
     /** ADE-749: the check came back with the time of the one before. */
     noNewAnswer: (client: string) =>
       `${client} пока не дал нового ответа. Проверьте ещё раз через минуту.`,
+    /** ADE-967: nobody was asked who is signed in, because of this settings file. */
+    settingsInTheWay: {
+      unreadable: (path: string) =>
+        `Не проверено: adehq не может прочитать файл настроек ${path}. Исправьте или уберите его и проверьте ещё раз.`,
+      names_key: (path: string) =>
+        `В файле настроек ${path} задан ключ API, и работу на этом аккаунте оплачивает он. Чтобы платила подписка, уберите ключ и проверьте вход ещё раз.`,
+      names_key_command: (path: string) =>
+        `В файле настроек ${path} указана команда, которая выдаёт ключ API, и работу на этом аккаунте оплачивает этот ключ. Чтобы платила подписка, уберите команду и проверьте вход ещё раз.`,
+    },
     checkClientMissing: (client: string) =>
       `${client} не найден на этом компьютере.`,
     openingSignIn: "Открываем терминал для входа",
@@ -8424,7 +8458,7 @@ export const ru: typeof en = {
         no_account: "у роли нет аккаунта",
         account_policy: "аккаунт здесь не разрешён",
         account_removed: "аккаунт удалён",
-        metered: "аккаунт может тратить сверх плана",
+        metered: "работа на этом аккаунте может стоить денег",
         sign_in: "аккаунту нужен вход",
         checkout: "рабочей копии больше нет",
         identity_mismatch: "ответила другая сессия",

@@ -6,7 +6,7 @@ mod agent;
 pub(crate) use agent::claude_hooks;
 mod not_recovered;
 mod restored;
-mod stopped;
+pub(crate) mod stopped;
 mod telegram;
 #[cfg(test)]
 mod tests;

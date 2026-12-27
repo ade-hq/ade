@@ -1,0 +1,217 @@
+[
+  {
+    "name": "HT with a pending wrap",
+    "size": {
+      "cols": 24,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "0123456789abcdefghijklmn\tX",
+        "shows": {
+          "screen": ["0123456789abcdefghijklmn", "X", "", ""],
+          "cursor": [1, 1],
+          "alternate": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "HT from the last column",
+    "size": {
+      "cols": 24,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "0123456789abcdefghijklm\tX",
+        "shows": {
+          "screen": ["0123456789abcdefghijklmX", "", "", ""],
+          "cursor": [0, 24],
+          "alternate": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "HT after a batch that fills the last column",
+    "size": {
+      "cols": 24,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "\t0123456789abcdef\tX",
+        "shows": {
+          "screen": ["        0123456789abcdef", "X", "", ""],
+          "cursor": [1, 1],
+          "alternate": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "CBT and CHT at the edge",
+    "size": {
+      "cols": 24,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "0123456789abcdefghijklm\u001b[ZX",
+        "shows": {
+          "screen": ["0123456789abcdefXhijklm", "", "", ""],
+          "cursor": [0, 17],
+          "alternate": false
+        }
+      },
+      {
+        "output": "\r0123456789abcdefghijklmn\u001b[I\u001b[ZX",
+        "shows": {
+          "screen": ["0123456789abcdefghijklmn", "X", "", ""],
+          "cursor": [1, 1],
+          "alternate": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "set and clear stops and leave them cleared after DECST8C",
+    "size": {
+      "cols": 24,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "\u001b[3g\u001b[6G\u001bH\u001b[14G\u0088\r\u001b[IA\u001b[IB",
+        "shows": {
+          "screen": ["     A       B", "", "", ""],
+          "cursor": [0, 14],
+          "alternate": false
+        }
+      },
+      {
+        "output": "\u001b[6G\u001b[0g\r\tC",
+        "shows": {
+          "screen": ["     A       C", "", "", ""],
+          "cursor": [0, 14],
+          "alternate": false
+        }
+      },
+      {
+        "output": "\u001b[3g\r\u001b[2I",
+        "shows": {
+          "screen": ["     A       C", "", "", ""],
+          "cursor": [0, 23],
+          "alternate": false
+        }
+      },
+      {
+        "output": "\u001b[?5W\r\tD",
+        "shows": {
+          "screen": ["     A       C         D", "", "", ""],
+          "cursor": [0, 24],
+          "alternate": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "custom stops after resize and a full reset",
+    "size": {
+      "cols": 24,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "\u001b[6G\u001bH\u001b[9G\u001b[0g\u001b[21G\u001bH\r",
+        "shows": {
+          "screen": ["", "", "", ""],
+          "cursor": [0, 0],
+          "alternate": false
+        }
+      },
+      {
+        "size": {
+          "cols": 12,
+          "rows": 4
+        },
+        "output": "\t",
+        "shows": {
+          "screen": ["", "", "", ""],
+          "cursor": [0, 5],
+          "alternate": false
+        }
+      },
+      {
+        "size": {
+          "cols": 36,
+          "rows": 4
+        },
+        "output": "\u001b[3I",
+        "shows": {
+          "screen": ["", "", "", ""],
+          "cursor": [0, 28],
+          "alternate": false
+        }
+      },
+      {
+        "output": "\u001bc\u001b[I",
+        "shows": {
+          "screen": ["", "", "", ""],
+          "cursor": [0, 8],
+          "alternate": false
+        }
+      }
+    ]
+  },
+  {
+    "name": "separate buffers after snapshot replay",
+    "size": {
+      "cols": 24,
+      "rows": 4
+    },
+    "steps": [
+      {
+        "output": "\u001b[3g\u001b[6G\u001bH\u001b[1G\u001b[?1049h\u001b[3g\u001b[14G\u001bH\u001b[1G",
+        "shows": {
+          "screen": ["", "", "", ""],
+          "cursor": [0, 0],
+          "alternate": true
+        }
+      },
+      {
+        "snapshot": "\u001b[3g\u001b[6G\u001bH\u001b[1G\u001b[?25h\u001b[m\u001b[H\u001b[J\u001b[?1049h\u001b[3g\u001b[14G\u001bH\u001b[1G\u001b[?25h\u001b[m\u001b[H\u001b[J\u001b>\u001b[?1l\u001b[?2004l",
+        "shows": {
+          "screen": ["", "", "", ""],
+          "cursor": [0, 0],
+          "alternate": true
+        }
+      },
+      {
+        "output": "\tA",
+        "shows": {
+          "screen": ["             A", "", "", ""],
+          "cursor": [0, 14],
+          "alternate": true
+        }
+      },
+      {
+        "output": "\u001b[?1049l\r\tN",
+        "shows": {
+          "screen": ["     N", "", "", ""],
+          "cursor": [0, 6],
+          "alternate": false
+        }
+      },
+      {
+        "output": "\u001b[?1049h\r\tR",
+        "shows": {
+          "screen": ["        R", "", "", ""],
+          "cursor": [0, 9],
+          "alternate": true
+        }
+      }
+    ]
+  }
+]

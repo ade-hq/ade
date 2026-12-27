@@ -8,7 +8,7 @@ use super::{Language, Notifications, client_name};
 use crate::{
     supervisor::Service,
     tasks::ended::AfterStop,
-    wire::accounts::{AccountClient, LimitGateKind},
+    wire::accounts::{AccountClient, ClientVersion, LimitGateKind},
 };
 
 /// Why the core stopped an agent.
@@ -25,7 +25,36 @@ pub(crate) enum Stopped<'a> {
     WithCommandAtCost(&'a Stopped<'a>),
 }
 
+/// What keeps an account from the agent until the person acts, with the account's name.
+pub(crate) enum NotMoved<'a> {
+    /// The client has named a key there.
+    Key(AccountClient, Option<&'a str>),
+    /// The installed version of Claude Code does not tell the limits.
+    Version(ClientVersion, Option<&'a str>),
+}
+
 impl Notifications {
+    /// Told once for each agent and account. Opens the agent's tab.
+    pub(crate) fn not_moved(
+        &self,
+        service: &Arc<Service>,
+        why: &NotMoved<'_>,
+        (project, agent): (&str, &str),
+        (terminal, project_id): (&str, &str),
+    ) {
+        service.trace(match why {
+            NotMoved::Key(..) => "notifications.key_named",
+            NotMoved::Version(..) => "notifications.client_version",
+        });
+        let language = Language::chosen(service);
+        self.deliver(
+            service,
+            language,
+            (format!("{project} · {agent}"), why.text(language)),
+            service.remote.terminal_link(terminal, project_id),
+        );
+    }
+
     /// Told once, when the core has asked for the last time (accounts.md 5.3). Opens the agent's tab.
     pub(crate) fn sign_in_unanswered(
         &self,
@@ -76,6 +105,58 @@ pub(super) fn not_moved(client: AccountClient, language: Language) -> String {
             "Агент не перешёл на другой аккаунт: {program} не ответил, кто в него вошёл. \
              Запустите агента сами."
         ),
+    }
+}
+
+impl NotMoved<'_> {
+    pub(super) fn text(&self, language: Language) -> String {
+        let (Self::Key(_, label) | Self::Version(_, label)) = self;
+        let english = matches!(language, Language::English);
+        let account = match label {
+            Some(label) if english => format!("the account “{label}”"),
+            Some(label) => format!("аккаунт «{label}»"),
+            None if english => "another account".into(),
+            None => "другой аккаунт".into(),
+        };
+        let why: String = match (self, language) {
+            (Self::Key(client, _), Language::English) => format!(
+                "{} runs on an API key there, and the key would pay. If that suits you, start the \
+                 agent yourself.",
+                client_name(*client)
+            ),
+            (Self::Key(client, _), Language::Russian) => format!(
+                "{} там работает по ключу API, и платить будет ключ. Если это вам подходит, \
+                 запустите агента сами.",
+                client_name(*client)
+            ),
+            (Self::Version(ClientVersion::TooOld, _), Language::English) => {
+                "the installed version of Claude Code does not tell how much of its limit is left. \
+                 Update Claude Code to 2.1.318 or later, and adehq will check this account by itself."
+                    .into()
+            }
+            (Self::Version(ClientVersion::TooOld, _), Language::Russian) => {
+                "установленная версия Claude Code не сообщает, сколько лимита на нём осталось. \
+                 Обновите Claude Code до 2.1.318 или новее, и adehq проверит этот аккаунт сам."
+                    .into()
+            }
+            (Self::Version(ClientVersion::Blocked, _), Language::English) => {
+                "with the installed version of Claude Code adehq cannot tell how much of its limit \
+                 is left. If you need it now, start the agent yourself. Once the next version is \
+                 installed, adehq will check this account by itself."
+                    .into()
+            }
+            (Self::Version(ClientVersion::Blocked, _), Language::Russian) => {
+                "с установленной версией Claude Code adehq не может узнать, сколько лимита на нём \
+                 осталось. Если нужно, запустите агента сами. После установки следующей версии \
+                 Claude Code adehq проверит этот аккаунт сам."
+                    .into()
+            }
+        };
+        if english {
+            format!("The agent did not move to {account}: {why}")
+        } else {
+            format!("Агент не перешёл на {account}: {why}")
+        }
     }
 }
 

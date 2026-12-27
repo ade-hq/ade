@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Runs `test:rust` and `test:rust:loopback` in parts, so that CI can run them side by side: the
-// unit tests of the ade-core library, which are two parts themselves, and everything else.
-//   node scripts/ci/rust-tests.mjs library|library-control|rest
-//   node scripts/ci/rust-tests.mjs loopback-library|loopback-tasks|loopback-rest
+// unit tests of the ade-core library and everything else.
+//   node scripts/ci/rust-tests.mjs library|library-control|library-standing|rest
+//   node scripts/ci/rust-tests.mjs loopback-library|loopback-tasks|loopback-standing|loopback-rest
 // The two macOS jobs run them whole but for the libraries' tests, which they share; each writes
 // its list of these to a file, and `gate` compares the two lists:
 //   node scripts/ci/rust-tests.mjs macos-workspace|macos-loopback <list file>
@@ -18,9 +18,9 @@ const features = ["--features", "ade-core/sandbox"];
 const loopbackFeatures = ["--features", "test-loopback,sandbox"];
 const coreWithLoopback = ["-p", "ade-core", ...loopbackFeatures];
 const otherKinds = new Set(["bin", "test", "example", "bench", "custom-build"]);
-// The library's tests in two parts, without the loopback and with it: every test whose path contains
-// one of `paths` is in the part `chosen` and every other one in the part `others`, so a new test
-// needs no entry. The paths are there for their time alone: with them each part takes about half.
+const standingPaths = ["ipc::control::tests::account_plan::standing::"];
+// `paths` selects the tests in `chosen` and `standing`; the rest run in `others`.
+// The standing share takes the same module from each build.
 // `beside` names integration tests of ade-core that run after the part `others` and not in the rest,
 // which took the longest. A target that is renamed is in the rest again.
 const libraryParts = [
@@ -28,12 +28,14 @@ const libraryParts = [
     others: "library",
     chosen: "library-control",
     paths: ["ipc::control"],
+    standing: "library-standing",
     beside: ["claude_adapter"],
   },
   {
     others: "loopback-library",
     chosen: "loopback-tasks",
     paths: ["tasks::", "ipc::control"],
+    standing: "loopback-standing",
     beside: ["claude_adapter", "ade_cli"],
   },
 ];
@@ -45,16 +47,24 @@ const skipped = (paths) => paths.flatMap((path) => ["--skip", path]);
 const isBeside = ({ beside }, { name, kind }) =>
   kind.includes("test") && beside.includes(name);
 const splitLibrary = (parts, args, core) => {
-  const { others, chosen, paths } = parts;
+  const { others, chosen, standing, paths } = parts;
+  const library = [...args, "--lib", "--"];
   const own = named(core.targets.filter((target) => isBeside(parts, target)));
   return {
     [others]: [
-      [...args, "--lib", "--", ...skipped(paths)],
+      [...library, ...skipped(paths)],
       ...(own.length ? [[...args, ...own]] : []),
     ],
-    [chosen]: [[...args, "--lib", "--", ...paths]],
+    [chosen]: [[...library, ...paths, ...skipped(standingPaths)]],
+    [standing]: [[...library, ...standingPaths]],
   };
 };
+
+const libraryPartNames = ({ others, chosen, standing }) => [
+  others,
+  chosen,
+  standing,
+];
 const isLibrary = ({ kind }) => !kind.some((name) => otherKinds.has(name));
 const needsLoopback = (target) =>
   target["required-features"]?.includes("test-loopback");
@@ -175,19 +185,24 @@ function listed(args) {
     .map((line) => line.slice(0, -": test".length));
 }
 
-// Both parts of the library against the list without a filter, from the binary that is about to
-// run.
-function requireWholeLibrary(commands, { others, chosen }) {
+// Check every share against the unfiltered list from the binary that is about to run.
+function requireWholeLibrary(commands, split) {
   const parts = Object.fromEntries(
-    [others, chosen].map((part) => [part, listed(commands[part][0])]),
+    libraryPartNames(split).map((part) => [part, listed(commands[part][0])]),
   );
-  const [library] = commands[others];
+  const [library] = commands[split.others];
   const whole = listed(library.slice(0, library.indexOf("--")));
+  requireEachTestOnce(whole, parts);
+  const chosen = whole.filter((name) =>
+    split.paths.some((path) => name.includes(path)),
+  ).length;
+  console.log(
+    `${whole.length} tests before splitting ${split.chosen}: ${whole.length - chosen} in ${split.others}, ${chosen} in ${split.chosen}`,
+  );
   const counts = Object.entries(parts).map(
     ([part, tests]) => `${tests.length} in ${part}`,
   );
   console.log(`${whole.length} tests: ${counts.join(", ")}`);
-  requireEachTestOnce(whole, parts);
 }
 
 function cargoTest(args) {
@@ -325,8 +340,8 @@ function main([part, ...rest]) {
     );
     return 64;
   }
-  const split = libraryParts.find(({ others, chosen }) =>
-    [others, chosen].includes(part),
+  const split = libraryParts.find((parts) =>
+    libraryPartNames(parts).includes(part),
   );
   if (split) {
     const [library, beside] = parts[part];

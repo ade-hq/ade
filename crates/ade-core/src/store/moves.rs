@@ -17,8 +17,8 @@ use crate::{
     wire::{
         accounts::{
             AccountBinding, AccountClient, AccountLimitMove, AccountMove, AccountMoveBlocked,
-            AccountMoveEvidence, MoveLoss, MoveOutcome, MoveSkipReason, MoveState, MoveTrigger,
-            ResolvedBy,
+            AccountMoveEvidence, AccountMoveSkip, MoveLoss, MoveOutcome, MoveSkipReason, MoveState,
+            MoveTrigger, ResolvedBy,
         },
         common::Error,
     },
@@ -156,7 +156,10 @@ impl Store {
         &self,
         mut block: AccountMoveBlocked,
     ) -> Result<AccountMoveBlocked, StoreError> {
-        if !(block.skipped.iter()).any(|skip| skip.keeps_reserve() && skip.until.is_some()) {
+        let tried_again = |skip: &AccountMoveSkip| {
+            skip.keeps_reserve() && skip.until.is_some() || skip.client_version.is_some()
+        };
+        if !block.skipped.iter().any(tried_again) {
             return Ok(block);
         }
         let project = self
@@ -174,6 +177,7 @@ impl Store {
             });
             if skip.keeps_reserve() && !goes_there {
                 skip.until = None;
+                skip.client_version = None;
             }
         }
         Ok(block)

@@ -97,21 +97,12 @@ pub(super) fn sign_in(
     timeout: Duration,
     at: i64,
 ) -> Option<AccountSignIn> {
-    status_at(platform, row, row.canonical.as_path(), timeout, at)
+    sign_in_at(platform, row, row.canonical.as_path(), timeout, at)
 }
 
-/// A move needs a definite sign-in or sign-out to go by.
+/// The same for a start in `cwd`. `None`: Codex said nothing. `Unknown` is an answer: another provider
+/// works there without an account.
 pub(super) fn sign_in_at(
-    platform: &Platform,
-    row: &AccountRecord,
-    cwd: &Path,
-    timeout: Duration,
-    at: i64,
-) -> Option<AccountSignIn> {
-    status_at(platform, row, cwd, timeout, at).filter(|answer| answer.state != SignInState::Unknown)
-}
-
-fn status_at(
     platform: &Platform,
     row: &AccountRecord,
     cwd: &Path,

@@ -34,6 +34,10 @@ const jobs = Object.entries({
     "Build web assets",
     "Run the core library's Rust tests of control",
   ],
+  "Unit tests (core library standing)": [
+    "Build web assets",
+    "Run the core library's Rust tests of standing",
+  ],
   "Unit tests": [
     "Run Vitest",
     "Build web assets",
@@ -47,6 +51,10 @@ const jobs = Object.entries({
   "Unit tests (core library tasks, loopback)": [
     "Build web assets",
     "Run the core library's Rust loopback tests of tasks",
+  ],
+  "Unit tests (core library standing, loopback)": [
+    "Build web assets",
+    "Run the core library's Rust loopback tests of standing",
   ],
   "Unit tests (loopback and desktop)": [
     "Build web assets",
@@ -105,9 +113,11 @@ test("reused quick checks and full checks have the same commands and step limits
         "Build web assets",
         "Run the core library's Rust tests",
         "Run the core library's Rust tests of control",
+        "Run the core library's Rust tests of standing",
         "Run the other Rust workspace tests",
         "Run the core library's Rust loopback tests",
         "Run the core library's Rust loopback tests of tasks",
+        "Run the core library's Rust loopback tests of standing",
         "Run the other Rust loopback tests and the desktop tests",
         "Prove the local-test guard",
       ],
@@ -151,7 +161,7 @@ test("require a successful push from the exact branch, commit and workflow", () 
 test("a docs-only result, missing job, skipped step or partial listing cannot replace checks", () => {
   assert.equal(evidence(run, jobs, jobs.length + 1), "");
   const units = jobs.filter(({ name }) => name.startsWith("Unit tests"));
-  assert.equal(units.length, 6);
+  assert.equal(units.length, 8);
   for (const unit of units) {
     assert.equal(
       evidence(
@@ -177,6 +187,17 @@ test("a docs-only result, missing job, skipped step or partial listing cannot re
       );
   }
 });
+
+for (const share of [
+  "Unit tests (core library standing)",
+  "Unit tests (core library standing, loopback)",
+]) {
+  test(`refuse quick evidence without ${share}`, () => {
+    const otherJobs = jobs.filter((job) => job.name !== share);
+    assert.equal(otherJobs.length, jobs.length - 1);
+    assert.equal(evidence(run, otherJobs), "");
+  });
+}
 
 // `files` is the plan's word on changed browser files; only the quick lane asks for it.
 function quickPasses(lane, check, unit, files, browser) {
@@ -255,7 +276,18 @@ test("the parts of the Rust tests cover each target once", () => {
   const loopback = ["-p", "ade-core", "--features", "test-loopback,sandbox"];
   assert.deepEqual(rustTestCommands({ packages }), {
     library: [[...library, "--", "--skip", "ipc::control"]],
-    "library-control": [[...library, "--", "ipc::control"]],
+    "library-control": [
+      [
+        ...library,
+        "--",
+        "ipc::control",
+        "--skip",
+        "ipc::control::tests::account_plan::standing::",
+      ],
+    ],
+    "library-standing": [
+      [...library, "--", "ipc::control::tests::account_plan::standing::"],
+    ],
     rest: [
       [
         "--workspace",
@@ -280,7 +312,25 @@ test("the parts of the Rust tests cover each target once", () => {
         "ipc::control",
       ],
     ],
-    "loopback-tasks": [[...loopback, "--lib", "--", "tasks::", "ipc::control"]],
+    "loopback-tasks": [
+      [
+        ...loopback,
+        "--lib",
+        "--",
+        "tasks::",
+        "ipc::control",
+        "--skip",
+        "ipc::control::tests::account_plan::standing::",
+      ],
+    ],
+    "loopback-standing": [
+      [
+        ...loopback,
+        "--lib",
+        "--",
+        "ipc::control::tests::account_plan::standing::",
+      ],
+    ],
     "loopback-rest": [
       [
         ...loopback,
@@ -330,12 +380,17 @@ test("the longest integration tests run beside the library, each in one part of 
     ],
   ]);
   assert.deepEqual(flags(parts["loopback-rest"]), ["--test=search"]);
-  for (const [first, second, rest] of [
-    ["library", "library-control", "rest"],
-    ["loopback-library", "loopback-tasks", "loopback-rest"],
+  for (const suites of [
+    ["library", "library-control", "library-standing", "rest"],
+    [
+      "loopback-library",
+      "loopback-tasks",
+      "loopback-standing",
+      "loopback-rest",
+    ],
   ])
     assert.deepEqual(
-      [first, second, rest].flatMap((part) => flags(parts[part])).sort(),
+      suites.flatMap((part) => flags(parts[part])).sort(),
       names.map((name) => `--test=${name}`),
     );
 
@@ -353,40 +408,54 @@ test("the longest integration tests run beside the library, each in one part of 
   ]);
 });
 
-// What libtest does with the arguments after `--` that the two parts use.
+// What libtest does with the inclusion and skip filters after `--`.
 function selected(whole, args) {
   const filters = args.slice(args.indexOf("--") + 1);
-  const paths = filters.filter((one) => one !== "--skip");
-  const skip = paths.length < filters.length;
+  const included = [];
+  const skipped = [];
+  for (let index = 0; index < filters.length; index++) {
+    if (filters[index] === "--skip") skipped.push(filters[++index]);
+    else included.push(filters[index]);
+  }
   return whole.filter(
-    (name) => skip !== paths.some((path) => name.includes(path)),
+    (name) =>
+      (!included.length || included.some((path) => name.includes(path))) &&
+      !skipped.some((path) => name.includes(path)),
   );
 }
 
-test("the two parts of the loopback library run each test of the whole list once", () => {
+test("the loopback library shares run each test of the whole list once", () => {
   const whole = [
     "cli::tasks::brief::tests::a_brief",
     "git::tests::a_worktree",
     "ipc::control::tests::a_call",
+    "ipc::control::tests::account_plan::standing::a_turn",
     "tasks::tests::merge::a_merge",
     "tasks_of_a_later_module::tests::a_test",
   ];
   const commands = rustTestCommands({
     packages: [{ name: "ade-core", targets: [] }],
   });
-  const [library, tasks] = ["loopback-library", "loopback-tasks"].map(
-    (part) => {
-      assert.equal(commands[part].length, 1);
-      return selected(whole, commands[part][0]);
-    },
-  );
-  assert.deepEqual([library.length, tasks.length], [2, 3]);
-  const check = (list, first, second) =>
+  const [library, tasks, standing] = [
+    "loopback-library",
+    "loopback-tasks",
+    "loopback-standing",
+  ].map((part) => {
+    assert.equal(commands[part].length, 1);
+    return selected(whole, commands[part][0]);
+  });
+  assert.deepEqual([library.length, tasks.length, standing.length], [2, 3, 1]);
+  const check = (list, first, second, third = standing) =>
     requireEachTestOnce(list, {
       "loopback-library": first,
       "loopback-tasks": second,
+      "loopback-standing": third,
     });
   check(whole, library, tasks);
+  assert.throws(() => check(whole, library, tasks, []), {
+    message:
+      "no test in loopback-standing\nin neither part: ipc::control::tests::account_plan::standing::a_turn",
+  });
 
   // Each defect alone is refused by its name.
   for (const [list, first, second, message] of [
@@ -397,37 +466,50 @@ test("the two parts of the loopback library run each test of the whole list once
       tasks,
       "in both parts: cli::tasks::brief::tests::a_brief",
     ],
-    [whole, whole, [], "no test in loopback-tasks"],
-    [whole, [], whole, "no test in loopback-library"],
+    [whole, [...library, ...tasks], [], "no test in loopback-tasks"],
+    [whole, [], [...library, ...tasks], "no test in loopback-library"],
   ])
     assert.throws(() => check(list, first, second), { message });
-  assert.throws(() => check([], [], []), /^Error: no test in the whole list\n/);
+  assert.throws(
+    () => check([], [], [], []),
+    /^Error: no test in the whole list\n/,
+  );
 });
 
-test("the two parts of the library run each test of the whole list once, and the rest takes a new module", () => {
+test("the library shares run each test of the whole list once, and the rest takes a new module", () => {
   const whole = [
     "a_later_module::tests::a_test",
     "ipc::control::tests::a_call",
     "ipc::control::tests::account_plan::a_plan",
+    "ipc::control::tests::account_plan::standing::a_turn",
     "ipc::dispatch::tests::a_call",
     "store::control::tests::a_row",
   ];
   const commands = rustTestCommands({
     packages: [{ name: "ade-core", targets: [] }],
   });
-  const [rest, control] = ["library", "library-control"].map((part) => {
+  const [rest, control, standing] = [
+    "library",
+    "library-control",
+    "library-standing",
+  ].map((part) => {
     assert.equal(commands[part].length, 1);
     return selected(whole, commands[part][0]);
   });
-  assert.deepEqual(rest, [whole[0], whole[3], whole[4]]);
+  assert.deepEqual(rest, [whole[0], whole[4], whole[5]]);
   assert.deepEqual(control, [whole[1], whole[2]]);
+  assert.deepEqual(standing, [whole[3]]);
   const check = (first, second) =>
-    requireEachTestOnce(whole, { library: first, "library-control": second });
+    requireEachTestOnce(whole, {
+      library: first,
+      "library-control": second,
+      "library-standing": standing,
+    });
   check(rest, control);
   assert.throws(() => check(rest.slice(1), control), {
     message: "in neither part: a_later_module::tests::a_test",
   });
-  assert.throws(() => check(whole, []), {
+  assert.throws(() => check([...rest, ...control], []), {
     message: "no test in library-control",
   });
 });

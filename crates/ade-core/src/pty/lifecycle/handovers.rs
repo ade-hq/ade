@@ -650,6 +650,9 @@ impl Manager {
                 service.check_new_session(&account()?, cwd, billing)?;
             } else {
                 service.check_payer(&account()?, cwd, billing)?;
+                // The answer can have taken back the numbers by which the account was chosen, and
+                // adehq takes nobody to another one without numbers.
+                account()?;
             }
         }
         if !args.source.stands() {

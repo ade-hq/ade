@@ -3024,6 +3024,10 @@ export type Common_account_check_sign_in_args = {
 
 export type Common_account_check_sign_in_result = {
   account: Common_Account;
+  settings?: {
+    path: string;
+    reason: "unreadable" | "names_key" | "names_key_command";
+  };
 };
 
 export type Common_account_read_limits_args = {
@@ -7270,6 +7274,7 @@ export type Common_AccountMoveSkip = {
     client: Common_AccountClient;
     since: Common_Timestamp;
   };
+  client_version?: "too_old" | "blocked";
   asked?: "no_room" | "no_answer";
 };
 
@@ -7289,6 +7294,7 @@ export type Common_RestartObstacle =
   | "background_unknown"
   | "limit_again"
   | "no_reading"
+  | "sign_in_unanswered"
   | "gate"
   | "paused"
   | "refused";

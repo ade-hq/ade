@@ -407,22 +407,6 @@ impl Store {
         Ok(())
     }
 
-    /// Before an orderly stop ends a running role generation.
-    pub(crate) fn record_drain(
-        &self,
-        terminal: &str,
-        generation: u64,
-        at: Millis,
-        at_limit: bool,
-    ) -> Result<(), StoreError> {
-        self.connection.execute(
-            "INSERT OR IGNORE INTO recovery_drains (terminal_id, generation, recorded_at, at_limit)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![terminal, sqlite_integer(generation)?, at, at_limit],
-        )?;
-        Ok(())
-    }
-
     /// The drained generations, with whether each sat at its limit.
     pub(crate) fn drains(&self) -> Result<HashMap<(String, u64), bool>, StoreError> {
         read_many(
@@ -542,6 +526,22 @@ impl Store {
             |row| Ok(row.get::<_, i64>(0)?),
         )?;
         Ok(waited.is_some())
+    }
+
+    /// The accounts that the history of this episode names, each with its reason.
+    pub(crate) fn told_in_episode(
+        &self,
+        episode: &Episode,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        let mut rows = self.connection.prepare(
+            "SELECT DISTINCT account_id, reason FROM recovery_history
+             WHERE role_id = ?1 AND episode_id = ?2 AND kind = 'waiting'
+               AND account_id IS NOT NULL AND reason IS NOT NULL",
+        )?;
+        let rows = rows.query_map(params![episode.role_id, episode.id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// When the core last restarted this role because it stood after a limit reset. A line in a
@@ -723,8 +723,6 @@ fn for_sign_in(episode: &Episode) -> bool {
     episode.state == EpisodeState::Waiting && episode.wait_reason.as_deref() == Some("sign_in")
 }
 
-/// The adapter held a verified limit when this generation ended; written in
-/// the generation's end transaction, before the adapter's end clears it.
 /// The verified vendor limit a generation held when it ended, with its reset
 /// when the vendor named one (recovery.md, qualifying stops).
 pub(crate) fn held_limit(adapter: &crate::claude::Generation) -> Option<Option<Millis>> {
@@ -738,6 +736,22 @@ pub(crate) fn held_limit(adapter: &crate::claude::Generation) -> Option<Option<M
                 .and_then(crate::wire::accounts::parse_limit_timestamp)
         },
     )
+}
+
+/// Save the orderly drain in the same transaction as the generation's end.
+pub(super) fn put_drain(
+    connection: &Connection,
+    terminal: &str,
+    generation: u64,
+    at: Millis,
+    at_limit: bool,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "INSERT INTO recovery_drains (terminal_id, generation, recorded_at, at_limit)
+         VALUES (?1, ?2, ?3, ?4) ON CONFLICT (terminal_id, generation) DO NOTHING",
+        params![terminal, sqlite_integer(generation)?, at, at_limit],
+    )?;
+    Ok(())
 }
 
 pub(super) fn put_limit_mark(

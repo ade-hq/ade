@@ -246,6 +246,9 @@ test("Spend filters wrap from the start and the selected order is quieter @webki
 }, info) => {
   await page.goto("./?data=worst&section=resources&by=matrix");
   await expect(page.locator(".usage-matrix tbody tr").first()).toBeVisible();
+  await page
+    .getByRole("link", { name: "Расход по моделям, ролям и видам задач" })
+    .click();
   await page.evaluate(() => document.fonts.ready);
   const filters = page.locator('.usage[data-usage="spend"] > .usage-choice');
   const buttons = filters.getByRole("button");
@@ -266,6 +269,10 @@ test("Spend filters wrap from the start and the selected order is quieter @webki
   for (const left of rows)
     expect(Math.abs(left - rows[0]!)).toBeLessThanOrEqual(1);
   const active = filters.locator('[aria-pressed="true"]');
+  const activeColor = await active.evaluate(
+    (node) => getComputedStyle(node).backgroundColor,
+  );
+  await filters.getByRole("button", { name: "Матрица" }).click();
   const order = page.locator(
     '.usage-matrix-controls button[aria-pressed="true"]',
   );
@@ -273,9 +280,7 @@ test("Spend filters wrap from the start and the selected order is quieter @webki
   expect(
     await order.evaluate((node) => getComputedStyle(node).backgroundColor),
     "selected order has a quieter background than the active filter",
-  ).not.toBe(
-    await active.evaluate((node) => getComputedStyle(node).backgroundColor),
-  );
+  ).not.toBe(activeColor);
   await frame(page, info, "spend-filters");
 });
 

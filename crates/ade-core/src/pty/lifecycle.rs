@@ -14,6 +14,7 @@ mod queued_dispatch;
 mod reap;
 pub(crate) mod roles;
 mod worktree_sandbox;
+pub(super) use managed_plan::kept_off::KeptOff;
 pub(super) use queued_dispatch::Unanswered;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
 pub(crate) use roles::recovery::{Attempt as RecoveryAttempt, SESSION_OPEN, SIGN_IN_CHECK};
@@ -31,7 +32,10 @@ use std::{
     collections::HashSet,
     ffi::OsStr,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -1577,7 +1581,7 @@ impl Manager {
         stop_receipt: Option<(&Receipt, &OperationProgress)>,
     ) -> Result<Option<JsonObject>> {
         let (reason, status, grace) = exit;
-        let mut end = if let Some(status) = status
+        let end = if let Some(status) = status
             && session.ring.is_closed()
             && process.tree.unit().is_ok_and(|unit| unit.proves_empty())
         {
@@ -1594,6 +1598,34 @@ impl Manager {
         } else {
             stop_generation(&process, grace)
         };
+        self.finalize_stopped(
+            service,
+            store,
+            session,
+            process,
+            StoppedGeneration {
+                end,
+                reason,
+                record_drain: false,
+            },
+            stop_receipt,
+        )
+    }
+
+    fn finalize_stopped(
+        &self,
+        service: &Service,
+        store: &Mutex<Store>,
+        session: &Session,
+        process: Arc<Running>,
+        stopped: StoppedGeneration,
+        stop_receipt: Option<(&Receipt, &OperationProgress)>,
+    ) -> Result<Option<JsonObject>> {
+        let StoppedGeneration {
+            mut end,
+            reason,
+            record_drain,
+        } = stopped;
         // The right goes with the tab. The processes stay the role's until the server too has ended.
         service
             .control_roles
@@ -1637,7 +1669,10 @@ impl Manager {
             return Ok(None);
         }
         let at = now();
+        let record_drain = record_drain && store.role_id(&row.id).map_err(store_failure)?.is_some();
         let mut captured = None;
+        let mut drain_at_limit = false;
+        let mut drained_adapter = None;
         // recovery.md: the generation's own verified limit decides reset
         // recovery; the adapter's end below clears it.
         let mut limited = None;
@@ -1645,6 +1680,7 @@ impl Manager {
             .claude_generation(&row.id, process.generation)
             .map_err(store_failure)?
         {
+            drain_at_limit = crate::store::held_limit(&adapter).is_some();
             let before_drain = adapter.clone();
             if let Some(input_at) = process.writer.last_write() {
                 adapter.input(input_at);
@@ -1683,9 +1719,11 @@ impl Manager {
             }
             confirm_notices(&mut store, &row.id, &adapter)?;
             adapter.end(at);
-            store
-                .save_claude(&row.id, &adapter)
-                .map_err(store_failure)?;
+            if !record_drain {
+                store
+                    .save_claude(&row.id, &adapter)
+                    .map_err(store_failure)?;
+            }
             // The drained batch moves the project's share (accounts.md 4.4).
             if adapter.profile.current()
                 && let Some(binding) = store
@@ -1693,6 +1731,9 @@ impl Manager {
                     .map_err(store_failure)?
             {
                 self.usage_committed(&binding.account_id);
+            }
+            if record_drain {
+                drained_adapter = Some(adapter);
             }
         }
         let since = store.task_max_event().map_err(store_failure)?;
@@ -1710,10 +1751,25 @@ impl Manager {
             State::Exited
         };
         row.updated_at = at;
-        let mut changes = vec![
+        let mut changes = Vec::new();
+        if let Some(adapter) = &drained_adapter {
+            // Clearing a saved limit must roll back if the drain or generation end fails.
+            changes.push(Change::PutAdapterState(&row.id, adapter));
+        }
+        if record_drain {
+            // Save the drain and the end together. If either write fails, the next
+            // core reconciles the generation that is still recorded as running.
+            changes.push(Change::RecoveryDrain {
+                terminal: &row.id,
+                generation: process.generation,
+                at,
+                at_limit: drain_at_limit,
+            });
+        }
+        changes.extend([
             Change::EndGeneration(&generation, after),
             Change::PutTerminal(&row),
-        ];
+        ]);
         if let Some(handover) = &captured {
             changes.push(Change::PutHandover(handover));
         }
@@ -1763,7 +1819,14 @@ impl Manager {
             )?;
             Some(result)
         } else {
-            store.apply(&changes).map_err(store_failure)?;
+            store
+                .apply(&changes)
+                .inspect_err(|_| {
+                    if record_drain {
+                        service.trace("recovery.drain_commit_failed");
+                    }
+                })
+                .map_err(store_failure)?;
             None
         };
         crate::tasks::publish(service, &store, since);
@@ -1819,52 +1882,58 @@ impl Manager {
             .map_err(store_failure)
     }
 
-    pub(crate) fn stop_all(&self, service: &Service) {
+    pub(crate) fn stop_all(&self, service: &Service) -> bool {
         service.trace("terminals.stop");
         let Some(store) = service.store_handle() else {
-            return;
+            return false;
         };
+        let stopped = AtomicBool::new(true);
         std::thread::scope(|scope| {
             for session in self.all() {
                 let store = &store;
+                let stopped = &stopped;
                 scope.spawn(move || {
+                    // A watcher can hold the lifecycle fence while waiting for the store.
+                    // Start native close on the current generation before waiting for it.
+                    let closing = session.running().map(|process| {
+                        let end = stop_generation(&process, self.grace);
+                        (process, end)
+                    });
                     let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-                    // recovery.md: the orderly drain's intent, saved before
-                    // the process ends, for the next start to consume once. A
-                    // window close is the owner's stop: its restore plan decides.
-                    if !service.window_close_pending()
-                        && let Some(process) = session.running()
-                    {
-                        let store = store.lock().expect("store poisoned");
-                        let at_limit = store
-                            .claude_generation(&session.id, process.generation)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|adapter| {
-                                adapter.binding.state == crate::wire::agents::AdapterState::AtLimit
-                                    || adapter.binding.limit.is_some()
-                            });
-                        if store.role_id(&session.id).ok().flatten().is_some()
-                            && store
-                                .record_drain(&session.id, process.generation, now(), at_limit)
-                                .is_err()
-                        {
-                            service.trace("recovery.drain_failed");
-                        }
-                    }
-                    if let Some(process) = session.running()
-                        && self
-                            .finalize(
+                    if let Some(process) = session.running() {
+                        let generation = process.generation;
+                        let end = match closing {
+                            Some((closed, end)) if Arc::ptr_eq(&closed, &process) => end,
+                            // An operation already in flight may have published a successor.
+                            _ => stop_generation(&process, self.grace),
+                        };
+                        if self
+                            .finalize_stopped(
                                 service,
                                 store,
                                 &session,
                                 process,
-                                (EndReason::CoreStop, None, self.grace),
+                                StoppedGeneration {
+                                    end,
+                                    reason: EndReason::CoreStop,
+                                    record_drain: !service.window_close_pending(),
+                                },
                                 None,
                             )
                             .is_err()
-                    {
-                        service.trace("terminal.stop_failed");
+                        {
+                            service.trace("terminal.stop_failed");
+                            stopped.store(false, Ordering::Relaxed);
+                        }
+                        if session.running().is_some()
+                            || self
+                                .survivors
+                                .lock()
+                                .expect("PTY survivors poisoned")
+                                .contains_key(&(session.id.clone(), generation))
+                        {
+                            stopped.store(false, Ordering::Relaxed);
+                        }
                     }
                     let final_seq = session.ring.head();
                     session.lock_streams().end(
@@ -1878,6 +1947,7 @@ impl Manager {
         // A move's thread ends at its next step, with nothing written: the
         // next start settles the move (accounts.md 5.4).
         self.join_moves();
+        stopped.load(Ordering::Relaxed)
     }
 }
 
@@ -2319,6 +2389,11 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                         .as_ref()
                         .is_some_and(|(deadline, _)| time >= *deadline || session.ring.is_closed())
                 {
+                    // The shutdown worker may have closed this process while this watcher
+                    // was waiting for the store. Let it save the orderly end and drain.
+                    if service.pty.check_stopping().is_err() {
+                        return None;
+                    }
                     let status = exit.map(|(_, status)| status);
                     let sign_in_account = process.sign_in_account.clone();
                     let sign_in_status = status.clone();
@@ -2396,6 +2471,13 @@ fn update_adapter(
                 )
             })
             .unwrap_or_default();
+    #[cfg(test)]
+    {
+        let pause = session.before_adapter_store.lock().unwrap().take();
+        if let Some(pause) = pause {
+            pause();
+        }
+    }
     let mut store = store.lock().expect("store poisoned");
     let Some(mut adapter) = store
         .claude_generation(&session.id, process.generation)
@@ -2736,6 +2818,12 @@ fn refresh_record(store: &Mutex<Store>, session: &Session, process: &Running) {
 struct End {
     stop: StopReport,
     tree: Option<ade_platform::RecordedTree>,
+}
+
+struct StoppedGeneration {
+    end: End,
+    reason: EndReason,
+    record_drain: bool,
 }
 
 fn stop_generation(process: &Running, grace: Duration) -> End {

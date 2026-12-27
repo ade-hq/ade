@@ -35,7 +35,7 @@ use super::security::{self, Allow, Descriptor, Sid};
 use super::session_window::StopListener;
 use super::win::{Event, check, is_code, millis, raw, signaled, units};
 use super::{run_value, spawn};
-use crate::api::lifetime::InstanceHold;
+use crate::api::lifetime::{InstanceHold, wait_to_start};
 use crate::fake::fixture::{TEST_PATHS_ENV, TEST_ROOT_ENV, TEST_SUFFIX_ENV};
 use crate::log_file::shorten_core_log;
 use crate::portable::core_task::{self, CoreTask, RUN_VALUE_MAX, RegisteredTask};
@@ -48,8 +48,8 @@ use crate::portable::win_cmdline;
 use crate::{
     Autostart, BoxFuture, CORE_LOG_LIMIT, CoreLifetime, CoreStatus, Environment, IfCoreRunning,
     Installed, InstanceGuard, InstancePhase, InstanceRecord, LaunchSpec, NativeContext,
-    PathRefusal, Paths, PlatformError, ProcessSupervisor, Rendezvous, START_BOUND, STOP_EXTRA,
-    Stage, StartWait, Started, StopCause, Stopped, Supervisor, Trace,
+    PathRefusal, Paths, PlatformError, ProcessIdentity, ProcessSupervisor, Rendezvous, START_BOUND,
+    STOP_EXTRA, Stage, StartWait, Started, StopCause, Stopped, Supervisor, Trace,
 };
 
 const SERVICE: &str = "Windows core";
@@ -131,7 +131,8 @@ fn atomic_write(paths: &dyn Paths, destination: &Path, bytes: &[u8]) -> Result<(
             .and_then(|()| file.sync_all())
             .map_err(|e| PlatformError::io("write the instance record", e))?;
         drop(file);
-        fs::rename(&temp, destination)
+        // A reader that denies delete sharing can briefly block replacement.
+        retry_record_io(|| fs::rename(&temp, destination))
             .map_err(|e| PlatformError::io("publish the instance record", e))
     })();
     if written.is_err() {
@@ -143,9 +144,13 @@ fn atomic_write(paths: &dyn Paths, destination: &Path, bytes: &[u8]) -> Result<(
 /// Another process can hold the record for a moment while it is replaced (a virus scanner reads
 /// each new file), so a refused open is tried again before it counts.
 fn open_record(path: &Path) -> io::Result<File> {
+    retry_record_io(|| File::open(path))
+}
+
+fn retry_record_io<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut tries = 0;
     loop {
-        match File::open(path) {
+        match operation() {
             Err(e)
                 if tries < 10
                     && (is_code(&e, ERROR_ACCESS_DENIED)
@@ -376,6 +381,7 @@ impl WinLifetime {
             core_version: crate::build_id().into(),
             phase: InstancePhase::Starting,
             session: session_id(),
+            shutdown_ready: None,
         };
         if publish {
             hold.write_record(&record)?;
@@ -454,7 +460,10 @@ impl WinLifetime {
     }
 
     /// The live recorded core, open for a wait, a query and `access`; None when none lives.
-    fn recorded_process(&self, access: u32) -> Result<Option<OwnedHandle>, PlatformError> {
+    fn recorded_process(
+        &self,
+        access: u32,
+    ) -> Result<Option<(OwnedHandle, ProcessIdentity)>, PlatformError> {
         let Some(record) = self.running()? else {
             return Ok(None);
         };
@@ -475,7 +484,7 @@ impl WinLifetime {
         let created = creation_time(raw(&process))
             .map_err(|e| PlatformError::io("check the recorded core", e))?;
         let ours = identity(pid, created) == record.process && !signaled(raw(&process));
-        Ok(ours.then_some(process))
+        Ok(ours.then_some((process, record.process)))
     }
 
     fn core_exe(&self) -> Result<PathBuf, PlatformError> {
@@ -707,6 +716,24 @@ fn is_ready(record: &InstanceRecord, wait: StartWait) -> bool {
     wait == StartWait::No || record.phase == InstancePhase::Serving
 }
 
+impl WinLifetime {
+    fn start_waiting(
+        &self,
+        wait: StartWait,
+        waiting: Option<&mut dyn FnMut()>,
+    ) -> Result<Started, PlatformError> {
+        let (record, deadline) = wait_to_start(self, waiting)?;
+        if let Some(record) = record {
+            return Ok(Started::AlreadyRunning { record });
+        }
+        if let Some(started) = self.start_detached(wait, deadline)? {
+            return Ok(started);
+        }
+        self.mark("core_started_through_its_task");
+        self.start_task(wait, deadline)
+    }
+}
+
 impl CoreLifetime for WinLifetime {
     fn acquire_instance(&self) -> Result<InstanceGuard, PlatformError> {
         self.take_instance(true)
@@ -765,21 +792,15 @@ impl CoreLifetime for WinLifetime {
     }
 
     fn start(&self, wait: StartWait) -> Result<Started, PlatformError> {
-        let deadline = Instant::now() + START_BOUND;
-        while let Some(record) = self.running()? {
-            if record.phase != InstancePhase::Stopping {
-                return Ok(Started::AlreadyRunning { record });
-            }
-            if Instant::now() >= deadline {
-                return Err(timeout("wait for the previous core", START_BOUND));
-            }
-            pause(deadline, POLL_INTERVAL);
-        }
-        if let Some(started) = self.start_detached(wait, deadline)? {
-            return Ok(started);
-        }
-        self.mark("core_started_through_its_task");
-        self.start_task(wait, deadline)
+        self.start_waiting(wait, None)
+    }
+
+    fn start_for_desktop(
+        &self,
+        wait: StartWait,
+        waiting: &mut dyn FnMut(),
+    ) -> Result<Started, PlatformError> {
+        self.start_waiting(wait, Some(waiting))
     }
 
     fn running(&self) -> Result<Option<InstanceRecord>, PlatformError> {
@@ -787,10 +808,19 @@ impl CoreLifetime for WinLifetime {
     }
 
     fn stop(&self, budget: Duration) -> Result<Stopped, PlatformError> {
+        self.stop_for_desktop(budget, &mut |_| {})
+    }
+
+    fn stop_for_desktop(
+        &self,
+        budget: Duration,
+        target: &mut dyn FnMut(&ProcessIdentity),
+    ) -> Result<Stopped, PlatformError> {
         let deadline = Instant::now() + budget;
-        let Some(process) = self.recorded_process(PROCESS_TERMINATE)? else {
+        let Some((process, identity)) = self.recorded_process(PROCESS_TERMINATE)? else {
             return Ok(Stopped::NotRunning);
         };
+        target(&identity);
         // A core that cannot hear the request is not waited for.
         if self.ask_to_stop(&process) && ended_by(&process, deadline) {
             return Ok(Stopped::Graceful);
@@ -810,7 +840,7 @@ impl CoreLifetime for WinLifetime {
 
     fn stop_in_order(&self, budget: Duration) -> Result<Stopped, PlatformError> {
         let deadline = Instant::now() + budget;
-        let Some(process) = self.recorded_process(0)? else {
+        let Some((process, _)) = self.recorded_process(0)? else {
             return Ok(Stopped::NotRunning);
         };
         let asked = self.ask_to_stop(&process);

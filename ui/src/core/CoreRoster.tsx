@@ -27,7 +27,7 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { holdPlace } from "../shell/hold-place";
-import { createPress, type Hold } from "../shell/press";
+import { createPress, requireFreshEnter, type Hold } from "../shell/press";
 import { strings } from "../strings";
 import { AgentRowName, agentShort } from "../team/parts";
 import { keepShown } from "../team/roster-target";
@@ -650,6 +650,7 @@ function WaitingRow(props: {
             <button
               type="button"
               class="ov-button"
+              ref={requireFreshEnter}
               data-waiting-start={launch.resolved() ? "legacy-account" : ""}
               disabled={props.controls.busy()}
               // The way to the role focuses this button once, maybe before the

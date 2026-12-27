@@ -58,7 +58,7 @@ import {
 import { aboveKeyboard } from "../shell/keyboard";
 import { growAbove, MoreMenu, placeUnder } from "../shell/MoreMenu";
 import { PHONE_QUERY } from "../shell/phone";
-import { createPress } from "../shell/press";
+import { createPress, requireFreshEnter } from "../shell/press";
 import {
   LaunchNotice,
   RoleCompactionForm,
@@ -176,16 +176,6 @@ const text = strings.terminal.role;
 
 /** How long a new billing warning stands before a press under it counts. */
 const WARNING_STANDS_MS = 500;
-
-/**
- * A held Enter is one press: its repeats can meet a warning, or a control, that
- * came after the key went down. Taken on the way in, before any control reads it.
- */
-const dropRepeatedEnter = (event: KeyboardEvent) => {
-  if (event.key !== "Enter" || !event.repeat) return;
-  event.preventDefault();
-  event.stopPropagation();
-};
 
 /** The role and generation an action is meant for (adapters.md 8). */
 type RoleTarget = { role_id: string; expect_generation: number };
@@ -1847,6 +1837,7 @@ export function RoleTabHeader(props: {
             : text.newSession
           : text.start
       }
+      freshEnter
       accessibleName={props.rosterStart}
       icon={<PlayIcon />}
       hint={props.startOnly ? startHint() : undefined}
@@ -2170,10 +2161,8 @@ export function RoleTabHeader(props: {
           class="core-confirm"
           role="group"
           aria-label={text.confirmRunning}
-          // ADE-621: its answer takes the focus while the key that asked can still be down.
-          ref={(element) =>
-            element.addEventListener("keydown", dropRepeatedEnter, true)
-          }
+          // ADE-621: its answer can take focus with the key still down.
+          ref={requireFreshEnter}
           onKeyDown={(event) => {
             if (event.key !== "Escape") return;
             if (panel()) closeOptions();
@@ -2675,6 +2664,7 @@ export function RoleTabHeader(props: {
                 <Show when={menu()?.resume}>
                   <RoleAction
                     label={text.restartSession}
+                    freshEnter
                     icon={<RestartIcon />}
                     unavailable={Boolean(resumeReason() ?? naming("resume"))}
                     hint={
@@ -2696,6 +2686,7 @@ export function RoleTabHeader(props: {
                 <Show when={menu()?.newSession}>
                   <RoleAction
                     label={text.newSession}
+                    freshEnter
                     icon={<PlusIcon />}
                     unavailable={Boolean(busyReason() ?? naming("new"))}
                     describedBy={busyLineId()}
@@ -3085,7 +3076,7 @@ export function RoleTabHeader(props: {
                 aria-label={text.moveAction}
                 ref={(element) => {
                   optionsForm = element;
-                  element.addEventListener("keydown", dropRepeatedEnter, true);
+                  requireFreshEnter(element);
                 }}
                 onPointerDown={press.begin}
                 onKeyDown={(event) => {
@@ -3372,6 +3363,8 @@ export function RoleAction(props: {
   keepFocus?: boolean;
   danger?: boolean;
   buttonRef?: (element: HTMLButtonElement) => void;
+  /** A launch can spend, even if its current account can change before the next press. */
+  freshEnter?: boolean;
   run?: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
   onPointerDown?: (event: PointerEvent) => void;
   primary?: boolean;
@@ -3431,7 +3424,10 @@ export function RoleAction(props: {
     <div class="role-tab-action">
       <button
         type="button"
-        ref={(element) => props.buttonRef?.(element)}
+        ref={(element) => {
+          props.buttonRef?.(element);
+          if (props.freshEnter) requireFreshEnter(element);
+        }}
         class={props.primary ? "primary" : props.danger ? "danger" : "quiet"}
         title={
           (drawn() || props.hideReason ? undefined : props.reason) ??

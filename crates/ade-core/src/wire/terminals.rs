@@ -85,6 +85,7 @@ wire_enum!(RestartObstacle {
     BackgroundUnknown,
     LimitAgain,
     NoReading,
+    SignInUnanswered,
     Gate,
     Paused,
     Refused

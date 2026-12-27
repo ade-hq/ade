@@ -239,6 +239,7 @@ wire_enum!(MoveLoss {
     PromptInput
 });
 wire_enum!(MoveAsked { NoRoom, NoAnswer });
+wire_enum!(ClientVersion { TooOld, Blocked });
 wire_enum!(MoveSkipReason {
     Home,
     SignedOut,
@@ -715,6 +716,10 @@ pub struct AccountMoveSkip {
     /// asks it again then; without, it asks no more, and the person has to start the agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unanswered: Option<UnansweredSignIn>,
+    /// `reading_unknown`: the installed Claude Code does not tell how much of the limit is left. The
+    /// core tries the move again when another version is installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_version: Option<ClientVersion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1092,6 +1097,29 @@ pub struct ProbeHomeResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountResult {
     pub account: Account,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckSignInResult {
+    pub account: Account,
+    /// The settings file because of which no client was asked (accounts.md 1.5, rule 11).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<CheckedSettings>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckedSettings {
+    pub path: String,
+    pub reason: SettingsReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsReason {
+    Unreadable,
+    NamesKey,
+    /// It names a command that prints the key.
+    NamesKeyCommand,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

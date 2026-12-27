@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +22,8 @@ pub const DEFAULT_STOP_BUDGET: Duration = Duration::from_secs(45);
 /// How long `start()` waits for a core that holds the lock but has not yet bound its endpoint, or
 /// for Windows to release a dead core's lock (3.2).
 pub const START_BOUND: Duration = Duration::from_secs(10);
+/// Desktop startup lets an ordered stop finish, with the same margin as the stop caller.
+pub const PREVIOUS_CORE_BOUND: Duration = DEFAULT_STOP_BUDGET;
 /// `stop(budget)` blocks at most `budget` plus this (3.1).
 pub const STOP_EXTRA: Duration = Duration::from_secs(3);
 /// The size in bytes past which a start shortens `core.log`, to half of this at most
@@ -50,12 +52,35 @@ pub trait CoreLifetime: Send + Sync {
     /// Idempotent (decision 1): returns the running core when one is live. Bounded by START_BOUND, plus
     /// the wait the caller asks for. Never waits for the core's own readiness (ADE-9b's `hello`).
     fn start(&self, wait: StartWait) -> Result<Started, PlatformError>;
+    /// Desktop startup announces a live stopping core and gives it the full shutdown bound and
+    /// margin. The native start retains its own submission budget after that instance ends.
+    fn start_for_desktop(
+        &self,
+        wait: StartWait,
+        waiting: &mut dyn FnMut(),
+    ) -> Result<Started, PlatformError> {
+        match wait_to_start(self, Some(waiting))?.0 {
+            Some(record) => Ok(Started::AlreadyRunning { record }),
+            None => self.start(wait),
+        }
+    }
     /// The record of a live core, checked against the OS (3.1); None when no recorded core lives.
     fn running(&self) -> Result<Option<InstanceRecord>, PlatformError>;
     /// Asks the recorded core to stop, waits up to `budget`, then forces it, and returns once that
     /// instance has ended. Blocking, bounded by budget + 3 s. Never signals a process whose identity
     /// differs from the record.
     fn stop(&self, budget: Duration) -> Result<Stopped, PlatformError>;
+    /// Same as `stop`, with the identity of the process selected for the stop.
+    fn stop_for_desktop(
+        &self,
+        budget: Duration,
+        target: &mut dyn FnMut(&ProcessIdentity),
+    ) -> Result<Stopped, PlatformError> {
+        if let Some(record) = self.running()? {
+            target(&record.process);
+        }
+        self.stop(budget)
+    }
     /// `stop(budget)` that never forces, for an installer, which leaves everything as it is when the
     /// core does not end: Timeout after `budget`, Conflict at once when the core cannot hear the
     /// request. A core that was asked may still end later. Windows only so far.
@@ -75,6 +100,45 @@ pub trait CoreLifetime: Send + Sync {
     ) -> Result<Autostart, PlatformError>;
 }
 
+/// A live record can move into Stopping just before the native start checks it. Announce and wait
+/// here, at that check, before selecting any way to submit a new core.
+pub(crate) fn wait_to_start(
+    lifetime: &(impl CoreLifetime + ?Sized),
+    mut waiting: Option<&mut dyn FnMut()>,
+) -> Result<(Option<InstanceRecord>, Instant), PlatformError> {
+    let start_deadline = Instant::now() + START_BOUND;
+    let mut stop_deadline = None;
+    while let Some(record) = lifetime.running()? {
+        if record.phase != InstancePhase::Stopping {
+            return Ok((Some(record), start_deadline));
+        }
+        if let Some(announce) = waiting.take() {
+            stop_deadline = Some(Instant::now() + PREVIOUS_CORE_BOUND);
+            announce();
+        }
+        let left = stop_deadline
+            .unwrap_or(start_deadline)
+            .saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(PlatformError::Timeout {
+                what: "wait for the previous core",
+                after: if stop_deadline.is_some() {
+                    PREVIOUS_CORE_BOUND
+                } else {
+                    START_BOUND
+                },
+            });
+        }
+        std::thread::sleep(left.min(Duration::from_millis(20)));
+    }
+    let submit_deadline = if stop_deadline.is_some() {
+        Instant::now() + START_BOUND
+    } else {
+        start_deadline
+    };
+    Ok((None, submit_deadline))
+}
+
 /// What an OS implementation keeps alive behind an `InstanceGuard`: the locked file, and the way it
 /// replaces the instance record. Dropping it releases the lock.
 pub(crate) trait InstanceHold: Send + Sync {
@@ -85,8 +149,8 @@ pub(crate) trait InstanceHold: Send + Sync {
 /// Holds the locked file. Released on drop and when the process dies.
 pub struct InstanceGuard {
     hold: Box<dyn InstanceHold>,
-    /// One record per phase; each is written once and never changes, so `record()` can lend it.
-    records: [OnceLock<InstanceRecord>; 3],
+    /// One record per phase, and one for the final shutdown milestone.
+    records: [OnceLock<InstanceRecord>; 4],
     current: AtomicU8,
     writing: Mutex<()>,
 }
@@ -103,7 +167,7 @@ impl InstanceGuard {
     /// `record` has already been written by the caller while holding the lock.
     pub(crate) fn new(record: InstanceRecord, hold: Box<dyn InstanceHold>) -> Self {
         let slot = phase_slot(record.phase);
-        let records = [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+        let records = std::array::from_fn(|_| OnceLock::new());
         let _ = records[usize::from(slot)].set(record);
         InstanceGuard {
             hold,
@@ -122,16 +186,40 @@ impl InstanceGuard {
 
     /// The core calls it after `bind` (Serving) and when its ordered shutdown begins (Stopping).
     pub fn set_phase(&self, phase: InstancePhase) -> Result<(), PlatformError> {
+        self.publish(phase, None, phase_slot(phase))
+    }
+
+    /// The core has completed the ordered stop of its terminals and closed the store.
+    pub fn set_shutdown_ready(&self, status: ShutdownReady) -> Result<(), PlatformError> {
+        self.publish(InstancePhase::Stopping, Some(status), 3)
+    }
+
+    fn publish(
+        &self,
+        phase: InstancePhase,
+        shutdown_ready: Option<ShutdownReady>,
+        slot: u8,
+    ) -> Result<(), PlatformError> {
         let _writing = self
             .writing
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = self.record();
+        if previous.shutdown_ready.is_some() {
+            return Ok(());
+        }
+        if shutdown_ready.is_some() && previous.phase != InstancePhase::Stopping {
+            return Err(PlatformError::Conflict {
+                what: "instance record",
+                reason: "the core is not stopping".into(),
+            });
+        }
         let next = InstanceRecord {
             phase,
-            ..self.record().clone()
+            shutdown_ready,
+            ..previous.clone()
         };
         self.hold.write_record(&next)?;
-        let slot = phase_slot(phase);
         let _ = self.records[usize::from(slot)].set(next);
         self.current.store(slot, Ordering::Release);
         Ok(())
@@ -157,6 +245,16 @@ pub struct InstanceRecord {
     pub phase: InstancePhase,
     /// Windows: the core's Remote Desktop Services session (`ProcessIdToSessionId`). None elsewhere.
     pub session: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shutdown_ready: Option<ShutdownReady>,
+}
+
+/// Only published once the store is closed, while the core still owns its instance lock.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ShutdownReady {
+    /// The client's stable ID, when the core can identify what still runs in an account folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_client: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -257,6 +355,7 @@ mod tests {
             core_version: "0.1.0".into(),
             phase: InstancePhase::Starting,
             session: None,
+            shutdown_ready: None,
         };
         let guard = InstanceGuard::new(record.clone(), Box::new(Recorder(written.clone())));
         assert_eq!(guard.record(), &record);
@@ -271,5 +370,87 @@ mod tests {
         );
         let json = serde_json::to_string(guard.record()).unwrap();
         assert!(json.contains(r#""phase":"Stopping""#), "{json}");
+    }
+
+    #[test]
+    fn ade_971_an_older_reader_takes_shutdown_ready_as_stopping() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        enum OldPhase {
+            Starting,
+            Serving,
+            Stopping,
+        }
+        #[derive(Debug, Deserialize, PartialEq)]
+        struct OldRecord {
+            process: ProcessIdentity,
+            endpoint: EndpointAddress,
+            core_version: String,
+            phase: OldPhase,
+            session: Option<u32>,
+        }
+        let input = serde_json::json!({
+            "process": {"pid": 1, "started": "2", "boot": "unknown"},
+            "endpoint": EndpointAddress::UnixSocket("/r/core.sock".into()),
+            "core_version": "0.1.0",
+            "phase": "Stopping",
+            "session": null
+        });
+        let before: OldRecord = serde_json::from_value(input.clone()).unwrap();
+        assert_eq!(before.phase, OldPhase::Stopping);
+        let record: InstanceRecord = serde_json::from_value(input).unwrap();
+        let guard = InstanceGuard::new(record, Box::new(Recorder(Arc::default())));
+        let status = ShutdownReady {
+            held_client: Some("claude_code".into()),
+        };
+        guard.set_shutdown_ready(status.clone()).unwrap();
+        assert_eq!(guard.record().shutdown_ready, Some(status));
+        let mut written = serde_json::to_value(guard.record()).unwrap();
+        assert_eq!(written["shutdown_ready"]["held_client"], "claude_code");
+        assert_eq!(
+            serde_json::from_value::<OldRecord>(written.clone()).unwrap(),
+            before
+        );
+        written["phase"] = serde_json::json!("ShutdownReady");
+        assert!(serde_json::from_value::<OldRecord>(written).is_err());
+    }
+
+    #[test]
+    fn ade_971_desktop_waits_past_the_old_start_bound_for_the_lock_holder() {
+        let root = std::env::temp_dir().join(format!("ade-971-launch-{}", std::process::id()));
+        let (platform, machine) =
+            crate::fake::platform(crate::fake::FakeConfig::new(&root)).unwrap();
+        let old = platform.lifetime.acquire_instance().unwrap();
+        old.set_phase(InstancePhase::Stopping).unwrap();
+        let previous = old.record().process.clone();
+        let launcher = machine.another_instance();
+        let (waiting, announced) = std::sync::mpsc::channel();
+        let launch = std::thread::spawn(move || {
+            launcher
+                .lifetime
+                .start_for_desktop(StartWait::No, &mut || waiting.send(()).unwrap())
+        });
+        announced
+            .recv_timeout(Duration::from_secs(2))
+            .expect("startup announces the previous core");
+        std::thread::sleep(START_BOUND + Duration::from_millis(100));
+        assert!(
+            !launch.is_finished(),
+            "the old start bound must not end the wait"
+        );
+        assert!(matches!(
+            machine.another_instance().lifetime.acquire_instance(),
+            Err(PlatformError::AlreadyRunning { .. })
+        ));
+        assert_eq!(
+            platform.lifetime.running().unwrap().unwrap().process,
+            previous
+        );
+        drop(old);
+        assert!(matches!(
+            launch.join().unwrap().unwrap(),
+            Started::Detached { .. }
+        ));
+        let replacement = platform.lifetime.running().unwrap().unwrap();
+        assert_ne!(replacement.process, previous);
     }
 }

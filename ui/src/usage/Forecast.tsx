@@ -51,6 +51,7 @@ export function Forecast(props: {
   forecast: Common_UsageForecast | undefined;
   resetsAt?: string | null;
   unreportedPercent?: boolean;
+  summary?: boolean;
 }) {
   const visibleNote = (forecast: Common_UsageForecast) => {
     if (forecast.verdict === "not_enough_data")
@@ -80,21 +81,37 @@ export function Forecast(props: {
           <span
             class="usage-forecast"
             data-forecast={forecast().verdict}
-            title={notes(forecast()) || undefined}
+            data-summary={props.summary ? "" : undefined}
+            title={props.summary ? undefined : notes(forecast()) || undefined}
           >
-            <span>
+            <span class="usage-forecast-full">
               {props.unreportedPercent
                 ? strings.usage.limits.noPercent
                 : verdict(forecast(), props.resetsAt)}
             </span>
+            <Show when={props.summary && !props.unreportedPercent}>
+              <span class="usage-forecast-short">
+                {text.short[forecast().verdict]}
+              </span>
+            </Show>
             <Show when={estimate()}>
-              {(sample) => <span class="muted">{pace(sample())}</span>}
+              {(sample) => (
+                <span class="muted usage-forecast-context">
+                  {pace(sample())}
+                </span>
+              )}
             </Show>
             <Show when={visibleNote(forecast())}>
-              {(detail) => <span class="muted">{detail()}</span>}
+              {(detail) => (
+                <span class="muted usage-forecast-context">{detail()}</span>
+              )}
             </Show>
             <Show when={notes(forecast())}>
-              {(details) => <span class="visually-hidden">{details()}</span>}
+              {(details) => (
+                <span class="visually-hidden usage-forecast-context">
+                  {details()}
+                </span>
+              )}
             </Show>
           </span>
         );

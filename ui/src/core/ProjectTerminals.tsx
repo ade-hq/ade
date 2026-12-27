@@ -29,6 +29,7 @@ import { ChevronDown, PlusIcon, StopIcon } from "../shell/icons";
 import { createReplaceDraft } from "./start-draft";
 import { submittedAt } from "../terminal/submitted";
 import { awaitsFirstMessage, takesOver } from "../data/projects-source";
+import { requireFreshEnter } from "../shell/press";
 import { strings } from "../strings";
 import {
   agentClients,
@@ -2470,6 +2471,7 @@ export function ProjectTerminals(props: {
                     <button
                       type="button"
                       class="quiet managed-enable"
+                      ref={requireFreshEnter}
                       disabled={busy()}
                       onClick={() => {
                         const tab = current();

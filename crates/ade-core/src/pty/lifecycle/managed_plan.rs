@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, path::Path};
 
 use crate::accounts::moves::BillingCheck;
 use crate::{
-    accounts::gate,
+    accounts::{claude_usage, gate},
     pick::{
         self, Candidate, CapacityBlock, Decision, Effort, Hold, Inputs, Kind, OVERLOADED, Profile,
         Selection, Snapshot,
@@ -35,6 +35,7 @@ use super::{
 
 mod bans;
 pub(super) mod history;
+pub(super) mod kept_off;
 mod other_model;
 pub(super) mod route;
 pub(super) mod silence;
@@ -1010,6 +1011,7 @@ pub(super) fn move_skips(
                 until: held["until"].as_str().map(str::to_owned),
                 unanswered: None,
                 asked: None,
+                client_version: None,
             });
             continue;
         }
@@ -1024,6 +1026,7 @@ pub(super) fn move_skips(
                 until,
                 unanswered: None,
                 asked: None,
+                client_version: None,
             });
             continue;
         }
@@ -1036,6 +1039,7 @@ pub(super) fn move_skips(
                 until: Some(crate::supervisor::timestamp(next_try())),
                 unanswered: None,
                 asked: None,
+                client_version: None,
             });
             continue;
         }
@@ -1070,8 +1074,38 @@ pub(super) fn move_skips(
             until: None,
             unanswered: None,
             asked: None,
+            client_version: None,
         });
     }
+}
+
+/// The plan calls an account stored as a key `metered`, as work there costs money. The reason of a
+/// move that nobody pressed keeps that word for the extra charges of a subscription (accounts.md
+/// 5.1). Where only the installed version of the client tells no numbers, the skip says so, and no
+/// time is known for another look.
+pub(super) fn name_causes(store: &Store, skipped: &mut [AccountMoveSkip]) -> Result<()> {
+    for skip in skipped {
+        let named = match skip.reason {
+            MoveSkipReason::Metered => true,
+            MoveSkipReason::ReadingUnknown => skip.unanswered.is_none(),
+            _ => false,
+        };
+        if !named {
+            continue;
+        }
+        let Some(row) = store.account(&skip.account_id).map_err(store_failure)? else {
+            continue;
+        };
+        if skip.reason == MoveSkipReason::Metered {
+            if row.account.has_no_plan() {
+                skip.reason = MoveSkipReason::BillingRouteUnknown;
+            }
+        } else if let Some(version) = claude_usage::refused_version(&row) {
+            skip.client_version = Some(version);
+            skip.until = None;
+        }
+    }
+    Ok(())
 }
 
 /// Whether some model has only such reasons in its way on the account (accounts.md 5.3), and the
@@ -1107,6 +1141,7 @@ pub(super) fn held_skip(store: &Store, account: &str) -> Result<Option<AccountMo
         until: Some(crate::supervisor::timestamp(hold.until)),
         unanswered: None,
         asked: None,
+        client_version: None,
     }))
 }
 
@@ -1134,8 +1169,8 @@ pub(super) struct Apart {
     pub(super) chose_again: bool,
 }
 
-/// What a stopped agent waits for behind these skips, if anything: a hold, an overloaded model, or
-/// the known end of an account's reserve.
+/// What a stopped agent waits for behind these skips, if anything: a hold, an overloaded model, the
+/// known end of an account's reserve, or another version of the client.
 pub(super) fn waits_for(skipped: &[AccountMoveSkip]) -> Option<MoveSignal> {
     let names = |reason: MoveSkipReason| skipped.iter().any(|skip| skip.reason == reason);
     if names(MoveSkipReason::AccountHeld) {
@@ -1144,7 +1179,9 @@ pub(super) fn waits_for(skipped: &[AccountMoveSkip]) -> Option<MoveSignal> {
         Some(MoveSignal::ModelOverloaded)
     } else {
         (skipped.iter())
-            .any(|skip| skip.keeps_reserve() && skip.until.is_some())
+            .any(|skip| {
+                skip.keeps_reserve() && skip.until.is_some() || skip.client_version.is_some()
+            })
             .then_some(MoveSignal::Slowed)
     }
 }
@@ -1181,6 +1218,10 @@ pub(super) fn wait_for_account(
                     "The model that could take this agent has no capacity at its provider"
                 }
                 _ if skipped.iter().any(|skip| skip.unanswered.is_some()) => silence::DETAIL,
+                _ if skipped.iter().any(|skip| skip.client_version.is_some()) => {
+                    "The installed client of the account that could take this agent does not tell \
+                     how much of the limit is left"
+                }
                 _ => "The account that could take this agent keeps the rest of its limit",
             };
             AccountMoveEvidence {
@@ -1307,8 +1348,8 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
         service.trace("account.end_follow_failed");
         return;
     };
-    for (row, waited) in ended {
-        if service.pty.move_once_more(service, &shared, &row, waited) {
+    for (row, apart) in ended {
+        if service.pty.move_once_more(service, &shared, &row, apart) {
             continue;
         }
         let mut store = shared.lock().expect("store poisoned");
@@ -1316,11 +1357,12 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
     }
 }
 
-/// The tabs with an end that has come, each with the accounts whose kept reserve ended.
+/// The tabs with an end that has come, each with the accounts whose kept reserve ended, and without
+/// those whose own look is still to come.
 fn ended_waits(
     service: &std::sync::Arc<Service>,
     store: &mut Store,
-) -> Result<Vec<(TerminalRecord, BTreeSet<String>)>> {
+) -> Result<Vec<(TerminalRecord, Apart)>> {
     let at = now();
     let mut ended = Vec::new();
     let mut blocks = Vec::<AccountMoveBlocked>::new();
@@ -1357,7 +1399,10 @@ fn ended_waits(
                 }
             }
         }
-        match silence::due(store, &mut block, at)? {
+        let updated = kept_off::updated(service, store, &block, at)?;
+        changed |= !updated.is_empty();
+        waited.extend(updated);
+        match silence::due(store, &mut block, changed, at)? {
             silence::Due::Nothing => {}
             silence::Due::Asks(accounts) => {
                 waited.extend(accounts);
@@ -1386,7 +1431,12 @@ fn ended_waits(
                 .map_err(store_failure)?;
             let row = super::terminal(store, &block.terminal_id)?;
             service.pty.publish_updated(service, store, row.clone())?;
-            ended.push((row, waited));
+            let apart = Apart {
+                excluded: silence::asked_later(store, &block, &waited)?,
+                waited,
+                ..Apart::default()
+            };
+            ended.push((row, apart));
         } else if (block.skipped.iter()).any(|skip| gives_a_try(skip) && skip.until.is_some()) {
             // The project can stop moving its agents while this one waits.
             crate::tasks::ended::account_follows(service, store, &block.terminal_id);
@@ -1861,7 +1911,10 @@ fn prepare(
                 // its saved provider when the exact launch is prepared.
                 codex_openai_thread: client == AccountClient::Codex,
             };
-            let verified = if scan.refresh && client == AccountClient::Codex {
+            let verified = if !scan.refresh && service.accounts.proofs.names_a_key(&row) {
+                // A list goes by what the client has named since. A start asks it again.
+                false
+            } else if scan.refresh && client == AccountClient::Codex {
                 service.recovery_route(&row, cwd, billing).is_ok()
             } else {
                 service.move_billing_verified(&row, cwd, billing)
@@ -1977,6 +2030,31 @@ pub(super) fn check_unpressed(
     }
 }
 
+/// How long a start that an agent asked for has walked over the accounts of the plan. Each silent
+/// client keeps it waiting for the bound of one question, and the agent's command waits 85 s
+/// (docs/contracts/control.md 2.5).
+pub(super) struct Walk {
+    until: Option<std::time::Instant>,
+    asked: bool,
+}
+
+impl Walk {
+    pub(super) fn begins(service: &Service, by_agent: bool) -> Self {
+        // 25 s with the 15 s of a question: the last account begun before it still answers in time.
+        let bound = service.accounts.vendor_timeout * 5 / 3;
+        Self {
+            until: by_agent.then(|| std::time::Instant::now() + bound),
+            asked: false,
+        }
+    }
+
+    /// Whether no further account is asked. The first one always is.
+    pub(super) fn over(&mut self) -> bool {
+        let further = std::mem::replace(&mut self.asked, true);
+        further && (self.until).is_some_and(|until| std::time::Instant::now() >= until)
+    }
+}
+
 /// Whether the client named a token just now on the asking agent's own account, which was chosen as
 /// one of the plan. The next choice then leaves it for last (`Criteria::own_token`).
 pub(super) fn token_named(
@@ -2005,6 +2083,12 @@ pub(super) fn payer_unanswered(account: &str) -> super::Failure {
         true,
         json!({"reason": "sign_in_unanswered", "account_id": account}),
     )
+}
+
+/// Whether a start waits only for the word of the client on the account.
+pub(super) fn is_payer_unanswered(cause: &super::Failure) -> bool {
+    cause.code == ErrorCode::Conflict
+        && (cause.details.get("reason")).is_some_and(|reason| reason == "sign_in_unanswered")
 }
 
 fn billing_unverified(account: &str) -> super::Failure {

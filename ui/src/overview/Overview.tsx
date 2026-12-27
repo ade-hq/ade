@@ -362,14 +362,16 @@ function Blocks(props: {
   return (
     <div
       class="ov-grid"
+      data-limit-strip-tracks={placed().sharedLimitRows ? "" : undefined}
       data-pack-spend={placed().spendColumn ? "" : undefined}
       data-spend-default-split={
-        placed().spendColumn?.columns === blockSpec("ci").span.columns
+        placement("ci")?.columns === blockSpec("ci").span.columns
           ? ""
           : undefined
       }
       style={{
         "--ov-rows": placed().rows.join(" "),
+        "--ov-shared-limit-rows": placed().sharedLimitRows?.join(" "),
         "--ov-packed-rows": placed().spendColumn?.rows.join(" "),
         "--ov-packed-limit-row": packedLimitRow(),
         "--ov-packed-spend-span": placed().spendColumn?.columns,

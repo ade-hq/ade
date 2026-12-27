@@ -136,10 +136,14 @@ jobs:
             name: Unit tests
           - suite: core-control
             name: Unit tests (core library control)
+          - suite: core-standing
+            name: Unit tests (core library standing)
           - suite: loopback-library
             name: Unit tests (core library, loopback)
           - suite: loopback-tasks
             name: Unit tests (core library tasks, loopback)
+          - suite: loopback-standing
+            name: Unit tests (core library standing, loopback)
           - suite: features
             name: Unit tests (loopback and desktop)
     env:
@@ -193,7 +197,7 @@ jobs:
       - name: Keep the files of the Rust tests in memory
         shell: bash
         run: bash scripts/ci/tests-in-memory.sh
-      # `test:rust` and `test:rust:loopback` run in three parts each, every test in one of them. The
+      # `test:rust` and `test:rust:loopback` run in four parts each, every test in one of them. The
       # library's first part takes the longest integration tests along (scripts/ci/rust-tests.mjs).
       - name: Run the core library's Rust tests
         if: matrix.suite == 'core-library'
@@ -203,6 +207,10 @@ jobs:
         if: matrix.suite == 'core-control'
         timeout-minutes: 20
         run: bun run test:rust:library:control
+      - name: Run the core library's Rust tests of standing
+        if: matrix.suite == 'core-standing'
+        timeout-minutes: 20
+        run: node scripts/ci/rust-tests.mjs library-standing
       - name: Run the other Rust workspace tests
         if: matrix.suite == 'workspace'
         timeout-minutes: 17
@@ -215,6 +223,10 @@ jobs:
         if: matrix.suite == 'loopback-tasks'
         timeout-minutes: 20
         run: bun run test:rust:loopback:tasks
+      - name: Run the core library's Rust loopback tests of standing
+        if: matrix.suite == 'loopback-standing'
+        timeout-minutes: 20
+        run: node scripts/ci/rust-tests.mjs loopback-standing
       - name: Run the other Rust loopback tests and the desktop tests
         if: matrix.suite == 'features'
         timeout-minutes: 20

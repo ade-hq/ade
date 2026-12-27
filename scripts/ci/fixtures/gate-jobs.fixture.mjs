@@ -13,7 +13,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { chooseLane, diagnosticJobs, gateJobPlan } from "../lane.mjs";
-import { browserShards, receiptName } from "../browser-shards.mjs";
+import {
+  browserShards,
+  receiptName,
+  shardNumbers,
+} from "../browser-shards.mjs";
 import { requireGateResults } from "../gate-results.mjs";
 
 const workflow = parse(
@@ -304,7 +308,7 @@ function verifyReceipts(receipts, paths = ui) {
   }
 }
 
-test("six WebKit and five Chromium receipts with every test once pass", () => {
+test("all WebKit and Chromium receipts with every test once pass", () => {
   assert.deepEqual(Object.keys(fullReceipts()), [
     "ade-shard-selection-webkit-1-of-6",
     "ade-shard-selection-webkit-2-of-6",
@@ -312,22 +316,23 @@ test("six WebKit and five Chromium receipts with every test once pass", () => {
     "ade-shard-selection-webkit-4-of-6",
     "ade-shard-selection-webkit-5-of-6",
     "ade-shard-selection-webkit-6-of-6",
-    "ade-shard-selection-chromium-1-of-5",
-    "ade-shard-selection-chromium-2-of-5",
-    "ade-shard-selection-chromium-3-of-5",
-    "ade-shard-selection-chromium-4-of-5",
-    "ade-shard-selection-chromium-5-of-5",
+    ...shardNumbers("chromium").map(
+      (shard) =>
+        `ade-shard-selection-chromium-${shard}-of-${browserShards.chromium}`,
+    ),
   ]);
   const { status, stdout, stderr } = verifyReceipts(fullReceipts());
   assert.equal(status, 0, stderr);
   assert.equal(
     stdout,
-    "webkit: 12 test IDs across 6 shards\nchromium: 12 test IDs across 5 shards\n",
+    `webkit: 12 test IDs across 6 shards\nchromium: 12 test IDs across ${browserShards.chromium} shards\n`,
   );
 });
 
 const lastWebkit = "ade-shard-selection-webkit-6-of-6";
-const lastChromium = "ade-shard-selection-chromium-5-of-5";
+const firstChromium = receiptName("chromium", 1);
+const lastChromium = receiptName("chromium", browserShards.chromium);
+const extraChromium = receiptName("chromium", browserShards.chromium + 1);
 for (const [description, change, message] of [
   [
     "a missing sixth WebKit receipt",
@@ -346,16 +351,16 @@ for (const [description, change, message] of [
     `Missing browser receipts: ${lastWebkit}`,
   ],
   [
-    "a missing fifth Chromium receipt",
+    "a missing last Chromium receipt",
     (receipts) => delete receipts[lastChromium],
     `Missing browser receipts: ${lastChromium}`,
   ],
   [
-    "a missing fifth Chromium receipt whose tests ran elsewhere",
+    "a missing last Chromium receipt whose tests ran elsewhere",
     (receipts) => {
-      const third = receipts["ade-shard-selection-chromium-3-of-5"];
+      const first = receipts[firstChromium];
       const { selected } = receipts[lastChromium];
-      third.selected = [...third.selected, ...selected].sort();
+      first.selected = [...first.selected, ...selected].sort();
       delete receipts[lastChromium];
     },
     `Missing browser receipts: ${lastChromium}`,
@@ -363,17 +368,17 @@ for (const [description, change, message] of [
   [
     "a test in no Chromium shard",
     (receipts) => {
-      receipts[lastChromium].selected = ["e"];
+      const first = receipts[firstChromium];
+      first.selected = first.selected.filter((id) => id !== "a");
     },
-    "Missing test IDs: j",
+    "Missing test IDs: a",
   ],
   [
-    "a sixth Chromium receipt",
+    "an extra Chromium receipt",
     (receipts) => {
-      receipts["ade-shard-selection-chromium-6-of-5"] =
-        receipts["ade-shard-selection-chromium-1-of-5"];
+      receipts[extraChromium] = receipts[firstChromium];
     },
-    "Unexpected browser receipts: ade-shard-selection-chromium-6-of-5",
+    `Unexpected browser receipts: ${extraChromium}`,
   ],
   [
     "a receipt with the wrong total",
@@ -465,8 +470,8 @@ test("a manual run refuses a shard that its job does not have", () => {
     ],
     [
       "browser-chromium",
-      "6",
-      "Shard 6 does not fit job browser-chromium: it has shards 1 to 5",
+      String(browserShards.chromium + 1),
+      `Shard ${browserShards.chromium + 1} does not fit job browser-chromium: it has shards 1 to ${browserShards.chromium}`,
     ],
     [
       "browser-webkit",
@@ -748,7 +753,7 @@ for (const [description, event, ran, webkit] of [
     assert.equal(result.status, 0, result.stderr);
     assert.equal(
       result.stdout,
-      `webkit: ${webkit}\nchromium: 12 test IDs across 5 shards\n`,
+      `webkit: ${webkit}\nchromium: 12 test IDs across ${browserShards.chromium} shards\n`,
     );
   });
 

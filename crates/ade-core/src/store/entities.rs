@@ -589,6 +589,9 @@ pub(super) fn apply_changes(
                 )?;
             }
             Change::PutClaudeLaunch(launch) => launch.write(connection)?,
+            Change::PutAdapterState(terminal, state) => {
+                super::claude::put_adapter_state(connection, terminal, state)?;
+            }
             Change::PutHandover(record) => {
                 super::handovers::put_handover(connection, record)?;
                 super::pick::follow_handover(connection, record)?;
@@ -599,6 +602,12 @@ pub(super) fn apply_changes(
             }
             Change::PutDeparture(departure) => super::moves::put_departure(connection, departure)?,
             Change::PutRecovery(write) => super::recovery::put(connection, write)?,
+            Change::RecoveryDrain {
+                terminal,
+                generation,
+                at,
+                at_limit,
+            } => super::recovery::put_drain(connection, terminal, *generation, *at, *at_limit)?,
             Change::RecoveryLimit {
                 terminal,
                 generation,

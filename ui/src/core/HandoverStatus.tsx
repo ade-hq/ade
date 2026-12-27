@@ -19,6 +19,7 @@ import type {
   Common_AdapterHandoverFile,
   Common_Terminal,
 } from "../ipc/wire.generated";
+import { requireFreshEnter } from "../shell/press";
 import { strings } from "../strings";
 import {
   dismissHandover,
@@ -325,6 +326,7 @@ export function HandoverStatus(props: {
                 <button
                   type="button"
                   class="primary"
+                  ref={requireFreshEnter}
                   onClick={() => props.onResume()}
                 >
                   {strings.terminal.role.resume}
@@ -367,6 +369,7 @@ export function HandoverStatus(props: {
                         type="button"
                         class="primary"
                         disabled={working() || read().state !== "ready"}
+                        ref={requireFreshEnter}
                         onClick={() => confirm("start")}
                       >
                         {text.confirm.start(clientName())}

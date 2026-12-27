@@ -12,6 +12,7 @@ import {
   stoppedByPlan,
 } from "../core/moves";
 import type { StoreStartup } from "../core/store-diagnostics";
+import type { ShutdownReady } from "../ipc/carriers";
 import type { CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import type {
@@ -433,6 +434,7 @@ export interface CoreActions {
     | import("../ipc/wire.generated").Session_SandboxAvailability["worktree"]
     | undefined;
   connection(): CoreConnection;
+  waitingForPreviousCore(): boolean;
   localModels(): Promise<Result<"local_models.get">>;
   localModelsAction(
     args: Args<"local_models.action">,
@@ -478,6 +480,7 @@ export interface CoreActions {
   buildCheck(): BuildCheck | null;
   /** The restart the owner started, kept across the old core's disconnect. */
   restart(): RestartState;
+  shutdownReady(): ShutdownReady | null;
   /** Reads the sibling core and a fresh terminal count, then asks. */
   requestRestart(): Promise<void>;
   /** Stops the core, starts its replacement and waits for its `welcome`. */
@@ -681,8 +684,11 @@ export interface AccountActions {
   update(args: Args<"account.update">): Promise<Common_Account>;
   setDefault(accountId: string): Promise<void>;
   signIn(accountId: string, track?: (opId: string) => void): Promise<string>;
-  /** The account after the check; its time stands still when the client gave no new answer. */
-  checkSignIn(accountId: string): Promise<Common_Account>;
+  /**
+   * The account after the check; its time stands still when the client gave no new answer. With
+   * `settings` nobody was asked because of that file.
+   */
+  checkSignIn(accountId: string): Promise<Result<"account.check_sign_in">>;
   /** Takes the replaced folder as the account's own, after its sign-in check (accounts.md 1.3). */
   sameAccount(accountId: string): Promise<Common_Account>;
   /** The latest install of each client, live from the `accounts` topic (accounts.md 2.7). */

@@ -480,7 +480,9 @@ impl Snapshot {
             }
             _ => {}
         }
-        if accounts::moves::metered_refusal(target).is_some() {
+        if accounts::moves::metered_refusal(target).is_some()
+            || service.accounts.proofs.names_a_key(target)
+        {
             resume.reasons.push(Reason::Metered);
         } else if self.from.client == AccountClient::ClaudeCode {
             resume.deferred.push(Deferred::SignInReported);

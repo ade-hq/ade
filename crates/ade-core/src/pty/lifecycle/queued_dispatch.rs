@@ -32,12 +32,13 @@ use std::{
 use uuid::Uuid;
 
 /// How often a task that waits in the queue is tried while Codex does not answer (adapters.md
-/// 2.1.2). Then the one who gave the task is told, as after any other refusal.
+/// 2.1.2), or the client does not say who is signed in (accounts.md 4.4). Then the one who gave the
+/// task is told, as after any other refusal.
 const ASKED_AT_MOST: u32 = 10;
 /// In delays of a failed recovery attempt: a minute between two tries.
 const ASK_AGAIN_AFTER: i64 = 6;
 
-/// A queued task whose Codex gave no answer.
+/// A queued task whose client gave no answer.
 #[derive(Clone, Copy)]
 pub(in crate::pty) struct Unanswered {
     times: u32,
@@ -128,7 +129,9 @@ impl Manager {
             let Ok(Some(entry)) = entry else { continue };
             if let Err(error) = self.resume_dispatch(service, &shared, &entry) {
                 let times = asked.map_or(1, |asked| asked.times + 1);
-                if codex_rights::unanswered(&error) && times < ASKED_AT_MOST {
+                let silent = codex_rights::unanswered(&error)
+                    || super::managed_plan::is_payer_unanswered(&error);
+                if silent && times < ASKED_AT_MOST {
                     let pause = service.recovery.retry_ms.saturating_mul(ASK_AGAIN_AFTER);
                     let pause = Duration::from_millis(pause.unsigned_abs());
                     let again_at = Instant::now() + pause;
@@ -357,8 +360,10 @@ impl Manager {
             checks,
             queued: Some((entry.view.op_id.clone(), entry.approval_revision.clone())),
         });
-        launch.approval =
-            Some(launch.approval_check(&receipt, proof.as_deref(), account, true, Some(brief)));
+        let payer = launch.ask_payer(service, shared, &entry.principal, false)?;
+        let proof = proof.as_deref();
+        let approval = launch.approval_check(&receipt, proof, account, true, Some(brief), payer);
+        launch.approval = Some(approval);
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         if entry.idle_input.is_some() {
             {
