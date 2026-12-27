@@ -1202,6 +1202,7 @@ export const en = {
       chooseFullAccount: "Choose an account and start",
       chooseFullAccountHint: "To start anyway, choose an account yourself.",
       fullLimit: {
+        unknown: (name: string) => `The limits of “${name}” are unknown.`,
         full: (name?: string) =>
           name
             ? `The last reading showed the account “${name}” at its limit.`

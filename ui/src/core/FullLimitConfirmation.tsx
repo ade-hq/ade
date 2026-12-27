@@ -14,63 +14,74 @@ import type { Common_AccountClient } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import type { LaunchPreview } from "./launch-account";
 
-interface Refusal {
+type Refusal = {
   accountId: string;
-  readAt: string;
-  resetsAt?: string;
-  fresh: boolean;
-  staleUndated: boolean;
   client?: Common_AccountClient;
   mayChargeExtra: boolean;
-}
+} & (
+  | {
+      kind: "full";
+      readAt: string;
+      resetsAt?: string;
+      fresh: boolean;
+      staleUndated: boolean;
+    }
+  | { kind: "unknown"; offerId: string; accountName: string }
+);
 
-interface Offer extends Refusal {
-  accountName?: string;
-  resume: boolean;
-  cost?: string;
-}
+type Offer = Refusal & { accountName?: string; resume: boolean; cost?: string };
 
-interface Question extends Offer {
+type Question = Offer & {
   here: () => boolean;
   answer: (yes: boolean | undefined) => void;
-}
+};
 
 export const fullLimitFeature = "confirm_full_limit";
 
-export function supportsFullLimit(client: CoreClient | undefined): boolean {
+const unknownLimitFeature = "confirm_unknown_limit";
+
+function supports(client: CoreClient | undefined, feature: string): boolean {
   return Boolean(
-    client?.welcome.features.includes(fullLimitFeature) &&
+    client?.welcome.features.includes(feature) &&
     ["owner", "phone"].includes(client.welcome.principal.kind),
   );
 }
 
-/** It is the start request that checks whether a full account can be offered. */
+export function supportsFullLimit(client: CoreClient | undefined): boolean {
+  return supports(client, fullLimitFeature);
+}
+
+function canCheckLimit(
+  client: CoreClient | undefined,
+  reason: unknown,
+): boolean {
+  if (reason === "vendor_limit_unknown")
+    return supports(client, unknownLimitFeature);
+  return reason === "vendor_limit_reached" && supportsFullLimit(client);
+}
+
+/** The actual press checks which account can be offered. */
 export function canCheckFullPlan(
   client: CoreClient | undefined,
   preview: LaunchPreview | undefined,
 ): boolean {
   return Boolean(
-    supportsFullLimit(client) &&
     !preview?.next &&
-    (preview?.reason === "vendor_limit_reached" ||
-      preview?.skipped?.some(
-        ({ reason }) => reason === "vendor_limit_reached",
-      )),
+    (canCheckLimit(client, preview?.reason) ||
+      preview?.skipped?.some(({ reason }) => canCheckLimit(client, reason))),
   );
 }
 
-/** A preview leaves this one refusal to the person’s actual press. */
 export function canAskAboutFullLimit(
   client: CoreClient | undefined,
   error: unknown,
 ): boolean {
   return (
     client !== undefined &&
-    supportsFullLimit(client) &&
     error instanceof CoreError &&
     !error.payload.admitted &&
     ((error.code === "account_unusable" &&
-      error.payload.details.reason === "vendor_limit_reached") ||
+      canCheckLimit(client, error.payload.details.reason)) ||
       (error.code === "no_account" &&
         fullLimitRefusal(client, error) !== undefined))
   );
@@ -81,7 +92,6 @@ export function fullLimitRefusal(
   error: unknown,
 ): Refusal | undefined {
   if (
-    !supportsFullLimit(client) ||
     !(error instanceof CoreError) ||
     error.payload.admitted ||
     (error.code !== "account_unusable" && error.code !== "no_account")
@@ -93,12 +103,36 @@ export function fullLimitRefusal(
     client: accountClient,
     resets_at: resetsAt,
     confirm_full_limit: confirmation,
+    confirm_unknown_limit: unknown,
   } = error.payload.details;
+  if (typeof accountId !== "string") return;
+  const chosenClient = accountClients.find(
+    (client) => client === accountClient,
+  );
   if (
+    supports(client, unknownLimitFeature) &&
+    unknown &&
+    typeof unknown === "object" &&
+    "offer_id" in unknown &&
+    typeof unknown.offer_id === "string" &&
+    "account_name" in unknown &&
+    typeof unknown.account_name === "string"
+  ) {
+    return {
+      kind: "unknown",
+      accountId,
+      client: chosenClient,
+      offerId: unknown.offer_id,
+      accountName: unknown.account_name,
+      mayChargeExtra:
+        "may_charge_extra" in unknown && unknown.may_charge_extra === true,
+    };
+  }
+  if (
+    !supportsFullLimit(client) ||
     (error.code === "account_unusable" &&
       reason !== "vendor_limit_reached" &&
       reason !== "restore_limit") ||
-    typeof accountId !== "string" ||
     !confirmation ||
     typeof confirmation !== "object" ||
     !("read_at" in confirmation) ||
@@ -106,13 +140,14 @@ export function fullLimitRefusal(
   )
     return;
   return {
+    kind: "full",
     accountId,
     readAt: confirmation.read_at,
     resetsAt: typeof resetsAt === "string" ? resetsAt : undefined,
     fresh: "fresh" in confirmation && confirmation.fresh === true,
     staleUndated:
       "stale_undated" in confirmation && confirmation.stale_undated === true,
-    client: accountClients.find((client) => client === accountClient),
+    client: chosenClient,
     mayChargeExtra:
       "may_charge_extra" in confirmation &&
       confirmation.may_charge_extra === true,
@@ -171,7 +206,17 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
   );
   onCleanup(() => pending()?.answer(undefined));
   const text = strings.core.launchAccount.fullLimit;
-  const reset = (when?: string) => {
+  const title = (question: Offer) => {
+    if (question.kind === "unknown") return text.unknown(question.accountName);
+    if (question.staleUndated) return question.accountName ?? text.full();
+    return question.fresh
+      ? text.fresh(question.accountName)
+      : text.full(question.accountName);
+  };
+  const limitDetail = (question: Offer) => {
+    if (question.kind === "unknown") return;
+    if (question.staleUndated) return text.stale(question.readAt);
+    const when = question.resetsAt;
     return when && Number.isFinite(Date.parse(when))
       ? text.reset(text.resetMoment(when))
       : text.noReset;
@@ -206,19 +251,11 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
         <Show when={pending()}>
           {(question) => (
             <div class="team-dialog-body">
-              <h4 id={heading}>
-                {question().staleUndated
-                  ? (question().accountName ?? text.full())
-                  : question().fresh
-                    ? text.fresh(question().accountName)
-                    : text.full(question().accountName)}
-              </h4>
+              <h4 id={heading}>{title(question())}</h4>
               <div id={details}>
-                <p>
-                  {question().staleUndated
-                    ? text.stale(question().readAt)
-                    : reset(question().resetsAt)}
-                </p>
+                <Show when={limitDetail(question())}>
+                  {(detail) => <p>{detail()}</p>}
+                </Show>
                 <Show when={question().cost}>{(cost) => <p>{cost()}</p>}</Show>
                 <p>
                   {question().resume ? text.resumeQuestion : text.startQuestion}

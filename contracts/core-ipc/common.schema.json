@@ -3312,6 +3312,16 @@
       },
       "additionalProperties": false
     },
+    "ConfirmUnknownLimit": {
+      "description": "The owner or paired phone confirmed one named account's unknown vendor limit for this start. See accounts.md 4.4.",
+      "type": "object",
+      "required": ["offer_id"],
+      "properties": {
+        "offer_id": { "$ref": "#/$defs/Uuid7" },
+        "confirm_extra_charge": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
     "ConfirmFullLimit": {
       "description": "The owner or paired phone explicitly confirmed the shown vendor limit on a direct start. See accounts.md 4.4.",
       "type": "object",
@@ -3359,6 +3369,7 @@
         "by_plan": { "description": "Start by the project's account plan and clear the account the person chose for the role (accounts.md 3.4). Not with account_id; refused as no_account_plan in a project without a plan.", "type": "boolean" },
         "expect_account_id": { "description": "The account the form showed. When another one would start, nothing starts and the refusal is account_changed.", "$ref": "#/$defs/Uuid7" },
         "confirm_full_limit": { "$ref": "#/$defs/ConfirmFullLimit" },
+        "confirm_unknown_limit": { "$ref": "#/$defs/ConfirmUnknownLimit" },
         "model": { "$ref": "#/$defs/AdapterModel" },
         "effort": { "$ref": "#/$defs/AdapterEffort" },
         "prompt": { "$ref": "#/$defs/AdapterPrompt" },
@@ -3389,6 +3400,7 @@
         "by_plan": { "description": "Start by the project's account plan and clear the account the person chose for the role (accounts.md 3.4). Not with account_id; refused as no_account_plan in a project without a plan.", "type": "boolean" },
         "expect_account_id": { "description": "The account the form showed. When another one would start, nothing starts and the refusal is account_changed.", "$ref": "#/$defs/Uuid7" },
         "confirm_full_limit": { "$ref": "#/$defs/ConfirmFullLimit" },
+        "confirm_unknown_limit": { "$ref": "#/$defs/ConfirmUnknownLimit" },
         "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
         "effort": { "oneOf": [{ "$ref": "#/$defs/AdapterEffort" }, { "type": "null" }] },
         "prompt": { "$ref": "#/$defs/AdapterPrompt" },

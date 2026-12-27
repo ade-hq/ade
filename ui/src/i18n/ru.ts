@@ -1208,6 +1208,7 @@ export const ru: typeof en = {
       chooseFullAccountHint:
         "Выберите аккаунт сами, чтобы всё равно запустить.",
       fullLimit: {
+        unknown: (name: string) => `Лимиты аккаунта «${name}» неизвестны.`,
         full: (name?: string) =>
           name
             ? `По последним данным лимит аккаунта «${name}» исчерпан.`

@@ -567,6 +567,7 @@ function WaitingRow(props: {
   const until = props.hold(() =>
     props.asks ? undefined : (launch.full()?.retry_at ?? undefined),
   );
+  const waitsForReset = () => until() && !launch.canCheckPlanLimit();
   askAtReset(launch, () => (props.open ? until() : undefined));
   let removeButton: HTMLButtonElement | undefined;
   let confirmButton: HTMLButtonElement | undefined;
@@ -658,14 +659,14 @@ function WaitingRow(props: {
               disabled={props.controls.busy()}
               // The way to the role focuses this button once, maybe before the
               // name is in, and a disabled one takes no focus.
-              aria-disabled={naming() || until() ? "true" : undefined}
+              aria-disabled={naming() || waitsForReset() ? "true" : undefined}
               aria-busy={naming() ? "true" : undefined}
               aria-label={live.start(title())}
               aria-describedby={
                 launch.resolved() || until() ? launchAccountId : undefined
               }
               onClick={() => {
-                if (!until()) launch.start();
+                if (!waitsForReset()) launch.start();
               }}
             >
               {live.startShort}

@@ -15,6 +15,7 @@ import type { Hold } from "../shell/press";
 import { strings } from "../strings";
 import { signedIn } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
+import { canCheckFullPlan } from "./FullLimitConfirmation";
 import { isFullReason } from "./holds";
 import {
   accountName,
@@ -255,12 +256,15 @@ export function createWaitingLaunch(
   /** The core has not named the account yet, so a press starts nothing. */
   const naming = () => mode() === "loading" || loading();
   const account = () => shownAccount(preview());
-  /** No account is named. The press of a paused project goes to the core, which weighs it. */
+  const canCheckPlanLimit = () =>
+    canCheckFullPlan(controls.client(), preview());
+  /** A paused plan or a checkable limit still needs the core's answer to a press. */
   const unseen = () =>
     mode() !== "none" &&
     !account() &&
     !isPaused(preview()) &&
-    !chargeCheckHint(preview());
+    !chargeCheckHint(preview()) &&
+    !canCheckPlanLimit();
   const unnamed = createUnnamedPress(unseen);
   /**
    * The client and the model that start. A model of the role's own keeps its client; without one
@@ -283,6 +287,7 @@ export function createWaitingLaunch(
     preview,
     account,
     refusal,
+    canCheckPlanLimit,
     /** The same where the project's accounts are only full: nothing to set up, only to wait. */
     full: () => {
       const refused = refusal();

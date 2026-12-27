@@ -227,7 +227,7 @@ pub(super) fn refuse_ambiguous_full(
     selected: &str,
     gates: gate::Gates,
 ) -> Result<()> {
-    if gates != gate::Gates::Pressed {
+    if !gates.direct_press() && gates != gate::Gates::PressedByPlan {
         return Ok(());
     }
     let at = now();
@@ -237,7 +237,7 @@ pub(super) fn refuse_ambiguous_full(
     };
     let Some(refused) = gate::asked_refusal(service, store, &row, project_id, at, gates)
         .map_err(store_failure)?
-        .filter(|refused| refused.details.contains_key("confirm_full_limit"))
+        .filter(gate::has_limit_offer)
     else {
         return Ok(());
     };
@@ -248,12 +248,24 @@ pub(super) fn refuse_ambiguous_full(
         None => options.iter().any(|option| option.client == client),
     };
     let mut another = None;
-    let mut failure = error(
-        ErrorCode::NoAccount,
-        "Choose an account to start at its full limit",
-        false,
-        json!({"reason": "vendor_limit_reached"}),
-    );
+    let unknown = refused
+        .details
+        .contains_key(crate::accounts::unknown_limit::FIELD);
+    let mut failure = if unknown {
+        error(
+            ErrorCode::NoAccount,
+            "Choose an account to start with an unknown vendor limit",
+            false,
+            json!({"reason": gate::VENDOR_UNKNOWN}),
+        )
+    } else {
+        error(
+            ErrorCode::NoAccount,
+            "Choose an account to start at its full limit",
+            false,
+            json!({"reason": "vendor_limit_reached"}),
+        )
+    };
     for (id, _) in gate::managed::entries(plan) {
         if id == selected {
             continue;
@@ -271,9 +283,7 @@ pub(super) fn refuse_ambiguous_full(
         match gate::asked_refusal(service, store, &row, project_id, at, gates)
             .map_err(store_failure)?
         {
-            Some(other)
-                if another.is_none() && other.details.contains_key("confirm_full_limit") =>
-            {
+            Some(other) if another.is_none() && gate::has_limit_offer(&other) => {
                 another = Some(other);
             }
             None => {
@@ -731,14 +741,14 @@ impl Criteria {
         Ok(())
     }
 
-    /// Offer one eligible full account. If it still needs a fresh check, return its id first.
-    fn offer_full_account(
+    /// Offer one eligible account held only by its vendor limit. Ask it first where possible.
+    fn offer_limit_account(
         &self,
         service: &Service,
         store: &Store,
         decision: &Decision,
         failure: &mut super::Failure,
-        pressed: Option<&PressedCharges>,
+        (gates, pressed): (gate::Gates, Option<&PressedCharges>),
     ) -> Result<Option<String>> {
         if failure.details.contains_key("by_hand") {
             return Ok(None);
@@ -769,17 +779,24 @@ impl Criteria {
             let Some(row) = store.account(id).map_err(store_failure)? else {
                 continue;
             };
-            let refusal =
-                gate::asked_refusal(service, store, &row, project, at, gate::Gates::Pressed)
-                    .map_err(store_failure)?;
+            let refusal = gate::asked_refusal(service, store, &row, project, at, gates)
+                .map_err(store_failure)?;
             let Some(mut refusal) = refusal else {
                 return Ok(None);
             };
-            if refusal.details.contains_key("confirm_full_limit") {
+            if gate::has_limit_offer(&refusal) {
                 let fresh = pressed.and_then(|pressed| pressed.fresh(id));
                 gate::mark_full_offer_fresh(&mut refusal, fresh);
                 offers.push((row, refusal));
             }
+        }
+        if let Some((row, _)) = offers.iter().find(|(row, refusal)| {
+            refusal
+                .details
+                .contains_key(crate::accounts::unknown_limit::FIELD)
+                && pressed.is_some_and(|press| press.may_ask(&row.account.id))
+        }) {
+            return Ok(Some(row.account.id.clone()));
         }
         match offers.as_slice() {
             [] => {}
@@ -1956,11 +1973,11 @@ pub(super) fn choose_asked(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (asker, excluded, asked, offer_full, pressed): (
+    (asker, excluded, asked, limit_offers, pressed): (
         Asker,
         BTreeSet<String>,
         Asked,
-        bool,
+        gate::Gates,
         &mut PressedCharges,
     ),
 ) -> Result<Pick> {
@@ -1971,7 +1988,7 @@ pub(super) fn choose_asked(
         own: None,
         proven: None,
         asker,
-        offer_full,
+        limit_offers,
         new_agent: true,
         new_project: false,
     };
@@ -2004,7 +2021,7 @@ pub(super) fn choose_after_reset(
         own: None,
         proven: proven.map(str::to_owned),
         asker: Asker::Core,
-        offer_full: false,
+        limit_offers: gate::Gates::Strict,
         new_agent: false,
         new_project: false,
     };
@@ -2114,15 +2131,16 @@ fn choose_with(
                         .insert(CHARGE_CHECK.into(), charge_check_value(&account));
                 }
                 criteria.name_by_hand(service, &store, &asker, &mut failure)?;
-                if scan.offer_full
+                if (scan.limit_offers.offers_full_confirmation()
+                    || scan.limit_offers.offers_unknown_confirmation())
                     && asker == Asker::Person
                     && failure.code == ErrorCode::NoAccount
-                    && let Some(id) = criteria.offer_full_account(
+                    && let Some(id) = criteria.offer_limit_account(
                         service,
                         &store,
                         decision,
                         &mut failure,
-                        pressed.as_deref(),
+                        (scan.limit_offers, pressed.as_deref()),
                     )?
                     && let Some(pressed) = pressed.as_deref_mut()
                 {
@@ -2213,6 +2231,9 @@ impl Asker {
         Ok(match gate::Gates::of(principal) {
             gate::Gates::Pressed
             | gate::Gates::PressedWithoutFull
+            | gate::Gates::PressedWithUnknown
+            | gate::Gates::PressedByPlan
+            | gate::Gates::PressedAtUnknown(_)
             | gate::Gates::PressedAtFull(_) => Self::Person,
             gate::Gates::Asked | gate::Gates::AskedOnOwn => {
                 Self::Agent(own_account(store, principal)?)
@@ -2261,7 +2282,7 @@ struct Scan {
     /// Whether it may fall back to an account that nobody can ask, or that has said nothing yet.
     asker: Asker,
     /// The person's request can name an eligible full account on a second press.
-    offer_full: bool,
+    limit_offers: gate::Gates,
     /// The start of a new agent, which may go to the asking agent's own account on a token
     /// (`Criteria::own_token`).
     new_agent: bool,
@@ -2959,7 +2980,7 @@ pub(crate) fn first_account(
         own: None,
         proven: None,
         asker: Asker::Person,
-        offer_full: false,
+        limit_offers: gate::Gates::Strict,
         new_agent: false,
         new_project: true,
     };
@@ -3156,7 +3177,7 @@ pub(crate) fn preview(
         own: None,
         proven: None,
         asker: Asker::Core,
-        offer_full: false,
+        limit_offers: gate::Gates::Strict,
         new_agent: false,
         new_project: false,
     };
@@ -3642,7 +3663,7 @@ pub(super) fn start_hint(
             own: None,
             proven: None,
             asker: Asker::Person,
-            offer_full: false,
+            limit_offers: gate::Gates::Strict,
             new_agent: false,
             new_project: false,
         },
