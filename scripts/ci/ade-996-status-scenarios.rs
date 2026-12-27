@@ -1,6 +1,6 @@
 use super::*;
 use crate::supervisor::duty::{ResetProof, awaited_reset, cannot_be_asked, reset_proof};
-use crate::wire::accounts::LimitSource;
+use crate::wire::accounts::{LimitSource, parse_limit_timestamp};
 
 #[derive(Clone, Copy, Debug)]
 enum Scene {
@@ -134,14 +134,19 @@ async fn run(scene: Scene, unaskable: bool) {
     } else {
         json!({"five_hour":{"used_percentage":if share { 60 } else { 100 },"resets_at":five}})
     };
-    send_status(
-        &mut worker.peer,
-        &worker.terminal,
-        &worker.launch,
-        "observed-limit",
-        first_numbers,
-    )
-    .await;
+    if share {
+        under_lock(&core, || pair.first.reading(&core, 60, reset));
+        check_gates(&core, &pair.project);
+    } else {
+        send_status(
+            &mut worker.peer,
+            &worker.terminal,
+            &worker.launch,
+            "observed-limit",
+            first_numbers,
+        )
+        .await;
+    }
     stopped(&core, &worker.terminal).await;
     wait("the first attempt has evaluated the full account", || {
         let guard = store.lock().unwrap();
@@ -279,12 +284,13 @@ async fn run(scene: Scene, unaskable: bool) {
         ))
     );
     if share {
-        assert_resume(
-            launched
-                .as_ref()
-                .expect("the share now allows the original worker"),
-            &pair.first,
-            &worker.launch,
+        let resumed = launched
+            .as_ref()
+            .expect("the share now allows the original worker");
+        assert_resume(resumed, &pair.first, &worker.launch);
+        println!(
+            "ADE996 project share resumed account={} session={}",
+            pair.first.id, resumed.session
         );
     } else {
         // Report both account settings before the workflow interprets this result.
