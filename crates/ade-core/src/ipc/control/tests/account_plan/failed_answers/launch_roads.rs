@@ -651,7 +651,8 @@ async fn a_queued_review_with_approved_strictness_still_asks_the_antigravity_pay
     has_a_session(&core, &account, &reviewer["terminal"]).await;
     let mut args = stop(reviewer);
     args["session"] = json!("resume");
-    ok(&owner.mutation("agent.relaunch", args, Uuid::now_v7()).await);
+    let resumed = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let resumed = ok(&resumed);
     vendor.launches.recv_timeout(BOUND).unwrap();
 
     let created = owner
@@ -716,7 +717,20 @@ async fn a_queued_review_with_approved_strictness_still_asks_the_antigravity_pay
         "{review}"
     );
 
-    let first = pending_review(&mut owner, &project, "strictness").await;
+    // The queued review can go on once the reviewer leaves its current generation.
+    ok(&owner
+        .mutation("agent.stop", stop(resumed), Uuid::now_v7())
+        .await);
+    let terminal = &resumed["terminal"];
+    let task_id = task.as_str().unwrap();
+    let first = pending_review(
+        &core,
+        &mut owner,
+        &project,
+        (task_id, terminal),
+        "strictness",
+    )
+    .await;
     assert_eq!(first["reasons"], json!(["strictness"]), "{first}");
     vendor.silent.store(true, Ordering::Release);
     let yes = owner
@@ -729,7 +743,14 @@ async fn a_queued_review_with_approved_strictness_still_asks_the_antigravity_pay
         .await;
     ok(&yes);
 
-    let payer = pending_review(&mut owner, &project, "payer_unknown").await;
+    let payer = pending_review(
+        &core,
+        &mut owner,
+        &project,
+        (task_id, terminal),
+        "payer_unknown",
+    )
+    .await;
     assert_ne!(first["id"], payer["id"], "{payer}");
     assert_eq!(
         payer["subject"]["terms"]["account_id"], account.id,
@@ -739,7 +760,13 @@ async fn a_queued_review_with_approved_strictness_still_asks_the_antigravity_pay
     assert!(terminal_generation(&core, &reviewer["terminal"], 3).is_none());
 }
 
-async fn pending_review(owner: &mut Client, project: &str, reason: &str) -> Value {
+async fn pending_review(
+    core: &Core,
+    owner: &mut Client,
+    project: &str,
+    (task_id, terminal): (&str, &Value),
+    reason: &str,
+) -> Value {
     let until = Instant::now() + BOUND;
     loop {
         let answer = owner
@@ -759,7 +786,21 @@ async fn pending_review(owner: &mut Client, project: &str, reason: &str) -> Valu
         {
             return card.clone();
         }
-        assert!(Instant::now() < until, "waiting for {reason}: {answer}");
+        if Instant::now() >= until {
+            let shared = core.service().store_handle().unwrap();
+            let store = shared.lock().unwrap();
+            let queued = store.task_dispatches(task_id).unwrap();
+            let id = terminal["id"].as_str().unwrap();
+            let current = store.terminal(id).unwrap();
+            let generation = store
+                .generation(id, terminal["generation"].as_u64().unwrap())
+                .unwrap();
+            let generation = generation.map(|row| (row.n, row.state, row.survivors));
+            let current = current.map(|row| (row.generation, row.state));
+            panic!(
+                "waiting for {reason}: {answer}; dispatches {queued:?}; reviewer generation {generation:?}, current {current:?}"
+            );
+        }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
