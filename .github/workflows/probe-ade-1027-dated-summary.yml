@@ -1,0 +1,156 @@
+name: ADE-1027 dated plan summary
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1027-dated-summary"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  CASE: ipc::control::tests::account_plan::paid_sign_in::aged_charge_summary::the_plan_counts_an_old_no_until_a_check_fails_but_still_asks_before_starting
+jobs:
+  clippy:
+    if: github.repository == 'ade-hq/ade'
+    name: Clippy (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults: &bash
+      run:
+        shell: bash
+    steps:
+      - &windows-checkout
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &linux-setup
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &windows-setup
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &install
+        run: bun install --frozen-lockfile
+      - &build
+        run: bun run build
+      - name: Clippy standalone core
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+
+  core:
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    name: Dated plan core (${{ matrix.os }}, ${{ matrix.mode }})
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [product, control]
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults: *bash
+    steps:
+      - *windows-checkout
+      - *checkout
+      - *node
+      - *linux-setup
+      - *windows-setup
+      - *install
+      - *build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Verify the dated count, failure and renewed payer
+        if: matrix.mode == 'product'
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$CASE" -- --exact --nocapture
+      - name: Run the whole extra_usage selection
+        if: matrix.mode == 'product' && !cancelled()
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib extra_usage
+      - name: Restore the old summary and verify the intended red
+        if: matrix.mode == 'control'
+        run: |
+          git restore --source=HEAD^^ -- crates/ade-core/src/pty/lifecycle/managed_plan.rs
+          log=$(mktemp)
+          set +e
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$CASE" -- --exact --nocapture 2>&1 | tee "$log"
+          code=${PIPESTATUS[0]}
+          set -e
+          if [ "$code" -ne 0 ] &&
+             grep -qE '^running 1 test[[:space:]]*$' "$log" &&
+             grep -qF "test $CASE ... FAILED" "$log" &&
+             grep -qF 'the summary must count the old no:' "$log"; then
+            echo "Observed expected failure: $CASE"
+            exit 1
+          fi
+          echo '::error::The control missed the old-answer summary assertion'
+          exit 2
+
+  browser:
+    if: github.repository == 'ade-hq/ade'
+    name: Saved project charge summary (${{ matrix.project }})
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [chromium, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    defaults: *bash
+    steps:
+      - *checkout
+      - *node
+      - *linux-setup
+      - *install
+      - *build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run the whole account-choice file
+        run: bun run e2e:browser --project="${{ matrix.project }}" --workers="$(nproc)" ui/e2e/account-choice.spec.ts
+      - name: Check the saved spare and capture its 390px viewport
+        if: matrix.project == 'chromium' && !cancelled()
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync, writeFileSync} from 'node:fs';
+          const path = 'ui/e2e/account-choice.spec.ts';
+          const source = readFileSync(path, 'utf8');
+          const start = source.indexOf('ADE-1027 a saved spare keeps its limit');
+          const end = source.indexOf('\n});', start);
+          if (start < 0 || end < 0) throw new Error('Saved spare case missing');
+          const scene = source.slice(start, end);
+          const anchor = 'await expect(move).toContainText(words.moveHint);';
+          if (!scene.includes(anchor) || !scene.includes('accounts: [work, spareAccount],')) {
+            throw new Error('Saved spare frame location missing');
+          }
+          const capture = scene
+            .replace('accounts: [work, spareAccount],',
+              'accounts: [work, spareAccount],\n    size: { width: 390, height: 844 },')
+            .replace(anchor, anchor + '\n  await spare.scrollIntoViewIfNeeded();\n  await shot(page, { path: test.info().outputPath("ade-1027-dated-summary-ru-390.png") });');
+          writeFileSync(path, source.slice(0, start) + capture + source.slice(end));
+          JS
+          bun run e2e:browser --project=chromium --workers=1 ui/e2e/account-choice.spec.ts -g 'ADE-1027 a saved spare keeps its limit'
+      - name: Upload the 390px frame
+        if: matrix.project == 'chromium' && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1027-dated-summary-ru-390
+          path: artifacts/browser/**/ade-1027-dated-summary-ru-390.png
+          if-no-files-found: error
