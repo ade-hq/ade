@@ -1,0 +1,89 @@
+name: ADE-973 limits placement probe
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-973-part-1
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: Linux web and old placement control
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      ADE_FIXED_HEAD: 71f6be3e93f0d1a6608ebd62ea5c642280b1c7d1
+      ADE_CONTROL_HEAD: 718fa07db9b85638a46af749c86ddee8ed9b2c06
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Build Part 1
+        id: build
+        run: |
+          test "$(git rev-parse HEAD^)" = "$ADE_CONTROL_HEAD"
+          test "$(git rev-parse HEAD^^)" = "$ADE_FIXED_HEAD"
+          git switch --detach "$ADE_FIXED_HEAD"
+          git log -1 --format='%H %s'
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Part 1 web unit cases
+        run: bun run test:ui --reporter=verbose
+      - name: Part 1 team, usage and shell in Chromium
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          bun run e2e:browser --project=chromium --workers="$(nproc)" --retries=0 --reporter=list \
+            ui/e2e/team.spec.ts ui/e2e/usage.spec.ts ui/e2e/shell.spec.ts
+      - name: Part 1 team, usage and shell in WebKit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          bun run e2e:browser --project=webkit --workers="$(nproc)" --retries=0 --reporter=list \
+            ui/e2e/team.spec.ts ui/e2e/usage.spec.ts ui/e2e/shell.spec.ts
+      - name: Old placement control (five expected failures)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          git switch --detach "$ADE_CONTROL_HEAD"
+          git log -1 --format='%H %s'
+          bun run build
+          mkdir -p probe-logs
+
+          set +e
+          bun run test:ui ui/src/overview/models-placement.test.ts --reporter=verbose --bail=0 \
+            --testNamePattern='Models moves once|Models keeps its place|a change in the row count alone' \
+            2>&1 | tee probe-logs/control-unit.log
+          unit_status=${PIPESTATUS[0]}
+          bun run e2e:browser --project=chromium --workers=2 --retries=0 --reporter=list \
+            --grep='two working quota rows|the short preview returns' ui/e2e/usage.spec.ts \
+            2>&1 | tee probe-logs/control-browser.log
+          browser_status=${PIPESTATUS[0]}
+          set -e
+
+          if (( unit_status != 1 || browser_status != 1 )); then
+            echo "::error::Expected red suites. Unit exit $unit_status, browser exit $browser_status."
+            exit 1
+          fi
+          grep -Eq 'Tests[[:space:]]+3 failed' probe-logs/control-unit.log
+          grep -Eq '^[[:space:]]+2 failed[[:space:]]*$' probe-logs/control-browser.log
+          echo "The three unit and two browser controls failed. Read the five assertions above."
+          exit 1
+      - name: Save control logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-973-old-placement-control
+          path: probe-logs/
+          if-no-files-found: warn
+          retention-days: 7
