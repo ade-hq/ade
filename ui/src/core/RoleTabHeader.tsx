@@ -115,6 +115,7 @@ import {
   ownMoveSpeaks,
   refusedForBilling,
   returnedForBilling,
+  returnDelayText,
 } from "./moves";
 import {
   handoverErrorText,
@@ -935,7 +936,24 @@ export function RoleTabHeader(props: {
       const day = rereadNote() ? new Date(clock()).setHours(24, 0, 0, 0) : null;
       const command = props.terminal.gate_waits_until;
       const stop = command ? Date.parse(command) : null;
-      return [gate, reset, report, room, day, stop, ...limits]
+      const delay = props.terminal.account_return_delay;
+      const returnAt = delay ? Date.parse(delay.show_at) : null;
+      const reason = delay?.reason;
+      const returnUntil =
+        reason?.kind === "blocked" && reason.until
+          ? Date.parse(reason.until)
+          : null;
+      return [
+        gate,
+        reset,
+        report,
+        room,
+        day,
+        stop,
+        returnAt,
+        returnUntil,
+        ...limits,
+      ]
         .filter((at): at is number => at != null && at > clock())
         .sort((a, b) => a - b)[0];
     },
@@ -3328,6 +3346,19 @@ export function RoleTabHeader(props: {
         />
       </Show>
       <Show when={switchLine()}>
+        {(line) => (
+          <p class="role-tab-notice" role="status">
+            {line()}
+          </p>
+        )}
+      </Show>
+      <Show
+        when={returnDelayText(
+          props.terminal.account_return_delay,
+          accountLabel,
+          clock(),
+        )}
+      >
         {(line) => (
           <p class="role-tab-notice" role="status">
             {line()}

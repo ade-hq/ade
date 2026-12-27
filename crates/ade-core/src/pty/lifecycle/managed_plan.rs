@@ -50,7 +50,8 @@ pub(super) mod unread;
 pub(super) use bans::Launching;
 use history::{Asked, Made};
 pub(super) use successor::{
-    chosen_client, failback, failback_waits, running_overloaded, start_fresh_on, successor,
+    chosen_client, failback, failback_overloaded_until, running_overloaded, start_fresh_on,
+    successor,
 };
 
 /// The evaluator's reason for an account a choice leaves out.
@@ -947,6 +948,20 @@ impl Criteria {
 }
 
 impl Pick {
+    pub(super) fn return_skip(&self, account: &str) -> Option<AccountMoveSkip> {
+        let candidates: Vec<_> = self
+            .made
+            .decision
+            .candidates
+            .iter()
+            .filter(|row| row.account_id.as_deref() == Some(account) && !row.eligible())
+            .map(|row| candidate_details(row, None))
+            .collect();
+        let mut skips = Vec::new();
+        skips_from_candidates(&candidates, &BTreeSet::new(), &BTreeSet::new(), &mut skips);
+        skips.into_iter().next()
+    }
+
     pub(super) fn plan(&self) -> &EffectiveAccountPlan {
         &self.criteria.plan
     }
@@ -1319,6 +1334,15 @@ pub(super) fn move_skips(
     else {
         return;
     };
+    skips_from_candidates(items, excluded, waited, skipped);
+}
+
+fn skips_from_candidates(
+    items: &[serde_json::Value],
+    excluded: &BTreeSet<String>,
+    waited: &BTreeSet<String>,
+    skipped: &mut Vec<AccountMoveSkip>,
+) {
     let mut seen = excluded.clone();
     for item in items {
         let Some(id) = item["account_id"]
@@ -2753,6 +2777,24 @@ pub(super) fn held_since_choice(cause: &super::Failure) -> bool {
         && cause.details.contains_key("until")
 }
 
+fn candidate_details(item: &Candidate, own: Option<&OwnAccount>) -> serde_json::Value {
+    let mut row = json!({
+        "account_id": item.account_id,
+        "client": item.tuple.client,
+        "model": item.tuple.model,
+        "effort": item.effort,
+        "reasons": item.blockers.iter().map(|blocker| blocker.reason).collect::<Vec<_>>(),
+    });
+    if let Some(until) = held_until(&item.blockers).or_else(|| passing_end(&item.blockers)) {
+        row["until"] = json!(until);
+    }
+    if let Some(own) = own.filter(|own| item.account_id.as_ref() == Some(&own.id)) {
+        row["reasons"] = json!([own.reason]);
+        row["until"] = json!(own.until.map(crate::supervisor::timestamp));
+    }
+    row
+}
+
 /// `chosen`: the client that somebody chose, which the refusal names.
 fn no_room(
     decision: &Decision,
@@ -2766,24 +2808,7 @@ fn no_room(
     let mut reasons: Vec<_> = decision
         .candidates
         .iter()
-        .map(|item| {
-            let mut row = json!({
-                "account_id": item.account_id,
-                "client": item.tuple.client,
-                "model": item.tuple.model,
-                "effort": item.effort,
-                "reasons": item.blockers.iter().map(|blocker| blocker.reason).collect::<Vec<_>>(),
-            });
-            if let Some(until) = held_until(&item.blockers).or_else(|| passing_end(&item.blockers))
-            {
-                row["until"] = json!(until);
-            }
-            if let Some(own) = own.filter(|own| item.account_id.as_ref() == Some(&own.id)) {
-                row["reasons"] = json!([own.reason]);
-                row["until"] = json!(own.until.map(crate::supervisor::timestamp));
-            }
-            row
-        })
+        .map(|item| candidate_details(item, own))
         .collect();
     // Refused before any model was weighed, so there is none to name.
     if let Some(client) = chosen

@@ -2242,6 +2242,36 @@
           },
           "additionalProperties": false
         },
+        "account_return_delay": {
+          "description": "The last automatic return check's reason for staying on a spare account. The tab shows it at show_at, 30 minutes after the saved reset.",
+          "type": "object",
+          "required": ["account_id", "show_at", "reason"],
+          "properties": {
+            "account_id": { "$ref": "#/$defs/Uuid7" },
+            "show_at": { "$ref": "#/$defs/Timestamp" },
+            "reason": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": ["kind"],
+                  "properties": { "kind": { "enum": ["no_reading", "working", "unfinished_task", "unsent", "retry"] } },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "required": ["kind", "reason"],
+                  "properties": {
+                    "kind": { "const": "blocked" },
+                    "reason": { "$ref": "#/$defs/AccountMoveSkipReason" },
+                    "until": { "$ref": "#/$defs/Timestamp" }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
         "waits": { "$ref": "#/$defs/Waits" },
         "restore_limit": {
           "description": "This role generation stayed stopped at the account limit during window-close restore. Independent of the dismissible summary.",
@@ -4428,13 +4458,16 @@
         "updated_at": { "$ref": "#/$defs/Timestamp" }
       }
     },
+    "AccountMoveSkipReason": {
+      "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "slowed", "model_overloaded", "unavailable"]
+    },
     "AccountMoveSkip": {
       "description": "A target the admission rule turned down (accounts.md 5.3).",
       "type": "object",
       "required": ["account_id", "reason"],
       "properties": {
         "account_id": { "$ref": "#/$defs/Uuid7" },
-        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "slowed", "model_overloaded", "unavailable"] },
+        "reason": { "$ref": "#/$defs/AccountMoveSkipReason" },
         "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out. slowed: when a start is possible there again, and the core tries the move again (accounts.md 5.3). Absent when no reset is known, when the project does not move its agents there, and once the core has tried. model_overloaded: when the core tries the move again (pick.md). Absent once it has. reading_unknown: the next try for an account whose kept reserve has ended and whose limits are still unread (accounts.md 5.3). With `unanswered`: when the core asks that account's client again. With `unread_since`: when it looks again. Absent otherwise.", "$ref": "#/$defs/Timestamp" },
         "unanswered": { "description": "reading_unknown: the account's client did not say who is signed in, so nobody was started there (accounts.md 5.3). With `until` the core asks it again then. Without it the core asks no more, and a person has to start the agent.", "type": "object", "required": ["client", "since"], "properties": { "client": { "$ref": "#/$defs/AccountClient" }, "since": { "description": "When the client was silent for the first time.", "$ref": "#/$defs/Timestamp" } } },
         "unread_since": { "description": "reading_unknown: when the core first found the account without a reading after its kept reserve (accounts.md 5.3). With `until` it looks again then. Without it the core looks no more, and a person has to start the agent.", "$ref": "#/$defs/Timestamp" },

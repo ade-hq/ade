@@ -7,6 +7,7 @@ mod client_prompts;
 mod codex_rights;
 mod dispatch_wake;
 mod extra_usage;
+mod failback_reset;
 mod failed_answers;
 mod forbidden;
 mod history;
