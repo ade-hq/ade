@@ -2965,7 +2965,7 @@ pub(crate) fn preview(
     let drafted = |criteria: &Criteria| criteria.drafted(&store, &policy, inputs.clone());
     let mut decision = drafted(&criteria)?;
     let automatic_accounts = automatic
-        .then(|| automatic_rows(&store, &criteria, &decision))
+        .then(|| automatic_rows(service, &store, &criteria, &decision))
         .transpose()?;
     let charge_check = if !automatic && active.is_none() && unchecked.is_none() && role.is_none() {
         pressed_target(
@@ -3072,6 +3072,7 @@ pub(crate) fn preview(
 }
 
 fn automatic_rows(
+    service: &Service,
     store: &Store,
     criteria: &Criteria,
     decision: &Decision,
@@ -3096,7 +3097,7 @@ fn automatic_rows(
             .models
             .iter()
             .any(|models| models.id == id && models.pending_version);
-        let candidates = decision
+        let mut candidates = decision
             .candidates
             .iter()
             .filter(|candidate| candidate.account_id.as_deref() == Some(id));
@@ -3125,16 +3126,31 @@ fn automatic_rows(
             None
         } else {
             let mut blockers = candidates
+                .clone()
                 .flat_map(|candidate| &candidate.blockers)
                 .filter(|blocker| blocks_admission(blocker))
                 .filter(|blocker| !pending_version || !needs_catalogue(blocker));
-            Some(
-                blockers
-                    .clone()
-                    .find(|blocker| matches!(blocker.reason, "metered" | "billing_unverified"))
-                    .or_else(|| blockers.next())
-                    .map_or("no_eligible_option", |blocker| blocker.reason),
-            )
+            let reason = blockers
+                .clone()
+                .find(|blocker| matches!(blocker.reason, "metered" | "billing_unverified"))
+                .or_else(|| blockers.next())
+                .map_or("no_eligible_option", |blocker| blocker.reason);
+            // This counts a dated answer for the summary only. The picker still needs a fresh read.
+            let counts_after_recheck = reason == "metered"
+                && account.overage == AccountOverage::Unknown
+                && row
+                    .charges
+                    .last_known_extra_charges()
+                    .is_some_and(|last| last.overage == AccountOverage::None && !last.check_failed)
+                && candidates.any(|candidate| {
+                    candidate
+                        .blockers
+                        .iter()
+                        .filter(|blocker| blocks_admission(blocker))
+                        .all(|blocker| blocker.reason == "metered")
+                })
+                && charge_read_gates(service, store, &row, &criteria.request.project_id)?.is_some();
+            (!counts_after_recheck).then_some(reason)
         };
         let charge_note = automatic_charge_note(account, reason);
         let mut answer = json!({"account_id": id, "reason": reason, "charge_note": charge_note});

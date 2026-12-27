@@ -84,6 +84,79 @@ async fn claude_on_in_the_full_reply_refuses_the_plan_start_and_notifies_once() 
     tries_plan_start(true).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_plan_counts_an_old_no_until_a_check_fails_but_still_asks_before_starting() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = with_extra_usage().await;
+    let (mut caller, args) = plan_start(&core, &mut owner, &pair, false).await;
+    let account = &pair.second;
+    let mut window = directory_test_picker(&core).await;
+    let preview = json!({"project_id":pair.project, "target":"automatic_accounts"});
+    let age_charge_answer = || {
+        under_lock(&core, || {
+            let changed = core.db().execute(
+                "UPDATE accounts SET extra_charge_evidence = json_set(
+                    extra_charge_evidence, '$.program.at', ?1
+                 ) WHERE id = ?2",
+                params![now() - 6 * MINUTE, account.id],
+            );
+            assert_eq!(changed.unwrap(), 1);
+        });
+    };
+
+    extra_usage_for(&vendor, &mut owner, account, false).await;
+    age_charge_answer();
+    let before = vendor.asked_of(account);
+    let response = window.req("account.plan.preview", preview.clone()).await;
+    let row = &ok(&response)["automatic_accounts"][0];
+    assert_eq!(row["account_id"], account.id, "{row}");
+    assert!(
+        row["reason"].is_null(),
+        "the summary must count the old no: {row}"
+    );
+    assert!(row["charge_note"].is_null(), "{row}");
+    assert_eq!(vendor.asked_of(account), before, "the summary is read only");
+
+    vendor.extra_usage.lock().unwrap().remove(&account.home);
+    *vendor.five_hour.lock().unwrap() = None;
+    ok(&owner
+        .req("account.read_limits", json!({"account_id":account.id}))
+        .await);
+    assert_eq!(vendor.asked_of(account), before + 1);
+    let listed = owner.req("account.list", json!({})).await;
+    let stored = ok(&listed)["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == account.id)
+        .unwrap();
+    assert_eq!(stored["extra_charges"]["last_known"]["check_failed"], true);
+    let response = window.req("account.plan.preview", preview.clone()).await;
+    let row = &ok(&response)["automatic_accounts"][0];
+    assert_eq!(row["account_id"], account.id, "{row}");
+    assert_eq!(row["reason"], "metered", "{row}");
+    assert_eq!(row["charge_note"], "unchecked", "{row}");
+
+    extra_usage_for(&vendor, &mut owner, account, false).await;
+    age_charge_answer();
+    let before = vendor.asked_of(account);
+    let response = window.req("account.plan.preview", preview).await;
+    assert!(ok(&response)["automatic_accounts"][0]["reason"].is_null());
+    assert_eq!(vendor.asked_of(account), before);
+    vendor
+        .extra_usage
+        .lock()
+        .unwrap()
+        .insert(account.home.clone(), true);
+    let response = caller.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_eq!(vendor.asked_of(account), before + 1, "{response}");
+    assert_eq!(response["error"]["code"], "no_account", "{response}");
+    assert_no_launch(&core);
+    assert_eq!(notices(&core, account), 1);
+}
+
 async fn tries_reboot(enabled: bool) {
     if !has_a_probe() {
         return;

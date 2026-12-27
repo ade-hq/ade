@@ -23,6 +23,7 @@ import {
 import { reportedKind } from "./clients";
 import {
   askedAccounts,
+  lastNoWithoutCurrentAnswer,
   payerUnseen,
   programChargeLine,
   signedInByToken,
@@ -226,11 +227,18 @@ export function AccountChoiceRow(props: {
   };
   const signInHref = () =>
     `${settingsHref("accounts")}#${accountSettingsId(account().id)}`;
-  const uncheckedChargeLine = () => {
-    const last = account().extra_charges?.last_known;
-    return last?.overage !== "none" || last.check_failed
-      ? words.unchecked
-      : null;
+  const uncheckedChargeLine = () =>
+    lastNoWithoutCurrentAnswer(account()) ? null : words.unchecked;
+  const chargeReadingLine = () => {
+    const last = lastNoWithoutCurrentAnswer(account());
+    if (!last || !props.automatic) return programChargeLine(account());
+    const line =
+      props.automatic.reason === null && !last.check_failed
+        ? words.checkAgainAtStart(last.checked_at)
+        : words.needsNewCheck(last.checked_at);
+    return last.check_failed
+      ? `${line} ${strings.accounts.extraCharges.checkFailed}`
+      : line;
   };
   /** Why adehq does not take the account by itself, whatever is left there. */
   const chargeExclusion = () => {
@@ -404,9 +412,7 @@ export function AccountChoiceRow(props: {
       <Show when={chargeExclusion()}>
         {(line) => <p class="muted">{line()}</p>}
       </Show>
-      <Show
-        when={subscription() && !signedOut() && programChargeLine(account())}
-      >
+      <Show when={subscription() && !signedOut() && chargeReadingLine()}>
         {(line) => <p class="muted">{line()}</p>}
       </Show>
       <For each={unmeasuredLines()}>
