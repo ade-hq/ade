@@ -20,6 +20,7 @@ import type { ActionId, ActionState, Target } from "../../actions/types";
 import { ChevronLeft } from "../../components/icons";
 import { strings } from "../../strings";
 import { SearchIcon } from "../icons";
+import { requireFreshEnter } from "../press";
 import {
   flatRows,
   paletteGroups,
@@ -296,7 +297,10 @@ export function Palette(props: {
       class="command-palette"
       aria-labelledby={labelId}
       data-phone={phone() ? "" : undefined}
-      ref={(element) => (dialog = element)}
+      ref={(element) => {
+        dialog = element;
+        requireFreshEnter(element);
+      }}
       // A close event of an earlier closing can come after a new ask has
       // opened the dialog again.
       onClose={() => {

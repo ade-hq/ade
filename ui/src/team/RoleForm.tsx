@@ -2,6 +2,7 @@
 // on «Агенты» and the team step of «Новый проект».
 // Same fields, same plan and cost before «Да»; the caller says where it runs
 // and what «Да» does. The owner's words only: no files, commands or ids.
+import { requireFreshEnter } from "../shell/press";
 import {
   For,
   Show,
@@ -296,6 +297,7 @@ function LiveRoleForm(props: LiveRoleFormProps) {
   return (
     <form
       class="role-form role-form-live"
+      ref={requireFreshEnter}
       aria-labelledby={props.labelledBy}
       onSubmit={(event) => {
         event.preventDefault();

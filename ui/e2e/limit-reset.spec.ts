@@ -25,6 +25,7 @@ import {
   workerRole,
   workerTerminal,
 } from "./support/control-core";
+import { heldEnterProof, repeatEnterOn } from "./support/held-enter";
 import { nothingWaits } from "./support/waiting-core";
 
 const labels = {
@@ -119,6 +120,40 @@ function stands(
     },
   };
 }
+
+test(
+  "ADE-1010 Restart and go on requires a new Enter",
+  heldEnterProof,
+  async ({ page }) => {
+    const terminal = { ...stands(), state: "exited" } as const;
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      terminals: [terminal],
+      launches: ["started"],
+      roles: confirmed,
+    });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "en"),
+    );
+    await page.goto(
+      `/?project=${terminal.project_id}&tab=terminals&terminal=${terminal.id}`,
+    );
+    const press = page
+      .locator(".role-tab-limit")
+      .getByRole("button", { name: labels.en.button, exact: true });
+    const restarts = async () =>
+      (await controlRequests(page)).filter(({ op }) => op === "agent.relaunch");
+    await repeatEnterOn(page, press);
+    expect(await restarts(), "a repeated Enter sent Restart and go on").toEqual(
+      [],
+    );
+    await press.press("Enter");
+    await expect.poll(restarts).toMatchObject([{ args: { go_on: waitId } }]);
+  },
+);
 
 /** How far the button's border stands out from what is around it: 1 is not at all. */
 function borderContrast(button: Locator): Promise<number> {
