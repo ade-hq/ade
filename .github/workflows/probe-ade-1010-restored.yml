@@ -1,0 +1,103 @@
+name: ADE-1010 restored tab confirmation
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-1010-restored-picker"]
+permissions:
+  contents: read
+jobs:
+  browser:
+    name: Restored tab (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      ENGINE: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - name: Prepare the reviewed page
+        run: |
+          test "$(git rev-parse HEAD^)" = 4cba05bd44f342050b75ac41127a34926b0e4c7b
+          git diff --exit-code HEAD^ HEAD -- crates ui docs contracts
+          bun install --frozen-lockfile
+          bash scripts/browser-e2e.sh --pull-image
+          sed -i 's/{ tag: "@webkit" }/{}/' ui/e2e/full-limit.spec.ts
+          bun run build
+      - name: Show the question, focus Cancel and resume once
+        run: |
+          set -o pipefail
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/full-limit.spec.ts --grep 'a restored tab offers confirmation before resuming' | tee positive.log
+          grep -F '1 passed' positive.log
+      - name: Eight localized frames at phone and desktop widths
+        if: ${{ matrix.engine == 'webkit' }}
+        run: |
+          mkdir -p artifacts/ade-1010-account-choice
+          cat > ui/e2e/ade-1010-account-choice-frames.spec.ts <<'TS'
+          import { resolve } from "node:path";
+          import { expect, test } from "@playwright/test";
+          import { openFullAccountChoice } from "./support/full-limit";
+
+          test.use({ timezoneId: "UTC" });
+
+          for (const planned of [true, false]) {
+            for (const language of ["ru", "en"] as const) {
+              for (const width of [390, 1200]) {
+                const name = `${planned ? "with-plan" : "no-plan"}-${language}-${width}`;
+                test(name, async ({ page }) => {
+                  const { refusal, hint, reset, words } = await openFullAccountChoice(
+                    page, width, language, planned,
+                  );
+                  await expect(hint).toHaveText(language === "ru" ? "Выбрать аккаунт и запустить" : "Choose an account and start");
+                  await expect(refusal).toContainText(
+                    planned
+                      ? words.core.planRefused.limits(false, reset)
+                      : words.core.launchAccount.noPlanLimits(reset),
+                  );
+                  await expect(hint).toBeVisible();
+                  await expect(page.locator(".full-limit-dialog[open]")).toHaveCount(0);
+                  await refusal.scrollIntoViewIfNeeded();
+                  await page.screenshot({
+                    path: resolve("artifacts/ade-1010-account-choice", `${name}.png`),
+                    animations: "disabled",
+                  });
+                });
+              }
+            }
+          }
+          TS
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/ade-1010-account-choice-frames.spec.ts | tee frames.log
+          grep -F '8 passed' frames.log
+          test "$(find artifacts/ade-1010-account-choice -name '*.png' | wc -l)" -eq 8
+      - name: Save account picker frames
+        if: ${{ matrix.engine == 'webkit' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1010-picker-frames
+          path: artifacts/ade-1010-account-choice/*.png
+          if-no-files-found: error
+      - name: Without the parser change the question is missing
+        run: |
+          git show HEAD^^:ui/src/core/FullLimitConfirmation.tsx > ui/src/core/FullLimitConfirmation.tsx
+          bun run build
+          status=0
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/full-limit.spec.ts --grep 'a restored tab offers confirmation before resuming' > negative.log 2>&1 || status=$?
+          cat negative.log
+          test "$status" = 1
+          grep -F '1 failed' negative.log
+          grep -F 'await expect(dialog).toBeVisible()' negative.log
