@@ -1,4 +1,4 @@
-name: ADE-1003 paid terminal restart focus
+name: ADE-1003 native terminal agent IPC
 
 on:
   push:
@@ -9,61 +9,48 @@ permissions:
   contents: read
 
 jobs:
-  browser:
-    name: Linux ${{ matrix.engine }} terminal menu (${{ matrix.scene }})
+  core:
+    name: ${{ matrix.runner }} terminal agent IPC
     if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - engine: chromium
-            scene: fixed
-          - engine: webkit
-            scene: fixed
-          - engine: webkit
-            scene: prior-focus
-    env:
-      PLAYWRIGHT_PROJECT: ${{ matrix.engine }}
-      ADE_PLAYWRIGHT_CONTAINER: "1"
-      ADE_CONTAINER_ENGINE: docker
+        runner: [windows-2025, macos-15]
     defaults:
       run:
         shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 3
-      - name: Use the pre-fix dialog for the regression control
-        if: matrix.scene == 'prior-focus'
-        run: |
-          git restore --source=6c661921a3f8b4dea9455a05c2108bcb278f60b3 -- ui/src/core/ProjectTerminals.tsx ui/src/core/TerminalAgentPrompt.tsx
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.23.0"
           package-manager-cache: false
       - name: Install Bun
         run: bash scripts/ci/hosted-setup.sh bun
-      - name: Build the product UI
+      - name: Build the embedded web assets
         run: |
           bun install --frozen-lockfile
           bun run build
-          bash scripts/browser-e2e.sh --pull-image
-      - name: Exercise the complete terminal agent menu file
-        if: matrix.scene == 'fixed'
+      - name: Put the files of the Windows tests on drive D
+        if: runner.os == 'Windows'
         run: |
-          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=2 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts
-      - name: Require the prior dialog to fail the Cancel focus assertion
-        if: matrix.scene == 'prior-focus'
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run the separate client cases through core IPC
         run: |
-          output="$RUNNER_TEMP/terminal-agent-focus-red.log"
-          if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts             --grep 'Enter cancels a paid terminal restart and returns focus to the tab actions' |& tee "$output"; then
-            echo "The previous launch dialog passed the Cancel focus assertion"
-            exit 1
-          fi
-          grep -F 'Running 1 test' "$output"
-          grep -F 'expect(locator).toBeFocused()' "$output"
-          grep -F 'await expect(cancel).toBeFocused()' "$output"
-          grep -F '1 failed' "$output"
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::control::tests::account_plan::terminal_agent:: -- --nocapture | tee "$RUNNER_TEMP/terminal-agent-core.log"
+          grep -F 'a_person_opens_separate_claude_codex_qwen_and_antigravity_tabs ... ok' "$RUNNER_TEMP/terminal-agent-core.log"
+          grep -F 'a_claude_tab_refuses_a_full_account_listed_in_the_project_plan ... ok' "$RUNNER_TEMP/terminal-agent-core.log"
+          grep -F 'without_a_project_plan_a_full_claude_account_starts_a_tab_and_a_role ... ok' "$RUNNER_TEMP/terminal-agent-core.log"
+          grep -F 'a_separate_opencode_tab_requires_its_model_and_reuses_its_account ... ok' "$RUNNER_TEMP/terminal-agent-core.log"
