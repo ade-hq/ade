@@ -1,0 +1,171 @@
+name: ADE-1002 rendered terminal evidence
+on:
+  push:
+    branches: ["real/DXVSI/dev-ade-1002-terminal-screen-evidence"]
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  BASE: 3bd91ed75a2824b7a77546f67aa5887feab68560
+  FIX: 8ecef4416e1cb628b28844e3c706ff906916a356
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+  NO_COLOR: "1"
+
+jobs:
+  evidence:
+    name: Capture Ultraviolet, compare both cores and xterm, capture returns
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify source revisions
+        run: |
+          test "$(git rev-parse HEAD^)" = "$FIX"
+          test "$(git merge-base "$BASE" "$FIX")" = "$BASE"
+          git log -1 --format='%H %s' "$FIX"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unauthenticated-terminal-pty
+          run-id: 52075305576
+          github-token: ${{ github.token }}
+          path: artifacts/ade-1002/inputs
+      - name: Find the Ultraviolet version in the pinned Antigravity release
+        run: |
+          bundle="$RUNNER_TEMP/antigravity.tgz"
+          mkdir "$RUNNER_TEMP/vendor" "$RUNNER_TEMP/uv-go"
+          curl --fail --location --silent --show-error --retry 3 --proto '=https' \
+            https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.4/agy_cli_linux_x64.tar.gz \
+            -o "$bundle"
+          printf '%s  %s\n' 67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0 "$bundle" |
+            sha256sum --check --strict
+          tar -xzf "$bundle" -C "$RUNNER_TEMP/vendor" antigravity
+          module=github.com/charmbracelet/ultraviolet
+          cp .github/probe-ade-1002/main.go "$RUNNER_TEMP/uv-go/main.go"
+          cd "$RUNNER_TEMP/uv-go"
+          go mod init ade-terminal-evidence
+          version=$(go version -m "$RUNNER_TEMP/vendor/antigravity" 2>/dev/null |
+            awk -v m="$module" '$1=="dep" && $2==m && !v && $3~/^v[0-9]/ {v=$3} END {print v}') || true
+          if [[ -z "$version" ]]; then
+            version=$(strings -a "$RUNNER_TEMP/vendor/antigravity" |
+              awk -v m="$module" '$2==m && !v && $3~/^v[0-9]/ {v=$3} END {print v}')
+          fi
+          if [[ -n "$version" ]]; then
+            binding=antigravity-binary
+          else
+            binding=upstream-main-fallback
+            version=$(go list -m -f '{{.Version}}' "$module@main")
+          fi
+          printf '%s %s %s\n' "$module" "$version" "$binding" |
+            tee "$GITHUB_WORKSPACE/artifacts/ade-1002/version.txt"
+          go get "$module@$version"
+          go build -o "$RUNNER_TEMP/ultraviolet-sample" .
+      - name: Render and count library bytes and prepare the two client widths
+        run: |
+          cd artifacts/ade-1002/inputs
+          "$RUNNER_TEMP/ultraviolet-sample" 294 54 > ultraviolet.bin
+          "$RUNNER_TEMP/ultraviolet-sample" 120 40 > ultraviolet-120.bin
+          "$RUNNER_TEMP/ultraviolet-sample" 42 34 > ultraviolet-mobile.bin
+          printf 'ultraviolet-294\tultraviolet.bin\t294\t54\nultraviolet-120\tultraviolet-120.bin\t120\t40\nultraviolet-mobile\tultraviolet-mobile.bin\t42\t34\n' > cases.tsv
+          for name in antigravity claude codex opencode qwen; do
+            test -s "$name.bin"
+            printf '%s-120\t%s.bin\t120\t40\n%s-100\t%s.bin\t100\t30\n' "$name" "$name" "$name" "$name" >> cases.tsv
+          done
+          node --input-type=module <<'JS'
+          import fs from "node:fs";
+          const bytes = fs.readFileSync("ultraviolet.bin").toString("latin1");
+          const cbt = [...bytes.matchAll(/\x1b\[[0-9]*Z/g)].length;
+          const link = [...bytes.matchAll(/\x1b\]8;/g)].length;
+          console.log(`Ultraviolet 294x54: ${bytes.length} bytes, ${cbt} CBT, ${link} OSC 8`);
+          JS
+      - name: Build the product web assets and both renderer test binaries
+        run: |
+          bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+          bun install --frozen-lockfile
+          bun run build
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-probe-target"
+          for version in base fixed; do
+            case "$version" in base) sha=$BASE ;; fixed) sha=$FIX ;; esac
+            work="$RUNNER_TEMP/ade-$version"
+            git worktree add --detach "$work" "$sha"
+            cp -R ui/dist "$work/ui/dist"
+            cp .github/probe-ade-1002/render.rs "$work/crates/ade-core/src/pty/ade_1002_probe.rs"
+            printf '\n#[cfg(test)]\n#[path = "ade_1002_probe.rs"]\nmod ade_1002_probe;\n' \
+              >> "$work/crates/ade-core/src/pty/screen.rs"
+            (
+              cd "$work"
+              test "$(git rev-parse HEAD)" = "$sha"
+              cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run \
+                --message-format=json-render-diagnostics > "$RUNNER_TEMP/$version.json"
+            )
+            exe=$(jq -r 'select(.target.name? == "ade_core" and .profile.test and .executable != null) | .executable' "$RUNNER_TEMP/$version.json")
+            test -x "$exe"
+            cp "$exe" "$RUNNER_TEMP/$version-screen"
+          done
+      - name: Export both core cell grids and their replay bytes
+        run: |
+          export ADE_1002_INPUT="$PWD/artifacts/ade-1002/inputs"
+          for version in base fixed; do
+            ADE_1002_RESULT="$PWD/artifacts/ade-1002/$version" \
+              "$RUNNER_TEMP/$version-screen" pty::screen::ade_1002_probe::export_screens --exact --nocapture |
+              tee "$RUNNER_TEMP/$version-exports.log"
+            test "$(grep -c '^screen exported ' "$RUNNER_TEMP/$version-exports.log")" = 13
+            test "$(grep -c '^test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/$version-exports.log")" = 1
+          done
+      - name: Measure alternating base and fixed parses on this runner
+        run: |
+          export ADE_1002_INPUT="$PWD/artifacts/ade-1002/inputs"
+          for round in {1..7}; do
+            order="base fixed"
+            if ((round % 2 == 0)); then order="fixed base"; fi
+            for version in $order; do
+              "$RUNNER_TEMP/$version-screen" pty::screen::ade_1002_probe::measure_rendering --exact --nocapture |
+                tee "$RUNNER_TEMP/speed.log"
+              test "$(grep -c '^ADE1002_SPEED ' "$RUNNER_TEMP/speed.log")" = 3
+              awk -v r="$round" -v v="$version" '$1=="ADE1002_SPEED"{print r,v,$2,$3,$4}' \
+                "$RUNNER_TEMP/speed.log" >> artifacts/ade-1002/speed.txt
+            done
+          done
+      - name: Compare every visible cell and name the first divergence
+        id: compare
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          node ui/e2e/ade-1002-compare.mjs artifacts/ade-1002/{inputs,base,fixed} artifacts/ade-1002
+      - name: Capture the rendered tab return in Chromium and WebKit
+        if: always() && !cancelled()
+        env:
+          ADE_PLAYWRIGHT_CONTAINER: "1"
+          ADE_CONTAINER_ENGINE: docker
+          ADE_PLAYWRIGHT_NETWORK: host
+        run: |
+          test -s artifacts/ade-1002/fixed/ultraviolet-294.bin
+          bash scripts/browser-e2e.sh ade-1002-terminal-returns.spec.ts --reporter=line
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-1002-terminal-evidence
+          path: |
+            artifacts/ade-1002/version.txt
+            artifacts/ade-1002/cells.json
+            artifacts/ade-1002/speed.txt
+            artifacts/ade-1002/inputs/ultraviolet*.bin
+            artifacts/ade-1002/inputs/cases.tsv
+            artifacts/ade-1002/fixed/
+            artifacts/browser/**/before.png
+            artifacts/browser/**/after.png
+          if-no-files-found: error
