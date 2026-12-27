@@ -175,6 +175,7 @@ type Setup = FixtureBuild & {
   models?: Record<string, Result<"account.model_options">>;
   automaticPlan?: Preview;
   usageLimits?: Result<"usage.limits">;
+  afterAccountPreview?: { account: Common_Account; reply: Preview };
 };
 
 function bridge(setup: Setup) {
@@ -226,6 +227,8 @@ function bridge(setup: Setup) {
   const changes: { op: string; args: unknown }[] = [];
   const chargeReads: unknown[] = [];
   const previewed: unknown[] = [];
+  let releaseRolePreview: (() => void) | undefined;
+  let accountPreviewChanged = false;
   const held: (() => void)[] = [];
   const callbacks = new Map<number, (message: unknown) => void>();
   let channel: ((message: unknown) => void) | undefined;
@@ -381,6 +384,20 @@ function bridge(setup: Setup) {
           return result(setup.automaticPlan);
         const name = () => result(previews[session ?? "new"]);
         const { role_id } = args as { role_id?: string };
+        const afterAccount = setup.afterAccountPreview;
+        if (
+          afterAccount &&
+          role_id &&
+          !session &&
+          !("plan" in (args as object))
+        ) {
+          if (accountPreviewChanged) return result(afterAccount.reply);
+          if (!releaseRolePreview) {
+            const oldReply = previews.new;
+            releaseRolePreview = () => result(oldReply);
+            return;
+          }
+        }
         const ofRole = setup.byRole?.[role_id ?? ""];
         if (ofRole) return result(ofRole);
         const { client } = args as { client?: Common_AccountClient };
@@ -548,6 +565,25 @@ function bridge(setup: Setup) {
     ADE_CHANGES: () => changes,
     ADE_CHARGE_READS: () => chargeReads,
     ADE_PREVIEWED: () => previewed,
+    ...(setup.afterAccountPreview
+      ? {
+          ADE_CHANGE_PREVIEW_ACCOUNT: () => {
+            const { account } = setup.afterAccountPreview!;
+            accountPreviewChanged = true;
+            setup.accounts = setup.accounts.map((row) =>
+              row.id === account.id ? account : row,
+            );
+            send({
+              t: "evt",
+              sub: 1,
+              ev: ++events,
+              name: "account.updated",
+              data: { account },
+            });
+          },
+          ADE_RELEASE_ROLE_PREVIEW: () => releaseRolePreview?.(),
+        }
+      : {}),
     ADE_REFUSE_PLAN: (refused: boolean) => {
       planRefused = refused;
     },
@@ -629,6 +665,7 @@ async function open(
         | "terminal"
         | "automaticPlan"
         | "usageLimits"
+        | "afterAccountPreview"
       >
     >,
   /** A tab of the project, or the common «Агенты». */
@@ -9366,3 +9403,76 @@ for (const same of [true, false]) {
     },
   );
 }
+
+test(
+  "ADE-1068 an account event requires a fresh preview for the second reader",
+  liveChargeEngines,
+  async ({ page }) => {
+    const { active, spare, blocked } = moveCheckReviewScene();
+    const terminal = liveChargeTerminal(active);
+    const known: Common_Account = { ...spare, overage: "none" };
+    const oldPreview = {
+      ...preview(known, "resume"),
+      active: blocked.active,
+      auto_move: true,
+    };
+    await open(page, "en", 1200, {
+      accounts: [active, known],
+      planOf: [active, known],
+      previews: { new: oldPreview, resume: oldPreview },
+      terminal,
+      afterAccountPreview: { account: spare, reply: blocked },
+    });
+    type PreviewBridge = {
+      ADE_PREVIEWED: () => Args<"account.plan.preview">[];
+      ADE_CHANGE_PREVIEW_ACCOUNT: () => void;
+      ADE_RELEASE_ROLE_PREVIEW: () => void;
+    };
+    const asked = () =>
+      page.evaluate(
+        ({ project, role }) =>
+          (window as unknown as PreviewBridge)
+            .ADE_PREVIEWED()
+            .filter(
+              (args) =>
+                args.project_id === project &&
+                args.role_id === role &&
+                !("session" in args) &&
+                !("plan" in args),
+            ).length,
+        { project: teamProject.id, role: terminal.agent!.role_id },
+      );
+    await expect.poll(asked).toBe(1);
+
+    await page.evaluate(() =>
+      (window as unknown as PreviewBridge).ADE_CHANGE_PREVIEW_ACCOUNT(),
+    );
+    const tab = (name: string) => page.getByRole("tab", { name, exact: true });
+    await tab(en.projectTabs.tabs.settings).click();
+    await expect
+      .poll(asked, {
+        message:
+          "An account update requires a fresh preview for the second reader",
+      })
+      .toBeGreaterThanOrEqual(2);
+    const named = en.core.launchAccount.moveChecksProgram(spare.label, "90%");
+    const planLine = page.locator("#project-account-plan").getByText(named, {
+      exact: true,
+    });
+    await expect(planLine).toBeVisible();
+
+    await page.evaluate(() =>
+      (window as unknown as PreviewBridge).ADE_RELEASE_ROLE_PREVIEW(),
+    );
+    await expect(planLine).toBeVisible();
+    await tab(en.projectTabs.tabs.terminals).click();
+    await expect(
+      page
+        .locator(".role-tab-header")
+        .getByText(
+          `${en.core.launchAccount.currentLimitNearlyUsed(active.label)} ${named}`,
+          { exact: true },
+        ),
+    ).toBeVisible();
+  },
+);
