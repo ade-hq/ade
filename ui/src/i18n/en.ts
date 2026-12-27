@@ -1164,6 +1164,8 @@ export const en = {
         `${quota} is left on “${account}”. adehq needs to check extra charges before moving there.`,
       checksChargesAtStart:
         "By the project plan: extra charges are checked at the start",
+      moveChargesPossible: (account: string, quota: string) =>
+        `${quota} is left on “${account}”, but extra charges are possible.`,
       currentLimitNearlyUsed: (account: string) =>
         `The limit on “${account}” is nearly used up.`,
       /** In a replacement the person picks the client. */

@@ -2657,6 +2657,7 @@ export type Common_account_plan_preview_result = {
   skipped: {
     account_id: Common_Uuid7;
     reason: string;
+    remaining_percent?: number;
   }[];
   slowed_from?: Common_AccountPlanSlowedFrom;
   choice?: Common_AccountPlanRoleChoice | null;

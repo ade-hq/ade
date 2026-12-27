@@ -856,10 +856,38 @@ async fn all_connected_subscriptions_applies_to_an_agent_already_working() {
         json!({"account_id":pair.second.id, "remaining_percent":90.0}),
         "{preview}"
     );
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":pair.second.id, "overage":"possible"}),
+        )
+        .await);
+    let preview = editor.req("account.plan.preview", query.clone()).await;
+    assert!(ok(&preview).get("move_charge_check").is_none(), "{preview}");
+    assert!(ok(&preview)["next"].is_null(), "{preview}");
+    assert!(
+        ok(&preview)["skipped"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({
+                "account_id": pair.second.id,
+                "reason": "metered",
+                "remaining_percent": 90.0
+            })),
+        "{preview}"
+    );
     pair.second.reading(&core, 100, reset);
     let preview = editor.req("account.plan.preview", query.clone()).await;
     assert!(ok(&preview).get("move_charge_check").is_none(), "{preview}");
     assert!(ok(&preview)["next"].is_null(), "{preview}");
+    assert!(
+        ok(&preview)["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|skipped| skipped.get("remaining_percent").is_none()),
+        "{preview}"
+    );
     pair.second.reading(&core, 10, reset);
     ok(&owner
         .req(

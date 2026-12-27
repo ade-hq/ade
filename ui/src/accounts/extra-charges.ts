@@ -106,6 +106,11 @@ export const canCheckUnknownCharges = (account: Common_Account) =>
   !signedInByToken(account) &&
   askedAccounts([account]).length > 0;
 
+export const formatMoveQuota = (remaining: number) =>
+  remaining < 1
+    ? strings.core.limitLeft.lessThanOne
+    : strings.percentOf(Math.floor(remaining));
+
 /** The core names a usable account for which the charge check is the only blocker. */
 export function moveChargeCheck(
   evidence: unknown,
@@ -130,10 +135,7 @@ export function moveChargeCheck(
     return undefined;
   const account = accounts.find(({ id }) => id === check.account_id);
   if (!account || !canCheckUnknownCharges(account)) return undefined;
-  const quota =
-    remaining < 1
-      ? strings.core.limitLeft.lessThanOne
-      : strings.percentOf(Math.floor(remaining));
+  const quota = formatMoveQuota(remaining);
   return {
     accountId: account.id,
     line: programChecksCharges(account)

@@ -4333,7 +4333,7 @@
         "retry_at": {"anyOf": [{"$ref": "#/$defs/Timestamp"}, {"type": "null"}]},
         "limits": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanLimits"}},
         "auto_move": {"type": "boolean"},
-        "skipped": {"type": "array", "items": {"type": "object", "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}, "reason": {"type": "string"}}, "required": ["account_id", "reason"], "additionalProperties": false}},
+        "skipped": {"type": "array", "items": {"type": "object", "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}, "reason": {"type": "string"}, "remaining_percent": {"description": "Measured room for a move blocked solely by a current possible-charge answer.", "type": "number", "exclusiveMinimum": 0, "maximum": 100}}, "required": ["account_id", "reason"], "additionalProperties": false}},
         "slowed_from": {"description": "Only with next null: slowing down is why the plan gives no account now. Computed for this answer, not read from a record.", "$ref": "#/$defs/AccountPlanSlowedFrom"},
         "choice": {"description": "Only for the preview of a press.", "anyOf": [{"$ref": "#/$defs/AccountPlanRoleChoice"}, {"type": "null"}]},
         "move_charge_check": {"$ref": "#/$defs/MoveChargeCheck"}

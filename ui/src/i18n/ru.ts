@@ -1165,6 +1165,8 @@ export const ru: typeof en = {
       moveChecksProgram: (account: string, quota: string) =>
         `На аккаунте «${account}» осталось ${quota}. Перед переходом adehq проверит доплату.`,
       checksChargesAtStart: "По плану проекта: доплату проверим при запуске",
+      moveChargesPossible: (account: string, quota: string) =>
+        `На «${account}» осталось ${quota}, но возможна доплата.`,
       currentLimitNearlyUsed: (account: string) =>
         `Лимит «${account}» почти кончился.`,
       /** In a replacement the person picks the client. */

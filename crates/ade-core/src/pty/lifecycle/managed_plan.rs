@@ -2879,13 +2879,36 @@ pub(crate) fn preview(
     };
     let mut seen = BTreeSet::new();
     let taken = next.as_ref().and_then(|next| next["account_id"].as_str());
-    let skipped: Vec<_> = decision.candidates.iter().filter_map(|row| {
-        let id = row.account_id.as_deref()?;
-        let blocker = row.blockers.first()?;
-        (Some(id) != active_id && taken != Some(id) && seen.insert(id) &&
-            !matches!(&decision.outcome, pick::Outcome::Selected(selected) if selected.account_id == id))
-            .then(|| json!({"account_id": id, "reason": blocker.reason}))
-    }).collect();
+    let mut skipped = Vec::new();
+    for row in &decision.candidates {
+        let (Some(id), Some(blocker)) = (row.account_id.as_deref(), row.blockers.first()) else {
+            continue;
+        };
+        if Some(id) == active_id
+            || taken == Some(id)
+            || !seen.insert(id)
+            || matches!(&decision.outcome, pick::Outcome::Selected(selected) if selected.account_id == id)
+        {
+            continue;
+        }
+        let mut skip = json!({"account_id": id, "reason": blocker.reason});
+        if active_id.is_some()
+            && next.is_none()
+            && criteria.plan.plan.auto_move
+            && matches!(decision.outcome, pick::Outcome::Refused { code, .. } if code != PAUSED)
+            && let Some(remaining) = charge_check::known_charge_remaining(
+                service,
+                &store,
+                cwd.as_path(),
+                row,
+                id,
+                inputs.at,
+            )?
+        {
+            skip["remaining_percent"] = json!(remaining);
+        }
+        skipped.push(skip);
+    }
 
     let charge_check = if next.is_none() && (active_id.is_none() || criteria.plan.plan.auto_move) {
         charge_check::offer(
