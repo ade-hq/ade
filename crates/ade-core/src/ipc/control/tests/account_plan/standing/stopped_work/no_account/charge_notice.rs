@@ -164,8 +164,7 @@ async fn a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer() {
     account.reading(&core, 100, reset);
     check_gates(&core, &pair.project);
     stopped(&core, terminal).await;
-    crate::supervisor::duty::tick(&core.service());
-    waits_for(&core, "limit").await;
+    looks_until_it_waits_for(&core, "limit").await;
 
     // With no answer from the person, only the vendor's confirmation allows recovery.
     let change = json!({"account_id":account.id, "overage":"unknown"});
@@ -231,8 +230,7 @@ async fn a_reset_recovery_outlives_a_cleared_charge_answer_and_resumes_after_a_c
     check_gates(&core, &pair.project);
     stopped(&core, terminal).await;
     let service = core.service();
-    crate::supervisor::duty::tick(&service);
-    waits_for(&core, "limit").await;
+    looks_until_it_waits_for(&core, "limit").await;
 
     let episode = || store(&core).lock().unwrap().open_episode(role).unwrap();
     let original = episode().unwrap();
