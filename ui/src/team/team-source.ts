@@ -672,7 +672,7 @@ export interface BoardActions {
 }
 
 export interface SprintActions {
-  list(): Promise<Common_Sprint[]>;
+  list(background?: boolean, signal?: AbortSignal): Promise<Common_Sprint[]>;
   get(id: string): Promise<Common_Sprint>;
   create(details: Common_SprintDetails): Promise<Common_Sprint>;
   update(
@@ -744,7 +744,11 @@ export interface TeamSource {
   /** The live link of a core-backed team; the demo has none. */
   link?(projectId: string): TeamLink | null;
   /** The project's merge policy; null when the project has none to set. */
-  getPolicy?(projectId: string): Promise<MergePolicy | null>;
+  getPolicy?(
+    projectId: string,
+    background?: boolean,
+    signal?: AbortSignal,
+  ): Promise<MergePolicy | null>;
   /** Tracked: rises when a step may have changed the policy in force. */
   policyRevision?(projectId: string): number;
   setPolicy?(projectId: string, policy: MergePolicy): Promise<MergePolicy>;
@@ -757,7 +761,11 @@ export interface StrictnessSource {
   offered(): boolean | undefined;
   /** Tracked: rises when a step or the project's accounts changed and when a role has read of a step. */
   revision(projectId: string): number;
-  read(projectId: string): Promise<Common_strictness_get_result>;
+  read(
+    projectId: string,
+    background?: boolean,
+    signal?: AbortSignal,
+  ): Promise<Common_strictness_get_result>;
   /** Without a branch the project's own step; null gives it back. */
   set(
     projectId: string,

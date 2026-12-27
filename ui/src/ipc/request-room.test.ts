@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { describeError } from "../core/errors";
 import { strings } from "../strings";
 import { TerminalAttachment } from "../terminal/attachment";
-import { createPacer } from "../usage/refresh";
+import { createPacer, pollRead } from "../usage/refresh";
 import {
   CoreClient,
   CoreSilent,
@@ -81,6 +81,29 @@ describe("request room", () => {
     await tick();
     expect(core.requests).toHaveLength(limit);
     expect(status).toHaveBeenLastCalledWith("detached");
+    client.close();
+  });
+
+  it("admits two queued presses at full capacity in submission order", async () => {
+    vi.useFakeTimers();
+    const core = new CoreHarness();
+    const client = await core.connect();
+    holdList(client);
+    const one = client.request("project.run.show", { project_id: "p1" });
+    const two = client.request("project.run.show", { project_id: "p2" });
+    await tick();
+    expect(core.requests).toHaveLength(limit);
+    core.reply(core.requests[0]!, { terminals: [] });
+    await tick();
+    expect(core.requests).toHaveLength(limit + 1);
+    expect(core.requests[limit]?.args).toEqual({ project_id: "p1" });
+    core.reply(core.requests[limit]!, { run: null, binding: null });
+    await one;
+    await tick();
+    expect(core.requests).toHaveLength(limit + 2);
+    expect(core.requests[limit + 1]?.args).toEqual({ project_id: "p2" });
+    core.reply(core.requests[limit + 1]!, { run: null, binding: null });
+    await two;
     client.close();
   });
 
@@ -258,6 +281,82 @@ describe("request room", () => {
     for (const request of core.requests) core.reply(request, { terminals: [] });
     await tick();
     expect(core.requests).toHaveLength(limit);
+    client.close();
+  });
+
+  it("checks for a place when the last retry pause ends", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const core = new CoreHarness();
+    const client = await core.connect();
+    holdList(client);
+    const read = client
+      .request("project.run.show", { project_id: "p1" }, undefined, {
+        background: true,
+      })
+      .catch((error: unknown) => error);
+    await tick(25_000);
+    for (const request of core.requests.slice(0, 9))
+      core.reply(request, { terminals: [] });
+    await tick(5_000);
+    expect(core.requests, "the last wait checks for free room").toHaveLength(
+      limit + 1,
+    );
+    core.reply(core.requests[limit]!, { run: null, binding: null });
+    await expect(read).resolves.toMatchObject({ run: null });
+    client.close();
+  });
+
+  it.each([
+    { admitted: true, retryable: true },
+    { admitted: false, retryable: false },
+  ])(
+    "does not retry a refusal with admitted=$admitted and retryable=$retryable",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const core = new CoreHarness();
+      const client = await core.connect();
+      const read = client.request("terminal.list", {}, undefined, {
+        read: true,
+      });
+      const refusal = expect(read).rejects.toMatchObject({
+        code: "too_many_requests",
+      });
+      await tick();
+      core.refuse(core.requests[0]!, {
+        code: "too_many_requests",
+        details: { limit },
+        message: "Too many requests",
+        ...outcome,
+      });
+      await refusal;
+      await tick(30_000);
+      expect(core.requests).toHaveLength(1);
+      client.close();
+    },
+  );
+
+  it("skips repeated poll ticks while a read is still waiting and resumes on the next tick", async () => {
+    vi.useFakeTimers();
+    const core = new CoreHarness();
+    const client = await core.connect();
+    const applied = vi.fn();
+    const stop = pollRead(2000, (signal) =>
+      client
+        .request("terminal.list", {}, undefined, { background: true, signal })
+        .then(applied),
+    );
+    await tick(20_000);
+    expect(
+      core.requests,
+      "only one poll while its answer is held",
+    ).toHaveLength(1);
+    core.reply(core.requests[0]!, { terminals: [] });
+    await tick(2000);
+    expect(applied).toHaveBeenCalledOnce();
+    expect(core.requests).toHaveLength(2);
+    stop();
+    await tick(20_000);
+    expect(core.requests).toHaveLength(2);
     client.close();
   });
 

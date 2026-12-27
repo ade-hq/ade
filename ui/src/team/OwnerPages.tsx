@@ -8,6 +8,7 @@ import {
   createMemo,
   createSignal,
   onCleanup,
+  untrack,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { CoreActions } from "../data/projects-source";
@@ -24,7 +25,7 @@ import { roleStateLabel } from "../core/RoleTabHeader";
 import { headlineNotes, headlineRun } from "../overview/CiCard";
 import { en } from "../i18n/en";
 import { strings } from "../strings";
-import { createPacer } from "../usage/refresh";
+import { createPacer, createReadPacer } from "../usage/refresh";
 import { OwnerPagesImport } from "./OwnerPagesImport";
 import {
   ProposalCard,
@@ -257,8 +258,14 @@ export function OwnerPages(props: {
 }
 
 function createPage<T>(
-  version: () => readonly unknown[],
-  load: (cursor?: string) => Promise<{
+  scope: () => readonly [CoreClient, ...unknown[]],
+  version: () => number,
+  load: (
+    client: CoreClient,
+    cursor: string | undefined,
+    background: boolean,
+    signal: AbortSignal,
+  ) => Promise<{
     items: T[];
     next: string | null;
   }>,
@@ -267,25 +274,48 @@ function createPage<T>(
   const [cursor, setCursor] = createSignal<string | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [failed, setFailed] = createSignal(false);
-  let sequence = 0;
+  let page: ReturnType<typeof createReadPacer> | undefined;
+  let nextPage = false;
+  let seen = untrack(version);
+  createEffect(scope, ([client]) => {
+    const visit = new AbortController();
+    const { signal } = visit;
+    nextPage = false;
+    seen = untrack(version);
+    const reads = createReadPacer(0, async (background) => {
+      const more = nextPage;
+      nextPage = false;
+      const previous = more ? (untrack(cursor) ?? undefined) : undefined;
+      setLoading(true);
+      setFailed(false);
+      try {
+        const reply = await load(client, previous, background, signal);
+        if (signal.aborted) return;
+        setItems((saved) => (more ? [...saved, ...reply.items] : reply.items));
+        setCursor(reply.next);
+      } catch {
+        if (!signal.aborted) setFailed(true);
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    });
+    page = reads;
+    void reads.poke(false);
+    return () => {
+      page = undefined;
+      reads.stop();
+      visit.abort();
+    };
+  });
+  createEffect(version, (value) => {
+    if (seen === value) return;
+    seen = value;
+    void page?.poke(true);
+  });
   async function refresh(more = false) {
-    const previous = more ? (cursor() ?? undefined) : undefined;
-    const request = ++sequence;
-    setLoading(true);
-    setFailed(false);
-    try {
-      const reply = await load(previous);
-      if (request !== sequence) return;
-      setItems((saved) => (more ? [...saved, ...reply.items] : reply.items));
-      setCursor(reply.next);
-    } catch {
-      if (request === sequence) setFailed(true);
-    } finally {
-      if (request === sequence) setLoading(false);
-    }
+    nextPage = more;
+    await page?.poke(false);
   }
-  createEffect(version, () => void refresh());
-  onCleanup(() => sequence++);
   return { items, cursor, loading, failed, refresh };
 }
 
@@ -299,9 +329,10 @@ function ProposalList(props: {
 }) {
   const list = (state: "open" | "answered") =>
     createPage<Proposal>(
-      () => [props.client(), props.version()],
-      async (cursor) => {
-        const reply = await props.client().request(
+      () => [props.client(), props.project] as const,
+      props.version,
+      async (client, cursor, background, signal) => {
+        const reply = await client.request(
           "proposal.list",
           {
             project_id: props.project,
@@ -309,7 +340,7 @@ function ProposalList(props: {
             cursor,
           },
           undefined,
-          { background: true },
+          { background, read: true, signal },
         );
         return { items: reply.proposals, next: reply.next_cursor };
       },
@@ -412,8 +443,9 @@ function DecisionLog(props: {
   const [withdrawn, setWithdrawn] = createSignal(false);
   const [history, setHistory] = createSignal<string>();
   const page = createPage<Decision>(
-    () => [props.client(), props.version(), withdrawn(), history()],
-    async (cursor) => {
+    () => [props.client(), props.project, withdrawn(), history()] as const,
+    props.version,
+    async (client, cursor, background, signal) => {
       const id = history();
       const args: Args<"decision.list"> = id
         ? { project_id: props.project, history_of: { decision_id: id }, cursor }
@@ -422,9 +454,11 @@ function DecisionLog(props: {
             view: withdrawn() ? "withdrawn" : "current",
             cursor,
           };
-      const reply = await props
-        .client()
-        .request("decision.list", args, undefined, { background: true });
+      const reply = await client.request("decision.list", args, undefined, {
+        background,
+        read: true,
+        signal,
+      });
       return { items: reply.decisions, next: reply.next_cursor };
     },
   );

@@ -105,8 +105,6 @@ async function readWhenReady<T>(
         throw new CoreSilent("No answer while waiting for request room");
       const delay = ROOM_BACKOFF_MS[attempt] ?? 8_000;
       await waitBeforeRetry(Math.min(left, delay), signal);
-      if (performance.now() >= due)
-        throw new CoreSilent("No answer while waiting for request room");
     }
   }
 }
@@ -533,6 +531,10 @@ export class CoreClient {
           new BackgroundFull("Background request limit reached"),
         );
     } else if (this.pending.size >= max || (!next && this.waiting.size)) {
+      if (performance.now() >= due)
+        return Promise.reject(
+          new CoreSilent("No answer while waiting for request room"),
+        );
       return this.waitForRoom(
         () => this.dispatch(op, args, opId, accept, options, due, true),
         due,

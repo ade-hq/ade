@@ -1096,7 +1096,7 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     ) => (await planningWrite(feed, op, args)).result.sprint;
     return {
       sprints: {
-        async list() {
+        async list(background = false, signal) {
           const client = planningClient(feed);
           const rows = [];
           let before: string | null = null;
@@ -1107,6 +1107,8 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
                 project_id,
                 before: before ?? undefined,
               },
+              undefined,
+              { background, read: true, signal },
             );
             rows.push(...page.sprints);
             before = page.next_before;
@@ -1314,14 +1316,20 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
     // on the core read the core's accounts themselves.
     getRoleOptions: () => roleOptions.getRoleOptions(),
     link,
-    async getPolicy(projectId) {
+    async getPolicy(projectId, background = false, signal) {
       const client = await liveClient();
       if (!offersTasks(client)) return null;
-      const { policy } = await client.request("task.policy.get", {
-        project_id: projectId,
-      });
-      stored.set(projectId, policy);
-      feedOf(projectId).required = requiredOf(policy);
+      const previous = stored.get(projectId);
+      const { policy } = await client.request(
+        "task.policy.get",
+        { project_id: projectId },
+        undefined,
+        { background, read: true, signal },
+      );
+      if (!signal?.aborted && stored.get(projectId) === previous) {
+        stored.set(projectId, policy);
+        feedOf(projectId).required = requiredOf(policy);
+      }
       return policyOf(policy);
     },
     policyRevision: (projectId) => feedOf(projectId).policyRevision[0](),
@@ -1346,10 +1354,13 @@ export function createCoreTeamSource(core: CoreSource): TeamSource {
         const feed = feedOf(projectId);
         return feed.policyRevision[0]() + feed.toldRevision[0]();
       },
-      read: async (projectId) =>
-        (await liveClient()).request("strictness.get", {
-          project_id: projectId,
-        }),
+      read: async (projectId, background = false, signal) =>
+        (await liveClient()).request(
+          "strictness.get",
+          { project_id: projectId },
+          undefined,
+          { background, read: true, signal },
+        ),
       async set(projectId, step, branch) {
         const client = untrack(core.currentClient);
         if (!client) throw new CoreNotReady("disconnected");

@@ -28,6 +28,7 @@ type Setup = FixtureBuild & {
   epoch: string;
   slowRunReads: boolean;
   refusePmReads?: boolean;
+  reader?: "decision.list" | "agent.question" | "strictness.get";
 };
 
 type Pending = { operation: string; ageMs: number };
@@ -38,10 +39,15 @@ declare global {
     adeRequestRoom: {
       publish: () => Promise<void>;
       releasePm: () => void;
+      releaseRun: () => void;
+      publishReader: (count?: number) => Promise<void>;
+      releaseReader: () => void;
+      refuseReader: () => void;
       read: () => {
         pending: Pending[];
         limits: Refusal[];
         runReads: number;
+        readerReads: number;
         refusedPm: string[];
       };
     };
@@ -86,10 +92,13 @@ function bridge(setup: Setup) {
   const pending = new Map<number, { operation: string; since: number }>();
   const refusals = new Map<string, Refusal>();
   const held: (() => void)[] = [];
+  const heldReader: ((refused?: boolean) => void)[] = [];
   const refusedPm = new Set<string>();
   let refusePm = setup.refusePmReads;
   let runReads = 0;
   let holding = false;
+  let readerReads = 0;
+  let revision = 0;
   let nextCallback = 0;
   let channel: ((message: unknown) => void) | undefined;
   let index = 0;
@@ -141,19 +150,49 @@ function bridge(setup: Setup) {
           requestAnimationFrame(() => resolve()),
         );
       }
-      // Free the answer so the test also exercises recovery after a slow read.
-      window.setTimeout(() => {
-        holding = false;
-        for (const reply of held.splice(0)) reply();
-      }, 3500);
     },
     releasePm() {
       refusePm = false;
+    },
+    releaseRun() {
+      holding = false;
+      for (const reply of held.splice(0)) reply();
+    },
+    async publishReader(count = 12) {
+      for (let update = 0; update < count; update++) {
+        revision++;
+        ev++;
+        for (const sub of subscriptions) {
+          const change =
+            setup.reader === "decision.list"
+              ? {
+                  name: "owner_pages.changed",
+                  data: { project_id: project.id, section: "decisions" },
+                }
+              : setup.reader === "agent.question"
+                ? { name: "terminal.updated", data: { terminal: terminals[0] } }
+                : {
+                    name: "strictness.updated",
+                    data: { project_id: project.id },
+                  };
+          send({ t: "evt", sub, ev, ...change });
+        }
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => resolve()),
+        );
+      }
+    },
+    releaseReader() {
+      heldReader.shift()?.();
+    },
+    refuseReader() {
+      heldReader.shift()?.(true);
     },
     read: () => ({
       pending: occupants(),
       limits: [...refusals.values()],
       runReads,
+      readerReads,
       refusedPm: [...refusedPm],
     }),
   };
@@ -215,7 +254,15 @@ function bridge(setup: Setup) {
             t: "welcome",
             protocol: 1,
             core,
-            features: ["agents", "project_run"],
+            features: [
+              "agents",
+              "project_run",
+              ...(setup.reader === "decision.list" ? ["owner_pages"] : []),
+              ...(setup.reader === "agent.question" ? ["agent_answer"] : []),
+              ...(setup.reader === "strictness.get"
+                ? ["tasks", "strictness"]
+                : []),
+            ],
             limits,
             principal: { kind: "owner", via: "peer" },
             grants: [{ ops: ["*"], scope: { kind: "all" } }],
@@ -250,6 +297,31 @@ function bridge(setup: Setup) {
           pending.delete(data.id);
           send({ t: "res", id: data.id, ev, ok: true, result });
         }
+        function reader(result: object) {
+          readerReads++;
+          if (revision > 0)
+            heldReader.push((refused = false) => {
+              if (!refused) {
+                reply(result);
+                return;
+              }
+              pending.delete(data.id);
+              send({
+                t: "res",
+                id: data.id,
+                ev,
+                ok: false,
+                error: {
+                  code: "too_many_requests",
+                  admitted: false,
+                  retryable: false,
+                  details: { limit: limits.max_inflight },
+                  message: "Too many requests in flight",
+                },
+              });
+            });
+          else reply(result);
+        }
         switch (data.op) {
           case "core.status":
             reply(status);
@@ -278,6 +350,69 @@ function bridge(setup: Setup) {
             break;
           case "role.list":
             reply({ roles });
+            break;
+          case "task.list":
+            reply({ tasks: [], next: null });
+            break;
+          case "mail.list":
+            reply({ messages: [], next: null });
+            break;
+          case "strictness.get":
+            reader({
+              makers: ["openai", "anthropic"],
+              places: [
+                null,
+                ...Array.from(
+                  { length: revision || 1 },
+                  (_, i) => `branch-${i}`,
+                ),
+              ].map((branch) => ({
+                branch,
+                one_maker: false,
+                strictness: {
+                  step: "usual",
+                  by: { kind: "core" },
+                  at: project.added_at,
+                },
+              })),
+            } satisfies Result<"strictness.get">);
+            break;
+          case "decision.list":
+            reader({
+              decisions: [
+                {
+                  id: project.id,
+                  project_id: project.id,
+                  topics: [],
+                  title: `Decision revision ${revision}`,
+                  words: "Use the latest decision.",
+                  date: project.added_at.slice(0, 10),
+                  links: [],
+                  recorded_by: null,
+                  created_at: project.added_at,
+                  source_reference: null,
+                  legacy_id: null,
+                  replaces: null,
+                  replaced_by: null,
+                  withdrawn: false,
+                  current: true,
+                },
+              ],
+              next_cursor: null,
+            } satisfies Result<"decision.list">);
+            break;
+          case "agent.question":
+            reader({
+              question: {
+                id: terminals[0]!.waits!.id,
+                kind: "permission",
+                tool: "read",
+                text: `Question revision ${revision}`,
+                cut: false,
+                others: 0,
+                choices: [{ id: "once" }, { id: "reject" }],
+              },
+            } satisfies Result<"agent.question">);
             break;
           case "terminal.list":
             reply({ terminals });
@@ -450,9 +585,22 @@ for (const scene of ["immediate", "slow", "overload"] as const) {
     await expect
       .poll(() => page.evaluate(() => window.adeRequestRoom.read().runReads))
       .toBeGreaterThan(0);
+    const beforeBurst = await page.evaluate(
+      () => window.adeRequestRoom.read().runReads,
+    );
     await page.evaluate(() => window.adeRequestRoom.publish());
     const afterBurst = await page.evaluate(() => window.adeRequestRoom.read());
     try {
+      if (slowRunReads) {
+        expect(
+          afterBurst.pending.filter(
+            ({ operation }) => operation === "project.run.show",
+          ),
+          "only one project.run.show may be in flight after the burst",
+        ).toHaveLength(1);
+        expect(afterBurst.runReads - beforeBurst).toBe(1);
+        expect(afterBurst.limits).toEqual([]);
+      }
       const tab = page.locator(`.terminal-tab[data-terminal="${pmTerminal}"]`);
       await tab.click();
       await expect(tab).toHaveAttribute("aria-selected", "true");
@@ -478,6 +626,14 @@ for (const scene of ["immediate", "slow", "overload"] as const) {
       ]);
       for (const result of results)
         if (result.status === "rejected") throw result.reason;
+      if (slowRunReads) {
+        await page.evaluate(() => window.adeRequestRoom.releaseRun());
+        await expect
+          .poll(() =>
+            page.evaluate(() => window.adeRequestRoom.read().runReads),
+          )
+          .toBe(beforeBurst + 2);
+      }
     } finally {
       const afterSwitch = await page.evaluate(() =>
         window.adeRequestRoom.read(),
@@ -488,6 +644,105 @@ for (const scene of ["immediate", "slow", "overload"] as const) {
         body: JSON.stringify(evidence, null, 2),
         contentType: "application/json",
       });
+      await page.evaluate(() => window.adeRequestRoom.releaseRun());
     }
+  });
+}
+
+for (const scene of [
+  {
+    reader: "decision.list",
+    link: "&tab=agents&team=decisions",
+    first: "Decision revision 0",
+    last: "Decision revision 12",
+  },
+  {
+    reader: "agent.question",
+    link: `&tab=terminals&terminal=${workerTerminal}`,
+    first: "Question revision 0",
+    last: "Question revision 12",
+  },
+  {
+    reader: "strictness.get",
+    link: "",
+    first: "1 branch has its own",
+    last: "12 branches have their own",
+  },
+] as const) {
+  test.describe(scene.reader, () => {
+    test.use({ hasTouch: scene.reader === "agent.question" });
+    test("joins a burst into one read and one repeat with the latest state", async ({
+      page,
+    }) => {
+      const question = scene.reader === "agent.question";
+      const terminal: Common_Terminal = {
+        ...worker,
+        title: "Worker",
+        title_user: "Worker",
+        cwd: workspace.path,
+        agent: {
+          ...worker.agent!,
+          state: question ? "waiting_approval" : "running",
+        },
+        waits: question
+          ? {
+              id: "permission:1:demo",
+              reason: "permission",
+              since: workspace.added_at,
+            }
+          : undefined,
+      };
+      await addCoreBridge<Setup>(page, bridge, {
+        project: workspace,
+        terminals: [terminal],
+        roles: roles.filter(({ project_id }) => project_id === teamId),
+        epoch,
+        slowRunReads: false,
+        reader: scene.reader,
+      });
+      await page.setViewportSize({ width: question ? 390 : 1440, height: 900 });
+      await page.goto(`/?project=${teamId}${scene.link}`);
+      await expect(page.getByText(scene.first, { exact: true })).toBeVisible();
+      const read = () => page.evaluate(() => window.adeRequestRoom.read());
+      const before = (await read()).readerReads;
+      await page.evaluate(() => window.adeRequestRoom.publishReader());
+      const hold = await read();
+      expect(
+        hold.pending.filter(({ operation }) => operation === scene.reader),
+        "only one reader request may be in flight after the burst",
+      ).toHaveLength(1);
+      expect(hold.readerReads - before).toBe(1);
+      await page.evaluate(() => window.adeRequestRoom.releaseReader());
+      await expect
+        .poll(async () => (await read()).readerReads)
+        .toBe(before + 2);
+      await page.evaluate(() => window.adeRequestRoom.releaseReader());
+      await expect(page.getByText(scene.last, { exact: true })).toBeVisible();
+      const settled = await read();
+      expect(settled.readerReads - before).toBe(2);
+      expect(
+        settled.pending.filter(({ operation }) => operation === scene.reader),
+      ).toEqual([]);
+      expect(settled.limits).toEqual([]);
+      if (question) {
+        await page.evaluate(() => window.adeRequestRoom.publishReader(1));
+        await expect
+          .poll(async () => (await read()).readerReads)
+          .toBe(before + 3);
+        await page.evaluate(async () => {
+          window.adeRequestRoom.refuseReader();
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          );
+        });
+        await expect(
+          page.locator(".terminal-answer"),
+          "a failed repeat keeps the question and its buttons visible",
+        ).toContainText(scene.last);
+        await expect(
+          page.locator(".terminal-answer").getByRole("button").first(),
+        ).toBeVisible();
+      }
+    });
   });
 }

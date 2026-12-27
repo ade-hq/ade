@@ -86,6 +86,54 @@ export function createPacer(minMs: number, ask: () => Promise<void>) {
   };
 }
 
+/** A person waiting for the coalesced read gets foreground admission. */
+export function createReadPacer(
+  minMs: number,
+  ask: (background: boolean) => Promise<void>,
+) {
+  let foreground = false;
+  const reads = createPacer(minMs, async () => {
+    const background = !foreground;
+    foreground = false;
+    await ask(background);
+  });
+  return {
+    poke(background: boolean) {
+      foreground ||= !background;
+      return reads.poke();
+    },
+    stop: reads.stop,
+  };
+}
+
+/** A clock tick only reads when the previous tick has settled. */
+export function pollRead(
+  ms: number,
+  read: (signal: AbortSignal, first: boolean) => Promise<unknown> | undefined,
+  immediately = false,
+) {
+  const visit = new AbortController();
+  let reading = false;
+  function tick(first = false) {
+    if (reading) return;
+    reading = true;
+    void Promise.resolve()
+      .then(() => {
+        if (!visit.signal.aborted) return read(visit.signal, first);
+      })
+      .then(
+        () => (reading = false),
+        () => (reading = false),
+      );
+  }
+  if (immediately) tick(true);
+  const timer = setInterval(tick, ms);
+  return () => {
+    clearInterval(timer);
+    visit.abort();
+  };
+}
+
 /**
  * Asks again when an answer changes by the clock alone. A request pauses it;
  * a failed one leaves the last answer's time standing, and a time that has

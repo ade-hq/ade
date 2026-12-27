@@ -455,7 +455,7 @@ export interface CoreActions {
   setProjectsRoot(path: string): Promise<void>;
   closeBehavior(): Session_CloseBehavior | undefined;
   setCloseBehavior(behavior: Session_CloseBehavior): Promise<void>;
-  readCloseStatus(): Promise<void>;
+  readCloseStatus(background?: boolean, signal?: AbortSignal): Promise<void>;
   runningRoleCount(): number;
   prepareWindowClose(): Promise<Result<"core.prepare_window_close">>;
   cancelWindowClose(): Promise<void>;

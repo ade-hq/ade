@@ -1156,8 +1156,13 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       });
       setCloseBehavior(result.behavior);
     },
-    async readCloseStatus() {
-      updateCloseStatus(await live().request("core.status", {}));
+    async readCloseStatus(background = false, signal) {
+      const status = await live().request("core.status", {}, undefined, {
+        background,
+        read: true,
+        signal,
+      });
+      if (!signal?.aborted) updateCloseStatus(status);
     },
     runningRoleCount: () =>
       store

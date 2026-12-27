@@ -101,13 +101,16 @@ function unmarked(
           id,
           item.type === "FunctionDeclaration" ? item.body : item.init,
         );
+    } else if (item.type === "Property" && item.method) {
+      const id = name(item.key);
+      if (id) bindings.set(id, item.value);
     }
     if (item.type !== "CallExpression") return;
     if (member(item.callee) === "onEvent") handlers.push(args(item)[0]);
     if (member(item.callee) === "request" && stagedReaders.has(operation(item)))
       requests.add(item);
   });
-  // Scrolling back through the dialogue is an explicit read by the person.
+  // These calls are made by a person's paging or save action.
   // A call reachable from onEvent is still checked by the walk below.
   if (foregroundReader)
     walk(bindings.get(foregroundReader), (item) => requests.delete(item));
@@ -149,6 +152,7 @@ const staged: Record<string, readonly string[]> = {
   ],
   "dialogue/ManagedComposer.tsx": ["dialogue.turn"],
   "dialogue/reader.ts": ["dialogue.read"],
+  "terminal/AnswerStrip.tsx": ["agent.question"],
   "overview/task-changes-client.ts": [
     "task.list",
     "task.get",
@@ -162,6 +166,11 @@ const staged: Record<string, readonly string[]> = {
     "project.ci",
     "role.list",
     "terminal.list",
+  ],
+  "team/core-team-source.ts": [
+    "sprint.list",
+    "strictness.get",
+    "task.policy.get",
   ],
   "team/task-actions-core.ts": ["task.get", "merge.check"],
   "waiting/project-reads.ts": [
@@ -190,23 +199,26 @@ it("treats an unmarked request as foreground and rejects one added to an event h
 it("marks reads reached from subscriptions and staged event callbacks as background", () => {
   const src = fileURLToPath(new URL("../", import.meta.url));
   const failures: string[] = [];
-  for (const path of readdirSync(src, { recursive: true, encoding: "utf8" })) {
-    if (typeof path !== "string") continue;
+  const unseen = new Set(Object.keys(staged));
+  const foreground: Record<string, string> = {
+    "dialogue/reader.ts": "loadOlder",
+    "team/core-team-source.ts": "setPolicy",
+  };
+  for (const entry of readdirSync(src, { recursive: true, encoding: "utf8" })) {
+    if (typeof entry !== "string") continue;
+    const path = entry.replaceAll("\\", "/");
     if (
       !/\.tsx?$/.test(path) ||
       /(?:\.test\.|\.generated\.|\.d\.ts$)/.test(path)
     )
       continue;
     const source = readFileSync(join(src, path), "utf8");
+    unseen.delete(path);
     if (staged[path] || /\.onEvent\s*\(/.test(source))
       failures.push(
-        ...unmarked(
-          source,
-          path,
-          new Set(staged[path]),
-          path === "dialogue/reader.ts" ? "loadOlder" : undefined,
-        ),
+        ...unmarked(source, path, new Set(staged[path]), foreground[path]),
       );
   }
+  expect([...unseen]).toEqual([]);
   expect(failures).toEqual([]);
 });
