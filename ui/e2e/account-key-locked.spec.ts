@@ -172,6 +172,29 @@ test("closing a rejected key form clears the submitted value", async ({
   await expect(field).toHaveValue("");
 });
 
+test("putting the page in the background clears an unsubmitted key", async ({
+  page,
+}) => {
+  const client = await openAccounts(page, "account.key_add");
+  const add = client.getByRole("button", { name: "Add API key", exact: true });
+  if (!(await add.isVisible())) {
+    await client.getByRole("button", { name: "Add a Codex account" }).click();
+  }
+  await add.click();
+  const field = client.getByLabel("Key", { exact: true });
+  await expect(field).toHaveAttribute("autocomplete", "new-password");
+  await field.evaluate((element) => {
+    const field = element as HTMLInputElement;
+    field.value = crypto.randomUUID();
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const check = client.getByRole("button", { name: "Check", exact: true });
+  await expect(check).toBeEnabled();
+  await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  await expect(field).toHaveValue("");
+  await expect(check).toBeDisabled();
+});
+
 test("a rejected key deletion keeps the account and shows retry", async ({
   page,
 }) => {

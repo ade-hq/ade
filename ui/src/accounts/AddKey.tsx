@@ -106,9 +106,15 @@ export function AddKey(props: {
   let input: HTMLInputElement | undefined;
   let closed = false;
 
+  const clearInput = () => {
+    if (input) input.value = "";
+    setReady(false);
+  };
+  window.addEventListener("pagehide", clearInput);
   onCleanup(() => {
     closed = true;
-    if (input) input.value = "";
+    window.removeEventListener("pagehide", clearInput);
+    clearInput();
     input = undefined;
   });
 
@@ -116,10 +122,7 @@ export function AddKey(props: {
     props.core.terminalClient()?.welcome.principal.via === "phone-session";
 
   createEffect(insecure, (localNetwork) => {
-    if (localNetwork && input) {
-      input.value = "";
-      setReady(false);
-    }
+    if (localNetwork) clearInput();
   });
 
   async function check() {
@@ -139,9 +142,8 @@ export function AddKey(props: {
           : { client: props.client },
         input.value,
       );
-      if (input) input.value = "";
       if (closed) return;
-      setReady(false);
+      clearInput();
       if (result.state === "pending") {
         setPending(true);
         setLastStoreLocked(result.reason === "store_locked");
@@ -284,6 +286,7 @@ export function AddKey(props: {
       <Match when={true}>
         <form
           class="core-form accounts-form"
+          autocomplete="off"
           onSubmit={(event) => {
             event.preventDefault();
             void check();
@@ -297,7 +300,11 @@ export function AddKey(props: {
             <input
               ref={input}
               type="password"
-              autocomplete="off"
+              autocomplete="new-password"
+              data-1p-ignore
+              data-lpignore="true"
+              data-bwignore
+              data-form-type="other"
               autocapitalize="none"
               spellcheck={false}
               required
