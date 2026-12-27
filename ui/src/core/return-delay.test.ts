@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import { expect, it } from "vitest";
 import type { Common_Terminal } from "../ipc/wire.generated";
 import { language, setLanguage } from "../strings";
@@ -72,6 +73,7 @@ it("uses one localized sentence and names the original account in account-specif
       ],
     ] as const) {
       setLanguage(locale);
+      flush();
       for (const reason of reasons) {
         const line = returnDelayText(delay(reason), accountLabel, now);
         const description = `${locale}: ${JSON.stringify(reason)}`;
@@ -115,5 +117,6 @@ it("uses one localized sentence and names the original account in account-specif
     );
   } finally {
     setLanguage(previous);
+    flush();
   }
 });
