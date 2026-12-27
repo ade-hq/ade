@@ -735,17 +735,31 @@ async fn two_dispatches_to_a_pristine_resume_launch_only_once() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_queued_antigravity_dispatch_checks_credits_again() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    antigravity_queued_dispatch(&core, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_antigravity_dispatch_tells_its_dispatcher_after_ten_checks() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    antigravity_queued_dispatch(&core, true).await;
+}
+
+async fn antigravity_queued_dispatch(core: &Core, silent: bool) {
     use super::{
         failed_answers::agy,
         unseen_payer::{has_a_session, the_person_starts},
     };
 
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
-    let mut team = Team::start(&core).await;
-    let (account, _, launches) = agy(&core, &mut team.owner).await;
+    let mut team = Team::start(core).await;
+    let (account, replies, launches) = agy(core, &mut team.owner).await;
     let first =
         the_person_starts(&mut team.owner, &team.project, &launches, (&account, false)).await;
-    has_a_session(&core, &account, &first["terminal"]).await;
+    has_a_session(core, &account, &first["terminal"]).await;
     let mut args = stop(&first);
     args["session"] = json!("resume");
     let resumed = team
@@ -755,12 +769,16 @@ async fn a_queued_antigravity_dispatch_checks_credits_again() {
     let idle = ok(&resumed);
     launches.recv_timeout(BOUND).unwrap();
 
-    plan(&core, &team.project, &[(&account, None)], &[], false);
-    fs::write(
-        account.home.join("settings.json"),
-        r#"{"useG1Credits":true}"#,
-    )
-    .unwrap();
+    plan(core, &team.project, &[(&account, None)], &[], false);
+    if silent {
+        replies.store(1, Ordering::Release);
+    } else {
+        fs::write(
+            account.home.join("settings.json"),
+            r#"{"useG1Credits":true}"#,
+        )
+        .unwrap();
+    }
     let args = team
         .assignment(idle, "A task after credits were switched on")
         .await;
@@ -785,16 +803,42 @@ async fn a_queued_antigravity_dispatch_checks_credits_again() {
     })
     .await;
 
+    let reason = if silent {
+        "antigravity_subscription_unverified"
+    } else {
+        "metered"
+    };
     assert_eq!(
         dispatch
             .error
             .as_ref()
             .map(|error| &error.details["reason"]),
-        Some(&json!("metered")),
+        Some(&json!(reason)),
         "{dispatch:?}"
     );
+    if silent {
+        assert_eq!(replies.load(Ordering::Acquire), 11, "ten unanswered reads");
+        let mail = lead
+            .req(
+                "mail.list",
+                json!({
+                    "project_id":team.project,
+                    "task_id":task,
+                    "holder":{"kind":"role","role_id":team.lead["role"]["id"]},
+                }),
+            )
+            .await;
+        let notice = ok(&mail)["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|message| message.get("notice"))
+            .find(|notice| notice["queued_dispatch_id"] == op && notice["result"] == "refused")
+            .unwrap_or_else(|| panic!("no refusal notice for the dispatcher: {mail}"));
+        assert_eq!(notice["error"]["details"]["reason"], reason, "{notice}");
+    }
     assert!(launches.try_recv().is_err());
-    assert!(terminal_generation(&core, &first["terminal"], 3).is_none());
+    assert!(terminal_generation(core, &first["terminal"], 3).is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
