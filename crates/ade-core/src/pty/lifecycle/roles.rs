@@ -3142,6 +3142,11 @@ impl Manager {
         let unless_banned;
         // A relaunch, a move and a handover have kept their choice where they were admitted.
         let admits = !admitted && handover.is_none();
+        if let Some(account) = &account {
+            service
+                .refresh_account_key(store, &account.account_id)
+                .map_err(store_failure)?;
+        }
         {
             let mut store = store.lock().expect("store poisoned");
             if service.window_close_pending() {

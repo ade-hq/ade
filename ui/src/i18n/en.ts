@@ -1089,6 +1089,7 @@ export const en = {
       expired: "The account's sign-in has expired",
       key_missing: "The key is missing on this device.",
       key_locked: "Unlock the system password store to use this key.",
+      key_removing: "Wait for key removal to finish.",
       key_rejected: "The vendor rejected this key.",
       key_spending_off: "Set a spending limit before starting on this key.",
       // ADE-183: a start the ceiling or the project's share holds (accounts.md 4.4).
@@ -6404,6 +6405,7 @@ export const en = {
       removeNote: (vendor: string) =>
         `This deletes the key from adehq. The key still works until you delete it in the ${vendor} console.`,
       checking: "Checking the key…",
+      unlockPrompt: "Unlock the key store in the system window.",
       readOnlyCheck:
         "The check only reads the list of models and starts no agent.",
       cancel: "Cancel",
@@ -6425,14 +6427,13 @@ export const en = {
       listedModels: (count: number, vendor: string) =>
         `${count} ${count === 1 ? "model" : "models"}, listed by ${vendor}`,
       spendingOff: "Agent starts on this key require a spending limit.",
-      unlock: "Unlock and save",
+      retry: "Retry",
       rejected: (vendor: string) =>
         `${vendor} did not accept this key. Check that you copied all of it and that it was not deleted in the console.`,
       noPermission: "This key does not have permission to list models.",
       silent: (vendor: string) =>
         `${vendor} did not answer within 10 seconds. The key is not saved and is still in the field.`,
-      locked:
-        "The key is right, but the password store is locked. Unlock it in the system window and adehq will save the key.",
+      locked: "The key could not be read because the key store is locked.",
       unavailable:
         "The system password store is unavailable. Enable it and try again.",
       insecure:

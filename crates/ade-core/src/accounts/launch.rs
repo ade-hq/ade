@@ -167,6 +167,10 @@ impl Service {
         bindings: &[AccountBinding],
         principal: &Principal,
     ) -> Result<()> {
+        for binding in bindings {
+            self.refresh_account_key(store, &binding.account_id)
+                .map_err(store_error)?;
+        }
         let rows = {
             let store = store.lock().expect("store poisoned");
             bindings

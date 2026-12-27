@@ -391,20 +391,26 @@ impl Manager {
             return None;
         }
         let store = service.store_handle()?;
-        let store = store.lock().expect("store poisoned");
-        let terminal = store.terminal(terminal_id).ok().flatten()?;
-        if terminal.state != State::Running || terminal.generation != generation {
-            return None;
-        }
-        let binding = store
-            .claude_account(terminal_id, generation)
-            .ok()
-            .flatten()?;
-        let row = store.account(&binding.account_id).ok().flatten()?;
+        let row = {
+            let store = store.lock().expect("store poisoned");
+            let terminal = store.terminal(terminal_id).ok().flatten()?;
+            if terminal.state != State::Running || terminal.generation != generation {
+                return None;
+            }
+            let binding = store
+                .claude_account(terminal_id, generation)
+                .ok()
+                .flatten()?;
+            store.account(&binding.account_id).ok().flatten()?
+        };
         if !same_process() {
             return None;
         }
-        service.key_for_launch(&row).ok()
+        let key = service.key_for_launch(&row).ok()?;
+        let store = store.lock().expect("store poisoned");
+        let current = store.account(&row.account.id).ok().flatten()?;
+        let same_key = current.account.key.as_ref()?.slot == row.account.key.as_ref()?.slot;
+        (same_key && service.require_start_key(&current).is_ok() && same_process()).then_some(key)
     }
 
     pub(crate) fn adapter_report(

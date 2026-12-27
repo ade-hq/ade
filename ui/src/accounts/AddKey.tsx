@@ -301,6 +301,7 @@ export function AddKey(props: {
           <Show when={checking()}>
             <p role="status">{text.checking}</p>
             <p class="muted">{text.readOnlyCheck}</p>
+            <p>{text.unlockPrompt}</p>
           </Show>
           <Show when={failure()}>
             <p role="alert">{failureText()}</p>
@@ -322,7 +323,7 @@ export function AddKey(props: {
               disabled={!ready() || checking()}
             >
               {failure() === "store_locked"
-                ? text.unlock
+                ? text.retry
                 : failure()
                   ? text.checkAgain
                   : text.check}

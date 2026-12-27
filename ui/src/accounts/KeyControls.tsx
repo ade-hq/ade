@@ -1,7 +1,7 @@
 import { Show, createEffect, createSignal } from "solid-js";
 import { ErrorMessage, Progress, createAction } from "../core/parts";
 import type { CoreActions } from "../data/projects-source";
-import { prepareOperation } from "../ipc/client";
+import { CoreError, prepareOperation } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import type { Common_Account } from "../ipc/wire.generated";
 import { strings } from "../strings";
@@ -21,6 +21,13 @@ export function KeyControls(props: {
   const [confirmRemove, setConfirmRemove] = createSignal(false);
   const [removing, setRemoving] = createSignal(false);
   const [checked, setChecked] = createSignal(false);
+  const retry = () => {
+    const error = action.error();
+    return (
+      error instanceof CoreError &&
+      error.payload.details.reason === "store_locked"
+    );
+  };
 
   const [catalogue, setCatalogue] =
     createSignal<Result<"account.model_options">["models"]>();
@@ -111,7 +118,7 @@ export function KeyControls(props: {
                   disabled={action.running() || !props.core.terminalClient()}
                   onClick={() => void check()}
                 >
-                  {text.check}
+                  {retry() ? text.retry : text.check}
                 </button>
               </Show>
               <button
@@ -184,7 +191,7 @@ export function KeyControls(props: {
                   type="submit"
                   disabled={action.running() || !props.core.terminalClient()}
                 >
-                  {text.remove}
+                  {retry() ? text.retry : text.remove}
                 </button>
               </div>
             </form>
@@ -193,6 +200,9 @@ export function KeyControls(props: {
             action={action}
             what={removing() ? text.removing : text.checking}
           />
+          <Show when={action.running()}>
+            <p>{text.unlockPrompt}</p>
+          </Show>
           <Show when={action.error()}>
             {(error) => (
               <ErrorMessage
@@ -206,7 +216,7 @@ export function KeyControls(props: {
                     case "no_permission":
                       return text.noPermission;
                     case "store_locked":
-                      return strings.core.unusable.key_locked;
+                      return text.locked;
                     case "store_unavailable":
                       return text.unavailable;
                     default:

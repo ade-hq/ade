@@ -106,6 +106,7 @@ pub(crate) struct Registry {
     versions: versions::Cache,
     pub(crate) model_catalogs: model_catalog::Catalogs,
     key_mutation: Mutex<()>,
+    key_access: Mutex<keys::KeyAccess>,
     pub(crate) projections: projection::Projections,
 }
 
@@ -161,6 +162,7 @@ impl Default for Registry {
             versions: versions::Cache::default(),
             model_catalogs: model_catalog::Catalogs::default(),
             key_mutation: Mutex::default(),
+            key_access: Mutex::default(),
             projections: projection::Projections::default(),
         }
     }
@@ -426,9 +428,13 @@ impl Service {
     ) -> Result<ResolveResult> {
         require_launch_available(args.client, "account.resolve")?;
         let store = self.store_handle().ok_or_else(internal)?;
+        let (id, resolved_by) = {
+            let store = store.lock().expect("store poisoned");
+            select(&store, args)?
+        };
+        self.refresh_account_key(&store, &id).map_err(store_error)?;
         let account = {
             let store = store.lock().expect("store poisoned");
-            let (id, resolved_by) = select(&store, args)?;
             let row = get(&store, &id)?;
             if row.account.client != args.client {
                 return Err(invalid("/args/account_id", "client_mismatch"));
@@ -908,26 +914,25 @@ impl Service {
             .key_mutation
             .lock()
             .expect("key mutation lock");
-        let store = self.store_handle().ok_or_else(internal)?;
-        let mut store = store.lock().expect("store poisoned");
+        let handle = self.store_handle().ok_or_else(internal)?;
+        let mut store = handle.lock().expect("store poisoned");
         if let Some(result) = receipt.check(&*store)? {
             return Ok(result);
         }
         let mut row = get(&store, id)?;
-        let terminals = store.account_live_terminals(id).map_err(store_error)?;
-        if !terminals.is_empty() {
-            return Err(error(
-                ErrorCode::Conflict,
-                "A terminal still uses this account",
-                false,
-                json!({"state": "in_use", "terminal_ids": terminals}),
-            ));
-        }
-        let projects = store.account_affected_projects(id).map_err(store_error)?;
-        let at = now();
-        row.account.is_default = false;
-        row.removed_at = Some(at);
-        row.touch(at);
+        let require_idle = |store: &Store| -> Result<()> {
+            let terminals = store.account_live_terminals(id).map_err(store_error)?;
+            if !terminals.is_empty() {
+                return Err(error(
+                    ErrorCode::Conflict,
+                    "A terminal still uses this account",
+                    false,
+                    json!({"state": "in_use", "terminal_ids": terminals}),
+                ));
+            }
+            Ok(())
+        };
+        require_idle(&store)?;
         let progress = progress();
         let mut receipt = Receipt {
             request: receipt.request.clone(),
@@ -939,9 +944,36 @@ impl Service {
         if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
             return Ok(result);
         }
-        if let Err(failure) = self.delete_owned_key(&mut row) {
-            return Err(self.fail_account_write(&mut store, &receipt, &progress, failure));
+        let removal = row.account.key.as_ref().map(|_| self.block_key_starts(id));
+        if removal.is_some() {
+            drop(store);
+            let deleted = self.delete_owned_key_entries(&row);
+            store = handle.lock().expect("store poisoned");
+            row = match deleted.and_then(|()| {
+                require_idle(&store)?;
+                get(&store, id)
+            }) {
+                Ok(row) => row,
+                Err(failure) => {
+                    return Err(self.fail_account_write(&mut store, &receipt, &progress, failure));
+                }
+            };
+            if let Some(key) = &mut row.account.key {
+                key.slot = None;
+                key.state = crate::wire::account_keys::AccountKeyState::Missing;
+                row.account.payer_ref = None;
+            }
         }
+        let projects = match store.account_affected_projects(id).map_err(store_error) {
+            Ok(projects) => projects,
+            Err(failure) => {
+                return Err(self.fail_account_write(&mut store, &receipt, &progress, failure));
+            }
+        };
+        let at = now();
+        row.account.is_default = false;
+        row.removed_at = Some(at);
+        row.touch(at);
         let result = object(RemoveResult {
             account_id: id.into(),
         });
@@ -955,6 +987,7 @@ impl Service {
                 Change::ClearAccountPreferences(id),
             ],
         )?;
+        self.forget_key_access(id);
         self.accounts.model_catalogs.remove(id);
         let paths = self.platform.paths.as_ref();
         self.accounts.model_catalogs.lists.remove(paths, id);

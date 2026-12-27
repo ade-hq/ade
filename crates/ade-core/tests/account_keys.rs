@@ -10,7 +10,7 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -190,6 +190,7 @@ fn synthetic_key() -> String {
 struct HoldDeletion {
     store: Arc<dyn SecretStore>,
     held: Mutex<Option<SecretKey>>,
+    wait: Option<(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>)>,
 }
 
 impl SecretStore for HoldDeletion {
@@ -217,6 +218,10 @@ impl SecretStore for HoldDeletion {
 
     fn delete(&self, key: &SecretKey, interaction: Interaction) -> Result<bool, PlatformError> {
         if self.held.lock().unwrap().as_ref() == Some(key) {
+            if let Some((entered, release)) = &self.wait {
+                entered.send(()).unwrap();
+                let _ = release.lock().unwrap().recv_timeout(Duration::from_secs(4));
+            }
             return Err(PlatformError::SecretStore {
                 state: SecretStoreState::Locked,
             });
@@ -239,6 +244,7 @@ fn replacement_does_not_succeed_until_the_previous_entry_is_deleted() {
     let store = Arc::new(HoldDeletion {
         store: platform.secrets.clone(),
         held: Mutex::new(None),
+        wait: None,
     });
     platform.secrets = store.clone();
     let (mut core, _, mut stream) = serve(platform, machine, &vendor);
@@ -299,6 +305,52 @@ fn replacement_does_not_succeed_until_the_previous_entry_is_deleted() {
     );
     core.stop(&mut *stream);
     vendor.finish();
+}
+
+#[test]
+fn a_waiting_key_store_leaves_the_project_list_available() {
+    let root = tempfile::tempdir().unwrap();
+    let stand_in = synthetic_key();
+    let vendor = Vendor::start(vec![(&stand_in, 200)]);
+    let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+    let (entered, waiting) = mpsc::channel();
+    let (resume, release) = mpsc::channel();
+    let store = Arc::new(HoldDeletion {
+        store: platform.secrets.clone(),
+        held: Mutex::new(None),
+        wait: Some((entered, Mutex::new(release))),
+    });
+    platform.secrets = store.clone();
+    let (mut core, _, mut removing) = serve(platform, machine, &vendor);
+    let (op, id) = add(&core, &mut *removing, &stand_in);
+    *store.held.lock().unwrap() = Some(SecretKey {
+        account: format!("account-key:{}:{op}", id.as_str().unwrap()),
+    });
+    let mut reading = core.connect();
+    let mut greeting = hello();
+    greeting["features"] = json!(["projects"]);
+    core.write(&mut *reading, &greeting);
+    assert_eq!(core.read(&mut *reading)["t"], "welcome");
+
+    core.write(
+        &mut *removing,
+        &json!({"t": "req", "id": 2, "op": "account.key_remove",
+            "op_id": Uuid::now_v7(), "args": {"account_id": id}}),
+    );
+    waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+    let started = Instant::now();
+    let listed = core.request(&mut *reading, 3, "project.list", json!({}));
+    let elapsed = started.elapsed();
+    resume.send(()).unwrap();
+    let removed = core.read(&mut *removing);
+    core.stop(&mut *removing);
+    vendor.finish();
+    assert_eq!(listed["ok"], true);
+    assert_eq!(removed["error"]["details"]["reason"], "store_locked");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "project.list waited for the system key store"
+    );
 }
 
 #[test]
