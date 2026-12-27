@@ -104,15 +104,20 @@ impl First {
         self.compare(role, &now.tab.0, now.stops)
     }
 
-    /// The same for a saved agent before its package is downloaded. That takes minutes, and a stop
-    /// or a removal wins over the start then too.
+    /// The same for a saved agent before something else is waited for: its package, which takes
+    /// minutes, or the answer about extra charges. A stop or a removal wins over the start then too.
+    /// `row`: its tab, if it has one.
     pub(in crate::pty::lifecycle) fn sees(
         &mut self,
         manager: &Manager,
         role: &AdapterRole,
-        row: &TerminalRecord,
+        row: Option<&TerminalRecord>,
     ) -> Result<()> {
-        self.compare(Some(&role.id), &row.id, stops(manager, row)?)
+        let (tab, stops) = match row {
+            Some(row) => (row.id.as_str(), stops(manager, row)?),
+            None => ("", 0),
+        };
+        self.compare(Some(&role.id), tab, stops)
     }
 
     fn compare(&mut self, role: Option<&String>, tab: &str, stops: u64) -> Result<()> {

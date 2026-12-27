@@ -99,6 +99,7 @@ impl Manager {
                 task: args.task.as_ref(),
             }),
             &mut First::default(),
+            &mut super::super::managed_plan::PressedCharges::default(),
         )
     }
 }

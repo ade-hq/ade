@@ -1094,6 +1094,7 @@ impl Manager {
         choice: Choice,
     ) -> Result<JsonObject> {
         let mut first = First::default();
+        let mut pressed = super::managed_plan::PressedCharges::default();
         loop {
             let result = self.start_role_once(
                 service,
@@ -1104,6 +1105,7 @@ impl Manager {
                 approval_id,
                 choice,
                 &mut first,
+                &mut pressed,
             );
             // The chosen account was put on hold before the start was admitted, or the agent changed
             // while its client was asked: choose again.
@@ -1136,6 +1138,7 @@ impl Manager {
         approval_id: Option<&str>,
         choice: Choice,
         first: &mut First,
+        pressed_charges: &mut super::managed_plan::PressedCharges,
     ) -> Result<JsonObject> {
         // A saved wizard role can be started by key, including on a project with a plan. A role that
         // has run already, or a start that names a client, a model or an account, is taken as asked.
@@ -1202,7 +1205,6 @@ impl Manager {
         let gates = Gates::of(&receipt.request.principal);
         let mut held_client = None;
         let mut unchecked = None;
-        let mut pressed_charges = super::managed_plan::PressedCharges::default();
         let (managed_plan, chosen) = {
             let shared = store;
             let store = shared.lock().expect("store poisoned");
@@ -1223,6 +1225,12 @@ impl Manager {
                     .map_err(store_failure)?
                     .into_iter()
                     .find(|role| role.key == args.role.key);
+                if let Some(role) = &role {
+                    // The question about extra charges below can take seconds.
+                    let tab = role.terminal_id.as_ref();
+                    let row = tab.and_then(|_| role_terminal(&store, role).ok());
+                    first.sees(self, role, row.as_ref())?;
+                }
                 let had = role.as_ref().map(super::managed_plan::kind);
                 let usual = role.as_ref().map(|role| role.client);
                 // A person's start says itself whether they choose a client. Every other one that
@@ -1413,7 +1421,7 @@ impl Manager {
                     && let Some(role) = &existing
                     && let Ok(row) = role_terminal(&store, role)
                 {
-                    first.sees(self, role, &row)?;
+                    first.sees(self, role, Some(&row))?;
                 }
                 prepare
             };
@@ -1819,7 +1827,7 @@ impl Manager {
                     asker.clone(),
                     excluded.clone(),
                     asked.clone(),
-                    &mut pressed_charges,
+                    &mut *pressed_charges,
                 );
                 let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
                 let pick = match super::managed_plan::choose_asked(
@@ -2135,6 +2143,7 @@ impl Manager {
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
         let mut first = First::default();
+        let mut pressed = super::managed_plan::PressedCharges::default();
         loop {
             let result = self.relaunch_role_with(
                 service,
@@ -2144,6 +2153,7 @@ impl Manager {
                 approval_id,
                 None,
                 &mut first,
+                &mut pressed,
             );
             // As on a first start (`start_role_choosing`).
             match result {
@@ -2172,6 +2182,7 @@ impl Manager {
         approval_id: Option<&str>,
         promotion: Option<promotion::Promotion<'_>>,
         first: &mut First,
+        pressed: &mut super::managed_plan::PressedCharges,
     ) -> Result<JsonObject> {
         // recovery.md: an integrated duty's recovery request goes through the
         // recovery admission of the role's open episode, never this relaunch.
@@ -2245,7 +2256,7 @@ impl Manager {
                 )?;
                 let row = role_terminal(&store, &role)?;
                 expect_generation(row.generation, Some(args.expect_generation))?;
-                first.sees(self, &role, &row)?;
+                first.sees(self, &role, Some(&row))?;
                 (role.project_id, role.key, Some(row))
             } else {
                 (role.project_id, role.key, None)
@@ -2261,7 +2272,7 @@ impl Manager {
                     return Ok(result);
                 }
                 let role = live_role(&store, &args.role_id)?;
-                first.sees(self, &role, &role_terminal(&store, &role)?)?;
+                first.sees(self, &role, Some(&role_terminal(&store, &role)?))?;
             }
             return self.relaunch_handover(service, store, receipt, args, request);
         }
@@ -2307,7 +2318,7 @@ impl Manager {
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
         let route = if let Some(press) = press {
             drop(order);
-            let route = press.route(service, store);
+            let route = press.route(service, store, pressed);
             order = operations.lock().expect("role operations poisoned");
             Some(route?)
         } else {

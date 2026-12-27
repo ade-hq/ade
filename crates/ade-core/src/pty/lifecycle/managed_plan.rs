@@ -224,12 +224,22 @@ fn charge_check_value(account_id: &str) -> serde_json::Value {
     json!({ "account_id": account_id })
 }
 
-/// The one charge-check budget for a person's start, including any fallback after a refusal.
-#[derive(Default)]
+/// The one charge-check budget for a person's start, including any fallback after a refusal and every
+/// time the start chooses again. Only the seconds spent on these questions count.
 pub(super) struct PressedCharges {
-    until: Option<Instant>,
+    left: Duration,
     seen: BTreeSet<String>,
     read: BTreeSet<String>,
+}
+
+impl Default for PressedCharges {
+    fn default() -> Self {
+        Self {
+            left: PRESSED_CHARGE_WAIT,
+            seen: BTreeSet::new(),
+            read: BTreeSet::new(),
+        }
+    }
 }
 
 impl PressedCharges {
@@ -238,18 +248,17 @@ impl PressedCharges {
     }
 
     fn may_ask(&self, account: &str) -> bool {
-        !self.seen.contains(account) && self.until.is_none_or(|until| Instant::now() < until)
+        !self.seen.contains(account) && !self.left.is_zero()
     }
 
     pub(super) fn ask(&mut self, service: &Service, row: AccountRecord, cwd: &Path) -> Result<()> {
         let id = row.account.id.clone();
         self.seen.insert(id.clone());
         if charge_route_verified(service, row, cwd)? {
-            let until = *self
-                .until
-                .get_or_insert_with(|| Instant::now() + PRESSED_CHARGE_WAIT);
             self.read.insert(id.clone());
-            service.wait_for_pressed_charge_reading(id, until);
+            let began = Instant::now();
+            service.wait_for_pressed_charge_reading(id, began + self.left);
+            self.left = self.left.saturating_sub(began.elapsed());
         }
         Ok(())
     }

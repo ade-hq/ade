@@ -192,7 +192,7 @@ impl Manager {
             if !(ended || can_stop) {
                 return Ok(());
             }
-            first.sees(self, &role, &row).map_err(ended_since)?;
+            first.sees(self, &role, Some(&row)).map_err(ended_since)?;
             let managed = role.client == crate::wire::agents::AccountClient::ClaudeCode
                 && crate::pty::managed::inherited_mode(&store, &row.id, row.generation)?;
             (role.project_id, role.key, managed)
