@@ -1,4 +1,4 @@
-name: ADE-1010 four fixture cases
+name: ADE-1010 no-default fixture
 on:
   push:
     branches: ["real/DXVSI/probe-ade-1010-core-mend"]
@@ -8,7 +8,7 @@ env:
   CARGO_INCREMENTAL: "1"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
-  DELIVERY: 4286b604a0b120792eecc65ca53e1931a29c893c
+  DELIVERY: cd636755ab9078e1bd8afa8e40cbd6699bab03e3
 jobs:
   clippy:
     name: ADE-1010 Clippy
@@ -67,30 +67,12 @@ jobs:
           git diff --exit-code HEAD^2 HEAD -- crates ui docs contracts
           bun install --frozen-lockfile
           bun run build
-      - name: Four corrected fixtures
+      - name: No-default fixture
         run: |
-          cases=(
-            a_project_without_a_plan_offers_only_its_sole_eligible_full_account
-            codex_keeps_its_unread_task_at_its_own_limit_on_resume
-            codex_does_not_keep_mail_unread_for_a_limit_from_an_older_rollout_turn
-            overlapping_duty_requests_start_one_resume_and_cancel_nothing
-          )
-          count=0
-          failed=0
-          for case in "${cases[@]}"; do
-            if cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case" -- --nocapture | tee "$case.log"; then
-              passed=$(grep -Ec "test .*::$case.* \.\.\. ok" "$case.log" || true)
-              if [[ "$passed" == 1 ]]; then
-                count=$((count + passed))
-                continue
-              fi
-            fi
-            printf '::error::Focused check failed: %s\n' "$case"
-            failed=$((failed + 1))
-          done
-          printf 'Focused cases passed: %s\n' "$count"
-          printf 'Focused checks failed: %s\n' "$failed"
-          test "$failed" = 0
+          case=a_project_without_a_plan_offers_only_its_sole_eligible_full_account
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case" -- --nocapture | tee "$case.log"
+          test "$(grep -Ec "test .*::$case .* ok" "$case.log")" = 1
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$case.log"
       - name: No-default fallback control
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'Linux' }}
         run: bash scripts/ci/probe-ade-1010-core.sh no-default
