@@ -12,7 +12,7 @@ test("the role's API-key status names the affected account", () => {
     "Разработчик 2: на «Willow» ключ API, оплата по использованию",
   );
   expect(en.blocked("Developer 2", en.apiKeyOnAccount("Willow"))).toBe(
-    "Developer 2: on “Willow” an API key, pay per use",
+    "Developer 2: “Willow” uses an API key, pay per use",
   );
 });
 
