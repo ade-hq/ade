@@ -441,7 +441,10 @@ impl Manager {
         let project = role_project(store, args.role_id)?;
         let operations = self.project_role_operations(&project);
         let id = Uuid::now_v7();
-        if args.source.stands() || matches!(args.source, ManagedSource::Gate) {
+        if args.source.stands()
+            || matches!(args.source, ManagedSource::Gate)
+            || args.pick.selected.tuple.client == crate::wire::agents::AccountClient::Antigravity
+        {
             self.check_successor(service, store, &args, (&project, id))?;
         }
         let mut flow = {
@@ -655,7 +658,7 @@ impl Manager {
                 account()?;
             }
         }
-        if !args.source.stands() {
+        if !args.source.stands() && client != crate::wire::agents::AccountClient::Antigravity {
             return Ok(());
         }
         let judged = by_time(args.recovery.as_ref());

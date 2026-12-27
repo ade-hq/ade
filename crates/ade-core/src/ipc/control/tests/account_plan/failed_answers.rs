@@ -494,6 +494,73 @@ async fn a_move_to_antigravity_with_credits_on_reports_a_metered_target() {
     assert!(launches.try_recv().is_err());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_recovery_leaves_the_project_free_while_asking_for_quota() {
+    use super::unseen_payer::{has_a_session, the_person_starts};
+
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (account, _, launches) = agy(&core, &mut owner).await;
+    let started = the_person_starts(&mut owner, &project, &launches, (&account, true)).await;
+    has_a_session(&core, &account, &started["terminal"]).await;
+    reboot_policy(&mut owner, &started).await;
+
+    let (question, asked) = mpsc::channel();
+    let (launched, spawn) = mpsc::channel();
+    let release = Arc::new(AtomicBool::new(false));
+    let release_client = release.clone();
+    let quota_reads = Arc::new(AtomicUsize::new(0));
+    let reads = quota_reads.clone();
+    core.machine.register_program(
+        core.root.path().join("bin/agy"),
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"1.5.32\n").unwrap();
+            } else if args == ["usage", "--json"] {
+                reads.fetch_add(1, Ordering::AcqRel);
+                let _ = question.send(());
+                while !release_client.load(Ordering::Acquire) {
+                    if !matches!(ctx.sleep(Duration::from_millis(10)), Ok(None)) {
+                        return;
+                    }
+                }
+                ctx.write_out(&agy_usage()).unwrap();
+            } else {
+                launched.send(ctx.pid()).unwrap();
+                while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                    ctx.next_event(true, BOUND)
+                {}
+            }
+        }),
+    );
+    core.restart();
+
+    let held = asked.recv_timeout(BOUND);
+    let operations = core.service().pty.project_role_operations(&project);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let free = loop {
+        if operations.try_lock().is_ok() {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    release.store(true, Ordering::Release);
+    held.expect("recovery asked Antigravity for fresh quota");
+    assert!(free, "the project was locked while Antigravity answered");
+    spawn
+        .recv_timeout(BOUND)
+        .expect("the proved recovery started");
+    assert_eq!(quota_reads.load(Ordering::Acquire), 1);
+}
+
 #[derive(Clone, Copy)]
 enum AgyRefused {
     Key,

@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::accounts::{
-    billing_route::{self, AntigravityReading, CodexBilling},
+    billing_route::{self, AntigravityReading, AntigravityRefusal, CodexBilling},
     moves::BillingCheck,
 };
 use crate::{
@@ -314,7 +314,7 @@ impl PressedCharges {
             self.agy
                 .take()
                 .map_or(AntigravityReading::UnansweredPress, |proof| {
-                    AntigravityReading::FromPress {
+                    AntigravityReading::Proof {
                         proof: Box::new(proof),
                         until,
                     }
@@ -541,7 +541,7 @@ pub(super) struct Pick {
     criteria: Criteria,
     policy: pick::Revision,
     made: Made,
-    agy: Option<AntigravityReading>,
+    agy: Option<std::result::Result<AntigravityReading, AntigravityRefusal>>,
 }
 
 impl Criteria {
@@ -972,13 +972,14 @@ impl Pick {
         launch: &mut crate::claude::LaunchPlan,
     ) -> Result<()> {
         if account.account.client == AccountClient::Antigravity {
-            return billing_route::pin_antigravity_subscription(
-                service,
-                account,
-                launch,
-                self.agy.as_ref(),
-            )
-            .map_err(|cause| cause.error(&account.account.id));
+            let reading = self
+                .agy
+                .as_ref()
+                .map(std::result::Result::as_ref)
+                .transpose()
+                .map_err(|cause| cause.error(&account.account.id))?;
+            return billing_route::pin_antigravity_subscription(service, account, launch, reading)
+                .map_err(|cause| cause.error(&account.account.id));
         }
         let previous = launch.generation.previous.clone();
         let codex = self.codex_billing(service, account, previous.as_ref())?;
@@ -1923,16 +1924,29 @@ fn choose_with(
     let decision = &made.decision;
     match &decision.outcome {
         pick::Outcome::Selected(selected) => {
-            let agy = if selected.tuple.client == AccountClient::Antigravity {
-                pressed
+            let mut agy = None;
+            let mut recovery_account = None;
+            if selected.tuple.client == AccountClient::Antigravity {
+                agy = pressed
                     .as_deref_mut()
-                    .map(|pressed| pressed.antigravity_reading(&selected.account_id))
-            } else {
-                None
-            };
+                    .map(|pressed| Ok(pressed.antigravity_reading(&selected.account_id)));
+                if scan.refresh && criteria.request.purpose == pick::Purpose::Move {
+                    recovery_account = Some(
+                        store
+                            .account(&selected.account_id)
+                            .map_err(store_failure)?
+                            .ok_or_else(changed)?,
+                    );
+                }
+            }
             drop(store);
             #[cfg(test)]
             pick::after_choice::run(&criteria.request.project_id, &selected.account_id);
+            if let Some(account) = recovery_account {
+                agy = Some(billing_route::read_antigravity_for_recovery(
+                    service, &account,
+                ));
+            }
             Ok(Pick {
                 charge_read: pressed
                     .as_ref()

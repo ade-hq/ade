@@ -218,11 +218,31 @@ pub(super) fn antigravity_version(
 
 pub(crate) enum AntigravityReading {
     FreshUntil(Instant),
-    FromPress {
+    Proof {
         proof: Box<agy_usage::Proof>,
         until: Instant,
     },
     UnansweredPress,
+}
+
+/// Ask once for this recovery or move, before it holds the launch locks.
+pub(crate) fn read_antigravity_for_recovery(
+    service: &Service,
+    row: &AccountRecord,
+) -> Result<AntigravityReading, AntigravityRefusal> {
+    antigravity_settings(service, row)?;
+    let mut proof = None;
+    let _ = agy_usage::read_for_check(
+        &service.platform,
+        row,
+        service.accounts.vendor_timeout,
+        Some(&mut proof),
+    );
+    let proof = proof.ok_or(AntigravityRefusal::SubscriptionUnverified)?;
+    Ok(AntigravityReading::Proof {
+        proof: Box::new(proof),
+        until: Instant::now() + Duration::from_millis(super::claude_usage::PROOF_MS as u64),
+    })
 }
 
 /// Kept only until this launch commits. Checking it cannot ask the vendor or read the store.
@@ -292,7 +312,7 @@ pub(crate) fn pin_antigravity_subscription(
     agy_usage::command_overrides(&mut env);
     let fresh;
     let windows = match reading {
-        Some(AntigravityReading::FromPress { proof, until }) => {
+        Some(AntigravityReading::Proof { proof, until }) => {
             if Instant::now() >= *until {
                 return Err(SubscriptionUnverified);
             }

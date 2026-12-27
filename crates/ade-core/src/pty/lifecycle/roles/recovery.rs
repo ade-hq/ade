@@ -4,7 +4,9 @@
 
 use crate::{
     accounts::{
-        billing_route::CodexBilling,
+        billing_route::{
+            AntigravityReading, AntigravityRefusal, CodexBilling, read_antigravity_for_recovery,
+        },
         claude_usage::PROOF_MS,
         gate,
         moves::{BillingCheck, RouteFailure},
@@ -101,7 +103,12 @@ impl Attempt {
     /// one says: a wait for the earlier of the two. A hold keeps its reason whichever that is,
     /// because its lift wakes the wait; a reading wakes its own.
     fn or_overloaded(self, other: Self) -> Self {
-        let Self::Wait { until: free, .. } = &other else {
+        let Self::Wait {
+            until: free,
+            reason: other_reason,
+            ..
+        } = &other
+        else {
             return other;
         };
         match self {
@@ -123,17 +130,9 @@ impl Attempt {
                 evidence: true,
                 account,
                 ..
-            } if matches!(
-                other,
+            } if free.is_none() && matches!(*other_reason, SIGN_IN_CHECK | ANTIGRAVITY_PROOF) => {
                 Self::Wait {
-                    reason: SIGN_IN_CHECK,
-                    until: None,
-                    ..
-                }
-            ) =>
-            {
-                Self::Wait {
-                    reason: SIGN_IN_CHECK,
+                    reason: other_reason,
                     until,
                     evidence: true,
                     account,
@@ -289,7 +288,7 @@ fn refused_start(failure: &Failure, account: Option<&str>) -> Option<Attempt> {
         _ if policy == Some("metered") => Attempt::GiveUp(RecoveryEndReason::Metered),
         _ if matches!(
             policy,
-            Some("antigravity_adc" | "antigravity_settings" | "antigravity_version")
+            Some("antigravity_adc" | "antigravity_settings" | "antigravity_version" | "paid_key")
         ) =>
         {
             Attempt::GiveUp(RecoveryEndReason::BillingRoute)
@@ -415,6 +414,7 @@ struct RouteAnswer {
     on_time: bool,
     at: i64,
     told: std::result::Result<(), RouteFailure>,
+    agy: Option<std::result::Result<AntigravityReading, AntigravityRefusal>>,
 }
 
 /// What Claude Code answered to one question, and when.
@@ -460,11 +460,14 @@ impl Heard {
                             question.on_time,
                         )
                     });
+                let agy = (told.is_ok() && account.account.client == AccountClient::Antigravity)
+                    .then(|| read_antigravity_for_recovery(service, account));
                 self.route = Some(RouteAnswer {
                     route: route_key(&question.account),
                     on_time: question.on_time,
                     at: now(),
                     told,
+                    agy,
                 });
             }
         }
@@ -1442,13 +1445,18 @@ impl Manager {
         // preparation edits the launch's own environment, as R3 does for its
         // target, before the admission commits.
         if account.account.client == AccountClient::Antigravity {
-            use crate::accounts::billing_route::{
-                AntigravityRefusal, pin_antigravity_subscription,
+            let proof = heard.route.as_ref().and_then(|answer| answer.agy.as_ref());
+            let pinned = match proof {
+                Some(Ok(reading)) => crate::accounts::billing_route::pin_antigravity_subscription(
+                    service,
+                    &account,
+                    &mut launch.plan,
+                    Some(reading),
+                ),
+                Some(Err(cause)) => Err(*cause),
+                None => Err(AntigravityRefusal::SubscriptionUnverified),
             };
-
-            if let Err(cause) =
-                pin_antigravity_subscription(service, &account, &mut launch.plan, None)
-            {
+            if let Err(cause) = pinned {
                 let refused = match cause {
                     AntigravityRefusal::SubscriptionUnverified => {
                         wait(ANTIGRAVITY_PROOF, None, false)
