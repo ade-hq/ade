@@ -6,6 +6,7 @@ use payer_files::Names;
 
 mod asked_again;
 mod by_task;
+mod newer_answer;
 mod remembered;
 mod unasked;
 mod unnamed_token;

@@ -11,7 +11,7 @@ use uuid::Uuid;
 use super::{
     Failure, Manager, Result, Running, Session, Store, StoreError,
     input::Writer,
-    lifecycle::{SharedStore, check_own_account_pays, paid_elsewhere},
+    lifecycle::{SharedStore, check_own_account_pays, has_another_payer, paid_elsewhere},
     store_failure, terminal as terminal_row,
 };
 use crate::{
@@ -57,6 +57,8 @@ const PROOF_BOUND: i64 = 600_000;
 const RETRY_MS: i64 = 60_000;
 /// Why a restart of the core's stopped before it took anything down: the next look decides again.
 const LOOK_AGAIN: &str = "look_again";
+/// Why a line that may go out does not: the client has to say first who pays.
+const ASK_FIRST: &str = "ask_first";
 
 /// Whether the core itself asks for this restart. No person and no agent has this kind, so every
 /// admission that a person may pass by holds for the core.
@@ -70,6 +72,15 @@ fn look_again() -> Failure {
         "Something changed before the core restarted the agent",
         true,
         json!({"reason": LOOK_AGAIN}),
+    )
+}
+
+fn ask_first() -> Failure {
+    error(
+        ErrorCode::Conflict,
+        "The client has not said yet who pays for the agent's turn",
+        true,
+        json!({"reason": ASK_FIRST}),
     )
 }
 
@@ -250,7 +261,12 @@ impl Manager {
             let before = one.proved();
             let read = one.observe(reading.as_ref(), answer_at, at);
             let stands = one.still_stands(role.busy, at);
-            (read, !before && one.proved(), stands, one.undecided(held))
+            (
+                read,
+                !before && one.proved(),
+                stands,
+                one.undecided(held, at),
+            )
         });
         if proved {
             service.trace("recovery.limit_reset_proved");
@@ -261,11 +277,17 @@ impl Manager {
         if !role.dialogue {
             read |= self.restart(service, store, role, reading.as_ref())?;
         } else if let Some(reset) = undecided {
-            let outcome = self.tell(service, store, role, reset)?;
+            let outcome = self.decide(service, store, role, reset)?;
             if outcome.is_some() {
+                let silent = outcome == Some(Outcome::Unanswered);
                 self.with_standing(role, |one| {
                     one.outcome = outcome;
                     one.submissions = role.submissions;
+                    one.obstacle = silent.then_some(Obstacle::SignInUnanswered);
+                    one.retry_at = silent.then(|| now().saturating_add(RETRY_MS));
+                    if silent {
+                        one.paid_elsewhere = None;
+                    }
                 });
                 self.wait_changed(&role.terminal, role.generation);
             }
@@ -388,6 +410,36 @@ impl Manager {
             self.wait_changed(&role.terminal, role.generation);
         }
         Ok(false)
+    }
+
+    /// Whether the line goes to a dialogue that stands after its reset. The client is asked who pays
+    /// right before the line that nothing else keeps back, with no lock held: a key can have been
+    /// signed in outside adehq while the agent stood.
+    fn decide(
+        &self,
+        service: &Service,
+        store: &SharedStore,
+        role: &AtLimit,
+        reset: (i64, i64),
+    ) -> Result<Option<Outcome>> {
+        match self.tell(service, store, role, reset, None) {
+            Err(cause) if cause.details.get("reason") == Some(&json!(ASK_FIRST)) => {}
+            told => return told,
+        }
+        let record = (store.lock().expect("store poisoned"))
+            .account(&role.account)
+            .map_err(store_failure)?;
+        // One answer serves every dialogue of the account.
+        let refused = if record.is_some_and(|record| service.plan_just_named(&record)) {
+            None
+        } else {
+            self.payer_obstacle(service, store, role)?
+        };
+        if let Some((Obstacle::SignInUnanswered, _)) = refused {
+            service.trace("recovery.standing_line_unanswered");
+            return Ok(Some(Outcome::Unanswered));
+        }
+        self.tell(service, store, role, reset, Some(refused.is_none()))
     }
 
     /// What the settings, the environment and the client itself say now against a turn that the plan
@@ -643,13 +695,16 @@ impl Manager {
     }
 
     /// Gives a dialogue that stands after the reset the line, where the person allowed that.
-    /// `None` while something else has the dialogue, or its transport is not ready yet.
+    /// `None` while something else has the dialogue, or its transport is not ready yet. `pays`: what
+    /// the client has just said of the plan. Before it was asked, a line that nothing else keeps
+    /// back fails with `ASK_FIRST`.
     fn tell(
         &self,
         service: &Service,
         store: &SharedStore,
         role: &AtLimit,
         (resets_at, stands_at): (i64, i64),
+        pays: Option<bool>,
     ) -> Result<Option<Outcome>> {
         let offline = || conflict("managed_dialogue_offline");
         let session = self.get(&role.terminal).ok_or_else(offline)?;
@@ -681,24 +736,32 @@ impl Manager {
         let told = guard.told_reset(&binding.role_id).map_err(store_failure)?;
         let (by_room, refused_again) =
             self.with_standing(role, |one| (one.by_room(), one.refused_again()));
+        let record = guard.account(&role.account).map_err(store_failure)?;
+        let (open, cwd) = (binding.session.id.as_deref(), tab.cwd_canonical.as_path());
         let kept = if !allowed {
             Some("policy")
         } else if refused_again || told.is_some_and(|told| told >= resets_at) {
             Some("already_sent")
         } else if binding.session.verification != AdapterVerification::Verified
-            || service
-                .refuses_line(
-                    &guard,
-                    ResolveArgs {
+            || match &record {
+                None => true,
+                Some(record) => {
+                    let target = ResolveArgs {
                         account_id: Some(role.account.clone()),
                         client: binding.client,
                         role_id: Some(binding.role_id.clone()),
                         project_id: Some(project.clone()),
-                    },
-                    (binding.session.id.as_deref(), tab.cwd_canonical.as_path()),
-                    false,
-                )
-                .map_err(store_failure)?
+                    };
+                    let refused = service.refuses_turn(&guard, record, &target, false);
+                    refused.map_err(store_failure)?
+                        || match pays {
+                            None => has_another_payer(service, record, cwd),
+                            Some(pays) => {
+                                !pays || paid_elsewhere(service, record, open, cwd).is_some()
+                            }
+                        }
+                }
+            }
         {
             Some("account")
         } else {
@@ -759,6 +822,9 @@ impl Manager {
             .as_mut()
             .ok_or_else(offline)?
             .go_on_with(turn, &text, (taken, false), kept, || {
+                if pays.is_none() {
+                    return Err(ask_first());
+                }
                 // Before the turn is saved: a core that stops in between leaves a row whose turn
                 // the queue does not have, so the line was never sent.
                 put(&mut guard, sent.clone()).map_err(store_failure)
@@ -786,10 +852,7 @@ impl Manager {
         }
         // The row says why the line was kept, as it does for a terminal.
         let named = if kept == Some("account") && !held {
-            let record = guard.account(&role.account).map_err(store_failure)?;
-            let session = binding.session.id.as_deref();
-            let cwd = tab.cwd_canonical.as_path();
-            record.and_then(|record| paid_elsewhere(service, &record, session, cwd))
+            record.and_then(|record| paid_elsewhere(service, &record, open, cwd))
         } else {
             None
         };
@@ -969,7 +1032,10 @@ impl Manager {
         };
         Some(Reset {
             at,
-            stands: matches!(outcome, Some(Outcome::Waits | Outcome::Held)),
+            stands: matches!(
+                outcome,
+                Some(Outcome::Waits | Outcome::Held | Outcome::Unanswered)
+            ),
             written: process.writer.owner_input().submissions > submissions,
         })
     }
