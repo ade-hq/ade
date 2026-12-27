@@ -225,6 +225,8 @@ The core releases the database lock before asking the system key store. The wind
 
 An agent that works on a key can read it.
 
+The linked key goes only to its own vendor. A launch removes shell settings that can choose another payer or address. If the client's account or project settings select another route, the start is refused and ADE names the file. ADE does not edit it.
+
 An accepted check reports `payer: key` and the models allowed by the vendor for the selected key and usable by the client. When the vendor supplies its organization ID, `Account.payer_ref` contains its last four characters. The vendor does not report a balance on this key. The window links to the vendor's billing console. The account operations belong to the owner. The window and the encrypted connection from a paired phone may submit a key. The home-network page cannot submit one because that connection uses plain HTTP.
 
 A key that ADE meets in a folder or in the environment is never copied into the store and never turns spending on.

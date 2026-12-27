@@ -60,6 +60,11 @@ function unusableText(
   code: string,
   details: Record<string, unknown>,
 ): string | undefined {
+  if (code === "account_unusable" && details.reason === "key_route") {
+    return typeof details.path === "string"
+      ? text.unusableKeyRoute(details.path)
+      : text.unusable.key_route;
+  }
   return code === "account_unusable" && typeof details.reason === "string"
     ? text.unusable[details.reason]
     : undefined;

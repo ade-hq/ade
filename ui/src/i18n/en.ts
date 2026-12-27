@@ -1075,6 +1075,8 @@ export const en = {
       wentOnSet: (model: string, before: string) =>
         `The agent went on with ${model} from OpenCode's settings. Before the restart it ran on ${before}.`,
     },
+    unusableKeyRoute: (path: string) =>
+      `The settings in ${path} prevent this key from starting on its vendor.`,
     /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
     unusable: {
       home_missing:
@@ -1092,6 +1094,8 @@ export const en = {
       key_removing: "Wait for key removal to finish.",
       key_rejected: "The vendor rejected this key.",
       key_spending_off: "Set a spending limit before starting on this key.",
+      key_route:
+        "The client settings prevent this key from starting on its vendor.",
       // ADE-183: a start the ceiling or the project's share holds (accounts.md 4.4).
       ceiling_reached:
         "The account reached the ceiling set for its subscription: no new sessions start on it until the limit resets",

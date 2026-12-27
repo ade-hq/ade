@@ -139,6 +139,82 @@ fn owned_key_launches_strip_shell_routes_and_record_the_remaining_names() {
     }
 }
 
+fn owned_key_refuses_file(client: AccountClient, file: &str, content: impl FnOnce(&str) -> String) {
+    let files = Files::new();
+    let home = files.path("home");
+    let cwd = files.path("worktree");
+    let checkout = files.path("main");
+    let admin = checkout.join(".git/worktrees/worktree");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir_all(&admin).unwrap();
+    fs::write(checkout.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(admin.join("commondir"), "../..\n").unwrap();
+    fs::write(cwd.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+
+    let vendor = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    vendor.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", vendor.local_addr().unwrap());
+    let config = content(&url);
+    let path = files.path(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, &config).unwrap();
+
+    let shown = owned_key_settings(&files.fs, client, &home, &cwd, &Environment::new());
+    let Err(NoPlan::Named(named)) = shown else {
+        panic!("owned key launch should refuse the settings file");
+    };
+    assert_eq!(
+        Path::new(named.path.as_deref().unwrap())
+            .canonicalize()
+            .unwrap(),
+        path.canonicalize().unwrap(),
+    );
+    assert!(fs::read(&path).unwrap() == config.as_bytes());
+    assert_eq!(vendor.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+}
+
+#[test]
+fn a_claude_key_refuses_the_address_in_its_account_settings() {
+    owned_key_refuses_file(AccountClient::ClaudeCode, "home/settings.json", |url| {
+        json!({"env": {"ANTHROPIC_BASE_URL": url}}).to_string()
+    });
+}
+
+#[test]
+fn a_claude_key_refuses_the_address_in_its_project_settings() {
+    owned_key_refuses_file(
+        AccountClient::ClaudeCode,
+        "worktree/.claude/settings.json",
+        |url| json!({"env": {"ANTHROPIC_BASE_URL": url}}).to_string(),
+    );
+}
+
+#[test]
+fn a_claude_key_refuses_the_address_in_the_main_checkouts_local_settings() {
+    owned_key_refuses_file(
+        AccountClient::ClaudeCode,
+        "main/.claude/settings.local.json",
+        |url| json!({"env": {"ANTHROPIC_BASE_URL": url}}).to_string(),
+    );
+}
+
+#[test]
+fn a_codex_key_refuses_the_address_in_its_config_file() {
+    owned_key_refuses_file(AccountClient::Codex, "home/config.toml", |url| {
+        format!("openai_base_url = {url:?}\n")
+    });
+}
+
+#[test]
+fn a_codex_key_refuses_the_address_in_the_selected_profile() {
+    owned_key_refuses_file(AccountClient::Codex, "home/config.toml", |url| {
+        format!(
+            "profile = 'other'\n[profiles.other]\nmodel_provider = 'other'\n[model_providers.other]\nbase_url = {url:?}\n"
+        )
+    });
+}
+
 #[test]
 fn a_settings_file_is_named_with_what_pays_there() {
     let files = Files::new();

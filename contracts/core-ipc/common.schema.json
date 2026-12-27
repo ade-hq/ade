@@ -1389,12 +1389,14 @@
                       "key_locked",
                       "key_rejected",
                       "key_spending_off",
+                      "key_route",
                       "key_in_use"
                     ]
                   },
                   "limit_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
                   "percent": { "type": "integer", "minimum": 0, "maximum": 100 },
                   "window": { "type": "string", "maxLength": 64 },
+                  "path": { "$ref": "#/$defs/DisplayPath" },
                   "resets_at": { "$ref": "#/$defs/Timestamp" },
                   "until": { "description": "account_held: when the hold ends (pick.md).", "$ref": "#/$defs/Timestamp" }
                 }

@@ -4313,6 +4313,7 @@ fn plan_launch(
             .account(&account.account_id)
             .map_err(store_failure)?
             .ok_or_else(|| not_found("account", &account.account_id))?;
+        drop(store);
         if record.account.key.is_some() {
             if role.client == AccountClient::ClaudeCode {
                 plan.install_account_key_helper(&forwarder)
@@ -4320,6 +4321,14 @@ fn plan_launch(
                 plan.install_codex_account_key_helper(&forwarder)
             }
             .map_err(|cause| not_launched(role.client, &cause))?;
+            crate::accounts::billing_route::require_owned_key_route(
+                service,
+                role.client,
+                &account.account_id,
+                &home,
+                cwd,
+                &plan.spec.env,
+            )?;
         }
     }
     if let Some(data) = codex_hook_data {

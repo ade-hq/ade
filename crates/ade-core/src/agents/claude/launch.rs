@@ -772,11 +772,15 @@ pub(crate) const LOCAL_SETTINGS: &str = ".claude/settings.local.json";
 /// linked worktree too (2.1.211). `None` where `cwd` is that checkout.
 pub(crate) fn local_settings_root(cwd: &Path, env: &Environment) -> Option<PathBuf> {
     // Not on Windows, and not for a repository that is the home directory itself.
-    main_checkout(cwd).filter(|root| {
-        root != cwd
-            && host_os() != HostOs::Windows
-            && env.get(OsStr::new("HOME")).map(Path::new) != Some(root)
-    })
+    if host_os() == HostOs::Windows {
+        return None;
+    }
+    linked_main_checkout(cwd, env)
+}
+
+pub(crate) fn linked_main_checkout(cwd: &Path, env: &Environment) -> Option<PathBuf> {
+    main_checkout(cwd)
+        .filter(|root| root != cwd && env.get(OsStr::new("HOME")).map(Path::new) != Some(root))
 }
 
 /// The settings files the person can write, the strongest first, and whether each lies in the

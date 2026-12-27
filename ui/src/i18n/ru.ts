@@ -1076,6 +1076,8 @@ export const ru: typeof en = {
         `Агент продолжил на модели ${model} из настроек OpenCode. До перезапуска работала ${before}.`,
     },
     /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
+    unusableKeyRoute: (path) =>
+      `Настройки в ${path} мешают запуску с ключом у его поставщика.`,
     unusable: {
       home_missing:
         "Папки аккаунта нет: её удалили, переместили или это не папка",
@@ -1092,6 +1094,7 @@ export const ru: typeof en = {
       key_removing: "Дождитесь удаления ключа.",
       key_rejected: "Поставщик отклонил этот ключ.",
       key_spending_off: "Задайте предел расходов перед запуском на этом ключе.",
+      key_route: "Настройки клиента мешают запуску с ключом у его поставщика.",
       // ADE-183: a start the ceiling or the project's share holds (accounts.md 4.4).
       ceiling_reached:
         "Аккаунт дошёл до потолка, заданного для подписки: новые сессии на нём не запускаются до сброса лимита",

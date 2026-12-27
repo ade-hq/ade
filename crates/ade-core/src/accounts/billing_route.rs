@@ -8,13 +8,16 @@ use std::{
 
 use ade_platform::Environment;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
     agents::claude,
     homes::{HomeFs, StdFs, fs::EntryKind, guard::Guard},
     supervisor::Service,
-    wire::accounts::{AccountClient, PaidElsewhere, PaidElsewhereKind as Kind},
+    wire::{
+        accounts::{AccountClient, PaidElsewhere, PaidElsewhereKind as Kind},
+        common::ErrorCode,
+    },
 };
 
 #[cfg(test)]
@@ -46,6 +49,7 @@ const CLAUDE_ROUTE: &[&str] = &[
 const CLAUDE_FEDERATION: &[&str] = &["ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_CONFIG_DIR"];
 /// What a launch takes out of the environment before Codex starts is not here.
 const CODEX_ROUTE: &[&str] = &["OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
+const CODEX_OWNED_PROVIDER: &str = "adehq_key";
 
 /// Why the plan is not shown to pay for a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -253,11 +257,85 @@ pub(crate) fn owned_key_environment(client: AccountClient, env: &mut Environment
             }
         }
         AccountClient::Codex => {
-            for name in CODEX_ROUTE.iter().copied().chain(["OPENAI_API_KEY"]) {
+            for name in CODEX_ROUTE.iter().copied().chain([
+                "OPENAI_API_KEY",
+                "CODEX_PROFILE",
+                "CODEX_CONFIG",
+            ]) {
                 env.remove(OsStr::new(name));
             }
         }
         _ => {}
+    }
+}
+
+pub(crate) fn require_owned_key_route(
+    service: &Service,
+    client: AccountClient,
+    id: &str,
+    home: &Path,
+    cwd: &Path,
+    env: &Environment,
+) -> super::Result<()> {
+    let fs = StdFs::new(service.platform.paths.clone());
+    owned_key_settings(&fs, client, home, cwd, env).map_err(|cause| {
+        let path = match cause {
+            NoPlan::Named(named) => named.path,
+            NoPlan::Unproven => None,
+        };
+        let mut details = json!({"account_id": id, "reason": "key_route"});
+        if let Some(path) = path {
+            details["path"] = json!(path);
+        }
+        crate::ipc::error(
+            ErrorCode::AccountUnusable,
+            "The key cannot start until the settings leave it on its own vendor",
+            false,
+            details,
+        )
+    })
+}
+
+fn owned_key_settings(
+    fs: &dyn HomeFs,
+    client: AccountClient,
+    home: &Path,
+    cwd: &Path,
+    env: &Environment,
+) -> Shown {
+    match client {
+        AccountClient::ClaudeCode => {
+            let mut found = claude_settings(fs, home, cwd, env, false);
+            if ade_platform::host_os() == ade_platform::HostOs::Windows
+                && let Some(main) = claude::linked_main_checkout(cwd, env)
+            {
+                found.push(claude_config(fs, &main, claude::LOCAL_SETTINGS, false));
+            }
+            first_of(found)
+        }
+        AccountClient::Codex => first_of(
+            std::iter::once((home, "config.toml"))
+                .chain(codex_outer_configs(fs, home, cwd))
+                .map(|(root, file)| {
+                    let Some(config) = read_codex_config(fs, root, file)? else {
+                        return Ok(());
+                    };
+                    if config
+                        .get("model_providers")
+                        .and_then(toml::Value::as_table)
+                        .is_some_and(|providers| providers.contains_key(CODEX_OWNED_PROVIDER))
+                    {
+                        return Err(in_file(Kind::Way, &root.join(file)));
+                    }
+                    codex_config_shown(&config, root, file, &mut Vec::new(), true).map_err(
+                        |cause| match cause {
+                            NoPlan::Unproven => in_file(Kind::Way, &root.join(file)),
+                            NoPlan::Named(_) => cause,
+                        },
+                    )
+                }),
+        ),
+        _ => Err(NoPlan::Unproven),
     }
 }
 
@@ -282,8 +360,8 @@ pub(crate) fn owned_codex_provider(forwarder: &Path) -> io::Result<[String; 2]> 
         ),
     ]));
     Ok([
-        "model_provider=\"adehq_key\"".into(),
-        format!("model_providers.adehq_key={settings}"),
+        format!("model_provider=\"{CODEX_OWNED_PROVIDER}\""),
+        format!("model_providers.{CODEX_OWNED_PROVIDER}={settings}"),
     ])
 }
 
@@ -299,7 +377,6 @@ pub(super) fn prepare(
 ) -> Shown {
     let fs = StdFs::new(service.platform.paths.clone());
     let token = whose == Whose::AgentsOwn;
-    let claude_config = |root: &Path, file: &str| claude_config(&fs, root, file, token);
     match client {
         AccountClient::Codex => {
             prepare_codex(&fs, home, cwd, env, codex)?;
@@ -313,21 +390,11 @@ pub(super) fn prepare(
                 CodexBilling::Move { openai } => openai.then_some(()).ok_or(NoPlan::Unproven),
             }
         }
-        AccountClient::ClaudeCode => {
-            let mut found = claude_environment(env);
-            found.push(claude_config(home, "settings.json"));
-            // The client's own copy of what its server sets for an organisation.
-            found.push(claude_config(home, "remote-settings.json"));
-            for root in project_ancestors(cwd) {
-                found.push(claude_config(root, ".claude/settings.json"));
-                found.push(claude_config(root, claude::LOCAL_SETTINGS));
-            }
-            if let Some(root) = claude::local_settings_root(cwd, env) {
-                found.push(claude_config(&root, claude::LOCAL_SETTINGS));
-            }
-            found.extend(claude_managed(&fs, env, token));
-            first_of(found)
-        }
+        AccountClient::ClaudeCode => first_of(
+            claude_environment(env)
+                .into_iter()
+                .chain(claude_settings(&fs, home, cwd, env, token)),
+        ),
         AccountClient::QwenCode => first_of(
             crate::agents::qwen::billing_settings(env, cwd, home)
                 .iter()
@@ -343,6 +410,29 @@ pub(super) fn prepare(
         ),
         AccountClient::Antigravity | AccountClient::OpenCode2 => Err(NoPlan::Unproven),
     }
+}
+
+fn claude_settings(
+    fs: &dyn HomeFs,
+    home: &Path,
+    cwd: &Path,
+    env: &Environment,
+    token: bool,
+) -> Vec<Shown> {
+    let check = |root: &Path, file: &str| claude_config(fs, root, file, token);
+    let mut found = vec![
+        check(home, "settings.json"),
+        check(home, "remote-settings.json"),
+    ];
+    for root in project_ancestors(cwd) {
+        found.push(check(root, ".claude/settings.json"));
+        found.push(check(root, claude::LOCAL_SETTINGS));
+    }
+    if let Some(root) = claude::local_settings_root(cwd, env) {
+        found.push(check(&root, claude::LOCAL_SETTINGS));
+    }
+    found.extend(claude_managed(fs, env, token));
+    found
 }
 
 /// What the environment of a launch names in place of the sign-in.
@@ -531,7 +621,17 @@ fn check_codex_config(
     let Some(config) = read_codex_config(fs, root, file)? else {
         return Ok(());
     };
-    if codex_plan(&config, names) {
+    codex_config_shown(&config, root, file, names, allow_sqlite)
+}
+
+fn codex_config_shown(
+    config: &toml::Table,
+    root: &Path,
+    file: &str,
+    names: &mut Vec<String>,
+    allow_sqlite: bool,
+) -> Shown {
+    if codex_plan(config, names) {
         return if allow_sqlite || !config.contains_key("sqlite_home") {
             Ok(())
         } else {
@@ -548,7 +648,7 @@ fn check_codex_config(
         || ["openai_base_url", "chatgpt_base_url"]
             .iter()
             .any(|key| config.contains_key(*key))
-        || selected_profile(&config).is_some_and(|profile| {
+        || selected_profile(config).is_some_and(|profile| {
             // Codex reads no other key of a profile that says who pays.
             profile
                 .get("model_provider")
