@@ -390,31 +390,26 @@ impl Service {
         row.account.projection = Projection::Ade;
         row.account.key = Some(stored_key(at, slot_id, None));
         row.account.payer_ref = checked.payer_ref.take();
+        let result = object(KeyAdded {
+            account: row.account.clone(),
+            payer: Payer::Key,
+            models: checked.models.clone(),
+            models_error: checked.models_error,
+        });
+        let completion = Completion::Succeeded(result.clone());
         let mut store = handle.lock().expect("store poisoned");
-        let saved = (|| {
-            let result = object(KeyAdded {
-                account: row.account.clone(),
-                payer: Payer::Key,
-                models: checked.models.clone(),
-                models_error: checked.models_error,
-            });
-            self.finish_account_write(
-                &mut store,
-                &receipt,
-                &progress,
-                &result,
-                &[Change::PutAccount(&row)],
-            )?;
-            Ok(result)
-        })();
-        let result = match saved {
-            Ok(result) => result,
-            Err(failure) => {
-                drop(store);
-                self.discard_failed_key_write(&handle, &receipt);
-                return Err(failure);
-            }
-        };
+        if let Err(cause) = store.update_operation(
+            receipt.request.op_id,
+            &progress,
+            Some(&completion),
+            at,
+            &[Change::PutAccount(&row)],
+        ) {
+            drop(store);
+            self.discard_failed_key_write(&handle, &receipt);
+            return Err(store_error(cause));
+        }
+        self.publish_account_receipt(&store, &receipt);
         self.remember_key_access(&row.account.id, slot_id, AccountKeyState::Stored);
         self.remember_key_models(&row, &checked);
         self.added(&row, None);

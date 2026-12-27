@@ -920,9 +920,10 @@ fn claude_config(fs: &dyn HomeFs, root: &Path, file: &str, token: bool) -> Shown
                 .and_then(|(_, value)| value.as_str());
             return Err((kind, route_host(address)));
         }
-        match settings.get("apiKeyHelper") {
-            Some(_) => Err((Kind::KeyCommand, None)),
-            None => Ok(()),
+        match (settings.get("policyHelper"), settings.get("apiKeyHelper")) {
+            (Some(_), _) => Err((Kind::Way, None)),
+            (_, Some(_)) => Err((Kind::KeyCommand, None)),
+            _ => Ok(()),
         }
     })
 }

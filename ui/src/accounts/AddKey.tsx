@@ -209,6 +209,15 @@ export function AddKey(props: {
     if (localNetwork) clearInput();
   });
 
+  createEffect(
+    () => props.cleanupPending,
+    (pendingCleanup, wasPendingCleanup) => {
+      if (wasPendingCleanup && !pendingCleanup && pending()) {
+        void checkReceipt();
+      }
+    },
+  );
+
   async function check() {
     if (!input?.value || checking() || insecure()) return;
     const connected = props.core.terminalClient();

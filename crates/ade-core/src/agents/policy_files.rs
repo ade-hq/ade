@@ -66,8 +66,10 @@ pub(crate) fn claude_registry_policy() -> Option<&'static Path> {
 }
 
 pub(crate) fn policy_user(env: &Environment) -> Option<&OsStr> {
-    env.get(OsStr::new("USER"))
-        .or_else(|| env.get(OsStr::new("LOGNAME")))
+    ["USER", "LOGNAME"]
+        .into_iter()
+        .filter_map(|name| env.get(OsStr::new(name)))
+        .find(|user| !user.is_empty())
         .or_else(|| {
             env.get(OsStr::new("HOME"))
                 .and_then(|home| Path::new(home).file_name())

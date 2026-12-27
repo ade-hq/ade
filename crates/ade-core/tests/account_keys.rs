@@ -219,6 +219,7 @@ fn synthetic_key() -> String {
 struct HoldDeletion {
     store: Arc<dyn SecretStore>,
     partial_listing: bool,
+    hold_after_write: bool,
     held: Mutex<Option<SecretKey>>,
     wait: Option<(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>)>,
     reads: AtomicUsize,
@@ -247,7 +248,11 @@ impl SecretStore for HoldDeletion {
         value: &SecretValue,
         interaction: Interaction,
     ) -> Result<(), PlatformError> {
-        self.store.set(key, label, value, interaction)
+        self.store.set(key, label, value, interaction)?;
+        if self.hold_after_write && key.account.starts_with("account-key:") {
+            *self.held.lock().unwrap() = Some(key.clone());
+        }
+        Ok(())
     }
 
     fn delete(&self, key: &SecretKey, interaction: Interaction) -> Result<bool, PlatformError> {
@@ -438,6 +443,7 @@ fn replacement_does_not_succeed_until_the_previous_entry_is_deleted() {
     let store = Arc::new(HoldDeletion {
         store: platform.secrets.clone(),
         partial_listing: false,
+        hold_after_write: false,
         held: Mutex::new(None),
         wait: None,
         reads: AtomicUsize::new(0),
@@ -514,6 +520,7 @@ fn startup_finishes_a_pending_key_retirement() {
     let held = Arc::new(HoldDeletion {
         store: platform.secrets.clone(),
         partial_listing: false,
+        hold_after_write: false,
         held: Mutex::new(None),
         wait: None,
         reads: AtomicUsize::new(0),
@@ -660,6 +667,84 @@ fn cleanup_keeps_retrying_after_the_first_three_delays_without_an_unlock_prompt(
             .unwrap()
             .is_some()
     );
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn a_failed_key_add_keeps_the_receipt_open_until_the_locked_entry_is_deleted() {
+    let root = tempfile::tempdir().unwrap();
+    let stand_in = synthetic_key();
+    let vendor = Vendor::start(vec![(&stand_in, 200)]);
+    let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+    let held = Arc::new(HoldDeletion {
+        store: platform.secrets.clone(),
+        partial_listing: false,
+        hold_after_write: true,
+        held: Mutex::new(None),
+        wait: None,
+        reads: AtomicUsize::new(0),
+    });
+    platform.secrets = held.clone();
+    let (mut core, machine, mut stream) = serve(platform, machine, &vendor);
+    let database = core.client.paths.dirs().state.join("ade.sqlite3");
+    let db = rusqlite::Connection::open(database).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fixture_save_failure BEFORE INSERT ON accounts
+         BEGIN SELECT RAISE(ABORT, 'fixture account save failure'); END;",
+    )
+    .unwrap();
+    drop(db);
+
+    let op = Uuid::now_v7();
+    let added = write(
+        &core,
+        &mut *stream,
+        "account.key_add",
+        op,
+        json!({"client": "claude_code", "key": stand_in}),
+    );
+    assert_eq!(added["ok"], false);
+    let receipt = core.request(&mut *stream, 3, "operation.get", json!({"op_id": op}));
+    assert_eq!(
+        receipt["result"]["operation"]["state"], "running",
+        "the failed add must stay running while its written key cannot be deleted"
+    );
+    let listed = core.request(&mut *stream, 4, "account.list", json!({}));
+    assert_eq!(listed["result"]["accounts"], json!([]));
+    assert_eq!(
+        listed["result"]["pending_key_adds"],
+        json!([{"op_id": op, "vendor": "anthropic"}])
+    );
+    let entry = held
+        .held
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("the key was written");
+    assert!(held.get(&entry, Interaction::NotAllowed).unwrap().is_some());
+
+    *held.held.lock().unwrap() = None;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let receipt = core.request(&mut *stream, 5, "operation.get", json!({"op_id": op}));
+        let operation = &receipt["result"]["operation"];
+        if operation["state"] == "failed" {
+            assert_eq!(operation["error"]["code"], "interrupted");
+            break;
+        }
+        assert_eq!(operation["state"], "running");
+        assert!(
+            Instant::now() < deadline,
+            "the failed add's key was never deleted"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(held.get(&entry, Interaction::NotAllowed).unwrap().is_none());
+    let listed = core.request(&mut *stream, 6, "account.list", json!({}));
+    assert!(listed["result"]["pending_key_adds"].is_null());
+    assert_eq!(machine.prompts_shown(), 0);
     core.stop(&mut *stream);
     vendor.finish();
 }
@@ -919,6 +1004,7 @@ fn a_waiting_key_store_leaves_the_project_list_available() {
     let store = Arc::new(HoldDeletion {
         store: platform.secrets.clone(),
         partial_listing: false,
+        hold_after_write: false,
         held: Mutex::new(None),
         wait: Some((entered, Mutex::new(release))),
         reads: AtomicUsize::new(0),
@@ -1208,6 +1294,7 @@ fn a_partial_listing_refuses_deletion_and_keeps_the_selected_key() {
     let store = Arc::new(HoldDeletion {
         store: platform.secrets.clone(),
         partial_listing: true,
+        hold_after_write: false,
         held: Mutex::new(None),
         wait: None,
         reads: AtomicUsize::new(0),
@@ -1359,6 +1446,7 @@ fn a_locked_store_is_asked_once_on_startup_for_all_owned_keys() {
     let store = Arc::new(HoldDeletion {
         store: platform.secrets.clone(),
         partial_listing: false,
+        hold_after_write: false,
         held: Mutex::new(None),
         wait: None,
         reads: AtomicUsize::new(0),
