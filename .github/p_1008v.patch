@@ -61,10 +61,10 @@ index 4e972a7ab..2883e638b 100644
 +}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed/one_after_another.rs b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed/one_after_another.rs
 new file mode 100644
-index 000000000..0ab709835
+index 000000000..eab84f29d
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed/one_after_another.rs
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,191 @@
 +//! The client of one account does not say for long who is signed in, and an agent waits for it. The
 +//! other starts of the project do not wait with it (docs/contracts/accounts.md 3.4).
 +use super::*;
@@ -217,8 +217,9 @@ index 000000000..0ab709835
 +    }
 +}
 +
-+/// Event: the person chooses another account while the first one's client is asked, so the start is
-+/// to choose again. Before it does, they stop the agent or remove it.
++/// Event: the person chooses another account while the first one's client is asked, or another title
++/// for an agent that goes on with its conversation, so the start is to choose again. Before it does,
++/// they stop the agent or remove it.
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 +async fn a_stop_before_the_start_chooses_again_wins_over_it() {
 +    for (road, op, refusal) in ENDS {
@@ -227,8 +228,16 @@ index 000000000..0ab709835
 +        let person = case.core.owner().await;
 +        let waits = Asked::begins(&case, lead, asks, &case.own).await;
 +        let gate = case.core.service().pty.park_choice();
-+        super::super::super::choice::choose(&case.core, &role.started["role"]["id"], &case.other);
-+        let before = asked_who(&case.other);
++        let id = &role.started["role"]["id"];
++        if road == Road::Resumed {
++            // Another account would have the conversation moved, which is a road of its own.
++            let title = "UPDATE roles SET title = 'renamed' WHERE id = ?1";
++            assert_eq!(case.core.db().execute(title, [id.as_str()]).unwrap(), 1);
++        } else {
++            super::super::super::choice::choose(&case.core, id, &case.other);
++        }
++        let asked = || [asked_who(&case.own), asked_who(&case.other)];
++        let before = asked();
 +        *case.answer.lock().unwrap() = Some("claude.ai");
 +        assert!(
 +            gate.parks_within(BOUND),
@@ -243,11 +252,7 @@ index 000000000..0ab709835
 +            answer["error"]["code"], refusal,
 +            "the start goes on after {op}, {road:?}: {answer}"
 +        );
-+        assert_eq!(
-+            asked_who(&case.other),
-+            before,
-+            "{road:?}: asked for nothing"
-+        );
++        assert_eq!(asked(), before, "{road:?}: asked for nothing");
 +        case.nobody_launched();
 +    }
 +}
