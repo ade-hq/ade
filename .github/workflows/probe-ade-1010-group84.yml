@@ -8,7 +8,7 @@ env:
   CARGO_INCREMENTAL: "1"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
-  DELIVERY: 8ae0cf174c4b6e6901670ab2a52d549947508f7c
+  DELIVERY: e479c85ef552371116e8ba675ec19ef299f30f77
 jobs:
   clippy:
     name: Workspace and loopback Clippy
