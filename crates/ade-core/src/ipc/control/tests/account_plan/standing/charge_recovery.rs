@@ -8,6 +8,48 @@ fn look(core: &Core) {
     crate::supervisor::duty::tick(&core.service());
 }
 
+/// Other account tests use an empty .git placeholder. Reconciliation at startup
+/// needs a real repository in that same folder.
+fn recovery_repo(core: &Core) {
+    let root = core.root.path().canonicalize().unwrap();
+    let config = root.join("recovery-gitconfig");
+    fs::write(&config, "").unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(root.join("team"))
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "--quiet", "--template=", "--initial-branch=main"]);
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "Fixture",
+    ]);
+}
+
+async fn restart_and_look(core: &mut Core) {
+    core.restart();
+    let _owner = core.owner().await;
+    look(core);
+}
+
 async fn recover_after_reboot(owner: &mut Client, started: &Value) {
     ok(&owner.req("role.recovery.set", json!({
         "role_id":started["role"]["id"], "on_reboot":true, "on_reset":false, "on_crash":false,
@@ -50,6 +92,7 @@ async fn claude_wait_scene() -> (Core, Arc<Vendor>, Client, Pair) {
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
     let scene = with_pair(core).await;
+    recovery_repo(&scene.0);
     scene.1.updated.store(true, Ordering::SeqCst);
     scene.1.says(30, now() + 60 * MINUTE);
     scene
@@ -82,12 +125,8 @@ async fn know_charges(owner: &mut Client, account: &Account, answer: &str) {
 
 fn waiting_role(core: &Core, started: &Value) -> crate::store::Episode {
     let id = started["role"]["id"].as_str().unwrap();
-    let waiting = store(core)
-        .lock()
-        .unwrap()
-        .open_episode(id)
-        .unwrap()
-        .expect("silence keeps the recovery open");
+    let waiting = store(core).lock().unwrap().open_episode(id);
+    let waiting = waiting.unwrap().expect("silence keeps the recovery open");
     assert_eq!(waiting.wait_reason.as_deref(), Some(WAIT));
     waiting
 }
@@ -105,8 +144,7 @@ async fn silent_charge_read_retries_once_for_two_recoveries_after_a_restart() {
     }
     know_charges(&mut owner, account, "unknown").await;
     let before = vendor.asked_of(account);
-    core.restart();
-    look(&core);
+    restart_and_look(&mut core).await;
 
     for (started, _) in &agents {
         let record = waiting_role(&core, started);
@@ -121,8 +159,7 @@ async fn silent_charge_read_retries_once_for_two_recoveries_after_a_restart() {
     let first = next_look(&core, account);
     assert_eq!(first.1 - first.0, MINUTE);
 
-    core.restart();
-    look(&core);
+    restart_and_look(&mut core).await;
     assert_eq!(next_look(&core, account), first, "restart kept the cadence");
     assert_eq!(vendor.asked_of(account), before + 1);
 
@@ -155,8 +192,7 @@ async fn silent_charge_read_retries_once_for_two_recoveries_after_a_restart() {
         notices + 1,
         "one notice for both roles"
     );
-    core.restart();
-    look(&core);
+    restart_and_look(&mut core).await;
     assert_eq!(
         traced(&core, delivery),
         notices + 1,
@@ -186,6 +222,81 @@ async fn silent_charge_read_retries_once_for_two_recoveries_after_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_charge_wait_notice_names_its_only_agent_and_opens_that_tab() {
+    if !has_a_probe() {
+        return;
+    }
+    assert_charge_wait_notice(
+        &["one"],
+        "en",
+        "one, team",
+        "Claude Code has not said for half an hour whether “first” has extra charges. adehq will ask again, or start the agent yourself.",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_charge_wait_notice_counts_three_agents_and_opens_the_first() {
+    if !has_a_probe() {
+        return;
+    }
+    assert_charge_wait_notice(
+        &["one", "two", "three"],
+        "ru",
+        "Агенты ждут: 3",
+        "Claude Code полчаса не отвечает, есть ли доплата на «first». adehq спросит ещё, или запустите сами.",
+    )
+    .await;
+}
+
+async fn assert_charge_wait_notice(keys: &[&str], language: &str, title: &str, text: &str) {
+    let (mut core, _, mut owner, pair) = claude_wait_scene().await;
+    let account = &pair.first;
+    let mut agents = Vec::new();
+    for key in keys {
+        agents.push(start_claude_for_reboot(&core, &mut owner, &pair, key).await);
+    }
+    know_charges(&mut owner, account, "unknown").await;
+    restart_and_look(&mut core).await;
+    let first = agents
+        .iter()
+        .map(|(started, _)| waiting_role(&core, started))
+        .min_by_key(|episode| (episode.opened_at, episode.id.clone()))
+        .unwrap();
+    let service = core.service();
+    let paths = service.platform.paths.as_ref();
+    crate::lan::records::save_json(
+        paths,
+        &paths.dirs().state.join("ui-settings.json"),
+        &json!({"language":language}),
+    )
+    .unwrap();
+    service.notifications.test_capture(&service);
+    core.db()
+        .execute(
+            "UPDATE accounts SET extra_charge_evidence = json_set(extra_charge_evidence,
+                '$.recovery_wait.started_at', ?2) WHERE id = ?1",
+            params![account.id, now() - 30 * MINUTE],
+        )
+        .unwrap();
+    look(&core);
+    look(&core);
+    let notices = service.notifications.test_desktop_notices();
+    assert_eq!(notices.len(), 1, "one charge notice for the account");
+    let notice = &notices[0];
+    assert_eq!(notice.title, title, "charge notice title");
+    assert_eq!(notice.text, text, "charge notice body");
+    assert_eq!(
+        notice.address,
+        Some(format!(
+            "?project={}&tab=worktree&terminal={}",
+            pair.project, first.terminal_id
+        )),
+        "pressing the charge notice opens the first waiting agent"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn switching_off_the_waiting_recovery_prevents_its_charge_notice() {
     if !has_a_probe() {
         return;
@@ -194,8 +305,7 @@ async fn switching_off_the_waiting_recovery_prevents_its_charge_notice() {
     let account = &pair.first;
     let (started, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "worker").await;
     know_charges(&mut owner, account, "unknown").await;
-    core.restart();
-    look(&core);
+    restart_and_look(&mut core).await;
     let waiting = waiting_role(&core, &started);
     let mut owner = core.owner().await;
     ok(&owner
@@ -239,8 +349,7 @@ async fn stopping_or_removing_the_last_waiter_resets_the_charge_retry_interval()
         let account = &pair.first;
         let (old, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "old").await;
         know_charges(&mut owner, account, "unknown").await;
-        core.restart();
-        look(&core);
+        restart_and_look(&mut core).await;
         let old_episode = waiting_role(&core, &old);
         move_due_look_into_the_past(&core, account, 1);
         look(&core);
@@ -269,8 +378,7 @@ async fn stopping_or_removing_the_last_waiter_resets_the_charge_retry_interval()
         let (new, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "new").await;
         know_charges(&mut owner, account, "unknown").await;
         let before = vendor.asked_of(account);
-        core.restart();
-        look(&core);
+        restart_and_look(&mut core).await;
         waiting_role(&core, &new);
         let (asked_at, next_at) = next_look(&core, account);
         assert_eq!(
@@ -305,6 +413,7 @@ async fn a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait(
     core.service().pty.test_queue_turn_gates();
     let mut owner = core.owner().await;
     let project = core.project("team");
+    recovery_repo(&core);
     let account = Account::create_codex(&mut owner, "only").await;
     account.catalogue(&["gpt-6.2-sol"]);
     crate::ipc::control::tests::account_plan::paid_sign_in::trust_hooks(&core, &account);
@@ -324,14 +433,11 @@ async fn a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait(
         )
         .await);
     let before = requests.load(Ordering::SeqCst);
-    core.restart();
-    look(&core);
+    restart_and_look(&mut core).await;
 
     let role = started["role"]["id"].as_str().unwrap();
-    let waiting = store(&core)
-        .lock()
-        .unwrap()
-        .open_episode(role)
+    let waiting = store(&core).lock().unwrap().open_episode(role);
+    let waiting = waiting
         .unwrap()
         .expect("a missing credits block keeps recovery open");
     assert_eq!(waiting.wait_reason.as_deref(), Some(WAIT));

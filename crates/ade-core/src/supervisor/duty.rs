@@ -5,7 +5,7 @@
 //! to the project's PM and, on a give-up, to the owner.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -263,11 +263,9 @@ pub(crate) fn tick(service: &Arc<Service>) {
         }
     };
     let mut stepped = false;
-    let mut charge_waiters = Vec::new();
+    let mut charge_waiters = false;
     for episode in episodes {
-        if episode.wait_reason.as_deref() == Some(EXTRA_CHARGES_UNANSWERED) {
-            charge_waiters.push(episode.role_id.clone());
-        }
+        charge_waiters |= episode.wait_reason.as_deref() == Some(EXTRA_CHARGES_UNANSWERED);
         let due = match episode.state {
             EpisodeState::Waiting if duty_roles.contains(&episode.role_id) => {
                 at >= episode.deadline_at
@@ -286,7 +284,9 @@ pub(crate) fn tick(service: &Arc<Service>) {
             }
         }
     }
-    notify_charge_waiters(service, &store, charge_waiters, at);
+    if charge_waiters {
+        notify_charge_waiters(service, &store, at);
+    }
     continuation::tick(service, &store);
     if stepped {
         // Publish the PM notices the steps committed.
@@ -295,54 +295,71 @@ pub(crate) fn tick(service: &Arc<Service>) {
     deliver_owner_notices(service, &store);
 }
 
-fn notify_charge_waiters(
-    service: &Arc<Service>,
-    store: &Mutex<Store>,
-    roles: Vec<String>,
-    at: i64,
-) {
-    for role in roles {
-        let pending = (|| -> Result<_> {
-            let db = store.lock().expect("store poisoned");
-            let Some(episode) = db.open_episode(&role)? else {
-                return Ok(None);
-            };
-            let Some(id) = episode.account_id.as_deref().filter(|_| {
-                episode.state == EpisodeState::Waiting
-                    && episode.wait_reason.as_deref() == Some(EXTRA_CHARGES_UNANSWERED)
-            }) else {
-                return Ok(None);
-            };
-            let Some(row) = db
-                .account(id)?
-                .filter(|row| row.account.overage == AccountOverage::Unknown)
-            else {
-                return Ok(None);
-            };
-            let Some(mut wait) = row.extra_charge_recovery_wait().cloned().filter(|wait| {
-                !wait.notified && at.saturating_sub(wait.started_at) >= CHARGE_WAIT_NOTICE_MS
-            }) else {
-                return Ok(None);
-            };
-            wait.notified = true;
-            db.save_extra_charge_recovery_wait(&row, Some(wait))?;
-            Ok(Some((episode, row.account)))
-        })();
-        match pending {
-            Ok(Some((episode, account))) => {
-                let link = service
-                    .remote
-                    .terminal_link(&episode.terminal_id, &episode.project_id);
-                service.notifications.recovery_waiting_for_charges(
-                    service,
-                    account.label,
-                    account.client,
-                    link,
-                );
+fn notify_charge_waiters(service: &Arc<Service>, store: &Mutex<Store>, at: i64) {
+    let pending = {
+        let db = store.lock().expect("store poisoned");
+        let Ok(episodes) = db.open_episodes() else {
+            service.trace("recovery.read_failed");
+            return;
+        };
+        // The store returns the oldest open episode first, including across projects.
+        let mut waiting = BTreeMap::new();
+        for episode in episodes {
+            if episode.state == EpisodeState::Waiting
+                && episode.wait_reason.as_deref() == Some(EXTRA_CHARGES_UNANSWERED)
+                && let Some(id) = &episode.account_id
+            {
+                let (_, count) = waiting.entry(id.clone()).or_insert_with(|| (episode, 0));
+                *count += 1;
             }
-            Ok(None) => {}
-            Err(_) => service.trace("recovery.notify_mark_failed"),
         }
+        let mut pending = Vec::new();
+        for (id, (first, count)) in waiting {
+            let notice = (|| -> Result<_> {
+                let Some(row) = db
+                    .account(&id)?
+                    .filter(|row| row.account.overage == AccountOverage::Unknown)
+                else {
+                    return Ok(None);
+                };
+                let Some(mut wait) = row.extra_charge_recovery_wait().cloned().filter(|wait| {
+                    !wait.notified && at.saturating_sub(wait.started_at) >= CHARGE_WAIT_NOTICE_MS
+                }) else {
+                    return Ok(None);
+                };
+                let single = if count == 1 {
+                    let (Some(role), Some(project)) = (
+                        db.role_record(&first.role_id, true)?,
+                        db.project(&first.project_id)?,
+                    ) else {
+                        return Ok(None);
+                    };
+                    Some((role.shown_title().to_owned(), project.name))
+                } else {
+                    None
+                };
+                wait.notified = true;
+                db.save_extra_charge_recovery_wait(&row, Some(wait))?;
+                Ok(Some((first, count, row.account, single)))
+            })();
+            match notice {
+                Ok(Some(notice)) => pending.push(notice),
+                Ok(None) => {}
+                Err(_) => service.trace("recovery.notify_mark_failed"),
+            }
+        }
+        pending
+    };
+    for (first, count, account, single) in pending {
+        service.notifications.recovery_waiting_for_charges(
+            service,
+            &account,
+            count,
+            single
+                .as_ref()
+                .map(|(agent, project)| (agent.as_str(), project.as_str())),
+            (&first.terminal_id, &first.project_id),
+        );
     }
 }
 
