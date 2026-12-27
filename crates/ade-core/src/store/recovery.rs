@@ -428,12 +428,12 @@ impl Store {
         .unwrap_or_default())
     }
 
-    /// Failed episodes whose owner notification was allocated and not yet delivered.
+    /// Closed episodes whose owner notification was allocated and not yet delivered.
     pub(crate) fn undelivered_owner_notices(&self) -> Result<Vec<Episode>, StoreError> {
         read_many(
             &self.connection,
             "SELECT * FROM recovery_episodes
-             WHERE state = 'failed' AND notice_id IS NOT NULL AND notified_at IS NULL",
+             WHERE state IN ('failed', 'recovered') AND notice_id IS NOT NULL AND notified_at IS NULL",
             [],
             episode,
         )
@@ -710,10 +710,25 @@ impl Store {
         };
         let open = self.open_episode(role)?;
         let last = self.last_episode(role)?.and_then(|episode| {
+            let successor_charges =
+                crate::wire::agents::RecoverySuccessorCharges::from_stored_reason(
+                    episode.reason.as_deref(),
+                );
+            let replacement_generation =
+                crate::supervisor::recovery_reason::FreshAfterBilling::from_reason(
+                    episode.reason.as_deref(),
+                )
+                .and(episode.target_generation);
             Some(RecoveryLast {
                 outcome: episode.outcome()?,
                 cause: episode.cause,
-                reason: episode.reason.clone(),
+                reason: if successor_charges.is_some() {
+                    Some(crate::wire::agents::RecoverySuccessorCharges::display_reason().into())
+                } else {
+                    episode.reason
+                },
+                successor_charges,
+                replacement_generation,
                 at: timestamp(episode.closed_at?),
             })
         });

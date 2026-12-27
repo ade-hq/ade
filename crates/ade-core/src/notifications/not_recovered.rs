@@ -3,7 +3,14 @@
 use std::{borrow::Cow, sync::Arc};
 
 use super::{Asks, Language, Notifications, client_name};
-use crate::{remote, supervisor::Service, wire::accounts::Account, wire::agents::AccountClient};
+use crate::{
+    remote,
+    supervisor::{Service, recovery_reason::FreshAfterBilling},
+    wire::{
+        accounts::Account,
+        agents::{AccountClient, RecoveryChargeGroup, RecoverySuccessorCharges},
+    },
+};
 
 impl Notifications {
     pub(crate) fn recovery_waiting_for_charges(
@@ -43,6 +50,53 @@ impl Notifications {
             service.remote.terminal_link(terminal, project),
             label,
             Some(remote::terminal_address(terminal, project)),
+        );
+    }
+
+    pub(crate) fn recovery_replaced(
+        &self,
+        service: &Arc<Service>,
+        (project, role): (Option<String>, Option<String>),
+        outcome: FreshAfterBilling,
+        link: Option<String>,
+    ) {
+        let language = Language::chosen(service);
+        let (unnamed, text) = match language {
+            Language::English => ("A role", outcome.english()),
+            Language::Russian => ("Роль", outcome.russian()),
+        };
+        let project = project.as_deref().unwrap_or("adehq");
+        let role = role.as_deref().unwrap_or(unnamed);
+        self.deliver(
+            service,
+            language,
+            (format!("{role}, {project}"), text.into()),
+            link,
+        );
+    }
+
+    pub(crate) fn recovery_successor_charges(
+        &self,
+        service: &Arc<Service>,
+        (project, role): (Option<String>, Option<String>),
+        charges: &RecoverySuccessorCharges,
+        link: Option<String>,
+    ) {
+        let language = Language::chosen(service);
+        let unnamed = match language {
+            Language::English => "A role",
+            Language::Russian => "Роль",
+        };
+        let project = project.as_deref().unwrap_or("adehq");
+        let role = role.as_deref().unwrap_or(unnamed);
+        self.deliver(
+            service,
+            language,
+            (
+                format!("{role}, {project}"),
+                successor_charge_words(charges, language),
+            ),
+            link,
         );
     }
 
@@ -110,6 +164,64 @@ impl Notifications {
             link,
         );
     }
+}
+
+pub(crate) fn successor_charge_words(
+    charges: &RecoverySuccessorCharges,
+    language: Language,
+) -> String {
+    let possible = charge_names(&charges.possible, language);
+    let unchecked = charge_names(&charges.unchecked, language);
+    match language {
+        Language::English => {
+            let details = match (possible.is_empty(), unchecked.is_empty()) {
+                (true, _) => {
+                    format!("it was not checked whether {unchecked} can have extra charges")
+                }
+                (_, true) => format!("extra charges are possible on {possible}"),
+                _ => format!(
+                    "extra charges are possible on {possible} and were not checked on {unchecked}"
+                ),
+            };
+            format!(
+                "The agent was not restored: it could not be confirmed that a subscription pays for the previous conversation, and {details}. Start the agent yourself."
+            )
+        }
+        Language::Russian => {
+            let details = match (possible.is_empty(), unchecked.is_empty()) {
+                (true, _) => format!("возможна ли доплата на {unchecked}, не проверено"),
+                (_, true) => format!("на {possible} возможна доплата"),
+                _ => format!("на {possible} возможна доплата, на {unchecked} она не проверена"),
+            };
+            format!(
+                "Агент не восстановлен: не удалось подтвердить, что за прежний разговор платит подписка, а {details}. Запустите агента сами."
+            )
+        }
+    }
+}
+
+fn charge_names(group: &RecoveryChargeGroup, language: Language) -> String {
+    let names: Vec<_> = group
+        .names
+        .iter()
+        .map(|name| match language {
+            Language::English => format!("“{name}”"),
+            Language::Russian => format!("«{name}»"),
+        })
+        .collect();
+    let join = match language {
+        Language::English => " and ",
+        Language::Russian => " и ",
+    };
+    if group.more == 0 {
+        return names.join(join);
+    }
+    let more = group.more;
+    let more = match language {
+        Language::English => format!("{more} more"),
+        Language::Russian => format!("ещё {more}"),
+    };
+    format!("{}{join}{more}", names.join(", "))
 }
 
 /// The window's words for the codes that a failed recovery can have (`control.recovery.reasons` in

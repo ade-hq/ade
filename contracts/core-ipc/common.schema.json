@@ -2765,6 +2765,16 @@
                 "outcome": { "enum": ["recovered", "failed", "cancelled"] },
                 "cause": { "$ref": "#/$defs/RecoveryCause" },
                 "reason": { "oneOf": [{ "type": "string", "maxLength": 64 }, { "type": "null" }] },
+                "replacement_generation": { "type": "integer", "minimum": 1 },
+                "successor_charges": {
+                  "type": "object",
+                  "required": ["possible", "unchecked"],
+                  "properties": {
+                    "possible": { "$ref": "#/$defs/RecoveryChargeGroup" },
+                    "unchecked": { "$ref": "#/$defs/RecoveryChargeGroup" }
+                  },
+                  "additionalProperties": false
+                },
                 "at": { "$ref": "#/$defs/Timestamp" }
               },
               "additionalProperties": false
@@ -2780,6 +2790,15 @@
           "description": "The account whose sign-in the waiting recovery needs, present only with waiting: sign_in.",
           "$ref": "#/$defs/Uuid7"
         }
+      },
+      "additionalProperties": false
+    },
+    "RecoveryChargeGroup": {
+      "type": "object",
+      "required": ["names", "more"],
+      "properties": {
+        "names": { "type": "array", "items": { "type": "string" }, "maxItems": 2 },
+        "more": { "type": "integer", "minimum": 0 }
       },
       "additionalProperties": false
     },

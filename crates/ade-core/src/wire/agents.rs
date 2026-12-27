@@ -663,7 +663,25 @@ pub struct RecoveryLast {
     pub outcome: RecoveryOutcome,
     pub cause: RecoveryCause,
     pub reason: Option<String>,
+    /// Accounts ruled out only by their extra charges after a refused subscription resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub successor_charges: Option<RecoverySuccessorCharges>,
+    /// The new generation where recovery started a separate conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement_generation: Option<u64>,
     pub at: Timestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoverySuccessorCharges {
+    pub possible: RecoveryChargeGroup,
+    pub unchecked: RecoveryChargeGroup,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryChargeGroup {
+    pub names: Vec<String>,
+    pub more: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

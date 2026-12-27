@@ -7485,6 +7485,11 @@ export type Common_RoleRecovery = {
     outcome: "recovered" | "failed" | "cancelled";
     cause: Common_RecoveryCause;
     reason: string | null;
+    replacement_generation?: number;
+    successor_charges?: {
+      possible: Common_RecoveryChargeGroup;
+      unchecked: Common_RecoveryChargeGroup;
+    };
     at: Common_Timestamp;
   } | null;
   restarted_at?: Common_Timestamp;
@@ -8898,6 +8903,11 @@ export type Common_CompactionEvidence = {
   context_used_percent?: number;
   observed_at?: Common_Timestamp;
   reread?: "prepared" | "partial" | "unavailable" | "missed";
+};
+
+export type Common_RecoveryChargeGroup = {
+  names: string[];
+  more: number;
 };
 
 export type Common_AdapterHandoverNoteState =

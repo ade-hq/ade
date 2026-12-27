@@ -10,13 +10,20 @@ import type {
 import { strings } from "../strings";
 import { clientNames } from "../terminal/agents";
 
+type RecoveryLast = NonNullable<Common_RoleRecovery["last"]>;
+type SuccessorCharges = NonNullable<RecoveryLast["successor_charges"]>;
+
 export type ComesBack =
   | { kind: "starting" }
   /** The core tries again by itself; `at` is null once that time has come. */
   | { kind: "waiting"; at: string | null; reason: string | null }
   /** No try succeeds before somebody has acted; `account` names whose sign-in. */
   | { kind: "held"; reason: string; account?: string }
-  | { kind: "failed"; reason: string | null }
+  | {
+      kind: "failed";
+      reason: string | null;
+      successorCharges?: SuccessorCharges;
+    }
   /** The recovery was called off, and nobody else starts the agent. */
   | { kind: "off"; reason: string };
 
@@ -124,7 +131,14 @@ export function comesBack(
     Date.parse(last.at) < Date.parse(agent.state_since)
   )
     return undefined;
-  if (last.outcome === "failed") return { kind: "failed", reason: last.reason };
+  if (last.outcome === "failed")
+    return last.successor_charges
+      ? {
+          kind: "failed",
+          reason: last.reason,
+          successorCharges: last.successor_charges,
+        }
+      : { kind: "failed", reason: last.reason };
   return last.outcome === "cancelled" &&
     last.reason &&
     calledOff.has(last.reason)
@@ -207,6 +221,26 @@ export function recoveryReasonWords(
   return name ? words?.replace("{client}", name) : recovery.missingAgentProgram;
 }
 
+export function successorChargeNote(charges: SuccessorCharges): string {
+  const text = strings.control.recovery;
+  return text.successorCharges(
+    text.successorAccountNames(charges.possible),
+    text.successorAccountNames(charges.unchecked),
+  );
+}
+
+export function freshRecoveryNote(
+  last: RecoveryLast | null | undefined,
+): string | undefined {
+  if (last?.outcome !== "recovered") return undefined;
+  const text = strings.control.recovery.freshAfterBilling;
+  if (last.reason === "fresh_after_billing_with_context")
+    return text.withContext;
+  if (last.reason === "fresh_after_billing_without_context")
+    return text.withoutContext;
+  return undefined;
+}
+
 /** Under the state in the tab: why, and what the person has to do. */
 export function comesBackNote(
   back: ComesBack,
@@ -224,6 +258,8 @@ export function comesBackNote(
         ? words.comesBack.signInTo(back.account)
         : act[back.reason];
     default: {
+      if (back.kind === "failed" && back.successorCharges)
+        return successorChargeNote(back.successorCharges);
       if (back.reason === "extra_charges_unchecked")
         return words.comesBack.chargesUnchecked;
       if (back.reason === "client_not_installed") {

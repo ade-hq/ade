@@ -15,6 +15,7 @@ use crate::{
     claude::Generation,
     git::GitRunner,
     store::HandoverSide,
+    supervisor::recovery_reason::FreshAfterBilling,
     wire::agents::{
         AdapterAgentMode, AdapterHandoverDetailedPart as Detailed,
         AdapterHandoverInstructionsDetail, AdapterHandoverOwnerNoteDetail,
@@ -580,17 +581,36 @@ impl Build<'_> {
 }
 
 pub(crate) fn first_prompt(title: &str, from: &HandoverSide, id: Uuid, has_note: bool) -> String {
+    successor_prompt(title, from, id, has_note, None)
+}
+
+pub(crate) fn successor_prompt(
+    title: &str,
+    from: &HandoverSide,
+    id: Uuid,
+    has_note: bool,
+    replacement: Option<FreshAfterBilling>,
+) -> String {
     let dynamic = |text: &str| bounded(&filter(text).replace(['\r', '\n', '\0'], " "), 192).0;
     let title = dynamic(title);
     let model = dynamic(from.model.as_deref().unwrap_or("default"));
     let client = wire_name(from.client);
-    let context = if has_note {
-        "the previous agent's note"
+    let without_context = matches!(replacement, Some(FreshAfterBilling::WithoutContext));
+    let context = if without_context {
+        ""
+    } else if has_note {
+        "the previous agent's note and "
     } else {
-        "the end of the previous conversation"
+        "the end of the previous conversation and "
+    };
+    let outcome = replacement.map_or_else(String::new, |result| format!(" {}", result.english()));
+    let introduction = if without_context {
+        "The handover summary is in"
+    } else {
+        "Your context is in"
     };
     filter(&format!(
-        "adehq handed the role \"{title}\" in this worktree over to you from {client} ({model}). Your context is in .adehq/handover/{id}/handover.md. Read it first, then the files it lists, in its order, before you change anything. It holds the task, the role's instructions, the state of this worktree, {context} and messages for the role. Then check the worktree yourself and continue the task. If the task is unclear, ask the owner."
+        "adehq handed the role \"{title}\" in this worktree over to you from {client} ({model}).{outcome} {introduction} .adehq/handover/{id}/handover.md. Read it first, then the files it lists, in its order, before you change anything. It holds the task, the role's instructions, the state of this worktree, {context}messages for the role. Then check the worktree yourself and continue the task. If the task is unclear, ask the owner."
     ))
 }
 

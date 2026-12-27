@@ -19,12 +19,12 @@ use super::{
     Service,
     continuation::{self, GoingOn},
     now,
-    recovery_reason::RecoveryEndReason,
+    recovery_reason::{FreshAfterBilling, RecoveryEndReason},
 };
 use crate::{
     accounts::{claude_usage, departure, extra_usage::RecoveryWait, gate, limits},
     ipc::{control::grants::check_role_mutation, receipts::Receipt},
-    notifications::{Language, recovery_words},
+    notifications::{Language, recovery_words, successor_charge_words},
     pick::CAPACITY_BLOCK_MS,
     pty::{EXTRA_CHARGES_UNANSWERED, RecoveryAttempt as Attempt, SESSION_OPEN, SIGN_IN_CHECK},
     store::{
@@ -152,7 +152,7 @@ impl Duty {
         taken.insert(account.to_owned());
     }
 
-    /// Whether a start was admitted on the account in this pass. Starts on one account go one
+    /// Whether a recovery started on the account in this pass. Starts on one account go one
     /// pass apart (recovery.md, account eligibility).
     pub(crate) fn taken(&self, account: &str) -> bool {
         let taken = self.taken.lock().expect("recovery starts poisoned");
@@ -2515,7 +2515,7 @@ fn finish_episode(
             if restore_stop {
                 failed_try(service, store, episode);
             }
-            write_failed(service, store, episode, reason.code(), history, at)?;
+            write_failed(service, store, episode, reason, history, at)?;
         }
         Finish::Cancelled(reason) => {
             write_cancelled(service, store, episode, reason.code(), at)?;
@@ -2541,6 +2541,9 @@ fn write_recovered(
     episode.closed_at = Some(at);
     episode.due_at = None;
     let mut history = vec![HistoryRow::of(episode, RecoveryHistoryKind::Recovered, at)];
+    if FreshAfterBilling::from_reason(episode.reason.as_deref()).is_some() {
+        owner_notice(episode, at, &mut history);
+    }
     let mail = pm_notice(store, episode, TaskNoticeEvent::Recovered, at, &mut history)?;
     service.trace("recovery.recovered");
     store.apply(&[Change::PutRecovery(RecoveryWrite {
@@ -2578,25 +2581,24 @@ fn write_failed(
     service: &Service,
     store: &mut Store,
     episode: &mut Episode,
-    reason: &str,
+    reason: &RecoveryEndReason,
     mut history: Vec<HistoryRow>,
     at: i64,
 ) -> Result<()> {
     episode.state = EpisodeState::Failed;
-    episode.reason = Some(reason.into());
+    let code = reason.code();
+    episode.reason = Some(match reason {
+        RecoveryEndReason::SuccessorCharges(charges) => charges.stored_reason(),
+        _ => code.into(),
+    });
     episode.closed_at = Some(at);
     episode.due_at = None;
     let mut failed = HistoryRow::of(episode, RecoveryHistoryKind::Failed, at);
-    failed.reason = Some(reason.into());
+    failed.reason = Some(code.into());
     history.push(failed);
     let work = open_work(store, &episode.role_id)?;
     let (mail, given) = failure_mails(store, episode, work.clone(), at, &mut history)?;
-    let notice = Uuid::now_v7().to_string();
-    episode.notice_id = Some(notice.clone());
-    let mut owner = HistoryRow::of(episode, RecoveryHistoryKind::OwnerNotice, at);
-    owner.reason = Some(reason.into());
-    owner.op_id = Some(notice);
-    history.push(owner);
+    owner_notice(episode, at, &mut history);
     service.trace("recovery.failed");
     let mut changes = vec![Change::PutRecovery(RecoveryWrite {
         policy: None,
@@ -2783,8 +2785,19 @@ fn outcome_text(
 ) -> Result<String> {
     let role = store.role(&episode.role_id)?;
     let title = role.as_ref().map_or("A role", |role| role.shown_title());
+    if let Some(charges) =
+        crate::wire::agents::RecoverySuccessorCharges::from_stored_reason(episode.reason.as_deref())
+    {
+        return Ok(format!(
+            "{title}: {}",
+            successor_charge_words(&charges, Language::English)
+        ));
+    }
     Ok(match event {
         TaskNoticeEvent::Recovered => {
+            if let Some(replacement) = FreshAfterBilling::from_reason(episode.reason.as_deref()) {
+                return Ok(format!("{title}: {}", replacement.english()));
+            }
             let cause = english_recovery_cause(episode.cause);
             format!("{title} was recovered after {cause} and resumed its session.")
         }
@@ -2867,6 +2880,23 @@ pub(crate) fn project_pm(
     })
 }
 
+fn owner_notice(episode: &mut Episode, at: i64, history: &mut Vec<HistoryRow>) {
+    let notice = Uuid::now_v7().to_string();
+    episode.notice_id = Some(notice.clone());
+    let mut owner = HistoryRow::of(episode, RecoveryHistoryKind::OwnerNotice, at);
+    owner.reason = if crate::wire::agents::RecoverySuccessorCharges::from_stored_reason(
+        episode.reason.as_deref(),
+    )
+    .is_some()
+    {
+        Some(crate::wire::agents::RecoverySuccessorCharges::display_reason().into())
+    } else {
+        episode.reason.clone()
+    };
+    owner.op_id = Some(notice);
+    history.push(owner);
+}
+
 /// Deliver the owner notifications whose outcome is committed and whose
 /// delivery is not; a restart after the commit delivers them once.
 fn deliver_owner_notices(service: &Arc<Service>, store: &Arc<Mutex<Store>>) {
@@ -2895,13 +2925,22 @@ fn deliver_owner_notices(service: &Arc<Service>, store: &Arc<Mutex<Store>>) {
         let link = service
             .remote
             .terminal_link(&episode.terminal_id, &episode.project_id);
-        service.notifications.recovery_failed(
-            service,
-            names,
-            episode.reason.as_deref(),
-            client,
-            link,
-        );
+        let reason = episode.reason.as_deref();
+        if let Some(outcome) = FreshAfterBilling::from_reason(reason) {
+            service
+                .notifications
+                .recovery_replaced(service, names, outcome, link);
+        } else if let Some(charges) =
+            crate::wire::agents::RecoverySuccessorCharges::from_stored_reason(reason)
+        {
+            service
+                .notifications
+                .recovery_successor_charges(service, names, &charges, link);
+        } else {
+            service
+                .notifications
+                .recovery_failed(service, names, reason, client, link);
+        }
         let marked = store
             .lock()
             .expect("store poisoned")
