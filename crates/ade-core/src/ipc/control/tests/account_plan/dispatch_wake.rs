@@ -1379,6 +1379,21 @@ async fn a_manual_codex_resume_starts_without_mail_if_the_reply_is_full() {
         Some(&first.session),
         "a full answer keeps the letter queued"
     );
+    let shared = core.service().store_handle().unwrap();
+    let reading = shared
+        .lock()
+        .unwrap()
+        .account(&account.id)
+        .unwrap()
+        .unwrap()
+        .account
+        .limits;
+    println!(
+        "ADE996 full pressed reply: dispatch={} waits={} reading={reading:?} questions={}",
+        waiting["unread_dispatch_after_reset"],
+        waiting["terminal"]["waits"],
+        questions.load(Ordering::SeqCst) - before,
+    );
     assert!(waiting["unread_dispatch_after_reset"]["at"].is_string());
     assert_one_letter(&core, &waiting);
     assert_eq!(questions.load(Ordering::SeqCst), before + 1);
