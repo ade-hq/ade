@@ -228,6 +228,14 @@ pub(super) enum Whose {
     AgentsOwn,
 }
 
+/// The live check needed before recovering an agent's own session on this account.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwnRecoveryRoute {
+    Again,
+    AfterOtherReset,
+    ByTime,
+}
+
 /// Whether the client names the token of a subscription.
 fn names_a_token(row: &AccountRecord, live: &AccountSignIn) -> bool {
     row.account.client == AccountClient::ClaudeCode
@@ -857,7 +865,10 @@ impl Service {
         billing: BillingCheck<'_>,
         whose: Whose,
     ) -> Result<()> {
-        self.route(row, cwd, billing, Start::Unpressed, whose)
+        let start = Start::Unpressed {
+            renew_charges: false,
+        };
+        self.route(row, cwd, billing, start, whose)
             .map_err(|cause| left_out(row, cause))
     }
 
@@ -911,18 +922,23 @@ impl Service {
         self.route(row, cwd, billing, Start::ByTime, Whose::Any)
     }
 
-    /// `recovery_route` for the session's own account, or `time_route` where the start rests on an
-    /// announced time alone. The token of a subscription goes the same road there as the plan's own
-    /// sign-in.
+    /// Check the payer of the session's own account. A kept try after another account's reset
+    /// needs a live sign-in and its own charge check when evidence is missing or expired.
     pub(crate) fn own_recovery_route(
         &self,
         row: &AccountRecord,
         cwd: &Path,
         env: &Environment,
         codex: CodexBilling<'_>,
-        on_time: bool,
+        route: OwnRecoveryRoute,
     ) -> std::result::Result<(), RouteFailure> {
-        let start = if on_time { Start::ByTime } else { Start::Again };
+        let start = match route {
+            OwnRecoveryRoute::Again => Start::Again,
+            OwnRecoveryRoute::AfterOtherReset => Start::Unpressed {
+                renew_charges: true,
+            },
+            OwnRecoveryRoute::ByTime => Start::ByTime,
+        };
         self.route_for(row, cwd, env, start, Whose::AgentsOwn, codex)
     }
 
@@ -995,7 +1011,10 @@ impl Service {
         if matches!(shown, Err(NoPlan::Named(_))) {
             return Ok(());
         }
-        let live = match self.live_sign_in(row, cwd, Start::Unpressed) {
+        let start = Start::Unpressed {
+            renew_charges: false,
+        };
+        let live = match self.live_sign_in(row, cwd, start) {
             Ok(Some((live, _))) => live,
             // The launch says itself that there is no program, and a client that gives no numbers has
             // named a plan.

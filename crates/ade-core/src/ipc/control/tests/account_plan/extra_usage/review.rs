@@ -705,18 +705,32 @@ async fn codex_expiry_needs_a_new_top_up_answer_when_the_returning_identity_is_u
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fresh_claude_limits_without_charges_do_not_skip_an_unattended_payer_read() {
+async fn only_claude_limits_from_a_recent_question_skip_an_unattended_charge_read() {
     use crate::accounts::moves::BillingCheck;
 
     if !claude_usage_is_supported() {
         return;
     }
-    for automatic in [false, true] {
-        let core = core();
+    for (automatic, recently_asked) in [false, true]
+        .into_iter()
+        .flat_map(|automatic| [false, true].map(|asked| (automatic, asked)))
+    {
+        let mut core = core();
         let vendor = claude_probe(&core, ClaudeReply::Missing);
         let mut owner = core.owner().await;
         let account = register(&core, &mut owner, AccountClient::ClaudeCode, "none").await;
         read(&mut owner, &account).await;
+        if !recently_asked {
+            core.restart();
+            owner = core.owner().await;
+            // Keep the quota figures but remove their record of a vendor question.
+            let changed = core.db().execute(
+                "UPDATE account_readings SET reading = json_remove(reading, '$.asked_at')
+                 WHERE account_id = ?1",
+                [&account.id],
+            );
+            assert_eq!(changed.unwrap(), 1);
+        }
         let handle = store(&core);
         let row = handle
             .lock()
@@ -756,11 +770,12 @@ async fn fresh_claude_limits_without_charges_do_not_skip_an_unattended_payer_rea
         .unwrap();
         assert_eq!(
             vendor.reads.load(Ordering::SeqCst),
-            before + 1,
-            "{automatic}"
+            before + usize::from(!recently_asked),
+            "{automatic}, {recently_asked}"
         );
-        assert_eq!(listed(&mut owner, &account).await["overage"], "possible");
-        assert_eq!(notices(&core, &account), 1);
+        let expected = if recently_asked { "none" } else { "possible" };
+        assert_eq!(listed(&mut owner, &account).await["overage"], expected);
+        assert_eq!(notices(&core, &account), usize::from(!recently_asked));
     }
 }
 
