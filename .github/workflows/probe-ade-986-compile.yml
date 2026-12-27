@@ -27,4 +27,5 @@ jobs:
       - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
       - name: The old cases
         if: ${{ !cancelled() }}
-        run: cargo test --locked -p ade-core --lib --features test-loopback,sandbox -- account_plan:: standing waits stop_reasons mail_wake tasks:: approvals billing_route
+        run: |
+          cargo test --locked -p ade-core --lib --features test-loopback,sandbox -- account_plan:: standing waits stop_reasons mail_wake tasks:: approvals billing_route
