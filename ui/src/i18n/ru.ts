@@ -1144,7 +1144,7 @@ export const ru: typeof en = {
       checkingCharges: "Проверяем доплату…",
       byPlan: (account: string) => `Автоматически: «${account}»`,
       byPlanNone: "Автоматически: сейчас нет аккаунта с запасом",
-      byPlanChargeCheck: "По плану проекта: доплату проверим при запуске",
+      byPlanChargeCheck: "Автоматически: доплату проверим при запуске",
       byPlanNoneUntil: (until: string) =>
         `В проекте сейчас нет аккаунта с запасом.${startable(until)}`,
       /** ADE-620: the person picked the client, and the plan cannot start it. */
