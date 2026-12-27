@@ -840,7 +840,7 @@ fn check_stale_unknown_press(
         .map_err(store_error)?
         .flatten();
     let plan = project_plan(store, saved.as_ref(), None).map_err(store_error)?;
-    if press.invalid(row)
+    if !press.agrees(row)
         || plan
             .as_ref()
             .is_none_or(|plan| managed::entry(plan, &row.account.id).is_none())

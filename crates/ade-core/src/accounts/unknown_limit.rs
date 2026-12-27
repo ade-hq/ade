@@ -60,10 +60,6 @@ impl Press {
         Uuid::parse_str(&row.account.id).ok() == Some(self.account)
             && self.terms.is_some_and(|shown| terms(row) == Some(shown))
     }
-
-    pub(crate) fn invalid(self, row: &AccountRecord) -> bool {
-        self.terms.is_none() || Uuid::parse_str(&row.account.id).ok() != Some(self.account)
-    }
 }
 
 pub(crate) fn retry() -> Error<ErrorCode> {

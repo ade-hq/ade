@@ -392,3 +392,92 @@ async fn an_unknown_limit_yes_alone_does_not_allow_possible_extra_charges() {
     let result = case.press("agent.start", &accepted).await;
     case.started(&result, &account);
 }
+
+/// Codex has no extra charges and its last quota sample names an empty credit balance.
+fn no_charge_reading(case: &Case, account: &Account, at: i64) {
+    account.reading_at(&case.core, 20, at + FIVE_HOURS, at);
+    assert_eq!(
+        case.core
+            .db()
+            .execute(
+                r#"UPDATE account_readings SET reading = json_set(reading, '$.codex_credits',
+                    json('{"balance":0,"unlimited":false}')) WHERE account_id = ?1"#,
+                [&account.id],
+            )
+            .unwrap(),
+        1
+    );
+}
+
+async fn question_without_charges(all: bool) -> (Case, Account, Value) {
+    let mut case = Case::new().await;
+    let account = case.account("work").await;
+    if all {
+        all_accounts::works_on_all(&case.core, &case.project);
+    } else {
+        case.plan(&[(&account, None)]);
+    }
+    case.unknown(&account);
+    no_charge_reading(&case, &account, now() - HOUR);
+    let args = case.args("worker", Some(&account));
+    let question = case.press("agent.start", &args).await;
+    let offer = &question["error"]["details"][OFFER];
+    assert_eq!(question["ok"], false, "{question}");
+    assert_eq!(question["error"]["details"]["account_id"], account.id);
+    assert_eq!(offer["may_charge_extra"], false, "{question}");
+    assert!(offer["offer_id"].is_string(), "{question}");
+    let mut press = consent(&args, &account, offer["offer_id"].clone());
+    press[OFFER]["confirm_extra_charge"] = json!(false);
+    (case, account, press)
+}
+
+async fn enable_charges(case: &mut Case, account: &Account) {
+    ok(&case
+        .owner
+        .req(
+            "account.update",
+            json!({"account_id": account.id, "overage": "possible"}),
+        )
+        .await);
+}
+
+fn stale_question_does_not_start(case: &Case, reply: &Value) {
+    assert_eq!(
+        reply["error"]["details"]["reason"], "unknown_limit_offer_changed",
+        "changed charge terms must refuse the old unknown-limit yes: {reply}"
+    );
+    assert!(
+        case.launches
+            .recv_timeout(Duration::from_millis(100))
+            .is_err(),
+        "stale consent must leave the generation untouched"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changed_charge_terms_invalidate_the_unknown_offer_when_room_is_known() {
+    let (mut case, account, press) = question_without_charges(false).await;
+    enable_charges(&mut case, &account).await;
+    no_charge_reading(&case, &account, now());
+
+    let reply = case.press("agent.start", &press).await;
+    stale_question_does_not_start(&case, &reply);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changed_charge_terms_invalidate_the_unknown_offer_on_all_accounts() {
+    let (mut case, account, press) = question_without_charges(true).await;
+    enable_charges(&mut case, &account).await;
+
+    let reply = case.press("agent.start", &press).await;
+    stale_question_does_not_start(&case, &reply);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unchanged_charge_terms_keep_the_unknown_offer_when_room_is_known() {
+    let (mut case, account, press) = question_without_charges(false).await;
+    no_charge_reading(&case, &account, now());
+
+    let reply = case.press("agent.start", &press).await;
+    case.started(&reply, &account);
+}
