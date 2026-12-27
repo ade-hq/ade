@@ -1,6 +1,13 @@
 //! What a refusal names: the file or the variable and its kind, and nothing that is written there.
 
-use std::{fs, path::PathBuf, sync::Arc};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use ade_platform::{
     HostOs,
@@ -10,6 +17,13 @@ use ade_platform::{
 use serde_json::json;
 
 use super::*;
+use crate::homes::fs::{Entry, Meta};
+
+/// One answer of a file: with the token of a subscription as another payer, or without it.
+fn claude_config(fs: &dyn HomeFs, root: &Path, file: &str, token: bool) -> Shown {
+    let says = claude_file(fs, root, file, ClaudeSettingsUse::Existing);
+    if token { says.beside_a_token } else { says.any }
+}
 
 /// Stands for a key, a token or an address.
 const VALUE: &str = "fixture-value-that-nobody-may-see";
@@ -33,12 +47,7 @@ impl Files {
 
     fn claude(&self, written: impl AsRef<[u8]>, token: bool) -> Shown {
         fs::write(self.path("settings.json"), written).unwrap();
-        claude_config(
-            &self.fs,
-            self.root.path(),
-            "settings.json",
-            ClaudeSettingsUse::Existing { token },
-        )
+        claude_config(&self.fs, self.root.path(), "settings.json", token)
     }
 
     fn codex(&self, written: &str) -> Shown {
@@ -251,12 +260,13 @@ fn an_owned_claude_key_ignores_only_the_personal_overrides_the_pin_covers() {
         assert!(claude_owned_key_pin().any(|pair| pair == (name, expected)));
         fs::write(&config, with(name)).unwrap();
         assert_eq!(
-            claude_config(
+            claude_file(
                 &files.fs,
                 root,
                 "settings.json",
                 ClaudeSettingsUse::OwnedKeyPersonal
-            ),
+            )
+            .any,
             Ok(()),
             "{name}",
         );
@@ -272,12 +282,13 @@ fn an_owned_claude_key_ignores_only_the_personal_overrides_the_pin_covers() {
     ] {
         fs::write(&config, with(name)).unwrap();
         files.names(
-            claude_config(
+            claude_file(
                 &files.fs,
                 root,
                 "settings.json",
                 ClaudeSettingsUse::OwnedKeyPersonal,
-            ),
+            )
+            .any,
             "settings.json",
             Kind::Way,
         );
@@ -783,6 +794,12 @@ fn the_token_of_a_subscription_leaves_an_agent_at_work_only_where_it_stands_alon
         (CLAUDE_ADDRESS, Kind::Address),
     ] {
         files.names(files.claude(beside(name), true), "settings.json", kind);
+        // For everybody else the token is one more way to pay, and that stands above the others.
+        files.names(
+            files.claude(beside(name), false),
+            "settings.json",
+            Kind::Way,
+        );
     }
     let command = json!({"env": {CLAUDE_TOKEN: VALUE}, "apiKeyHelper": VALUE}).to_string();
     files.names(
@@ -830,10 +847,9 @@ fn a_file_that_cannot_be_read_is_named_without_a_word_of_it() {
 
     fs::remove_file(files.path("settings.json")).unwrap();
     fs::create_dir(files.path("settings.json")).unwrap();
-    let usage = ClaudeSettingsUse::Existing { token: true };
-    let folder = claude_config(&files.fs, files.root.path(), "settings.json", usage);
+    let folder = claude_config(&files.fs, files.root.path(), "settings.json", true);
     files.names(folder, "settings.json", Kind::Unreadable);
-    let absent = claude_config(&files.fs, files.root.path(), "absent.json", usage);
+    let absent = claude_config(&files.fs, files.root.path(), "absent.json", true);
     assert_eq!(absent, Ok(()));
 }
 
@@ -913,5 +929,67 @@ fn the_codex_profile_that_is_selected_is_named_where_it_sets_another_payer() {
         format!("profile = \"home\"\n[profiles.work]\nmodel_provider = \"{VALUE}\"\n"),
     ] {
         assert_eq!(files.codex(&written), Err(NoPlan::Unproven), "{written}");
+    }
+}
+
+/// Somebody writes the settings right after each read of them.
+struct WrittenAfterARead {
+    fs: StdFs,
+    file: PathBuf,
+    next: String,
+    reads: AtomicUsize,
+}
+
+impl HomeFs for WrittenAfterARead {
+    fn metadata(&self, path: &Path) -> io::Result<Meta> {
+        self.fs.metadata(path)
+    }
+
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<Entry>> {
+        self.fs.read_dir(path)
+    }
+
+    fn read(&self, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+        let read = self.fs.read(path, limit);
+        if path.ends_with("settings.json") {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            fs::write(&self.file, &self.next).unwrap();
+        }
+        read
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        self.fs.canonicalize(path)
+    }
+}
+
+/// Event: an editor writes another payer into the settings while adehq looks for a token there. No
+/// version of the file names a token, so none is found.
+#[test]
+fn a_payer_written_between_two_looks_is_no_token() {
+    let files = Files::new();
+    let (home, project) = (files.path("home"), files.path("project"));
+    for folder in [&home, &project] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let mut env = Environment::new();
+    env.set("ProgramFiles", files.path("programs").as_os_str());
+    for (first, next, token) in [
+        ("{}".to_owned(), with(CLAUDE_ADDRESS), false),
+        (with(CLAUDE_TOKEN), with(CLAUDE_KEY), true),
+        (with(CLAUDE_KEY), with(CLAUDE_TOKEN), false),
+    ] {
+        let file = home.join("settings.json");
+        fs::write(&file, &first).unwrap();
+        let (platform, _) = platform(FakeConfig::new(files.root.path())).unwrap();
+        let written = WrittenAfterARead {
+            fs: StdFs::new(Arc::clone(&platform.paths)),
+            file,
+            next,
+            reads: AtomicUsize::new(0),
+        };
+        let found = only_a_token(&written, &home, &project, &env);
+        assert_eq!(found, token, "{first}");
+        assert_eq!(written.reads.load(Ordering::SeqCst), 1, "{first}");
     }
 }

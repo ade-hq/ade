@@ -248,6 +248,7 @@ impl Call {
                 | Request::AgentHandoverConfirm(_)
                 | Request::AgentStart(_)
                 | Request::DialogueTurn(_)
+                | Request::AgentGoOn(_)
                 | Request::AgentRelaunch(_)
                 | Request::AgentStop(_)
                 | Request::RoleRemove(_)
@@ -338,6 +339,7 @@ impl Service {
             ) && !features.project_branches)
             || (op == crate::wire::terminals::FILE_OP && !features.terminal_files)
             || (crate::wire::agents::ANSWER_OPS.contains(&op.as_str()) && !features.agent_answer)
+            || (op == crate::wire::agents::GO_ON_OP && !features.letters_held)
         {
             Err(DecodeError::UnknownOp { id, op: op.clone() })
         } else {
@@ -371,6 +373,15 @@ impl Service {
                         return Err(DecodeError::InvalidArgument {
                             id,
                             pointer: "/args/not_done".into(),
+                        });
+                    }
+                    if !features.wait_end
+                        && matches!(&request,
+                            Request::EventWait(call) if call.args.ends_in_ms.is_some())
+                    {
+                        return Err(DecodeError::InvalidArgument {
+                            id,
+                            pointer: "/args/ends_in_ms".into(),
                         });
                     }
                     if !features.strictness
@@ -749,6 +760,23 @@ impl Service {
                 }
                 Err(error)
             }
+        };
+        let outcome = match &result {
+            Ok(Some(answer)) => crate::tasks::outcome::Outcome::of(self, request, answer),
+            _ => None,
+        };
+        let result = match (outcome, result) {
+            (Some(outcome), Ok(Some(answer))) => {
+                let service = self.clone();
+                let trace = call.trace;
+                tokio::spawn(async move {
+                    let _active = active;
+                    let answer = outcome.finish(answer).await;
+                    service.finish_call(connection, id, trace, Ok(Some(answer)));
+                });
+                return;
+            }
+            (_, result) => result,
         };
         if effects.return_stop && matches!(result, Ok(Some(_))) {
             let (written, response) = tokio::sync::oneshot::channel();
@@ -1458,6 +1486,7 @@ impl Service {
                     .answer(self, principal, &call.args)
                     .map(Execution::Answer);
             }
+            Request::AgentGoOn(call) => object(self.pty.let_go_on(self, principal, &call.args)?),
             Request::DialogueTurn(call) => {
                 object(self.pty.dialogue_turn(self, principal, &call.args)?)
             }

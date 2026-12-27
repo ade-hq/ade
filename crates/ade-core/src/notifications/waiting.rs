@@ -31,6 +31,8 @@ pub(crate) enum Asks {
     Unread,
     /// An idle agent has a letter that nothing wakes it for (waiting.md 2, `unread`).
     IdleUnread,
+    /// Another payer came during the agent's work (accounts.md 1.7).
+    PayerChanged,
     /// Asks nothing: the turn the person's message started is over.
     TurnEnded,
 }
@@ -48,6 +50,7 @@ impl From<WaitReason> for Asks {
             WaitReason::LimitReset => Self::LimitReset,
             WaitReason::Unread => Self::IdleUnread,
             WaitReason::TryFailed => Self::TryFailed,
+            WaitReason::PayerChanged => Self::PayerChanged,
         }
     }
 }
@@ -184,6 +187,14 @@ impl Asks {
                 "Агент свободен и не прочитал письмо: напишите ему",
                 "Открыть в «Обзоре»",
             ),
+            (Self::PayerChanged, Language::English) => (
+                "Work may not be on the subscription: decide whether the agent goes on",
+                "Open terminal",
+            ),
+            (Self::PayerChanged, Language::Russian) => (
+                "Работа может идти не по подписке: решите, продолжать ли агенту",
+                "Открыть терминал",
+            ),
             (Self::TurnEnded, Language::English) => {
                 ("Turn finished: look at the answer", "Open terminal")
             }
@@ -210,6 +221,7 @@ impl Asks {
             Self::TryFailed => "notifications.owner_try_failed",
             Self::Unread => "notifications.owner_unread",
             Self::IdleUnread => "notifications.owner_idle_unread",
+            Self::PayerChanged => "notifications.owner_payer_changed",
             Self::TurnEnded => "notifications.turn_ended",
         }
     }
@@ -244,15 +256,30 @@ impl Notifications {
     }
 
     /// The answer to the person's own message is there; nothing waits, so it opens the tab.
-    pub(super) fn turn_ended(
+    pub(super) fn turn_ended(&self, service: &Arc<Service>, who: (&str, &str), tab: (&str, &str)) {
+        self.opens_the_tab(service, Asks::TurnEnded, who, tab);
+    }
+
+    /// Another payer came during the agent's work. The person decides in its tab.
+    pub(super) fn payer_changed(
         &self,
         service: &Arc<Service>,
+        who: (&str, &str),
+        tab: (&str, &str),
+    ) {
+        self.opens_the_tab(service, Asks::PayerChanged, who, tab);
+    }
+
+    fn opens_the_tab(
+        &self,
+        service: &Arc<Service>,
+        asks: Asks,
         who: (&str, &str),
         (terminal, project): (&str, &str),
     ) {
         let link = service.remote.terminal_link(terminal, project);
         let address = remote::terminal_address(terminal, project);
-        self.tell(service, Asks::TurnEnded, who, link, address);
+        self.tell(service, asks, who, link, address);
     }
 
     fn tell(
@@ -265,12 +292,10 @@ impl Notifications {
     ) {
         service.trace(asks.stage());
         let (text, label) = asks.words(Language::chosen(service));
-        self.deliver_labelled(
-            service,
-            (format!("{project} · {agent}"), text.into()),
-            link,
-            label,
-            Some(address),
-        );
+        let title = match asks {
+            Asks::PayerChanged => format!("{agent}, {project}"),
+            _ => format!("{project} · {agent}"),
+        };
+        self.deliver_labelled(service, (title, text.into()), link, label, Some(address));
     }
 }

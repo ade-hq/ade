@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use super::{Manager, Running, Session, State, unread::Unwoken};
+use super::{Manager, Running, Session, State, brought_back::keeps_letters, unread::Unwoken};
 use crate::{
     agents::{
         antigravity,
@@ -426,6 +426,8 @@ impl Manager {
         else {
             return false;
         };
+        // No letter need come for another payer to be noticed.
+        keeps_letters(service, store, terminal, &process, adapter);
         let (waits, role) = (&service.mail.waits, &adapter.binding.role_id);
         let mut wait = process.open_wait.lock().expect("open wait poisoned");
         let quiet = || {

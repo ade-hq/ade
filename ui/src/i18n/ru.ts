@@ -1971,6 +1971,27 @@ export const ru: typeof en = {
       stop: "Остановить",
       stopNow: "Остановить сейчас",
       returnStopPending: "Ожидает остановки",
+      /** The payer changed while the agent worked (docs/contracts/accounts.md 1.7). */
+      lettersHeld: {
+        program: "Программа агента",
+        byKey: (program: string) =>
+          `${program} сообщает о ключе API: работа может оплачиваться по нему, а не по подписке.`,
+        // A key in the settings is no proof that it pays.
+        byNamedKey:
+          "В настройках указан ключ API, работа может оплачиваться по нему, а не по подписке.",
+        byToken:
+          "Подписка не подтверждена: программа вошла по токену, и adehq не видит, кто за него платит.",
+        unanswered: (program: string) =>
+          `${program} не отвечает, кто вошёл в аккаунт. adehq спросит снова.`,
+        wait: "Письма и события для агента ждут.",
+        ownCommand:
+          "Фоновая команда агента ещё идёт, после неё он может продолжить сам.",
+        ownWork:
+          "Фоновая работа агента ещё идёт, после неё он может продолжить сам.",
+        goOn: "Всё равно продолжить",
+        going: "Продолжаем…",
+        failed: "Не получилось, нажмите ещё раз.",
+      },
       onSpare: (reason: string) =>
         `Агент пока на запасном аккаунте: ${reason}.`,
       returnDelay: {
@@ -2240,6 +2261,8 @@ export const ru: typeof en = {
         unknown: "Состояние неизвестно",
       },
       keyRouteWaiting: "Ждёт",
+      /** At rest, until the person decides who may pay. */
+      waitsForDecision: "Ждёт",
     },
     past: {
       session: "Сессия",
@@ -2367,6 +2390,7 @@ export const ru: typeof en = {
         limit_room: "Лимит снова свободен, напишите агенту",
         limit_refused: "Лимит отказал снова, напишите агенту",
         try_failed: "попытка после сброса лимита не удалась, запустите агента",
+        payer_changed: "Работа может идти не по подписке",
       },
       limits: "Лимиты агента",
       limitsLoading: "Определяем аккаунт…",
@@ -2942,6 +2966,8 @@ export const ru: typeof en = {
       `${role}: лимит отказал снова, напишите агенту`,
     tryFailed: (role: string) =>
       `${role}: попытка не удалась, запустите агента`,
+    payerChanged: (role: string) =>
+      `${role}: работа может идти не по подписке, решите, продолжать ли`,
     idleUnread: (role: string, count: number) =>
       `${role}: не прочитано писем: ${numbers.format(count)}. Напишите агенту, чтобы он продолжил`,
     /**
@@ -3771,6 +3797,11 @@ export const ru: typeof en = {
           stopped: "агент остановлен, прочтёт после запуска",
           owner: "для вас",
         } satisfies Record<Delivery["reach"], string>,
+        kept: {
+          key: "ждёт: работа агента может оплачиваться по ключу API",
+          unknown: "ждёт: неизвестно, кто оплачивает работу агента",
+          asking: "ждёт: adehq выясняет, кто оплачивает работу агента",
+        },
         delivered: "доставлено",
         acked: "прочитано",
         failed: "не дошло",
@@ -5036,6 +5067,7 @@ export const ru: typeof en = {
         limit_room: "лимит снова свободен, нужно сообщение",
         limit_refused: "лимит отказал снова, нужно сообщение",
         try_failed: "попытка не удалась, запустите агента",
+        payer_changed: "работа может идти не по подписке",
         unread: "есть непрочитанные письма",
       },
     },

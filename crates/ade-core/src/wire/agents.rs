@@ -36,10 +36,14 @@ pub(crate) const OPS: &[&str] = &[
     "role.recovery.history",
     "agent.question",
     "agent.answer",
+    GO_ON_OP,
 ];
 /// An answer from the page to the question that a tab waits with (core-ipc 4.5.16).
 pub(crate) const ANSWER_FEATURE: &str = "agent_answer";
 pub(crate) const ANSWER_OPS: &[&str] = &["agent.question", "agent.answer"];
+/// The person lets an agent go on whose payer changed during its work (accounts.md 1.7).
+pub(crate) const LETTERS_HELD_FEATURE: &str = "letters_held";
+pub(crate) const GO_ON_OP: &str = "agent.go_on";
 pub const MAX_REPORT_BYTES: usize = 256 * 1024;
 
 /// Which session a hook asks for. `adapter.stop_context` has the same arguments.
@@ -471,6 +475,17 @@ pub struct AnswerArgs {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnswerResult {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoOnArgs {
+    pub terminal_id: Uuid7,
+    /// The `id` of the tab's `letters_held` that the person was shown.
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoOnResult {}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

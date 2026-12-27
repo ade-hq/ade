@@ -396,6 +396,7 @@ struct Features {
     tasks: bool,
     task_diff: bool,
     not_done: bool,
+    wait_end: bool,
     strictness: bool,
     window_close: bool,
     project_run: bool,
@@ -406,6 +407,7 @@ struct Features {
     project_branches: bool,
     terminal_files: bool,
     agent_answer: bool,
+    letters_held: bool,
     late_waits: LateWaits,
 }
 
@@ -430,6 +432,7 @@ impl Features {
             tasks: has(crate::wire::tasks::FEATURE),
             task_diff: has(crate::wire::tasks::DIFF_FEATURE),
             not_done: has(crate::wire::tasks::NOT_DONE_FEATURE),
+            wait_end: has(crate::wire::tasks::WAIT_END_FEATURE),
             strictness: has(crate::wire::strictness::FEATURE),
             window_close: has(crate::wire::session::WINDOW_CLOSE_FEATURE),
             project_run: has(crate::wire::project_run::FEATURE),
@@ -440,10 +443,12 @@ impl Features {
             project_branches: has(crate::wire::projects::BRANCHES_FEATURE),
             terminal_files: has(crate::wire::terminals::FILE_FEATURE),
             agent_answer: has(crate::wire::agents::ANSWER_FEATURE),
+            letters_held: has(crate::wire::agents::LETTERS_HELD_FEATURE),
             late_waits: LateWaits {
                 unread: has(crate::wire::terminals::UNREAD_WAIT_FEATURE),
                 unread_routing: has(crate::wire::terminals::UNREAD_WAIT_ROUTING_FEATURE),
                 try_failed: has(crate::wire::terminals::TRY_FAILED_WAIT_FEATURE),
+                payer_changed: has(crate::wire::terminals::PAYER_CHANGED_WAIT_FEATURE),
                 limit_goes_on: has(crate::wire::terminals::LIMIT_GOES_ON_FEATURE),
             },
         }
@@ -466,6 +471,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         tasks,
         task_diff,
         not_done,
+        wait_end: _,
         strictness,
         control,
         window_close,
@@ -477,6 +483,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         project_branches,
         terminal_files: _,
         agent_answer,
+        letters_held,
         late_waits: _,
     } = features;
     let ops: &[&str] = match principal.kind {
@@ -547,7 +554,8 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
             .chain(
                 agent_ops
                     .iter()
-                    .filter(|op| agent_answer || !crate::wire::agents::ANSWER_OPS.contains(op)),
+                    .filter(|op| agent_answer || !crate::wire::agents::ANSWER_OPS.contains(op))
+                    .filter(|op| letters_held || **op != crate::wire::agents::GO_ON_OP),
             )
             .chain(create_ops)
             .chain(task_ops.iter().filter(|op| {
@@ -613,6 +621,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let tasks = requested.tasks && agents;
     let task_diff = tasks && requested.task_diff;
     let not_done = tasks && requested.not_done;
+    let wait_end = tasks && requested.wait_end;
     let strictness = tasks && requested.strictness;
     let window_close = requested.window_close && owner;
     let project_run = requested.project_run;
@@ -624,6 +633,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let terminal_files = requested.terminal_files && principal.kind == PrincipalKind::Owner;
     // An agent never answers for the person, so no role and no `ade` caller gets it.
     let agent_answer = requested.agent_answer && agents && owner;
+    let letters_held = requested.letters_held && agents && owner;
     let late_waits = LateWaits {
         unread: requested.late_waits.unread && agents && owner,
         unread_routing: requested.late_waits.unread_routing
@@ -631,6 +641,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             && agents
             && owner,
         try_failed: requested.late_waits.try_failed && agents && owner,
+        payer_changed: requested.late_waits.payer_changed && agents && owner,
         limit_goes_on: requested.late_waits.limit_goes_on && agents && accounts && owner,
     };
     let control = requested.control
@@ -673,6 +684,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(tasks.then(|| crate::wire::tasks::FEATURE.to_owned()))
             .chain(task_diff.then(|| crate::wire::tasks::DIFF_FEATURE.to_owned()))
             .chain(not_done.then(|| crate::wire::tasks::NOT_DONE_FEATURE.to_owned()))
+            .chain(wait_end.then(|| crate::wire::tasks::WAIT_END_FEATURE.to_owned()))
             .chain(strictness.then(|| crate::wire::strictness::FEATURE.to_owned()))
             .chain(control.then(|| crate::wire::control::FEATURE.to_owned()))
             .chain(owner_pages.then(|| "owner_pages".to_owned()))
@@ -683,6 +695,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(project_branches.then(|| crate::wire::projects::BRANCHES_FEATURE.to_owned()))
             .chain(terminal_files.then(|| crate::wire::terminals::FILE_FEATURE.to_owned()))
             .chain(agent_answer.then(|| crate::wire::agents::ANSWER_FEATURE.to_owned()))
+            .chain(letters_held.then(|| crate::wire::agents::LETTERS_HELD_FEATURE.to_owned()))
             .chain(
                 (late_waits.unread).then(|| crate::wire::terminals::UNREAD_WAIT_FEATURE.to_owned()),
             )
@@ -694,6 +707,10 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(
                 (late_waits.try_failed)
                     .then(|| crate::wire::terminals::TRY_FAILED_WAIT_FEATURE.to_owned()),
+            )
+            .chain(
+                (late_waits.payer_changed)
+                    .then(|| crate::wire::terminals::PAYER_CHANGED_WAIT_FEATURE.to_owned()),
             )
             .chain(window_close.then(|| crate::wire::session::WINDOW_CLOSE_FEATURE.to_owned()))
             .chain(
@@ -720,6 +737,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 tasks,
                 task_diff,
                 not_done,
+                wait_end,
                 strictness,
                 control,
                 window_close,
@@ -731,6 +749,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 project_branches,
                 terminal_files,
                 agent_answer,
+                letters_held,
                 late_waits,
             },
         ),

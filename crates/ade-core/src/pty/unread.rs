@@ -3,8 +3,11 @@
 //! running process knows of it, and when its notice is due.
 
 use super::{
-    Failure, Manager, Result, Running, Session, brought_back::keeps_letters, mail_wake,
-    open_wait::managed, rest, store_failure,
+    Failure, Manager, Result, Running, Session,
+    brought_back::{self, LetterWay, keeps_letters, waits_for_an_answer},
+    mail_wake,
+    open_wait::managed,
+    rest, store_failure,
 };
 use crate::{
     agents::{
@@ -23,9 +26,9 @@ use crate::{
             AccountClient, AdapterRole, AdapterSession, AdapterSessionMode, AdapterState,
             AdapterVerification,
         },
-        common::Principal,
+        common::{Principal, PrincipalKind},
         control::ControlApprovalLetter,
-        tasks::{TaskMail, TaskRaisedTo, TaskUnreadDispatch},
+        tasks::{TaskMail, TaskMailKept, TaskRaisedTo, TaskUnreadDispatch},
     },
 };
 
@@ -111,6 +114,10 @@ fn reads_now(
     adapter: &Generation,
     task: Option<&str>,
 ) -> bool {
+    if keeps_letters(service, store, terminal, process, adapter).is_some() {
+        // An open wait hands nothing over there either.
+        return false;
+    }
     service.mail.waits.takes_notice_now(
         &adapter.binding.role_id,
         terminal,
@@ -119,10 +126,7 @@ fn reads_now(
     ) || match waker(adapter) {
         // A running turn ends with a Stop that asks for the wait.
         Waker::ItsWait => adapter.binding.state == AdapterState::Running,
-        Waker::Core => {
-            (managed(adapter) || mail_wake::wakes_now(process, adapter))
-                && keeps_letters(service, store, terminal, process, adapter).is_none()
-        }
+        Waker::Core => managed(adapter) || mail_wake::wakes_now(process, adapter),
         Waker::Nobody => false,
     }
 }
@@ -224,6 +228,11 @@ impl Unwoken {
                 })
                 .filter_map(|letter| parse_limit_timestamp(&letter.sent_at))
                 .min()?;
+            if matches!(waker(adapter), Waker::Core)
+                && waits_for_an_answer(service, store, &session.id, process, adapter)
+            {
+                return None;
+            }
             // The row stays when another letter comes to carry it, and its five minutes begin anew.
             let known = known.map(|standing| {
                 if standing.letter == oldest.id {
@@ -326,17 +335,25 @@ impl Manager {
             return Ok(DispatchReadiness::Mail);
         };
         let state = adapter.binding.state;
-        if state == AdapterState::Running
-            || reads_now(service, store, &row.id, &process, &adapter, Some(task))
-        {
+        if state == AdapterState::Running {
             return Ok(DispatchReadiness::Mail);
         }
+        let kept = brought_back::kept(service, store, &row.id, &process, &adapter);
         let unread = |resume, resume_by_owner| TaskUnreadDispatch {
             role: role.key.clone(),
             title: role.shown_title().into(),
             resume,
             resume_by_owner,
+            kept,
         };
+        // In a dialogue a task is a letter like any other. A person's own task puts the agent to work.
+        let person = matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone);
+        if kept.is_some() && managed(&adapter) && !person {
+            return Ok(DispatchReadiness::Unread(unread(false, false)));
+        }
+        if reads_now(service, store, &row.id, &process, &adapter, Some(task)) {
+            return Ok(DispatchReadiness::Mail);
+        }
         if matches!(state, AdapterState::AtLimit | AdapterState::WaitingApproval) {
             return Ok(DispatchReadiness::Unread(unread(false, false)));
         }
@@ -414,6 +431,49 @@ impl Manager {
             can_resume,
             resumable && !can_resume,
         )))
+    }
+
+    /// What keeps the letters from this role's agent.
+    pub(crate) fn letter_kept(
+        &self,
+        service: &Service,
+        store: &Store,
+        role: &str,
+    ) -> Option<TaskMailKept> {
+        match self.letter_way(service, store, role) {
+            LetterWay::Kept(kept) => Some(kept),
+            LetterWay::Open | LetterWay::Asks => None,
+        }
+    }
+
+    /// Whether the letters of this role's agent wait. A turn that runs can still read them, and where
+    /// nothing would bring them by itself nobody asks who pays.
+    pub(crate) fn letter_way(&self, service: &Service, store: &Store, role: &str) -> LetterWay {
+        self.way_now(service, store, role)
+            .unwrap_or(LetterWay::Open)
+    }
+
+    fn way_now(&self, service: &Service, store: &Store, role: &str) -> Option<LetterWay> {
+        let (terminal, generation) = store.live_generation(role).ok().flatten()?;
+        let process = self.get(&terminal)?.running()?;
+        if process.generation != generation || self.turn_runs(store, (&terminal, generation)) {
+            return None;
+        }
+        let adapter = store.claude_generation(&terminal, generation).ok()??;
+        if let Some(kept) = brought_back::kept(service, store, &terminal, &process, &adapter) {
+            return Some(LetterWay::Kept(kept));
+        }
+        let waits = &service.mail.waits;
+        let begins = match process
+            .managed
+            .lock()
+            .expect("managed transport poisoned")
+            .as_ref()
+        {
+            Some(runtime) => runtime.stands(),
+            None => waits.takes_mail_now(role, &terminal, generation),
+        };
+        begins.then(|| brought_back::asks_first(service, store, &terminal, &process, &adapter))
     }
 
     /// How a letter written now reaches this role's agent (control.md 5.2). Asked before the

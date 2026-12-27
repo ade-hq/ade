@@ -758,6 +758,11 @@ export type Wire = {
       result: Common_agent_answer_result;
       idempotent: false;
     };
+    "agent.go_on": {
+      args: Common_agent_go_on_args;
+      result: Common_agent_go_on_result;
+      idempotent: false;
+    };
     "role.list": {
       args: Common_adapter_role_list_args;
       result: Common_adapter_role_list_result;
@@ -1964,6 +1969,7 @@ export type Common_Terminal = {
   gate_waits_until?: Common_Timestamp;
   limit_goes_on?: boolean;
   background?: Common_Background;
+  letters_held?: Common_LettersHeld;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
   hand_session?: {
@@ -2599,6 +2605,13 @@ export type Common_agent_answer_args = {
 };
 
 export type Common_agent_answer_result = Record<string, unknown>;
+
+export type Common_agent_go_on_args = {
+  terminal_id: Common_Uuid7;
+  id: string;
+};
+
+export type Common_agent_go_on_result = Record<string, unknown>;
 
 export type Common_adapter_role_list_args = {
   project_id?: Common_Uuid7;
@@ -3838,6 +3851,7 @@ export type Common_mail_list_result = {
 export type Common_event_wait_args = {
   for: Common_TaskWaitFor[];
   wait_ms: number;
+  ends_in_ms?: number;
 };
 
 export type Common_event_wait_result = {
@@ -3853,6 +3867,7 @@ export type Common_event_wait_result = {
   }[];
   messages: Common_TaskMail[];
   note?: string;
+  held?: true;
   now: Common_Timestamp;
 };
 
@@ -4535,6 +4550,12 @@ export type Common_Background = {
   since: Common_Timestamp;
 };
 
+export type Common_LettersHeld = {
+  id: string;
+  since: Common_Timestamp;
+  paid_elsewhere?: Common_PaidElsewhere;
+};
+
 export type Common_AccountBinding = {
   client: Common_AccountClient;
   account_id: Common_Uuid7;
@@ -4599,7 +4620,8 @@ export type Common_Waits = {
     | "resumed_idle"
     | "limit_reset"
     | "unread"
-    | "try_failed";
+    | "try_failed"
+    | "payer_changed";
   since: Common_Timestamp;
   obstacle?: Common_RestartObstacle;
   paid_elsewhere?: Common_PaidElsewhere;
@@ -6383,6 +6405,7 @@ export type Common_TaskUnreadDispatch = {
   title: string;
   resume: boolean;
   resume_by_owner: boolean;
+  kept?: Common_TaskMailKept;
 };
 
 export type Common_TaskCommentBody = string;
@@ -7285,6 +7308,12 @@ export type Common_ExitStatus =
 export type Common_EndReason =
   "exited" | "closed" | "core_stop" | "core_crash" | "reboot" | "spawn_failed";
 
+export type Common_PaidElsewhere = {
+  kind: Common_PaidElsewhereKind;
+  path?: string;
+  variable?: string;
+};
+
 export type Common_RoleProfile = {
   answer_language: Common_AnswerLanguage | null;
   permission?: Common_RolePermission;
@@ -7409,12 +7438,6 @@ export type Common_RestartObstacle =
   | "gate"
   | "paused"
   | "refused";
-
-export type Common_PaidElsewhere = {
-  kind: Common_PaidElsewhereKind;
-  path?: string;
-  variable?: string;
-};
 
 export type Projects_ci_job = {
   name: string;
@@ -8619,6 +8642,8 @@ export type Common_ErrorV1 = Common_Error & {
   Common_TaskDetailsByCode &
   unknown;
 
+export type Common_TaskMailKept = "key" | "unknown" | "asking";
+
 export type Common_SprintOutcome = {
   destination_id: Common_Uuid7 | null;
   tasks: Common_SprintOutcomeTask[];
@@ -8691,6 +8716,7 @@ export type Common_TaskMailDelivery = {
     result: "confirmed" | "unconfirmed" | "no_source" | "pending";
   } | null;
   failed: "role_removed" | "not_acknowledged" | null;
+  kept?: Common_TaskMailKept;
 };
 
 export type Common_TaskMergeCheckItem = {
@@ -8944,10 +8970,10 @@ export type Common_LastKnownExtraCharges = {
   check_failed?: boolean;
 };
 
-export type Common_AdapterVerification = "pending" | "verified" | "unverified";
-
 export type Common_PaidElsewhereKind =
   "key" | "key_command" | "address" | "way" | "unreadable";
+
+export type Common_AdapterVerification = "pending" | "verified" | "unverified";
 
 export type Common_AdapterIntroduction = string;
 

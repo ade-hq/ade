@@ -16,6 +16,8 @@ pub const DIFF_OP: &str = "task.diff";
 /// the person's «seen».
 pub const NOT_DONE_FEATURE: &str = "not_done";
 pub const NOT_DONE_OP: &str = "task.not_done.seen";
+/// The end that an `event.wait` was given by its caller (tasks.md 4.2).
+pub const WAIT_END_FEATURE: &str = "wait_end";
 pub const TOPIC: Topic = Topic::Tasks;
 pub const OPS: &[&str] = &[
     "task.list",
@@ -862,6 +864,15 @@ wire_enum!(TaskMailDeliveryNudgeResult {
     Pending
 });
 
+// What keeps a letter from its agent until the plan pays again or a person lets the agent go on
+// (accounts.md 1.7), or until the client has said who pays. The sender learns no more than that: no
+// file, variable or account.
+wire_enum!(TaskMailKept {
+    Key,
+    Unknown,
+    Asking
+});
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskMailDeliveryNudge {
     pub at: Timestamp,
@@ -886,6 +897,8 @@ pub struct TaskMailDelivery {
     pub nudge: Option<TaskMailDeliveryNudge>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     pub failed: Option<TaskMailDeliveryFailed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<TaskMailKept>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1592,6 +1605,8 @@ pub struct TaskUnreadDispatch {
     pub title: String,
     pub resume: bool,
     pub resume_by_owner: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<TaskMailKept>,
 }
 
 wire_enum!(TaskDispatchQueueState {
@@ -1909,6 +1924,9 @@ pub struct MailListResult {
 pub struct EventWaitArgs {
     pub r#for: Vec<TaskWaitFor>,
     pub wait_ms: u64,
+    /// In how many milliseconds the caller itself stops waiting, where that comes within `wait_ms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_in_ms: Option<u64>,
 }
 
 wire_enum!(EventWaitResultState {
@@ -1942,6 +1960,8 @@ pub struct EventWaitResult {
     pub messages: Vec<TaskMail>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<bool>,
     pub now: Timestamp,
 }
 
