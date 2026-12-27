@@ -1,5 +1,6 @@
 //! Managed account plans through the role dispatcher and fake vendor processes.
 
+mod adopted_codex_recovery;
 mod all_accounts;
 mod answer_letters;
 mod choice;

@@ -26,6 +26,7 @@ use crate::{
 use super::{roles::*, *};
 use crate::pty::input::handover_conflict;
 use crate::pty::standing::by_core;
+use crate::supervisor::recovery_reason::FreshAfterBilling;
 
 const GENERATION_NOTE: &str = "handover-note.md";
 const STATE_NOTE: &str = "note.md";
@@ -459,7 +460,9 @@ impl Manager {
                 outgoing(service, &db, &project, &args)?
             };
             let deadline = Instant::now() + service.handover_build;
-            if !has_conversation(&snapshot.pack(service, id, None, None, false, deadline)) {
+            if fresh_after_billing(args.recovery.as_ref()).is_none()
+                && !has_conversation(&snapshot.pack(service, id, None, None, false, deadline))
+            {
                 return Err(missing_conversation());
             }
             let pack_paths = PackPaths::prepare(
@@ -674,7 +677,7 @@ impl Manager {
             location,
             &record,
             &row,
-            (judged, None),
+            (judged, None, None),
         )?;
         pick.pin(service, &account()?, &mut launch.plan)?;
         Ok(launch.plan.antigravity_pin.take())
@@ -863,6 +866,7 @@ impl Manager {
                         .as_ref()
                         .filter(|route| route.charge_read)
                         .map(|route| route.account_id.as_str()),
+                    None,
                 ),
             )?;
             if let Some(pick) = picked.as_ref().filter(|pick| {
@@ -1441,8 +1445,15 @@ impl Flow<'_> {
             interrupted,
             deadline,
         );
-        if self.unattended() && !has_conversation(&pack) {
+        let has_context = has_conversation(&pack);
+        if self.unattended()
+            && !has_context
+            && fresh_after_billing(self.recovery.as_ref()).is_none()
+        {
             return Err(missing_conversation());
+        }
+        if let Some(admission) = &mut self.recovery {
+            admission.set_handover_context(has_context);
         }
         if Instant::now() >= deadline {
             return Err(timeout("build", limit));
@@ -1583,6 +1594,7 @@ impl Flow<'_> {
                     .as_ref()
                     .filter(|pick| pick.charge_read)
                     .map(|pick| pick.selected.account_id.as_str()),
+                fresh_after_billing(self.recovery.as_ref()),
             ),
         );
         if let Ok(launch) = &planned {
@@ -1708,6 +1720,10 @@ fn by_time(recovery: Option<&roles::recovery::Admission>) -> bool {
     recovery.is_some_and(roles::recovery::Admission::by_time)
 }
 
+fn fresh_after_billing(recovery: Option<&roles::recovery::Admission>) -> Option<FreshAfterBilling> {
+    recovery.and_then(roles::recovery::Admission::fresh_after_billing)
+}
+
 /// The launch of the agent that takes the role over. It is planned before the agent stops, so that
 /// whatever refuses the start leaves it working, and again for the start itself.
 fn plan_successor(
@@ -1717,7 +1733,7 @@ fn plan_successor(
     location: Location,
     project: &ProjectRecord,
     row: &HandoverRecord,
-    (gates_judged, asked_account): (bool, Option<&str>),
+    (gates_judged, asked_account, replacement): (bool, Option<&str>, Option<FreshAfterBilling>),
 ) -> Result<RoleLaunch> {
     let request = &row.request;
     let to = &request.to;
@@ -1726,11 +1742,12 @@ fn plan_successor(
     role.model.clone_from(&to.model);
     role.effort.clone_from(&to.effort);
     role.patch_profile(request.profile);
-    let prompt = handover::first_prompt(
+    let prompt = handover::successor_prompt(
         role.shown_title(),
         &request.from,
         Uuid::parse_str(&row.id).map_err(|_| internal())?,
         row.note.state == NoteState::Received,
+        replacement,
     );
     let account_id = to
         .account_id
