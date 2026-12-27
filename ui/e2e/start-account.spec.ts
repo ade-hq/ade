@@ -7507,3 +7507,59 @@ for (const gesture of ["double click", "held Enter"] as const) {
     },
   );
 }
+
+for (const paid of [true, false]) {
+  test(
+    paid
+      ? "ADE-1010 a paid interruption initially focuses Cancel"
+      : "ADE-1010 a stop-only interruption still focuses its action",
+    { tag: "@webkit" },
+    async ({ page }) => {
+      const next: Common_Account = {
+        ...planned,
+        overage: "none",
+        ...(paid
+          ? {
+              kind: "api_key",
+              sign_in: { ...planned.sign_in, method: "apiKey" },
+            }
+          : {}),
+      };
+      const view = await open(page, "en", 800, {
+        accounts: [own, next],
+        previews: { ...byPlan, new: preview(next, "start") },
+      });
+
+      await view.openMenu();
+      const action = view.menu.getByRole("button", {
+        name: view.role.newSession,
+        exact: true,
+      });
+      if (paid)
+        await expect(action).toHaveAccessibleDescription(
+          new RegExp(view.words.paidStart),
+        );
+      await action.click();
+
+      const question = page.getByRole("group", {
+        name: view.role.confirmRunning,
+      });
+      const cancel = question.getByRole("button", {
+        name: view.role.cancel,
+        exact: true,
+      });
+      const accept = question.getByRole("button", {
+        name: view.role.confirmYes(view.role.newSession),
+        exact: true,
+      });
+      await expect(paid ? cancel : accept).toBeFocused();
+      await expect(
+        question.getByText(view.words.paidStart, { exact: true }),
+      ).toHaveCount(paid ? 1 : 0);
+      if (paid) await page.keyboard.press("Enter");
+      else await cancel.click();
+      await expect(question).toHaveCount(0);
+      expect(await view.relaunches()).toEqual([]);
+    },
+  );
+}

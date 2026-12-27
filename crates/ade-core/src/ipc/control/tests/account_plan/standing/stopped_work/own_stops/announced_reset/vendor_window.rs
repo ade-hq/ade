@@ -692,7 +692,7 @@ async fn a_carried_session_is_offered_its_own_account_when_the_plan_has_no_room(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restored_limit_without_a_plan_cannot_be_confirmed() {
+async fn a_restored_limit_without_a_plan_offers_confirmation() {
     let (core, pair, worker, reset) = stopped_with_nowhere_to_go(true).await;
     let mut owner = core.owner().await;
     let read = now();
@@ -713,10 +713,14 @@ async fn a_restored_limit_without_a_plan_cannot_be_confirmed() {
     args["account_id"] = json!(pair.first.id);
     let refused = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     assert_eq!(
-        refused["error"]["details"]["reason"], "restore_limit",
+        refused["error"]["details"]["reason"], "vendor_limit_reached",
         "{refused}"
     );
-    assert!(refused["error"]["details"]["confirm_full_limit"].is_null());
+    assert_eq!(
+        refused["error"]["details"]["confirm_full_limit"]["read_at"],
+        timestamp(read),
+        "{refused}"
+    );
     refuse_launch(&core);
 }
 

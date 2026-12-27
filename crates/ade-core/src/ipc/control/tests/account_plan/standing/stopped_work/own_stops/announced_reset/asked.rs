@@ -136,6 +136,10 @@ async fn by_the_plan_known_room_comes_first_and_a_window_known_as_used_up_holds(
         let refused = named(&mut owner, &pair.project, "used-up-named", &pair.first).await;
         let details = &refused["error"]["details"];
         assert_eq!(details["reason"], "vendor_limit_reached", "{refused}");
+        assert!(
+            details["confirm_full_limit"]["read_at"].is_string(),
+            "{refused}"
+        );
         assert_no_launch(&core);
     }
 }
