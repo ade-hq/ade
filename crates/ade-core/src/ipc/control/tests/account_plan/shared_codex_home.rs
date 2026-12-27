@@ -21,6 +21,15 @@ fn write_config(account: &Account, extra: &str) {
     .unwrap();
 }
 
+fn put_thread(database: &Path, session: &str, provider: &str) {
+    fs::create_dir_all(database.parent().unwrap()).unwrap();
+    let db = rusqlite::Connection::open(database).unwrap();
+    db.execute_batch("CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT)")
+        .unwrap();
+    db.execute("INSERT INTO threads VALUES (?1, ?2)", [session, provider])
+        .unwrap();
+}
+
 async fn planned_start(owner: &mut Client, project: &str) -> Value {
     owner
         .mutation(
@@ -33,6 +42,66 @@ async fn planned_start(owner: &mut Client, project: &str) -> Value {
             Uuid::now_v7(),
         )
         .await
+}
+
+async fn refused_payer(config: &str, overage: &str, reason: &str) {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let account = Account::register(&core, &mut owner, "shared", AccountClient::Codex, false).await;
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":account.id,"overage":overage}),
+        )
+        .await);
+    let project = core.project("team");
+    account.catalogue(&[MODEL]);
+    account.reading(&core, 20, now() + FIVE_HOURS);
+    plan(&core, &project, &[(&account, None)], &[], false);
+    write_config(&account, &format!("{CATALOGUE}\n{config}"));
+
+    let response = planned_start(&mut owner, &project).await;
+    assert_eq!(response["error"]["code"], "no_account", "{response}");
+    let candidates = response["error"]["details"]["candidates"]
+        .as_array()
+        .unwrap();
+    assert!(
+        candidates.iter().any(|row| row["account_id"] == account.id
+            && row["reasons"].as_array().unwrap().contains(&json!(reason))),
+        "{reason}: {response}"
+    );
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_plan_refuses_a_key_in_the_home_with_a_shared_sqlite_database() {
+    refused_payer("forced_login_method = 'api'", "none", "billing_unverified").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_plan_refuses_another_address_in_the_home_with_a_shared_sqlite_database() {
+    refused_payer(
+        "openai_base_url = 'https://billing-fixture.invalid/v1'",
+        "none",
+        "billing_unverified",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_plan_refuses_another_provider_in_the_home_with_a_shared_sqlite_database() {
+    refused_payer(
+        "model_provider = 'local-ollama'",
+        "none",
+        "billing_unverified",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_plan_refuses_unchecked_overage_in_the_home_with_a_shared_sqlite_database() {
+    refused_payer("", "unknown", "metered").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -61,12 +130,8 @@ async fn a_new_session_can_use_a_subscription_with_a_shared_sqlite_home() {
     assert_model(&launch, MODEL);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_codex_catalogue_is_read_when_two_paths_reach_the_same_launcher() {
-    let core = Core::start(FakeContainment::Cgroup);
-    let _launches = fake_codex(&core);
-    let mut owner = core.owner().await;
-    let account = Account::register(&core, &mut owner, "shared", AccountClient::Codex, false).await;
+async fn vendor_catalogue(core: &Core, owner: &mut Client) -> Account {
+    let account = Account::register(core, owner, "shared", AccountClient::Codex, false).await;
     write_config(&account, "");
     core.db()
         .execute(
@@ -84,7 +149,15 @@ async fn the_codex_catalogue_is_read_when_two_paths_reach_the_same_launcher() {
         .to_string(),
     )
     .unwrap();
+    account
+}
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_codex_catalogue_is_read_when_two_paths_reach_the_same_launcher() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let _launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let account = vendor_catalogue(&core, &mut owner).await;
     let service = core.service();
     ade_platform::fake::set_unix_mode(&core.root.path().join("bin/codex"), 0o755);
     let env = service.platform.shells.base_environment(false).unwrap().env;
@@ -126,4 +199,152 @@ async fn the_codex_catalogue_is_read_when_two_paths_reach_the_same_launcher() {
         MODEL,
         "the same launcher's catalogue: {chosen}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_path_catalogue_does_not_prove_a_different_codex_with_the_same_name() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let _launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let account = vendor_catalogue(&core, &mut owner).await;
+    let service = core.service();
+    let on_path = core.root.path().join("bin/codex");
+    let other = core.root.path().join("another/codex");
+    fs::create_dir(other.parent().unwrap()).unwrap();
+    fs::write(&other, "different Codex executable").unwrap();
+    ade_platform::fake::set_unix_mode(&on_path, 0o755);
+    ade_platform::fake::set_unix_mode(&other, 0o755);
+    let paths = &service.platform.paths;
+    assert_ne!(
+        paths.file_id(&on_path).unwrap(),
+        paths.file_id(&other).unwrap()
+    );
+
+    let (mut picker, _) = core
+        .hello(core.owner_pid, None, &["accounts", "account_model_catalog"])
+        .await;
+    let args = json!({"client":"codex","account_id":account.id});
+    let baseline = picker.req("account.model_options", args.clone()).await;
+    assert_eq!(ok(&baseline)["models"][0]["id"], MODEL, "{baseline}");
+    service
+        .ui_preference("codex_launcher", None, Some(json!(other)))
+        .unwrap();
+    assert_eq!(service.preferred_codex_launcher(), Some(other));
+
+    let chosen = picker.req("account.model_options", args).await;
+    let chosen = ok(&chosen);
+    assert_eq!(chosen["catalog"]["error"], "unsupported", "{chosen}");
+    assert_eq!(chosen["models"], json!([]), "{chosen}");
+}
+
+async fn stopped_session(
+    core: &Core,
+    owner: &mut Client,
+    launches: &mpsc::Receiver<Launch>,
+    account: &Account,
+    project: &str,
+) -> (Client, Value, String) {
+    let seat = Account::register(core, owner, "seat", AccountClient::ClaudeCode, false).await;
+    seat.reading(core, 20, now() + FIVE_HOURS);
+    account.catalogue(&[MODEL]);
+    account.reading(core, 20, now() + FIVE_HOURS);
+    plan(core, project, &[(account, None), (&seat, None)], &[], false);
+    let (_, process) = core.launch(owner, project, &seat.id, "pm", "pm").await;
+    let (pm, _) = core.capability(&process).await;
+
+    core.service().pty.test_queue_turn_gates();
+    let started = planned_start(owner, project).await;
+    let started = ok(&started);
+    assert_account(started, account);
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(account, &launch);
+    let terminal = &started["terminal"];
+    prove_codex(core, terminal, &launch, false).await;
+    wait("the Codex session is resumable", || {
+        (adapter(core, terminal)?["binding"]["session"]["resumable"] == true).then_some(())
+    })
+    .await;
+    codex_notify(owner, terminal, &launch.session).await;
+    ok(&owner
+        .mutation("agent.stop", stop(started), Uuid::now_v7())
+        .await);
+    let mut args = stop(started);
+    args["session"] = json!("resume");
+    args["by_plan"] = json!(true);
+    (pm, args, launch.session)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_continuation_reads_its_provider_from_the_configured_sqlite_home() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let account = Account::create_codex(&mut owner, "shared").await;
+    let project = core.project("team");
+    let (mut pm, args, session) =
+        stopped_session(&core, &mut owner, &launches, &account, &project).await;
+    let store = core.service().ensure_codex_store().unwrap();
+    put_thread(
+        &store.join("sqlite/state_5.sqlite"),
+        &session,
+        "local-ollama",
+    );
+    put_thread(
+        &account.home.join("shared-state/state_5.sqlite"),
+        &session,
+        "openai",
+    );
+    write_config(&account, CATALOGUE);
+
+    let response = pm.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(
+        response["ok"], true,
+        "configured OpenAI continuation refused: {response}"
+    );
+    assert_account(ok(&response), &account);
+    assert_eq!(launches.recv_timeout(BOUND).unwrap().session, session);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_continuation_with_an_unreadable_configured_database_is_refused() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let account = Account::create_codex(&mut owner, "shared").await;
+    let project = core.project("team");
+    let (mut pm, args, session) =
+        stopped_session(&core, &mut owner, &launches, &account, &project).await;
+    let store = core.service().ensure_codex_store().unwrap();
+    put_thread(&store.join("sqlite/state_5.sqlite"), &session, "openai");
+    let folder = account.home.join("shared-state");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("state_5.sqlite"), "not a database").unwrap();
+    write_config(&account, CATALOGUE);
+
+    let response = pm.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(response["error"]["code"], "no_account", "{response}");
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_continuation_with_no_thread_in_the_configured_database_is_refused() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let account = Account::create_codex(&mut owner, "shared").await;
+    let project = core.project("team");
+    let (mut pm, args, session) =
+        stopped_session(&core, &mut owner, &launches, &account, &project).await;
+    let store = core.service().ensure_codex_store().unwrap();
+    put_thread(&store.join("sqlite/state_5.sqlite"), &session, "openai");
+    put_thread(
+        &account.home.join("shared-state/state_5.sqlite"),
+        "another-session",
+        "openai",
+    );
+    write_config(&account, CATALOGUE);
+
+    let response = pm.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(response["error"]["code"], "no_account", "{response}");
+    assert!(launches.try_recv().is_err());
 }

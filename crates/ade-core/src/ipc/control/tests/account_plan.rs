@@ -1228,11 +1228,11 @@ async fn unknown_codex_sign_in_explains_the_unread_catalogue_even_when_billing_i
     let account =
         Account::register(&core, &mut owner, "unanswered", AccountClient::Codex, false).await;
     let project = core.project("unknown-sign-in");
-    // A custom SQLite home prevents billing verification. Without a configured catalogue,
+    // A selected profile prevents billing verification. Without a configured catalogue,
     // Codex also needs a known sign-in to read the account's own model list.
     fs::write(
         account.home.join("config.toml"),
-        "sqlite_home = 'alternate'\n",
+        "profile = 'fixture-profile'\n",
     )
     .unwrap();
     core.db()

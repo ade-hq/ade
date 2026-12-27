@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, path::Path};
 
-use crate::accounts::moves::BillingCheck;
+use crate::accounts::{billing_route::CodexBilling, moves::BillingCheck};
 use crate::{
     accounts::{claude_usage, gate},
     pick::{
@@ -20,7 +20,7 @@ use crate::{
             AccountMoveEvidence, AccountMoveSkip, AccountPlanGate, LimitVerdict, MoveSignal,
             MoveSkipReason, Payer, ResolveArgs, SignInState, parse_limit_timestamp,
         },
-        agents::AdapterRole,
+        agents::{AdapterRole, AdapterSession},
         common::{Principal, PrincipalKind},
         control::ControlSet,
         terminals::Cwd,
@@ -29,7 +29,7 @@ use crate::{
 
 use super::{
     ErrorCode, Result, Service, SharedStore, Store, error, json,
-    moves::{billing_environment, pin_billing_route, pin_own_billing_route},
+    moves::{billing_environment, pin_plan_billing_route},
     now, store_failure,
 };
 
@@ -762,18 +762,9 @@ impl Pick {
         account: &AccountRecord,
         launch: &mut crate::claude::LaunchPlan,
     ) -> Result<()> {
-        let uses_openai = account.account.client == AccountClient::Codex
-            && launch.generation.previous.as_ref().is_none_or(|binding| {
-                binding.id.as_deref().is_some_and(|id| {
-                    crate::accounts::billing_route::codex_saved_openai(service, id)
-                })
-            });
-        let pin = if self.on_own_token() {
-            pin_own_billing_route
-        } else {
-            pin_billing_route
-        };
-        if pin(service, account, launch, uses_openai) {
+        let previous = launch.generation.previous.clone();
+        let codex = self.codex_billing(service, account, previous.as_ref())?;
+        if pin_plan_billing_route(service, account, launch, codex, self.on_own_token()) {
             Ok(())
         } else {
             Err(billing_unverified(&self.selected.account_id))
@@ -785,22 +776,43 @@ impl Pick {
         service: &Service,
         row: &AccountRecord,
         spec: &ade_platform::LaunchSpec,
+        previous: Option<&AdapterSession>,
     ) -> Result<()> {
-        let billing = BillingCheck {
-            env: &spec.env,
-            // The launch pins OpenAI and checks the saved provider for a resume.
-            codex_openai_thread: row.account.client == AccountClient::Codex,
-        };
-        let verified = if self.on_own_token() {
-            service.own_billing_verified(row, &spec.cwd, billing)
-        } else {
-            service.move_billing_verified(row, &spec.cwd, billing)
-        };
+        let codex = self.codex_billing(service, row, previous)?;
+        let verified = service.prepare_plan_billing(
+            row,
+            &spec.cwd,
+            &mut spec.env.clone(),
+            codex,
+            self.on_own_token(),
+        );
         if verified {
             Ok(())
         } else {
             Err(billing_unverified(&self.selected.account_id))
         }
+    }
+
+    fn codex_billing<'a>(
+        &self,
+        service: &Service,
+        account: &AccountRecord,
+        previous: Option<&'a AdapterSession>,
+    ) -> Result<CodexBilling<'a>> {
+        let Some(previous) = previous.filter(|_| account.account.client == AccountClient::Codex)
+        else {
+            return Ok(CodexBilling::New);
+        };
+        let id = previous
+            .id
+            .as_deref()
+            .ok_or_else(|| billing_unverified(&account.account.id))?;
+        if self.selected.session == pick::SessionUse::Move {
+            return Ok(CodexBilling::Move {
+                openai: crate::accounts::billing_route::codex_saved_openai(service, id),
+            });
+        }
+        service.codex_resume_billing(account, id)
     }
 }
 
@@ -1912,6 +1924,18 @@ fn prepare(
             let verified = if !scan.refresh && service.accounts.proofs.names_a_key(&row) {
                 // A list goes by what the client has named since. A start asks it again.
                 false
+            } else if request.purpose == pick::Purpose::Start {
+                if scan.refresh && client == AccountClient::Codex {
+                    service.new_plan_route(&row, cwd, &env).is_ok()
+                } else {
+                    service.prepare_plan_billing(
+                        &row,
+                        cwd,
+                        &mut env.clone(),
+                        CodexBilling::New,
+                        false,
+                    )
+                }
             } else if scan.refresh && client == AccountClient::Codex {
                 service.recovery_route(&row, cwd, billing).is_ok()
             } else {
@@ -2089,7 +2113,7 @@ pub(super) fn is_payer_unanswered(cause: &super::Failure) -> bool {
         && (cause.details.get("reason")).is_some_and(|reason| reason == "sign_in_unanswered")
 }
 
-fn billing_unverified(account: &str) -> super::Failure {
+pub(super) fn billing_unverified(account: &str) -> super::Failure {
     error(
         ErrorCode::AccountUnusable,
         "The selected account's subscription route could not be verified",
