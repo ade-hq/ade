@@ -42,3 +42,19 @@ for (const language of languages)
       expect(say(later)).toMatch(new RegExp(word + date));
     }
   });
+
+// ADE-1004: people come back to a held agent the next morning, so its mark names the day.
+test("the mark of a held agent names the day of the stop unless it is today", () => {
+  const yesterday = "2026-12-23T12:00:00.000Z";
+  const { ru, en } = catalogs;
+  expect(ru.terminal.role.stoppedAt(today)).toMatch(
+    /^Остановлен в \d{2}:\d{2}$/,
+  );
+  expect(ru.terminal.role.stoppedAt(yesterday)).toMatch(
+    /^Остановлен 23\sдек\., \d{2}:\d{2}$/,
+  );
+  expect(en.terminal.role.stoppedAt(today)).toMatch(/^Stopped at \d{2}:\d{2}$/);
+  expect(en.terminal.role.stoppedAt(yesterday)).toMatch(
+    /^Stopped Dec\s23, \d{2}:\d{2}$/,
+  );
+});
