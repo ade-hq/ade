@@ -713,7 +713,7 @@ impl Press {
                 non_metered: false,
             });
         }
-        let walk = Walk::begins(service, self.unpressed && !preview);
+        let mut walk = Walk::begins(service, self.unpressed && !preview);
         let mut excluded = BTreeSet::new();
         let mut own = None;
         if let Some(source) = &self.source {

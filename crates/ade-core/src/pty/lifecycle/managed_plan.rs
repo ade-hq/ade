@@ -1994,6 +1994,7 @@ pub(super) fn check_unpressed(
 /// client keeps it waiting for the bound of one question, and the agent's program waits a minute.
 pub(super) struct Walk {
     until: Option<std::time::Instant>,
+    asked: bool,
 }
 
 impl Walk {
@@ -2002,12 +2003,14 @@ impl Walk {
         let bound = service.accounts.vendor_timeout * 5 / 3;
         Self {
             until: by_agent.then(|| std::time::Instant::now() + bound),
+            asked: false,
         }
     }
 
-    /// Whether no further account is asked.
-    pub(super) fn over(&self) -> bool {
-        (self.until).is_some_and(|until| std::time::Instant::now() >= until)
+    /// Whether no further account is asked. The first one always is.
+    pub(super) fn over(&mut self) -> bool {
+        let further = std::mem::replace(&mut self.asked, true);
+        further && (self.until).is_some_and(|until| std::time::Instant::now() >= until)
     }
 }
 

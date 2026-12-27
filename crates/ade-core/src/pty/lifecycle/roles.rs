@@ -1671,7 +1671,7 @@ impl Manager {
             let mut unanswered = None;
             let mut token = false;
             let by_person = super::managed_plan::is_person(&receipt.request.principal);
-            let walk = super::managed_plan::Walk::begins(service, !by_person);
+            let mut walk = super::managed_plan::Walk::begins(service, !by_person);
             let pick = loop {
                 let choice = (asker.clone(), excluded.clone(), asked.clone());
                 let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
