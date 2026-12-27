@@ -1,0 +1,117 @@
+name: ADE-1069 dispatch candidate and control
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1069-dispatch-candidate]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  dispatch:
+    name: ${{ matrix.platform }} queued dispatch and tasks
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: Linux
+          - os: windows-2025
+            platform: Windows
+    steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install Linux test dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install Bun on Windows
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Put the Windows test files on drive D
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Clippy
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --lib --tests -- -D warnings
+      - name: Run dispatch and task groups, then restore the baseline for the control
+        run: |
+          set -euo pipefail
+          case_name=ipc::control::tests::account_plan::dispatch_wake::a_queued_dispatch_in_another_project_starts_while_antigravity_is_silent
+          ordered_case=ipc::control::tests::account_plan::dispatch_wake::a_project_dispatches_in_order_and_skips_a_recalled_entry
+          tests=(cargo test --locked -p ade-core --features test-loopback,sandbox --lib)
+          failed=0
+          group() {
+            local name=$1 filter=$2
+            local log="ade-1069-$name.log"
+            if ! "${tests[@]}" "$filter" -- --nocapture 2>&1 | tee "$log"; then
+              failed=1
+            fi
+            if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed;' "$log"; then
+              echo "::error::The $name group did not report passing cases."
+              failed=1
+            fi
+          }
+          group queued-dispatch ipc::control::tests::return_dispatch::
+          group dispatch-wake ipc::control::tests::account_plan::dispatch_wake::
+          group tasks tasks::tests::
+          for required in "$case_name" "$ordered_case"; do
+            if ! grep -Fq "test $required" ade-1069-dispatch-wake.log; then
+              echo "::error::Missing required case $required."
+              failed=1
+            fi
+          done
+
+          base=ecf9439d257c0921ece9476efa45ef688fe36b16
+          git fetch --no-tags --depth=1 origin "$base"
+          git restore --source="$base" -- \
+            crates/ade-core/src/pty/lifecycle/queued_dispatch.rs \
+            crates/ade-core/src/store/tasks/dispatch_queue.rs \
+            crates/ade-core/src/pty/lifecycle/managed_plan/route.rs
+          log=ade-1069-control.log
+          if "${tests[@]}" "$case_name" -- --exact --nocapture 2>&1 | tee "$log"; then
+            echo '::error::The cross-project control did not fail.'
+            exit 1
+          fi
+          if ! grep -Fq "thread '$case_name'" "$log" ||
+             ! grep -Fq "the other project's queued task did not start while Antigravity was silent" "$log" ||
+             ! grep -Eq '^Second queue entry before releasing Antigravity: .*"state":"queued"' "$log" ||
+             ! grep -Fq 'test result: FAILED. 0 passed; 1 failed' "$log"; then
+            echo '::error::The control did not fail at the cross-project assertion.'
+            exit 1
+          fi
+          echo 'ADE-1069 control reached the cross-project assertion.'
+          exit "$failed"
+      - name: Upload case logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1069-dispatch-${{ matrix.platform }}
+          path: ade-1069-*.log
+          if-no-files-found: ignore
+          retention-days: 7
