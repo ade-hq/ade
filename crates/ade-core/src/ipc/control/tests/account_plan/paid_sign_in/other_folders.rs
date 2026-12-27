@@ -253,7 +253,9 @@ fn in_the_main_checkout(case: &Case, variable: &str) -> PathBuf {
 }
 
 /// Claude Code reads the main checkout's local settings for a linked worktree, but not on Windows.
-const READ_FROM_A_WORKTREE: bool = !cfg!(windows);
+fn read_from_a_worktree() -> bool {
+    ade_platform::host_os() != ade_platform::HostOs::Windows
+}
 
 /// An agent at work in a linked worktree of the project.
 async fn in_a_worktree(case: &mut Case) -> (Value, Working) {
@@ -297,7 +299,7 @@ async fn a_payer_in_the_main_checkouts_local_settings_holds_a_start_in_a_linked_
         let new = json!({"project_id": case.project, "role": {"key": "another",
             "title": "another"}, "client": "claude_code", "account_id": case.own.id, "cwd": cwd,
             "control": {"set": "worker"}});
-        if !READ_FROM_A_WORKTREE {
+        if !read_from_a_worktree() {
             let answer = lead.mutation("agent.start", new, Uuid::now_v7()).await;
             println!("{variable}, a new agent: {answer}");
             assert_account(ok(&answer), &case.own);
@@ -354,7 +356,7 @@ async fn a_restart_starts_nobody_in_a_linked_worktree_where_the_main_checkout_na
         } = role;
         drop(peer);
         case.core.restart();
-        if !(key && READ_FROM_A_WORKTREE) {
+        if !(key && read_from_a_worktree()) {
             assert_eq!(case.launched().session, launch.session, "a key {key}");
             case.nobody_launched();
             continue;
