@@ -65,6 +65,7 @@ async function openMenu(
     restart?: boolean;
     extraTab?: boolean;
     holdRestartTerms?: boolean;
+    restartReply?: "refuse_once" | "hold";
   } = {},
 ) {
   const language = options.language ?? "en";
@@ -78,6 +79,7 @@ async function openMenu(
   await addControlCore(page, {
     terminalAgentLaunch: true,
     holdTerminalRestartTerms: options.holdRestartTerms,
+    terminalRestartReply: options.restartReply,
     available: false,
     approvals: [],
     consents: [],
@@ -1095,6 +1097,73 @@ test("a changed restart payer requires fresh confirmation before the tab starts"
     },
   ]);
   await expect(dialog).toBeHidden();
+});
+
+test("a refused paid restart can be confirmed again with the same terms", async ({
+  page,
+}) => {
+  await openMenu(page, {
+    width: 1200,
+    restart: true,
+    key: true,
+    restartReply: "refuse_once",
+  });
+  await startAgainFromTab(page);
+  const dialog = page.getByRole("dialog", {
+    name: `${launchButton("Codex")}?`,
+  });
+  const start = dialog.getByRole("button", {
+    name: "Start again",
+    exact: true,
+  });
+  await expect(dialog.getByText(/work costs money/)).toBeVisible();
+  await start.click();
+  await expect(dialog.getByText(/the account is signed out/i)).toBeVisible();
+  expect(await restarts(page)).toHaveLength(1);
+  const tab = page.locator(`[role="tab"][data-terminal="${stoppedTab.id}"]`);
+  await expect(tab).toHaveAttribute("data-state", "exited");
+  await expect(dialog.getByText(/work costs money/)).toBeVisible();
+  await start.click();
+  await expect.poll(() => restarts(page)).toHaveLength(2);
+  expect(await restarts(page)).toMatchObject(
+    [1, 2].map(() => ({
+      args: {
+        terminal_id: stoppedTab.id,
+        expect_generation: stoppedTab.generation,
+        agent_terms: { payer: "key", overage: "none" },
+      },
+    })),
+  );
+  await expect(tab).toHaveAttribute("data-state", "running");
+  await expect(dialog).toBeHidden();
+});
+
+test("a confirmed paid restart keeps terminal focus when its event comes first", async ({
+  page,
+}) => {
+  await openMenu(page, {
+    width: 1200,
+    restart: true,
+    key: true,
+    restartReply: "hold",
+  });
+  await startAgainFromTab(page);
+  const dialog = page.getByRole("dialog", {
+    name: `${launchButton("Codex")}?`,
+  });
+  await dialog
+    .getByRole("button", { name: "Start again", exact: true })
+    .click();
+  const tab = page.locator(`[role="tab"][data-terminal="${stoppedTab.id}"]`);
+  await expect(tab).toHaveAttribute("data-state", "running");
+  expect(await restarts(page)).toHaveLength(1);
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event("ade-fixture-restart-reply")),
+  );
+  await expect(dialog).toBeHidden();
+  await expect(
+    page.getByRole("textbox", { name: "Terminal input", exact: true }),
+  ).toBeFocused();
 });
 
 test(
