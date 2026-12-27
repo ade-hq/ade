@@ -111,7 +111,7 @@ export function LimitRing(
           <span
             class="ov-limit-value"
             data-full={filled() === 100 || filled() < 1 ? "" : undefined}
-            aria-hidden={amount() !== null ? true : undefined}
+            aria-hidden={amount() !== null ? "true" : undefined}
           >
             {amount() ?? (reached() ? null : noValue)}
           </span>
