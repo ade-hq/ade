@@ -1,0 +1,73 @@
+--- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
++++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+@@ -1063,7 +1063,16 @@
+             if row.account.has_no_plan() {
+                 skip.reason = MoveSkipReason::BillingRouteUnknown;
+             }
+-        } else if let Some(version) = claude_usage::refused_version(&row) {
++        } else if let Some(version) = {
++            let version = claude_usage::refused_version(&row);
++            println!(
++                "DIAG refused_version {}: {} by limit_failure {}",
++                skip.account_id,
++                serde_json::json!(version),
++                serde_json::json!(row.limit_failure.map(|(why, _)| why))
++            );
++            version
++        } {
+             skip.client_version = Some(version);
+             skip.until = None;
+         }
+@@ -1163,16 +1172,33 @@
+ ) -> Result<()> {
+     use crate::wire::{events::SubscriptionData, terminals::State};
+     let row = super::roles::role_terminal(store, role)?;
++    println!(
++        "DIAG wait_for_account: generation {} of {generation}, state {}, in a recovery {}, a signal {}, skipped {}",
++        row.generation,
++        serde_json::json!(row.state),
++        matches!(looked, Looked::InRecovery),
++        waits_for(&skipped).is_some(),
++        serde_json::json!(skipped)
++    );
+     if row.generation != generation || !matches!(row.state, State::Exited | State::Lost) {
++        println!("DIAG return: another generation or state");
+         return Ok(());
+     }
+     if let Some(block) = store.active_move_block(&row.id).map_err(store_failure)? {
++        println!("DIAG return: a block stands already");
+         let tried = matches!(looked, Looked::AtStop(_));
+         return look_again(service, store, row, block, skipped, tried);
+     }
+     let evidence = match (waits_for(&skipped), looked) {
+         // A recovery that looks for an account says by itself what it waits for.
+-        (None, _) | (Some(MoveSignal::Slowed), Looked::InRecovery) => return Ok(()),
++        (None, _) => {
++            println!("DIAG return: no signal");
++            return Ok(());
++        }
++        (Some(MoveSignal::Slowed), Looked::InRecovery) => {
++            println!("DIAG return: slowed in a recovery");
++            return Ok(());
++        }
+         (Some(_), Looked::AtStop(Some(evidence))) => evidence,
+         (Some(signal), _) => {
+             let detail = match signal {
+--- a/crates/ade-core/src/accounts/claude_question.rs
++++ b/crates/ade-core/src/accounts/claude_question.rs
+@@ -668,6 +668,15 @@
+         if matches!(answer.said, Some(Said::Named | Said::Fresh)) {
+             self.accounts.answers.note(&current, answer.undated);
+         }
++        if let Outcome::Unavailable(why) | Outcome::Block(why) = &answer.outcome {
++            println!(
++                "DIAG store_claude_answer {id}: {} beside a session {}, live {:?}, the numbers changed meanwhile {}",
++                serde_json::json!(why),
++                ask == Ask::Beside,
++                store.has_live_claude_account(id).ok(),
++                current.account.limits != row.account.limits
++            );
++        }
+         if current.account.limits != row.account.limits
+             || ask != Ask::Beside && store.has_live_claude_account(id).map_err(store_error)?
+         {

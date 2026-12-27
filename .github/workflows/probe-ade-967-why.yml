@@ -1,0 +1,199 @@
+name: probe ADE-967 why red
+on:
+  push:
+    branches: ["DXVSI/probe-ade-967-why-c"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  asis:
+    name: the old version as it is
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/why_core.patch .github/why_beside.patch
+      - run: cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: Each case with its prints
+        run: |
+          ran=0
+          for case in ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::an_old_claude_code_is_told_once_and_a_new_one_brings_the_next_try ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::probe_the_old_version_beside_a_session; do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "$case" --nocapture > one.log 2>&1 || true
+            echo "##### $case"; cut -c1-6000 one.log
+            if grep -aqE '^test result: .* (1 passed; 0 failed|0 passed; 1 failed);' one.log; then ran=$((ran + 1)); fi
+            cat one.log >> cases.log
+          done
+          echo "RAN $ran of 2"; [ "$ran" = 2 ]
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why c asis
+          path: "*.log"
+          retention-days: 7
+
+  mended:
+    name: the old version with the mend
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/why_core.patch .github/why_mend.patch .github/why_beside.patch
+      - run: cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: Each case with its prints
+        run: |
+          ran=0
+          for case in ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::an_old_claude_code_is_told_once_and_a_new_one_brings_the_next_try ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::probe_the_old_version_beside_a_session; do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "$case" --nocapture > one.log 2>&1 || true
+            echo "##### $case"; cut -c1-6000 one.log
+            if grep -aqE '^test result: .* (1 passed; 0 failed|0 passed; 1 failed);' one.log; then ran=$((ran + 1)); fi
+            cat one.log >> cases.log
+          done
+          echo "RAN $ran of 2"; [ "$ran" = 2 ]
+      - name: The groups around it
+        if: ${{ !cancelled() }}
+        run: |
+          red=0
+          for group in accounts:: account_plan::standing usage::; do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- "$group" --skip probe_ > group.log 2>&1 || red=1
+            echo "##### $group"; grep -a '^test result' group.log; sed -n '/^failures:/,$p' group.log | cut -c1-3000 | head -200
+            cat group.log >> groups.log
+          done
+          [ "$red" = 0 ]
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why c mended
+          path: "*.log"
+          retention-days: 7
+
+  key:
+    name: a key on a chosen account
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/why_key.patch
+      - run: cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: Each case with its prints
+        run: |
+          ran=0
+          for case in ipc::control::tests::account_plan::paid_sign_in::unpressed::probe_a_key_on_a_chosen_account; do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "$case" --nocapture > one.log 2>&1 || true
+            echo "##### $case"; cut -c1-6000 one.log
+            if grep -aqE '^test result: .* (1 passed; 0 failed|0 passed; 1 failed);' one.log; then ran=$((ran + 1)); fi
+            cat one.log >> cases.log
+          done
+          echo "RAN $ran of 1"; [ "$ran" = 1 ]
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why c key
+          path: "*.log"
+          retention-days: 7
+
+  held:
+    name: what the store held
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/why_core.patch .github/why_new.patch
+      - run: cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: Each case with its prints
+        run: |
+          ran=0
+          for case in ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::only_a_key_that_the_client_named_is_told_by_the_name_of_the_account ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::an_old_claude_code_is_told_once_and_a_new_one_brings_the_next_try ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::an_agent_that_would_cost_money_after_a_restart_is_told_with_that_word ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::asked_once::a_core_that_stops_within_the_one_look_asks_no_third_time; do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "$case" --nocapture > one.log 2>&1 || true
+            echo "##### $case"; cut -c1-6000 one.log
+            if grep -aqE '^test result: .* (1 passed; 0 failed|0 passed; 1 failed);' one.log; then ran=$((ran + 1)); fi
+            cat one.log >> cases.log
+          done
+          echo "RAN $ran of 4"; [ "$ran" = 4 ]
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why c held
+          path: "*.log"
+          retention-days: 7
