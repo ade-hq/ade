@@ -566,20 +566,18 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     `[data-account]:has([title="${longAccount}"])`,
     { scroll: true },
   );
-  await open("resources");
   await requireView(".usage [data-usage-row]");
-  await capture("full-spend", '.usage[data-usage="spend"]');
+  await capture("full-spend", ".usage-period-ledger .usage-answer");
   usageScope(null, "matrix");
   await requireView(".usage-matrix tbody tr");
-  await capture("worst-spend", '.usage[data-usage="spend"]');
+  await capture("worst-spend", ".usage-period-ledger");
   usageScope(fixture.emptyId);
   await requireText(".usage-scope", fixture.empty);
-  await capture("empty-spend", '.usage[data-usage="spend"] .section-empty', {
+  await capture("empty-spend", ".usage-period-ledger .usage-answer", {
     scroll: true,
   });
-  (
-    await requireText(".usage-resource-choice button", labels.modelRanking)
-  ).click();
+  await open("resources");
+  usageScope(fixture.emptyId);
   await capture("empty-models", '.usage[data-usage="models"] .section-empty', {
     scroll: true,
   });

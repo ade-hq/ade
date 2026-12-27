@@ -254,7 +254,7 @@ test.describe("every fold opens all it names", () => {
     "«Расход»: the under-cap set's 40 rows",
     { tag: "@nightly-webkit" },
     async ({ page }, info) => {
-      await open(page, "section=resources&data=worst");
+      await open(page, "section=limits&by=project&data=worst");
       await page.getByRole("button", { name: "Остальные · 35" }).click();
       await expect(spendRows(page)).toHaveCount(40);
       await expect(page.locator('[data-fold="rest"], [data-rest]')).toHaveCount(
@@ -324,7 +324,7 @@ test.describe("tables at 1440x900", () => {
       query: `section=limits&scope=${gateway}`,
       rows: 64,
     },
-    { name: "project", query: "section=resources", rows: 40 },
+    { name: "project", query: "section=limits&by=project", rows: 40 },
     { name: "account", query: "section=resources&by=account", rows: null },
     { name: "model", query: "section=resources&by=model", rows: null },
     { name: "role", query: "section=resources&by=role", rows: 1000 },
@@ -578,7 +578,7 @@ for (const viewport of sizes) {
         ["model", "По моделям"],
         ["role", "По ролям"],
       ] as const) {
-        await open(page, "section=resources");
+        await open(page, "section=limits&by=project");
         await page
           .getByRole("group", { name: "Разбивка" })
           .getByRole("button", { name: label, exact: true })
@@ -694,8 +694,10 @@ for (const viewport of sizes) {
       if (phone) await expectPriceLines(page);
     });
 
-    test("«Нагрузка» is the third part", async ({ page }, info) => {
-      await open(page, "section=resources");
+    test("«Нагрузка» is available beside the model ranking", async ({
+      page,
+    }, info) => {
+      await open(page, "section=resources&view=models");
       await page
         .getByRole("group", { name: "Что показать" })
         .getByRole("button", { name: "Нагрузка", exact: true })
@@ -753,9 +755,12 @@ for (const viewport of sizes) {
         await captureAt(page.locator(".ov-spend"), info, "overview-cards-end");
 
       await page.getByRole("link", { name: "Весь расход" }).click();
-      await expect(page).toHaveURL(/section=resources/);
+      await expect(page).toHaveURL(/section=limits/);
       await expect(page).toHaveURL(/scope=demo-lotos/);
       await expect(page.locator(".usage-scope")).toContainText("Лотос");
+      await page
+        .getByRole("link", { name: "Расход по моделям, ролям и видам задач" })
+        .click();
       // A scope has nothing to split by project.
       await expect(
         page
@@ -1056,6 +1061,7 @@ type Bridge = {
   /** While true, the answers to `usage.*` wait for `release`. */
   holding: boolean;
   release: () => void;
+  releaseLatestFirst: () => void;
   /** The operation whose next request is refused. */
   failing: string | null;
   emit: (topic: string, name: string, data: object) => void;
@@ -1183,6 +1189,10 @@ function coreBridge(setup: Setup) {
       const answers = held;
       held = [];
       for (const give of answers) give();
+    },
+    releaseLatestFirst() {
+      held.reverse();
+      bridge.release();
     },
     failing: null,
     emit(topic, name, data) {
@@ -2016,7 +2026,7 @@ for (const viewport of sizes) {
           account(fixture.account_id, fixture.client, fixture.label),
         ),
       });
-      if (phone) await fold(page, "accounts").click();
+      await expect(page.locator("[data-account]")).toHaveCount(cases.length);
       for (const { fixture, expected } of cases) {
         const line = page.locator(`[data-account="${fixture.account_id}"]`);
         await expect(line).toContainText(expected);
@@ -2223,7 +2233,7 @@ for (const viewport of sizes) {
     test("a switch, an opened row and a reload ask for what they show", async ({
       page,
     }) => {
-      await openCore(page, "section=resources");
+      await openCore(page, "section=limits&by=project");
       const switches = page.getByRole("button", { name: "30 д", exact: true });
       await expect
         .poll(() => asked(page, "usage.spend"))
@@ -2253,7 +2263,7 @@ for (const viewport of sizes) {
 
       await page.reload();
       await expect(page.locator(".usage")).toBeVisible();
-      await expect(pressed(page, "Что показать")).toHaveText("Расход");
+      await expect(page).toHaveURL(/[?&]section=limits(&|$)/);
       await expect(pressed(page, "Период")).toHaveText("30 д");
       await expect(pressed(page, "Разбивка")).toHaveText("По моделям");
       await expect
@@ -2261,8 +2271,7 @@ for (const viewport of sizes) {
         .toEqual([{ period: "30d", by: "model", limit }]);
 
       await page
-        .getByRole("group", { name: "Что показать" })
-        .getByRole("button", { name: "Рейтинг моделей", exact: true })
+        .getByRole("link", { name: "Рейтинг моделей", exact: true })
         .click();
       await expect
         .poll(() => asked(page, "usage.models"))
@@ -2340,7 +2349,7 @@ for (const viewport of sizes) {
     test("a core without the operations is named, not drawn as zero", async ({
       page,
     }, info) => {
-      await openCore(page, "section=resources", {
+      await openCore(page, "section=limits&by=project", {
         features: ["agents", "accounts"],
       });
       await expect(page.locator(".usage-problem")).toContainText(
@@ -2354,7 +2363,7 @@ for (const viewport of sizes) {
     test("an answer too large for a frame says how to narrow it", async ({
       page,
     }, info) => {
-      await openCore(page, "section=resources", {
+      await openCore(page, "section=limits&by=project", {
         spendError: "response_too_large",
       });
       await expect(page.locator(".usage-problem")).toContainText(
@@ -2526,7 +2535,7 @@ for (const viewport of forecastSizes) {
       await expectWholeForecastWords(account.locator("[data-forecast]"));
       await captureAt(account, info, "overview-forecast");
 
-      await open(page, "section=resources");
+      await open(page, "section=limits&by=project");
       await page.getByRole("button", { name: "Месяц", exact: true }).click();
       const month = page.getByRole("combobox", { name: "Месяц" });
       const selectedPeriod = () =>
@@ -2643,6 +2652,9 @@ for (const viewport of forecastSizes) {
       await capture(page, info, "spend-matrix");
       await captureAt(scrolling, info, "spend-matrix-card3");
 
+      await page
+        .getByRole("link", { name: "Расход по моделям, ролям и видам задач" })
+        .click();
       await split
         .getByRole("button", { name: "Виды задач", exact: true })
         .click();
@@ -2765,6 +2777,7 @@ const parityLabels = {
     resetExpiry: "Full resets expire",
     budget: "Budget:",
     noData: "No data",
+    noRecordedSpend: "No spend recorded for this period",
     remaining: "Remaining",
     spent: "Spent",
     grantExpiry: "Credits expire",
@@ -2781,6 +2794,7 @@ const parityLabels = {
     resetExpiry: "Сбросы действуют до",
     budget: "Бюджет:",
     noData: "нет данных",
+    noRecordedSpend: "Записей о расходе за этот период нет",
     remaining: "Осталось",
     spent: "Потрачено",
     grantExpiry: "Кредиты действуют до",
@@ -2808,6 +2822,7 @@ async function openParity(
       is_default: item.is_default,
     })),
     limits: { ...limits, as_of: parityShotTime, accounts },
+    spend: { ...spend, matrix: { columns: [], rows: [] } },
   });
 }
 
@@ -2940,14 +2955,16 @@ for (const viewport of forecastSizes) {
             unknownApiId,
           );
           await expect(rows.nth(3)).toHaveAttribute("data-account", codexId);
-          await expect(table.getByRole("columnheader")).toHaveCount(4);
+          await expect(table.getByRole("columnheader")).toHaveCount(3);
           await expect(
             table.getByRole("columnheader", { name: labels.other }),
           ).toHaveCount(0);
           await expect(
             table.getByRole("columnheader", { name: labels.projects }),
           ).toHaveCount(0);
-          await expect(claude.getByRole("cell").first()).toHaveText("—");
+          await expect(claude.getByRole("cell").first()).toHaveText(
+            labels.noRecordedSpend,
+          );
         }
         await expectWholeForecastWords(page.locator(".usage-observations"));
         await capture(page, info, `parity-${locale}-rows`);
@@ -3391,7 +3408,6 @@ for (const viewport of forecastSizes) {
         });
         const words = paceWords[locale]((value) => day.format(new Date(value)));
         await openParity(page, locale, paceAccounts());
-        if (narrow) await fold(page, "accounts").click();
         await expect(page.locator("[data-account]")).toHaveCount(8);
 
         const row = (id: string) => page.locator(`[data-account="${id}"]`);
@@ -3404,13 +3420,14 @@ for (const viewport of forecastSizes) {
         const left = async (item: Locator) =>
           Math.round((await item.boundingBox())!.x);
         if (narrow) {
-          // The chip leaves the bar of its row in line with the others.
-          const bar = (id: string) => left(row(id).locator(".ov-bar"));
+          // The chip leaves the first quota bar in line with the others.
+          const bar = (id: string) =>
+            left(row(id).locator(".usage-summary-windows .ov-bar").first());
           expect(await bar(paceKept)).toBe(await bar(paceFree));
-          // And it shares the line of the reset.
+          // The chip shares the line of the account name.
           const [text, chip] = await Promise.all(
-            [".usage-limit-text", "[data-slowed]"].map((part) =>
-              row(paceKept).locator(part).boundingBox(),
+            [".usage-account-identity .usage-name", "[data-slowed]"].map(
+              (part) => row(paceKept).locator(part).boundingBox(),
             ),
           );
           const middle = chip!.y + chip!.height / 2;
@@ -3456,8 +3473,8 @@ for (const viewport of forecastSizes) {
   });
 }
 
-// ADE-549: a row says whose limit its number is, and the reset beside «Замедлен»
-// takes a second line only where there is no room for it.
+// ADE-549: a row names the limit and keeps its reset whole. The «Замедлен»
+// chip stays near the account name.
 for (const [width, locale] of [
   [390, "ru"],
   [1440, "ru"],
@@ -3476,20 +3493,26 @@ for (const [width, locale] of [
       await openParity(page, locale, paceAccounts());
       const row = (id: string) => page.locator(`[data-account="${id}"]`);
       if (width === 390) {
-        await fold(page, "accounts").click();
-        const text = (id: string) => row(id).locator(".usage-limit-text");
-        await expect(text(paceGroup)).toHaveText(
-          ru
-            ? "Gemini · сброс 22 дек., 00:00"
-            : "Gemini · resets Dec 22, 00:00",
+        const summary = (id: string) =>
+          row(id).locator(".usage-summary-windows");
+        const gemini = summary(paceGroup).locator(
+          '[data-window="Gemini Models.weekly"]',
         );
-        await expect(text(paceUnknown)).toHaveText(
+        await expect(gemini.locator(".usage-window-name")).toContainText(
+          "Gemini",
+        );
+        await expect(gemini.locator(".usage-window-text")).toHaveText(
+          ru ? "сброс 22 дек., 00:00" : "resets Dec 22, 00:00",
+        );
+        const reset = (id: string) =>
+          summary(id).locator(".usage-window-text").first();
+        await expect(reset(paceUnknown)).toHaveText(
           ru ? "сброс не позже 25 дек., 11:02" : "resets by Dec 25, 11:02",
         );
-        await expect(text(paceKept)).not.toContainText("·");
+        await expect(reset(paceKept)).not.toContainText("·");
         for (const id of [paceGroup, paceUnknown, paceKept, paceWeek])
           expect(
-            await text(id).evaluate((element) => {
+            await reset(id).evaluate((element) => {
               const range = document.createRange();
               range.selectNodeContents(element);
               return new Set(
@@ -3500,14 +3523,21 @@ for (const [width, locale] of [
           ).toBe(1);
         await row(paceUnknown).scrollIntoViewIfNeeded();
       } else {
-        const cells = (id: string) => row(id).locator(".usage-window-cell");
-        await expect(cells(paceGroup)).toHaveCount(1);
-        await expect(cells(paceGroup)).toContainText(
-          /^Gemini.*сброс 22 дек\., 00:00/,
+        const cells = (id: string) =>
+          row(id).locator(".usage-summary-windows .usage-window-cell");
+        const gemini = cells(paceGroup).filter({ hasText: "Gemini" });
+        await expect(gemini).toHaveCount(1);
+        await expect(gemini.locator(".usage-window-name")).toContainText(
+          "Gemini",
         );
-        await expect(cells(paceUnknown)).toContainText(
-          "сброс не позже 25 дек., 11:02",
+        await expect(gemini.locator(".usage-window-text")).toHaveText(
+          "сброс 22 дек., 00:00",
         );
+        await expect(
+          cells(paceUnknown).getByText("сброс не позже 25 дек., 11:02", {
+            exact: true,
+          }),
+        ).toBeVisible();
       }
       await expect.poll(() => cutPace(page)).toEqual([]);
       await capture(page, info, `549-rows-${locale}`);
@@ -3530,7 +3560,7 @@ test.describe("«Расход» without spend at 1440", () => {
     const loading = page
       .locator(".usage")
       .getByText("Загружаем…", { exact: true });
-    await openCore(page, "section=resources", {
+    await openCore(page, "section=limits&by=project", {
       spend: { ...spend, rows: [] },
     });
     await expect(page.locator(".section-empty")).toContainText("Расхода нет");
@@ -4641,7 +4671,7 @@ test.describe("ADE-938 limit reads", () => {
       await expect(button).toHaveAccessibleName("Обновить лимиты: Codex 2");
       await expect(button).toHaveAttribute("aria-disabled", "true");
       const meter = page.locator(
-        `[data-account="${codexId}"] .usage-limit-value`,
+        `[data-account="${codexId}"] [data-window="seven_day"] .usage-window-value`,
       );
       await expect(meter.locator(".usage-percent")).toHaveText(/^75\s%$/);
       await expect(meter.getByText("занято", { exact: true })).toBeVisible();
@@ -5181,4 +5211,162 @@ test.describe("ADE-938 review plan and limits timing", () => {
         .toHaveCount(0);
     },
   );
+});
+
+function limitsLedger(accounts: readonly LimitsRow[], countedTokens: number) {
+  const total = { ...measures, counted_tokens: countedTokens };
+  return {
+    ...spend,
+    total,
+    rows: [
+      {
+        ...total,
+        key: {
+          kind: "project" as const,
+          id: projectId,
+          label: project.name,
+          removed: false,
+        },
+        rate_ids: [],
+      },
+    ],
+    matrix: {
+      columns: accounts.map(({ account_id, client, label, kind }) => ({
+        ...total,
+        key: {
+          kind: "account" as const,
+          id: account_id,
+          label,
+          client,
+          removed: false,
+        },
+        account_kind: kind,
+      })),
+      rows: [
+        {
+          cells: accounts.map((_, column) => ({
+            column,
+            counted_tokens: countedTokens,
+            equivalent: total.equivalent,
+          })),
+        },
+      ],
+    },
+  };
+}
+
+test("ADE-947 applies the selected period to both tables without rereading limits @chromium", async ({
+  page,
+}) => {
+  const fixture = overviewFixture();
+  const ledger = limitsLedger(fixture.limits.accounts, 1234);
+  await openCore(page, "section=limits", {
+    ...fixture,
+    spend: ledger,
+    day: limitsLedger(fixture.limits.accounts, 56),
+  });
+  await expect
+    .poll(() => asked(page, "usage.spend"))
+    .toEqual([{ period: "7d", by: "project", matrix: true, limit: 1000 }]);
+  const account = page.locator('[data-account="' + codexId + '"]');
+  const amount = account.locator(".usage-account-spend");
+  const matrix = page.locator(".usage-matrix");
+  const window = account.locator(
+    '.usage-summary-windows [data-window="seven_day"]',
+  );
+  await expect(amount).toHaveText(/1,2\sтыс\. токенов/);
+  await expect(matrix.locator("tfoot")).toContainText(/1,2\sтыс\./);
+  await expect(window).toBeVisible();
+  const original = await window.elementHandle();
+  const originalReads = await asked(page, "usage.limits");
+
+  await setHeld(page, true);
+  await page.getByRole("button", { name: "30 д", exact: true }).click();
+  await expect
+    .poll(async () => (await asked(page, "usage.spend")).length)
+    .toBe(2);
+  await page.getByRole("button", { name: "24 ч", exact: true }).click();
+  await expect
+    .poll(async () => (await asked(page, "usage.spend")).length)
+    .toBe(3);
+  await expect(amount).not.toContainText("токенов");
+  await expect(matrix).toHaveCount(0);
+
+  await page.evaluate(() => {
+    (
+      window as unknown as { ADE_BRIDGE: Bridge }
+    ).ADE_BRIDGE.releaseLatestFirst();
+  });
+  await expect(amount).toContainText("56 токенов");
+  await expect(matrix.locator("tfoot")).toContainText("56");
+  await expect(window).toHaveText(/75\s%/);
+  expect(
+    await window.evaluate((shown, previous) => shown === previous, original),
+  ).toBe(true);
+  expect(await asked(page, "usage.limits")).toEqual(originalReads);
+});
+
+test("ADE-947 keeps the project and the month of an old Matrix address @chromium", async ({
+  page,
+}) => {
+  await open(
+    page,
+    "section=resources&by=matrix&scope=demo-lotos&period=2026-11",
+  );
+  await expect(page).toHaveURL(/[?&]section=limits(&|$)/);
+  await expect(page).toHaveURL(/[?&]scope=demo-lotos(&|$)/);
+  await expect(page).toHaveURL(/[?&]period=2026-11(&|$)/);
+  await expect(page.getByRole("combobox", { name: "Месяц" })).toContainText(
+    "ноябрь",
+  );
+  await expect(
+    page.getByText(
+      "Лимиты и прогноз показаны на сейчас, период меняет только расход.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+});
+
+test.describe("ADE-947 account summary at 390", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test("ADE-947 shows signed-out and slowed accounts among all eight @webkit", async ({
+    page,
+  }) => {
+    const accounts = paceAccounts().map((item): LimitsRow =>
+      item.account_id === paceKey
+        ? {
+            ...item,
+            sign_in: "signed_out",
+            reading: { state: "none", why: "signed_out" },
+          }
+        : item,
+    );
+    const withSpend = accounts.filter(
+      ({ account_id }) => account_id !== paceKey,
+    );
+    await openCore(page, "section=limits", {
+      limits: { ...limits, accounts },
+      spend: limitsLedger([...withSpend].reverse(), 1234),
+    });
+    const unsigned = page.locator('[data-account="' + paceKey + '"]');
+    await expect(
+      unsigned.getByRole("link", { name: "Войти", exact: true }),
+    ).toBeVisible();
+    await expect(unsigned).toContainText(
+      "Записей о расходе за этот период нет",
+    );
+    await expect(unsigned).not.toContainText("Окон нет");
+    await expect(page.locator("[data-account]")).toHaveCount(8);
+    await expect(page.locator("[data-slowed]:visible")).toHaveCount(5);
+    const upper = await page
+      .locator(".usage-account-summary .usage-name")
+      .allTextContents();
+    const lower = await page
+      .locator(".usage-matrix thead [scope=col] .usage-matrix-sort")
+      .allTextContents();
+    expect(lower.slice(2)).toEqual(
+      upper.filter((label) => label !== accounts[3]!.label),
+    );
+  });
 });
