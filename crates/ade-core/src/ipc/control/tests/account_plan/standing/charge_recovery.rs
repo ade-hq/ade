@@ -1,6 +1,7 @@
 use super::*;
 
 mod cut_off;
+mod review;
 
 const WAIT: &str = "extra_charges_unanswered";
 
@@ -10,13 +11,18 @@ fn look(core: &Core) {
 
 /// Other account tests use an empty .git placeholder. Reconciliation at startup
 /// needs a real repository in that same folder.
-fn recovery_repo(core: &Core) {
-    let root = core.root.path().canonicalize().unwrap();
+pub(super) fn recovery_repo(core: &Core) {
+    recovery_repo_in(core, "team");
+}
+
+fn recovery_repo_in(core: &Core, project: &str) {
+    let root = core.root.path();
+    let project_dir = root.join(project);
     let config = root.join("recovery-gitconfig");
     fs::write(&config, "").unwrap();
     let git = |args: &[&str]| {
         let output = std::process::Command::new("git")
-            .current_dir(root.join("team"))
+            .current_dir(&project_dir)
             .env("GIT_CONFIG_GLOBAL", &config)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .args(args)
@@ -24,7 +30,9 @@ fn recovery_repo(core: &Core) {
             .unwrap();
         assert!(
             output.status.success(),
-            "{args:?}: {}",
+            "git {args:?} in {project_dir:?} exited with {}\nstdout: {}\nstderr: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
     };
@@ -394,13 +402,10 @@ async fn stopping_or_removing_the_last_waiter_resets_the_charge_retry_interval()
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait() {
-    use crate::ipc::control::tests::account_plan::extra_usage::codex_probe;
-
-    let mut core = Core::start_fixture(
+async fn codex_reboot_scene() -> (Core, Account, Value, Arc<AtomicUsize>) {
+    let core = Core::start_fixture(
         FakeContainment::Cgroup,
-        "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\n",
+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 60000\n",
         None,
     );
     let requests = Arc::new(AtomicUsize::new(0));
@@ -417,7 +422,9 @@ async fn a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait(
     let account = Account::create_codex(&mut owner, "only").await;
     account.catalogue(&["gpt-6.2-sol"]);
     crate::ipc::control::tests::account_plan::paid_sign_in::trust_hooks(&core, &account);
-    account.reading(&core, 20, now() + 60 * MINUTE);
+    let seeded = now() - 2 * MINUTE;
+    let reset = now() + 60 * MINUTE;
+    account.reading_at(&core, 20, reset, seeded);
     plan(&core, &project, &[(&account, None)], &[], false);
     let started = start_codex(&mut owner, &project, &account, "worker").await;
     let terminal = &started["terminal"];
@@ -426,12 +433,34 @@ async fn a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait(
     prove_codex(&core, terminal, &launched, false).await;
     codex_notify(&mut owner, terminal, &launched.session).await;
     recover_after_reboot(&mut owner, &started).await;
+    let service = core.service();
+    service.pty.gates_due(&account.id, now());
+    wait("the old core's gate read is saved", || {
+        let read_at = store(&core)
+            .lock()
+            .unwrap()
+            .limits_stored_at(&account.id)
+            .unwrap()?;
+        (read_at > seeded && requests.load(Ordering::SeqCst) > 0).then_some(())
+    })
+    .await;
     ok(&owner
         .req(
             "account.update",
             json!({"account_id":account.id, "overage":"unknown"}),
         )
         .await);
+    // Recovery's first look must be due past the same reader interval.
+    account.reading_at(&core, 20, reset, now() - 2 * MINUTE);
+    (core, account, started, requests)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait() {
+    use crate::ipc::control::tests::account_plan::extra_usage::codex_probe;
+
+    let (mut core, account, started, requests) = codex_reboot_scene().await;
+    let terminal = &started["terminal"];
     let before = requests.load(Ordering::SeqCst);
     restart_and_look(&mut core).await;
 
@@ -446,6 +475,7 @@ async fn a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait(
         &core,
         json!({"hasCredits":true, "balance":"14", "unlimited":false}),
     );
+    account.reading_at(&core, 20, now() + 60 * MINUTE, now() - 2 * MINUTE);
     move_due_look_into_the_past(&core, &account, 1);
     look(&core);
     let last = store(&core)

@@ -2758,3 +2758,30 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod charge_wait_tests {
+    use super::*;
+
+    #[test]
+    fn another_accounts_reset_preserves_the_charge_wait_and_its_account() {
+        let wait = Attempt::Wait {
+            reason: EXTRA_CHARGES_UNANSWERED,
+            until: None,
+            evidence: false,
+            account: Some("own".into()),
+        };
+        assert!(
+            matches!(
+                wait.or_left("left", 253, 100, true),
+                Attempt::Wait {
+                    reason: EXTRA_CHARGES_UNANSWERED,
+                    until: Some(253),
+                    evidence: true,
+                    account: Some(account),
+                } if account == "own"
+            ),
+            "the earlier reset keeps the wait for the own account's charge answer"
+        );
+    }
+}
