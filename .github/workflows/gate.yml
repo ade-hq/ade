@@ -679,11 +679,19 @@ jobs:
       - name: Pull pinned Playwright image
         if: matrix.suite == 'scenarios'
         run: bash scripts/browser-e2e.sh --pull-image
-      - name: Run desktop real-core e2e
-        timeout-minutes: 11
-        env:
+      - name: Check release build refuses desktop e2e
+        if: matrix.suite == 'display'
+        timeout-minutes: 3
+        run: bun run e2e:core display release-guard
+      - name: Prepare desktop real-core e2e
+        timeout-minutes: 8
+        env: &desktop-suite
           DESKTOP_E2E_SUITE: ${{ matrix.suite }}
-        run: bun run e2e:core "$DESKTOP_E2E_SUITE"
+        run: bun run e2e:core "$DESKTOP_E2E_SUITE" prepare
+      - name: Run desktop real-core e2e
+        timeout-minutes: 8
+        env: *desktop-suite
+        run: bun run e2e:core "$DESKTOP_E2E_SUITE" run-prepared
       - name: Upload real-core logs and screenshots
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
