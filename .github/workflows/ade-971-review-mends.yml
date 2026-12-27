@@ -1,0 +1,156 @@
+name: ADE-971 review mends probe
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-971-review-mends"]
+
+permissions:
+  contents: read
+
+env:
+  BASELINE: a00e5b8611e78c4099abb881bfb8a3ed53f51e41
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compile:
+    name: Linux compile and shutdown observer
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh build bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: cargo test --locked -p ade-desktop --no-run
+      - name: Observer before and after the retry change
+        run: |
+          mkdir -p artifacts/ade-971
+          name=ade_971_shutdown_observer_recovers_from_one_unreadable_record
+          file=app/src-tauri/src/bridge.rs
+          git restore --source="$BASELINE" -- "$file"
+          if cargo test --locked -p ade-desktop "$name" 2>&1 | tee artifacts/ade-971/observer-before.log; then
+            echo 'Expected the old observer to stop on the unreadable record'
+            exit 1
+          fi
+          grep -F "$name ... FAILED" artifacts/ade-971/observer-before.log
+          grep -F 'one unreadable record must not end the poll' artifacts/ade-971/observer-before.log
+          git restore --source=HEAD -- "$file"
+          cargo test --locked -p ade-desktop "$name" 2>&1 | tee artifacts/ade-971/observer-after.log
+          grep -F "$name ... ok" artifacts/ade-971/observer-after.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-971-observer
+          path: artifacts/ade-971/
+
+  windows:
+    name: Windows instance publication with two readers
+    needs: compile
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Instance publication before and after the retry change
+        run: |
+          mkdir -p artifacts/ade-971
+          file=crates/ade-platform/src/windows/lifetime.rs
+          shared=ade_971_windows_instance_publications_with_ade_reader
+          denied=ade_971_windows_instance_publications_with_delete_denied
+          run_case() {
+            cargo test --locked -p ade-platform --test windows_ipc_lifetime "$1" 2>&1 | tee "$2"
+          }
+          git restore --source="$BASELINE" -- "$file"
+          shared_before=artifacts/ade-971/ade-reader-before.log
+          if run_case "$shared" "$shared_before"; then
+            grep -F "$shared ... ok" "$shared_before"
+          else
+            grep -F "$shared ... FAILED" "$shared_before"
+            grep -F 'publish the instance record' "$shared_before"
+          fi
+          denied_before=artifacts/ade-971/delete-denied-before.log
+          if run_case "$denied" "$denied_before"; then
+            echo 'Expected the writer without retry to fail with delete sharing denied'
+            exit 1
+          fi
+          grep -F "$denied ... FAILED" "$denied_before"
+          for stage in 'set_phase(Stopping)' 'set_shutdown_ready' 'next core first record'; do
+            grep -F "$stage: publish the instance record" "$denied_before"
+          done
+          git restore --source=HEAD -- "$file"
+          for case_name in "$shared" "$denied"; do
+            log="artifacts/ade-971/$case_name-after.log"
+            run_case "$case_name" "$log"
+            grep -F "$case_name ... ok" "$log"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-971-windows-publication
+          path: artifacts/ade-971/
+
+  browser:
+    name: WebKit startup and restart retry notices
+    needs: compile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - name: Check both notices before and after the display order change
+        run: |
+          mkdir -p artifacts/ade-971
+          image=$(sed -n 's/^image=//p' scripts/browser-e2e.sh)
+          docker pull "$image"
+          run_cases() {
+            docker run --rm --user "$(id -u):$(id -g)" --network=none --shm-size=1g \
+              -e HOME=/tmp -e CI=true -e LIBGL_ALWAYS_SOFTWARE=1 \
+              -v "$PWD:/work" -w /work "$image" \
+              node node_modules/@playwright/test/cli.js test --config ui/playwright.config.ts \
+              --project=webkit --grep 'ADE-971 retry keeps' ui/e2e/core-build.spec.ts \
+              2>&1 | tee "$1"
+          }
+          file=ui/src/core/CoreStatus.tsx
+          git restore --source="$BASELINE" -- "$file"
+          bun run build
+          before=artifacts/ade-971/browser-before.log
+          if run_cases "$before"; then
+            echo 'Expected both notices to vanish under the old display order'
+            exit 1
+          fi
+          grep -F '2 failed' "$before"
+          grep -F 'Retry stays visible during the next native wait' "$before"
+          grep -F 'Reconnect stays visible during the next native wait' "$before"
+          git restore --source=HEAD -- "$file"
+          bun run build
+          run_cases artifacts/ade-971/browser-after.log
+          grep -F '2 passed' artifacts/ade-971/browser-after.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-971-browser-retry
+          path: artifacts/ade-971/
