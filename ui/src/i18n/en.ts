@@ -154,8 +154,15 @@ const onToken = (accounts: readonly string[]) =>
     ? `The account ${namedAccounts(accounts)} is connected by a token, and adehq cannot tell whose subscription it is`
     : `The accounts ${namedAccounts(accounts)} are connected by a token, and adehq cannot tell whose subscriptions they are`;
 /** ADE-946: a program that never shows who pays. One account of it can be connected. */
+const antigravityProof = {
+  missing: "Could not confirm the Antigravity subscription.",
+  checkSignIn: "Open Antigravity and check the sign-in.",
+  retry: "adehq will try again by itself.",
+};
 const unseenPayer = (program: string) =>
-  `adehq does not pick the ${program} account by itself: the program does not show who pays for the work.`;
+  program === "Antigravity"
+    ? antigravityProof.missing
+    : `adehq does not pick the ${program} account by itself: the program does not show who pays for the work.`;
 /** So only the person starts an agent there. */
 const leftByToken = (accounts: readonly string[]) =>
   `${onToken(accounts)}, so it does not choose ${accounts.length === 1 ? "it" : "them"} on its own`;
@@ -1053,6 +1060,8 @@ export const en = {
       `This conversation is open in the terminal “${terminal}”. End it there, then continue here.`,
     /** An older Antigravity takes the person's own settings, which lead off the subscription. */
     antigravityRoute: {
+      warning:
+        "Google Cloud sign-in is on: the work may be billed there and not to the plan.",
       provider: (version: string) =>
         `The agent was not started: in this version of Antigravity, your modelProvider setting would move it from the subscription to paying by an API key. Update Antigravity to ${version} or later, or remove modelProvider.`,
       cloud: (version: string) =>
@@ -1077,6 +1086,12 @@ export const en = {
     },
     /** Why an account cannot start, by the core's `reason` (accounts.md 6.4). */
     unusable: {
+      antigravity_version:
+        "To start automatically, update Antigravity to version 1.5.32 or later.",
+      antigravity_settings: "Could not read the Antigravity settings.",
+      antigravity_adc:
+        "To start on the subscription, turn off Google Cloud sign-in in the Antigravity settings (enableAdc).",
+      antigravity_subscription_unverified: `${antigravityProof.missing} ${antigravityProof.checkSignIn}`,
       home_missing:
         "The account's folder is missing: it was deleted, moved or is not a folder",
       home_changed:
@@ -6498,7 +6513,9 @@ export const en = {
       byToken:
         "adehq does not pick it by itself: it is connected by a token, and adehq cannot tell whose subscription it is.",
       payerUnseen: (program: string) =>
-        `adehq does not pick it by itself: ${program} does not show who pays for the work.`,
+        program === "Antigravity"
+          ? antigravityProof.missing
+          : `adehq does not pick it by itself: ${program} does not show who pays for the work.`,
       signedByKey:
         "adehq does not pick it by itself: it is signed in with a paid key.",
       held: (until: string) =>
@@ -7642,6 +7659,7 @@ export const en = {
       vendor: "Vendor instructions",
     },
     antigravity: {
+      proof: antigravityProof,
       fixed:
         "Antigravity has one folder per system user, ~/.gemini/antigravity-cli, and adehq cannot create another one for it.",
       install: "Install the Antigravity CLI with Google's instructions.",

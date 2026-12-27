@@ -86,6 +86,7 @@ pub(in crate::pty::lifecycle) struct Route {
     pub charge_read: bool,
     /// Nobody chose it, and the plan does not take it by itself either (`unchecked_account`).
     pub open: bool,
+    pub own_antigravity: Option<AntigravityReading>,
 }
 
 /// The session a relaunch goes on with, and the account it lives on.
@@ -583,6 +584,7 @@ impl Press {
                 asked: false,
                 charge_read: false,
                 open: false,
+                own_antigravity: None,
             });
         }
         if let Some(chosen) = self.chosen(service, db, false)?
@@ -602,6 +604,7 @@ impl Press {
                 asked: moves,
                 charge_read: false,
                 open: false,
+                own_antigravity: None,
             });
         }
         self.by_plan(service, db, false)
@@ -746,6 +749,9 @@ impl Press {
             .ok_or_else(changed)?;
         if key(&row) {
             return Err(unusable(id, "billing_unverified"));
+        }
+        if row.account.client == AccountClient::Antigravity {
+            billing_route::antigravity_settings(service, &row).map_err(|cause| cause.error(id))?;
         }
         if accounts::moves::metered_refusal(&row).is_some() {
             let mut cause = unusable(id, "metered");
@@ -954,6 +960,7 @@ impl Press {
                 non_metered: false,
                 asked: false,
                 open: self.source.is_none(),
+                own_antigravity: None,
             });
         }
         let mut walk = Walk::begins(service, self.unpressed && !preview);
@@ -971,6 +978,10 @@ impl Press {
                         non_metered: true,
                         asked: self.unpressed && !preview,
                         open: false,
+                        own_antigravity: (source.client == AccountClient::Antigravity
+                            && self.asker == Asker::Person
+                            && !preview)
+                            .then(|| pressed.antigravity_reading(&source.account_id)),
                     });
                 }
                 Err(cause) if stands_in_the_way(&cause) => {
@@ -1088,6 +1099,7 @@ impl Press {
                 non_metered: true,
                 asked: self.unpressed && !preview,
                 open: false,
+                own_antigravity: None,
             });
         }
     }

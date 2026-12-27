@@ -1027,6 +1027,9 @@ export function CoreRoleForm(props: {
           {strings.core.pickPolicy.chooseModel}
         </p>
       </Show>
+      <Show when={!local() && pickedAccount()?.antigravity_google_cloud}>
+        <p class="role-launch-cost">{strings.core.antigravityRoute.warning}</p>
+      </Show>
       <Show when={!lacking() && unnamedWhy()}>
         {(why) => <PressNote presses={asked()}>{why()}</PressNote>}
       </Show>

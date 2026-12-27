@@ -1,6 +1,6 @@
 //! Accounts registry and launch resolution (accounts.md sections 1–3).
 
-mod agy_usage;
+pub(crate) mod agy_usage;
 pub(crate) mod billing_route;
 mod claude_introduction;
 mod claude_key;
@@ -817,10 +817,28 @@ impl Service {
             }
             row.charges.codex_top_up = Some(answer);
         }
-        // The owner's `none` does not outlast the setting that spends credits (1.4); with the
-        // setting off the owner's word stands.
-        if row.account.overage == AccountOverage::None && agy_usage::credits_on(&row) {
-            row.set_person_overage(AccountOverage::Possible);
+        if row.account.client == AccountClient::Antigravity
+            && row.account.kind == AccountKind::Subscription
+        {
+            // Reading a command's settings is evidence from the program, not a person's answer.
+            let credits = agy_usage::credits_at(row.canonical.as_path()).ok();
+            let observed = row.account.sign_in.state == SignInState::SignedIn
+                && row.account.limits.as_ref().is_some_and(|reading| {
+                    reading
+                        .age_ms(at)
+                        .is_some_and(|age| age <= self.accounts.limits.fresh_ms)
+                });
+            if let Some(enabled) = credits.filter(|enabled| *enabled || observed) {
+                row.charges.evidence.program =
+                    Some(extra_usage::Observation::antigravity(enabled, at));
+                row.charges.contradicted |= enabled;
+            } else {
+                row.charges.evidence.program = row
+                    .charges
+                    .evidence
+                    .program
+                    .map(extra_usage::Observation::without_confirmation);
+            }
         }
         row.charges
             .reconcile(&mut row.account, at, self.accounts.limits.fresh_ms);
@@ -1080,6 +1098,7 @@ impl Service {
         let binding = self.check_account_home(&row);
         self.shows_a_key(&mut row);
         let mut account = row.account;
+        self.show_antigravity_billing(&mut account);
         let at = now();
         // The gate reads the stored verdict, before the view refreshes it.
         account.ceiling = gate::ceiling(account.limit_ceiling_percent, account.limits.as_ref(), at);
@@ -1124,6 +1143,7 @@ impl Service {
         let binding = self.check_account_home(&row);
         self.shows_a_key(&mut row);
         let mut account = row.account;
+        self.show_antigravity_billing(&mut account);
         account.ceiling = gate::ceiling(
             account.limit_ceiling_percent,
             account.limits.as_ref(),
@@ -1138,6 +1158,13 @@ impl Service {
             self.notifications
                 .extra_usage_enabled(self, &account.id, &account.label);
         }
+    }
+
+    fn show_antigravity_billing(&self, account: &mut Account) {
+        account.antigravity_google_cloud = account.client == AccountClient::Antigravity
+            && account.kind == AccountKind::Subscription
+            && crate::agents::antigravity::adc_enabled(self.platform.paths.home())
+                .is_ok_and(|enabled| enabled);
     }
 
     fn show_home(
@@ -1339,6 +1366,7 @@ fn new_account(
             limit_ceiling_percent: None,
             overage: AccountOverage::Unknown,
             extra_charges: None,
+            antigravity_google_cloud: false,
             home: AccountHome {
                 path: home.path,
                 canonical_path: Some(home.canonical.as_str().into()),

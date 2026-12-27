@@ -259,7 +259,7 @@ impl Service {
         } else {
             After::Request
         };
-        self.probe_registered(registered, snapshot, principal, after, accept)
+        self.probe_registered(registered, snapshot, principal, after, None, accept)
     }
 
     pub(super) fn refresh_before_launch(
@@ -294,8 +294,18 @@ impl Service {
         principal: Option<&Principal>,
         after: After,
     ) -> Result<AccountResult> {
+        self.probe_sign_in_keeping_agy(snapshot, principal, after, None)
+    }
+
+    pub(super) fn probe_sign_in_keeping_agy(
+        &self,
+        snapshot: AccountRecord,
+        principal: Option<&Principal>,
+        after: After,
+        keep: Option<&mut Option<agy_usage::Proof>>,
+    ) -> Result<AccountResult> {
         let registered = snapshot.clone();
-        self.probe_registered(&registered, snapshot, principal, after, |_| true)?
+        self.probe_registered(&registered, snapshot, principal, after, keep, |_| true)?
             .ok_or_else(internal)
     }
 
@@ -307,6 +317,7 @@ impl Service {
         snapshot: AccountRecord,
         principal: Option<&Principal>,
         after: After,
+        keep: Option<&mut Option<agy_usage::Proof>>,
         accept: impl FnOnce(&AccountSignIn) -> bool,
     ) -> Result<Option<AccountResult>> {
         let rebinds =
@@ -315,8 +326,14 @@ impl Service {
         let started = now();
         // Antigravity's one run gives the sign-in and the windows together (accounts.md 1.5).
         let client = snapshot.account.client;
+        let mut proof = None;
         let (answer, windows) = if client == AccountClient::Antigravity {
-            agy_probe(self, &snapshot, started)
+            agy_probe(
+                self,
+                &snapshot,
+                started,
+                keep.is_some().then_some(&mut proof),
+            )
         } else if rebinds && client == AccountClient::OpenCode2 {
             // It has no check (accounts.md 1.5), so what the sign-in tab learned stays.
             (Some(snapshot.account.sign_in.clone()), None)
@@ -428,27 +445,28 @@ impl Service {
         row.charges
             .observe_sign_in(&row.account, &sign_in, silent, rebinds || claude_login);
         row.account.sign_in = sign_in;
-        // Evidence that credits can be spent past the plan (accounts.md 1.4). It also overrules an
-        // owner's `none`: the file says the opposite of what that answer assumed.
-        if matches!(
-            row.account.overage,
-            AccountOverage::Unknown | AccountOverage::None
-        ) && agy_usage::credits_on(&row)
-        {
-            row.set_person_overage(AccountOverage::Possible);
-        }
         self.require_account_home(&row)?;
         if client == AccountClient::Antigravity {
             // A complete report replaces the windows. Authentication required clears them.
             if let Some(windows) = windows {
+                let observation = agy_usage::credits_at(row.canonical.as_path())
+                    .ok()
+                    .map(|enabled| super::extra_usage::Observation::antigravity(enabled, started));
                 let reading =
                     self.accounts
                         .limits
                         .reading(LimitSource::AgyUsage, windows, true, at);
                 store
-                    .save_limit_answer(&mut row, reading, None, started, at)
+                    .save_limit_answer_and_charges(
+                        &mut row,
+                        reading,
+                        None,
+                        (started, at),
+                        observation,
+                    )
                     .map_err(store_error)?;
             } else {
+                row.charges.evidence.program = None;
                 store
                     .save_account_limits(&mut row, None, at)
                     .map_err(store_error)?;
@@ -466,6 +484,9 @@ impl Service {
             .map_err(store_error)?;
         if changed {
             self.accounts.model_catalogs.unbind_api(&row.account.id);
+        }
+        if let Some(keep) = keep {
+            *keep = proof;
         }
         Ok(Some(AccountResult {
             account: self.publish_account_with_limit_answer(&store, row, limit_terms),
@@ -503,7 +524,7 @@ impl Service {
                 told
             }
             AccountClient::QwenCode => Some(qwen_presence(row, at, after_tab)),
-            AccountClient::Antigravity => agy_probe(self, row, at).0,
+            AccountClient::Antigravity => agy_probe(self, row, at, None).0,
             // Only `sign_in_tab_exited` comes here with it: its tab stored a sign-in.
             AccountClient::OpenCode2 => after_tab.then(|| AccountSignIn {
                 state: SignInState::Configured,
@@ -797,8 +818,14 @@ fn agy_probe(
     service: &Service,
     row: &AccountRecord,
     at: i64,
+    keep: Option<&mut Option<agy_usage::Proof>>,
 ) -> (Option<AccountSignIn>, Option<Vec<AccountLimitWindow>>) {
-    match agy_usage::read(&service.platform, row, service.accounts.vendor_timeout) {
+    match agy_usage::read_for_check(
+        &service.platform,
+        row,
+        service.accounts.vendor_timeout,
+        keep,
+    ) {
         Some(agy_usage::Answer::Windows(windows)) => (
             Some(AccountSignIn {
                 state: SignInState::SignedIn,
@@ -907,6 +934,7 @@ mod tests {
                 limit_ceiling_percent: None,
                 overage: AccountOverage::Unknown,
                 extra_charges: None,
+                antigravity_google_cloud: false,
                 home: AccountHome {
                     path: home.to_str().unwrap().into(),
                     canonical_path: Some(canonical.as_str().into()),

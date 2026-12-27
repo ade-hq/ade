@@ -172,6 +172,8 @@ export function accountCostHint(
   account: Common_Account | undefined,
 ): string | undefined {
   if (!account) return undefined;
+  if (account.antigravity_google_cloud)
+    return strings.core.antigravityRoute.warning;
   const billing = paidBilling(account);
   if (billing === "paid") return text.paidStart;
   if (billing === "unknown") return text.maybePaidStart;

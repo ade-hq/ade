@@ -1842,6 +1842,11 @@ export function StartForm(props: {
         <Show when={!local()}>
           <PastSessions picker={past} disabled={busy()} />
         </Show>
+        <Show when={!local() && pickedAccount()?.antigravity_google_cloud}>
+          <p class="role-launch-cost">
+            {strings.core.antigravityRoute.warning}
+          </p>
+        </Show>
         <div class="core-form-actions">
           <button
             type="submit"

@@ -283,6 +283,7 @@ pub(crate) fn launch(
         // Goes to the session over the server, not to the client as `--prompt`: a client sends
         // what it was started with before it has all models listed, and then to the first one.
         managed_prompt: request.prompt.map(str::to_owned),
+        antigravity_pin: None,
         spec: LaunchSpec {
             program: account.program.clone(),
             args: Vec::new(),

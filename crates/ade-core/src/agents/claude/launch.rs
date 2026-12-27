@@ -278,6 +278,7 @@ pub struct LaunchPlan {
     pub texts: Vec<(PathBuf, String)>,
     pub recorded: Value,
     pub(crate) managed_prompt: Option<String>,
+    pub(crate) antigravity_pin: Option<crate::accounts::billing_route::AntigravityPin>,
 }
 
 impl LaunchPlan {
@@ -594,6 +595,7 @@ impl LaunchPlan {
             texts: Vec::new(),
             recorded,
             managed_prompt: None,
+            antigravity_pin: None,
         })
     }
 

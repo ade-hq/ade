@@ -2462,6 +2462,27 @@ impl Manager {
             launch.account_pick = Some(pick);
         } else if launch.non_metered
             && !moved
+            && let Some(route) = route.as_ref().filter(|route| {
+                route.client == AccountClient::Antigravity
+                    && (route.asked || route.own_antigravity.is_some())
+            })
+        {
+            let id = &route.account_id;
+            let account = store
+                .lock()
+                .expect("store poisoned")
+                .account(id)
+                .map_err(store_failure)?
+                .ok_or_else(|| not_found("account", id))?;
+            crate::accounts::billing_route::pin_antigravity_subscription(
+                service,
+                &account,
+                &mut launch.plan,
+                route.own_antigravity.as_ref(),
+            )
+            .map_err(|cause| cause.error(id))?;
+        } else if launch.non_metered
+            && !moved
             && route.as_ref().is_some_and(|route| route.asked)
             && let Some(binding) = launch
                 .account
@@ -3197,6 +3218,21 @@ impl Manager {
                     return Err(not_found("account", &account.account_id));
                 };
                 service.require_account_home(&record)?;
+                if let Some(proof) = &plan.antigravity_pin {
+                    proof
+                        .recheck(service, &record, &plan.spec.program)
+                        .map_err(|cause| cause.error(&record.account.id))?;
+                } else if account.client == AccountClient::Antigravity
+                    && gated
+                    && non_metered
+                    && !by_person
+                    && !rollback
+                {
+                    return Err(
+                        crate::accounts::billing_route::AntigravityRefusal::SubscriptionUnverified
+                            .error(&record.account.id),
+                    );
+                }
                 // A move's rollback returns to work that was already running there.
                 if gated && !rollback {
                     crate::accounts::gate::refuse_held(&store, &account.account_id)?;

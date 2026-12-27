@@ -265,6 +265,9 @@ pub struct Account {
     pub overage: AccountOverage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra_charges: Option<ExtraCharges>,
+    /// The Antigravity launch may use Google Cloud instead of this subscription.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub antigravity_google_cloud: bool,
     pub home: AccountHome,
     pub is_default: bool,
     pub sign_in: AccountSignIn,

@@ -545,6 +545,8 @@ function AccountItem(props: {
     missing: boolean;
     settings?: Result<"account.check_sign_in">["settings"];
   }>();
+  const antigravitySubscription = () =>
+    account().client === "antigravity" && account().kind === "subscription";
   const noNewAnswer = () => {
     const check = unanswered();
     return check?.at === account().sign_in.checked_at ? check : undefined;
@@ -555,9 +557,10 @@ function AccountItem(props: {
     if (check.settings)
       return text.settingsInTheWay[check.settings.reason](check.settings.path);
     const client = text.clients[account().client];
-    return check.missing
-      ? text.checkClientMissing(client)
-      : text.noNewAnswer(client);
+    if (check.missing) return text.checkClientMissing(client);
+    if (antigravitySubscription())
+      return strings.core.unusable.antigravity_subscription_unverified;
+    return text.noNewAnswer(client);
   };
   const answer = createAnswerView(
     () => action.error() ?? noNewAnswer(),
@@ -1157,6 +1160,19 @@ function AccountItem(props: {
             {unansweredText(check())}
           </p>
         )}
+      </Show>
+      <Show
+        when={
+          antigravitySubscription() &&
+          !account().antigravity_google_cloud &&
+          !activeSignIn(account().sign_in.state) &&
+          !refused() &&
+          !noNewAnswer()
+        }
+      >
+        <p class="accounts-note" role="status">
+          {strings.core.unusable.antigravity_subscription_unverified}
+        </p>
       </Show>
       <Show when={replaced() ? null : refused()}>
         {(state) => <p class="accounts-warning">{text.homeState[state()]}</p>}

@@ -290,7 +290,24 @@ impl Service {
         self.read_limits(id, Beside::Start)
     }
 
+    pub(super) fn read_pressed_limits(
+        &self,
+        id: &str,
+        proof: &mut Option<super::agy_usage::Proof>,
+    ) -> Result<ReadLimitsResult> {
+        self.read_limits_keeping_agy(id, Beside::Start, Some(proof))
+    }
+
     fn read_limits(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
+        self.read_limits_keeping_agy(id, beside, None)
+    }
+
+    fn read_limits_keeping_agy(
+        &self,
+        id: &str,
+        beside: Beside,
+        proof: Option<&mut Option<super::agy_usage::Proof>>,
+    ) -> Result<ReadLimitsResult> {
         let handle = self.store_handle().ok_or_else(internal)?;
         {
             let store = handle.lock().expect("store poisoned");
@@ -320,7 +337,10 @@ impl Service {
                 return Ok(self.limit_result(id, row.account.limits, at));
             };
             self.require_account_home(&row)?;
-            if source == LimitSource::AgyUsage && self.accounts.limits.asked_agy(id, at) {
+            if source == LimitSource::AgyUsage
+                && proof.is_none()
+                && self.accounts.limits.asked_agy(id, at)
+            {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
             // A first check or authentication error stores its time with unknown.
@@ -340,9 +360,11 @@ impl Service {
                     source != LimitSource::OpenCode2Console || !reading.windows.is_empty()
                 })
                 .and_then(|reading| reading.age_ms(at));
-            if failure_age
-                .or(reading_age)
-                .is_some_and(|age| age < self.accounts.limits.min_interval_ms)
+            // A press can keep only the answer it asked for. Polls can reuse a stored reading.
+            if !(source == LimitSource::AgyUsage && proof.is_some())
+                && failure_age
+                    .or(reading_age)
+                    .is_some_and(|age| age < self.accounts.limits.min_interval_ms)
             {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
@@ -355,7 +377,7 @@ impl Service {
         if source == LimitSource::AgyUsage {
             // The one run that checks the sign-in also gives the reading, and both are stored
             // together under the sign-in check's own stale-result rules (accounts.md 1.5, 4.1).
-            let result = self.probe_sign_in(row, None, After::Request)?;
+            let result = self.probe_sign_in_keeping_agy(row, None, After::Request, proof)?;
             return Ok(self.limit_result(id, result.account.limits, now()));
         }
         let mut credits = None;
@@ -779,6 +801,7 @@ mod qwen_tests {
                 limit_ceiling_percent: None,
                 overage: AccountOverage::Unknown,
                 extra_charges: None,
+                antigravity_google_cloud: false,
                 home: AccountHome {
                     path: home.to_str().unwrap().into(),
                     canonical_path: Some(canonical.as_str().into()),

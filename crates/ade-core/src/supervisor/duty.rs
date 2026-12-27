@@ -358,6 +358,9 @@ pub(crate) fn can_look_for_limit_successor(store: &Store, project: &str, own: &s
 }
 
 pub(crate) fn limit_successor_eligible(row: &AccountRecord) -> bool {
+    if row.account.client == AccountClient::Antigravity {
+        return crate::accounts::billing_route::antigravity_candidate(row).is_ok();
+    }
     row.account.client.definition().capabilities.payer_shown
         && crate::accounts::moves::metered_refusal(row).is_none()
         && !matches!(

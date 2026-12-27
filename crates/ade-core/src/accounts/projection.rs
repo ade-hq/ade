@@ -712,6 +712,7 @@ pub(super) mod fixture {
                         limit_ceiling_percent: None,
                         overage: AccountOverage::None,
                         extra_charges: None,
+                        antigravity_google_cloud: false,
                         home: WireHome {
                             path: canonical.as_str().into(),
                             canonical_path: Some(canonical.as_str().into()),
