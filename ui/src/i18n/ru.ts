@@ -6766,6 +6766,9 @@ export const ru: typeof en = {
       unavailable: "Аккаунт недоступен",
       removed: "Аккаунт удалён",
       signedOut: "Нужно войти в аккаунт",
+      signInToAccount: (account: string) => `нужно войти в «${account}»`,
+      apiKeyOnAccount: (account: string) =>
+        `на «${account}» ключ API, оплата по использованию`,
       signIn: "Войти в аккаунт",
       metered: "Нужна подписка",
       spent: "Достигнут предел проекта или лимит аккаунта",

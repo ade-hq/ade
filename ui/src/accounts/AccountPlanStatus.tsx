@@ -79,16 +79,19 @@ export function planReason(
   return commonPlanReason(reason, client, account) ?? text.noCandidate;
 }
 
+function namesCodexKey(reason: string, account: Common_Account) {
+  return (
+    (reason === "billing_unverified" || reason === "metered") &&
+    isCodexApiKey(account)
+  );
+}
+
 function commonPlanReason(
   reason: string,
   client?: Common_AccountClient,
   account?: Common_Account,
 ) {
-  if (
-    (reason === "billing_unverified" || reason === "metered") &&
-    account &&
-    isCodexApiKey(account)
-  )
+  if (account && namesCodexKey(reason, account))
     return strings.accounts.kind.api_key;
   switch (reason) {
     case "primary_available":
@@ -363,6 +366,14 @@ export function AccountPlanStatus(props: {
             );
           const blockedAccount = () =>
             reasonAccount(value(), props.preview.accounts());
+          const blockedReason = (reason: string) => {
+            const account = blockedAccount();
+            if (account && (reason === "signed_out" || reason === "expired"))
+              return text.signInToAccount(account.label);
+            if (account && namesCodexKey(reason, account))
+              return text.apiKeyOnAccount(account.label);
+            return planReason(reason, account?.client, account);
+          };
           const reason = () => {
             if (
               props.chargeBlockSaid ||
@@ -455,14 +466,7 @@ export function AccountPlanStatus(props: {
               <Show when={reason()}>
                 {(reason) => (
                   <p role="status">
-                    {text.blocked(
-                      props.role,
-                      planReason(
-                        reason(),
-                        blockedAccount()?.client,
-                        blockedAccount(),
-                      ),
-                    )}
+                    {text.blocked(props.role, blockedReason(reason()))}
                     {/* An overloaded model has no reset to name. */}
                     <Show
                       when={
