@@ -594,6 +594,12 @@ impl Service {
         }
     }
 
+    /// The look at the rows comes no more, as if the next one were still ahead.
+    #[cfg(test)]
+    pub(crate) fn hold_rows(&self) {
+        self.reopened.lock().expect("reopened poisoned").since = None;
+    }
+
     /// The next outcome that adehq has for an agent that waited is held before it is stored.
     #[cfg(test)]
     pub(crate) fn hold_outcome(&self) -> std::sync::Arc<HeldOutcome> {
@@ -626,6 +632,11 @@ impl Service {
     ) -> std::result::Result<Line, StoreError> {
         if told.is_ok() {
             return self.restore_from_close(store, entry, Payer::Plan);
+        }
+        // The person can have started the agent while its client was asked.
+        let row = (store.lock().expect("store poisoned")).terminal(&entry.terminal_id)?;
+        if row.is_none_or(|row| row.generation != entry.generation) {
+            return self.restore_from_close(store, entry, Payer::Unasked);
         }
         self.restore_line(store, entry, RestoreOutcome::Unavailable { reason: None })
             .map(Line::Told)
