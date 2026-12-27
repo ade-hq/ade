@@ -148,6 +148,12 @@ export interface PlacedBlock {
 
 export type ModelsPlacement = "below" | "beside";
 
+interface SpendColumn {
+  rows: string[];
+  limitRows: number;
+  columns: number;
+}
+
 /**
  * Where each shown block lands on the twelve-column grid, in layout order:
  * each block takes the first free place at or after the previous one, as CSS
@@ -215,7 +221,7 @@ const rowsBesideLimits = 3;
 export function besideLimits(
   placed: { blocks: PlacedBlock[]; rows: string[] },
   models: ModelsPlacement,
-): { blocks: PlacedBlock[]; rows: string[] } {
+): { blocks: PlacedBlock[]; rows: string[]; spendColumn?: SpendColumn } {
   const ci = placed.blocks.find((block) => block.id === "ci");
   const limits = placed.blocks.find((block) => block.id === "limits");
   if (
@@ -258,6 +264,18 @@ export function besideLimits(
   const moveModels = canMoveModels && models === "beside";
   if (moveModels) under.push(next);
   const moved = new Set(under.map((block) => block.id));
+  const finalRow = limits.row + under.length;
+  const spend = placed.blocks.find((block) => block.id === "spend");
+  const packSpend =
+    under.at(-1)?.id === "models" &&
+    spend?.row === finalRow + 1 &&
+    spend.columns === gridColumns &&
+    spend.rows === 1;
+  const tracks = (flexibleRow: number) =>
+    placed.rows.map((track, index) =>
+      index === flexibleRow ? "minmax(max-content, 1fr)" : track,
+    );
+
   return {
     blocks: placed.blocks.map((block) =>
       block.id === "limits"
@@ -270,8 +288,13 @@ export function besideLimits(
             }
           : block,
     ),
-    rows: placed.rows.map((track, index) =>
-      index === ci.row + under.length ? "minmax(max-content, 1fr)" : track,
-    ),
+    rows: tracks(finalRow),
+    ...(packSpend && {
+      spendColumn: {
+        rows: tracks(finalRow + 1),
+        limitRows: under.length + 2,
+        columns: ci.columns,
+      },
+    }),
   };
 }

@@ -147,6 +147,32 @@ describe("besideLimits", () => {
     }
   });
 
+  test("Expense can share the column only when it follows Models there", () => {
+    const original = placeBlocks(defaultLayout, all);
+    expect(besideLimits(original, "below").spendColumn).toBeUndefined();
+
+    const beside = besideLimits(original, "beside");
+    expect(beside.spendColumn).toEqual({
+      columns: 7,
+      limitRows: 6,
+      rows: original.rows.map((track, index) =>
+        index === 7 ? "minmax(max-content, 1fr)" : track,
+      ),
+    });
+    expect(beside.blocks.at(-1)).toMatchObject({ id: "spend", columns: 12 });
+
+    const noDeploy = placeBlocks(defaultLayout, (id) => id !== "deploy");
+    expect(besideLimits(noDeploy, "below").spendColumn).toMatchObject({
+      columns: 7,
+      limitRows: 5,
+    });
+    const customExpense = placeBlocks(
+      { ...defaultLayout, span: { spend: { columns: 8, rows: 1 } } },
+      all,
+    );
+    expect(besideLimits(customExpense, "beside").spendColumn).toBeUndefined();
+  });
+
   test("a compact row with a custom span keeps the saved placement", () => {
     const original = placeBlocks(
       { ...defaultLayout, span: { deploy: { columns: 7, rows: 1 } } },

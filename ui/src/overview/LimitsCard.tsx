@@ -316,15 +316,18 @@ export function LimitsCard(props: {
   const visibleCount = () =>
     activeCount() || Math.min(idlePreview, accounts().length);
   const expanded = () => all() && accounts().length > visibleCount();
-  const hasWindows = createMemo(() =>
-    accounts()
-      .slice(0, visibleCount())
-      .some((account) => projectLimitWindows(account).length > 0),
+  const quotaWindows = createMemo(() =>
+    accounts().map((account) => projectLimitWindows(account).length),
   );
+  const hasWindows = () =>
+    quotaWindows()
+      .slice(0, visibleCount())
+      .some((windows) => windows > 0);
   // A full status-only preview stays short. A preview with two working quota
   // rows and an idle group has extra headings and controls, even when folded.
-  const shortPreview = createMemo<
-    { projectId: string; short: boolean } | undefined
+  const previewLayout = createMemo<
+    | { projectId: string; short: boolean; spendRoom?: "narrow" | "wide" }
+    | undefined
   >((previous) => {
     const projectId = props.projectId;
     const last = previous?.projectId === projectId ? previous : undefined;
@@ -338,9 +341,26 @@ export function LimitsCard(props: {
     )
       return last;
     const count = visibleCount();
-    const twoWorking = activeCount() === 2 && accounts().length > count;
+    const active = activeCount();
+    const total = accounts().length;
+    const twoWorking = active === 2 && total > count;
+    const shown = expanded() ? total : count;
+    const windows = quotaWindows().slice(0, shown);
+    const quotaRows = windows.filter((length) => length > 0).length;
+    // A long quota list can take another compact card. A working preview with
+    // a hidden idle group can also take it at widths where resets sit below
+    // the rings. Use the settled inventory so changes to notes leave it put.
+    const wide =
+      quotaRows > idlePreview + 1 ||
+      (quotaRows > idlePreview && active >= idlePreview && shown > active);
+    const narrow =
+      shown === idlePreview &&
+      active === idlePreview &&
+      total > shown &&
+      windows.every((length) => length >= 2);
     return {
       projectId,
+      spendRoom: wide ? "wide" : narrow ? "narrow" : undefined,
       short:
         (count < idlePreview && !(twoWorking && hasWindows())) ||
         (count === idlePreview && !hasWindows()),
@@ -383,7 +403,8 @@ export function LimitsCard(props: {
     <Card
       area="limits"
       title={props.title ?? text.title}
-      shortPreview={!expanded() && shortPreview()?.short}
+      shortPreview={!expanded() && previewLayout()?.short}
+      spendRoom={previewLayout()?.spendRoom}
       head={
         <a
           class="icon-button"

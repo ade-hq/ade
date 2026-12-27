@@ -1620,3 +1620,37 @@ test(
     ).toBe(true);
   },
 );
+
+test(
+  "Expense follows Models in the narrow Overview column",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await openPage(page, "/?project=demo-lotos");
+    const limits = summaryCard(page, "Лимиты проекта");
+    const models = summaryCard(page, "Модели");
+    const expense = summaryCard(page, "Расход");
+    await expect(limits.locator(".ov-limit-windows:visible")).toHaveCount(3);
+    await expect(expense).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await expect
+      .poll(async () => {
+        const [spend, model] = await Promise.all([
+          expense.boundingBox(),
+          models.boundingBox(),
+        ]);
+        return spend && model
+          ? { left: spend.x - model.x, width: spend.width - model.width }
+          : null;
+      })
+      .toEqual({ left: 0, width: 0 });
+    const spend = (await expense.boundingBox())!;
+    const model = (await models.boundingBox())!;
+    expect(spend.y - (model.y + model.height)).toBeCloseTo(12, 0);
+    await models.getByRole("link", { name: "Все модели" }).focus();
+    await page.keyboard.press("Tab");
+    await expect(
+      expense.getByRole("button", { name: "Расход", exact: true }),
+    ).toBeFocused();
+  },
+);
