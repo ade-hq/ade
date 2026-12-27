@@ -4,8 +4,10 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::{TaskFault, caller_holder, chain, conflict, invalid, missing, record};
@@ -39,6 +41,12 @@ const PAGE: u64 = 20;
 const PAGE_BYTES: usize = 512 * 1024;
 const TEXT_BYTES: usize = 16 * 1024;
 
+// Leave time for the connection and reply within the hook's one-second STOP_BOUND.
+const STOP_DELIVERY_BOUND: Duration = Duration::from_millis(400);
+
+#[cfg(test)]
+pub(crate) mod delivery_test;
+
 /// What the core keeps about mail between requests. Everything a message is
 /// lives in the store; this tracks waits and in-flight deliveries.
 pub(crate) struct Mail {
@@ -46,6 +54,8 @@ pub(crate) struct Mail {
     pub(crate) claims: Arc<Claims>,
     /// `mail_lease_ms`: how long a delivery waits for its confirmation.
     pub(crate) lease_ms: Millis,
+    #[cfg(test)]
+    pub(crate) delivery_test: Mutex<Option<Arc<delivery_test::Gate>>>,
 }
 
 impl Default for Mail {
@@ -54,6 +64,8 @@ impl Default for Mail {
             waits: Default::default(),
             claims: Default::default(),
             lease_ms: 600_000,
+            #[cfg(test)]
+            delivery_test: Default::default(),
         }
     }
 }
@@ -73,6 +85,8 @@ struct HeldState {
 struct Held {
     project_id: String,
     holder: TaskHolder,
+    generation: Option<(String, u64)>,
+    dropped: watch::Sender<()>,
     /// The queued messages it carries.
     ids: Vec<String>,
     /// Those of them that are confirmed once it is written.
@@ -102,6 +116,28 @@ impl Claims {
     /// Those of them that no inbox shows again once the answer is written.
     fn confirmed(&self, store: &Store, inbox: Inbox<'_>) -> Result<Vec<String>, StoreError> {
         self.of(store, inbox, |held| &held.confirmed)
+    }
+
+    /// Listen for the claims already open for this role and generation.
+    pub(crate) fn pending(
+        &self,
+        role: &str,
+        terminal: &str,
+        generation: u64,
+    ) -> Vec<watch::Receiver<()>> {
+        self.state()
+            .held
+            .values()
+            .filter(|held| {
+                matches!(&held.holder, TaskHolder::Role { role_id } if role_id == role)
+                    && held
+                        .generation
+                        .as_ref()
+                        .is_some_and(|(id, number)| id == terminal && *number == generation)
+                    && !(held.ids.is_empty() && held.receipts.is_empty())
+            })
+            .map(|held| held.dropped.subscribe())
+            .collect()
     }
 
     fn of(
@@ -138,6 +174,32 @@ struct Claim {
 impl Drop for Claim {
     fn drop(&mut self) {
         self.claims.state().held.remove(&self.ticket);
+    }
+}
+
+impl Mail {
+    pub(crate) async fn wait_for_delivery(&self, pending: Vec<watch::Receiver<()>>) {
+        if pending.is_empty() {
+            return;
+        }
+        let bound = STOP_DELIVERY_BOUND;
+        #[cfg(test)]
+        let bound = self.delivery_test().map_or(bound, |gate| {
+            gate.stop_waiting.notify_one();
+            gate.bound
+        });
+        let _ = tokio::time::timeout(bound, async {
+            for mut dropped in pending {
+                // Closing the channel signals that the claim is gone, with or without a record.
+                let _ = dropped.changed().await;
+            }
+        })
+        .await;
+    }
+
+    #[cfg(test)]
+    fn delivery_test(&self) -> Option<Arc<delivery_test::Gate>> {
+        self.delivery_test.lock().unwrap().clone()
     }
 }
 
@@ -244,6 +306,8 @@ impl Reader {
         let claim = service.mail.claims.claim(Held {
             project_id: self.project_id.clone(),
             holder: self.holder.clone(),
+            generation: self.generation.clone(),
+            dropped: watch::channel(()).0,
             ids: ids.clone(),
             confirmed,
             receipts: receipts.clone(),
@@ -284,6 +348,13 @@ impl Delivery {
 
     fn commit(self, service: &Service) {
         if self.ids.is_empty() && self.receipts.is_empty() {
+            return;
+        }
+        #[cfg(test)]
+        if let Some(gate) = service.mail.delivery_test()
+            && matches!(&self.reader.holder, TaskHolder::Role { role_id } if *role_id == gate.role)
+            && !gate.record()
+        {
             return;
         }
         let Some(store) = service.store_handle() else {
