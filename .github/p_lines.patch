@@ -1,8 +1,19 @@
 diff --git a/contracts/core-ipc/common.schema.json b/contracts/core-ipc/common.schema.json
-index 2d926ea18..24b971007 100644
+index 2d926ea18..dabddd4a1 100644
 --- a/contracts/core-ipc/common.schema.json
 +++ b/contracts/core-ipc/common.schema.json
-@@ -2242,6 +2242,36 @@
+@@ -2205,6 +2205,10 @@
+           "description": "For an agent stopped at its subscription limit, whether the core can try on its own. Absent until determined or without the limit_goes_on feature.",
+           "type": "boolean"
+         },
++        "limit_room": {
++          "description": "For an agent stopped at its subscription limit: room on its account was asked for after the stop, so that limit is known to be over (accounts.md 5.3). Present only then, with the limit_goes_on feature.",
++          "const": true
++        },
+         "background": { "$ref": "#/$defs/Background" },
+         "accounts": {
+           "description": "S10 accounts feature (accounts.md 3.3): the account per client this tab exports in its environment and shows. Absent without the feature.",
+@@ -2242,6 +2246,36 @@
            },
            "additionalProperties": false
          },
@@ -39,7 +50,7 @@ index 2d926ea18..24b971007 100644
          "waits": { "$ref": "#/$defs/Waits" },
          "restore_limit": {
            "description": "This role generation stayed stopped at the account limit during window-close restore. Independent of the dismissible summary.",
-@@ -4351,11 +4381,11 @@
+@@ -4351,11 +4385,11 @@
          "retry_at": {"anyOf": [{"$ref": "#/$defs/Timestamp"}, {"type": "null"}]},
          "limits": {"type": "array", "items": {"$ref": "#/$defs/AccountPlanLimits"}},
          "auto_move": {"type": "boolean"},
@@ -53,7 +64,7 @@ index 2d926ea18..24b971007 100644
        },
        "required": ["outcome", "active", "next", "reason", "retry_at", "limits", "auto_move", "skipped"],
        "additionalProperties": false
-@@ -4416,13 +4446,16 @@
+@@ -4416,13 +4450,16 @@
          "updated_at": { "$ref": "#/$defs/Timestamp" }
        }
      },
@@ -71,7 +82,7 @@ index 2d926ea18..24b971007 100644
          "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out. slowed: when a start is possible there again, and the core tries the move again (accounts.md 5.3). Absent when no reset is known, when the project does not move its agents there, and once the core has tried. model_overloaded: when the core tries the move again (pick.md). Absent once it has. reading_unknown: the next try for an account whose kept reserve has ended and whose limits are still unread (accounts.md 5.3). With `unanswered`: when the core asks that account's client again. With `unread_since`: when it looks again. Absent otherwise.", "$ref": "#/$defs/Timestamp" },
          "unanswered": { "description": "reading_unknown: the account's client did not say who is signed in, so nobody was started there (accounts.md 5.3). With `until` the core asks it again then. Without it the core asks no more, and a person has to start the agent.", "type": "object", "required": ["client", "since"], "properties": { "client": { "$ref": "#/$defs/AccountClient" }, "since": { "description": "When the client was silent for the first time.", "$ref": "#/$defs/Timestamp" } } },
          "unread_since": { "description": "reading_unknown: when the core first found the account without a reading after its kept reserve (accounts.md 5.3). With `until` it looks again then. Without it the core looks no more, and a person has to start the agent.", "$ref": "#/$defs/Timestamp" },
-@@ -4461,7 +4494,7 @@
+@@ -4461,7 +4498,7 @@
      },
      "RestartObstacle": {
        "description": "agents feature: with the wait `limit_reset` in a terminal, why adehq did not restart the role by itself (recovery.md, a role that stands at its limit). Absent in a dialogue.",
@@ -80,7 +91,7 @@ index 2d926ea18..24b971007 100644
      },
      "AccountMoveBlocked": {
        "description": "An automatic move that found no target (accounts.md 5.3). No move starts and no target account exists; the session stays as the client left it.",
-@@ -6071,7 +6104,7 @@
+@@ -6071,7 +6108,7 @@
        "n": { "type": "integer", "minimum": 1 }, "task_id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" },
        "kind": { "enum": ["created", "updated", "dispatched", "dispatch_queued", "dispatch_settled", "returned", "withdrawn", "session_changed", "reassigned", "worker_ended", "worker_warned", "raised", "head_changed", "review_submitted", "finding_resolved", "fix_verified", "same_maker_allowed", "review_carried", "ci_updated", "merge_approved", "merged", "closed", "reopened", "regression"] },
        "by": { "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" },
@@ -1063,7 +1074,7 @@ index 857bd178a..50c597efe 100644
  
      fn program_overage(&self, answer: ProgramAnswer) -> Option<AccountOverage> {
 diff --git a/crates/ade-core/src/accounts/limits.rs b/crates/ade-core/src/accounts/limits.rs
-index 07fcd4171..7a0c0c9bc 100644
+index 07fcd4171..f0c01544f 100644
 --- a/crates/ade-core/src/accounts/limits.rs
 +++ b/crates/ade-core/src/accounts/limits.rs
 @@ -2,7 +2,10 @@
@@ -1237,6 +1248,29 @@ index 07fcd4171..7a0c0c9bc 100644
      }
  
      pub(super) fn limit_result(
+@@ -548,6 +592,8 @@ impl Service {
+             return Ok(None);
+         }
+         let (windows, complete) = claude_windows(rate_limits);
++        let verdict = |row: &AccountRecord| Some(row.account.limits.as_ref()?.verdict);
++        let before = verdict(&row);
+         let reading =
+             self.accounts
+                 .limits
+@@ -556,7 +602,12 @@ impl Service {
+             return Ok(None);
+         }
+         let id = row.account.id.clone();
+-        self.publish_account(row, false);
++        if verdict(&row) == before {
++            self.publish_account(row, false);
++        } else {
++            // Agents that stopped at this account's limit can now know that it is over.
++            self.publish_account_after_limit_answer(store, row);
++        }
+         // The caller checks the gates of 4.4 for the generations on this account.
+         Ok(Some(id))
+     }
 diff --git a/crates/ade-core/src/accounts/mod.rs b/crates/ade-core/src/accounts/mod.rs
 index a24641d16..384f8e758 100644
 --- a/crates/ade-core/src/accounts/mod.rs
@@ -2049,10 +2083,26 @@ index e79cd451b..e8402c9bd 100644
  
  #[cfg(test)]
 diff --git a/crates/ade-core/src/events/mod.rs b/crates/ade-core/src/events/mod.rs
-index 6b3b95859..3669e36eb 100644
+index 6b3b95859..9057c369b 100644
 --- a/crates/ade-core/src/events/mod.rs
 +++ b/crates/ade-core/src/events/mod.rs
-@@ -483,7 +483,7 @@ impl Hub {
+@@ -46,6 +46,7 @@ struct State {
+ struct StoppedLimitView {
+     generation: u64,
+     answer: Option<bool>,
++    room: bool,
+     block: Option<AccountMoveBlocked>,
+ }
+ 
+@@ -54,6 +55,7 @@ impl StoppedLimitView {
+         terminal.stopped_at_vendor_limit().then(|| Self {
+             generation: terminal.generation,
+             answer: terminal.limit_goes_on,
++            room: terminal.limit_room,
+             block: terminal.account_move_blocked.clone(),
+         })
+     }
+@@ -483,7 +485,7 @@ impl Hub {
          Some(output)
      }
  
@@ -5639,6 +5689,139 @@ index 9806cdc3a..0dddc0064 100644
  
  /// The lead has its own account, so that the worker's limit is not its own.
  async fn lead(core: &Core, owner: &mut Client, pair: &Pair, seat: &str) -> Lead {
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
+index 92c31a289..bd1620345 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
+@@ -3,6 +3,7 @@
+ use super::{own_stops::Worker, *};
+ use crate::ipc::control::tests::account_plan::choice::nearly_used;
+ 
++mod after_reset;
+ mod charge_notice;
+ 
+ const TRIES: &str = "No account is free. adehq will try again by itself.";
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account/after_reset.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account/after_reset.rs
+new file mode 100644
+index 000000000..5145fca9c
+--- /dev/null
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account/after_reset.rs
+@@ -0,0 +1,115 @@
++//! What the tab of an agent that only the person can start is told of the end of its limit
++//! (docs/contracts/core-ipc.md, `limit_room`): room counts only from the stop on.
++use super::*;
++
++/// The agent has stopped at the limit of its only account, and nothing brings it back.
++async fn stays_stopped() -> (Core, Client, Pair, Worker) {
++    let (core, mut owner, pair, worker) = team().await;
++    recovers(&core, &mut owner, &worker, false).await;
++    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
++    pair.first.reading(&core, 100, now() + 3 * HOUR);
++    check_gates(&core, &pair.project);
++    stopped(&core, &worker.started["terminal"]).await;
++    (core, owner, pair, worker)
++}
++
++fn ended_at(core: &Core, worker: &Worker) -> i64 {
++    let ended = "SELECT ended_at FROM generations WHERE terminal_id = ?1 AND n = 1";
++    let terminal = worker.started["terminal"]["id"].as_str();
++    core.db()
++        .query_row(ended, [terminal], |row| row.get(0))
++        .unwrap()
++}
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn the_limit_tab_counts_only_room_from_after_the_stop() {
++    let (core, mut owner, pair, worker) = stays_stopped().await;
++    let mut window = window_with_limit_answer(&core).await;
++    let tab = tab_after_limit(&mut window, &pair, &worker).await;
++    assert_eq!(tab["limit_goes_on"], false, "{tab}");
++    assert!(tab.get("limit_room").is_none(), "the used-up limit: {tab}");
++
++    let ended = ended_at(&core, &worker);
++    for (read, room) in [(ended - 1, None), (ended + 1, Some(&json!(true)))] {
++        under_lock(&core, || {
++            pair.first.reading_at(&core, 20, now() + HOUR, read)
++        });
++        let tab = tab_after_limit(&mut window, &pair, &worker).await;
++        assert_eq!(tab["limit_goes_on"], false, "{tab}");
++        assert_eq!(
++            tab.get("limit_room"),
++            room,
++            "room that was read {} ms after the stop",
++            read - ended
++        );
++    }
++    let without = tab_after_limit(&mut owner, &pair, &worker).await;
++    assert!(
++        without.get("limit_room").is_none(),
++        "a window without the feature: {without}"
++    );
++}
++
++/// Event: another session of the account draws its status line. The tab hears of the room, and
++/// of the next used-up limit, without being opened again.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn the_limit_tab_hears_of_room_from_a_status_line_of_its_account() {
++    let (core, _owner, pair, worker) = stays_stopped().await;
++    let terminal = &worker.started["terminal"];
++    let mut events = limit_tab_events(&core).await;
++    let mut last = ended_at(&core, &worker);
++    for (used, heard) in [
++        (20, vec![json!(true)]),
++        (21, vec![]),
++        (100, vec![Value::Null]),
++    ] {
++        wait("a later moment", || (now() > last).then_some(())).await;
++        last = now();
++        status_line(&core, &pair.first, terminal, used, last);
++        assert_eq!(
++            rooms(&mut events, terminal).await,
++            heard,
++            "after a status line with {used} percent"
++        );
++    }
++}
++
++fn status_line(core: &Core, account: &Account, terminal: &Value, used: u8, at: i64) {
++    let service = core.service();
++    let store = store(core);
++    let mut store = store.lock().unwrap();
++    let window =
++        |hours: i64| json!({"used_percentage":used, "resets_at":(at + hours * HOUR) / 1_000});
++    let status = json!({"rate_limits":{"five_hour":window(4), "seven_day":window(90)}});
++    let told = service
++        .record_claude_limits(
++            &mut store,
++            terminal["id"].as_str().unwrap(),
++            terminal["generation"].as_u64().unwrap(),
++            status.as_object().unwrap(),
++            at,
++        )
++        .unwrap();
++    assert_eq!(told.as_deref(), Some(account.id.as_str()));
++}
++
++/// `limit_room` of every update of this tab up to now.
++async fn rooms(window: &mut Client, terminal: &Value) -> Vec<Value> {
++    window.id += 1;
++    let id = window.id;
++    window
++        .send(&json!({"t":"req", "id":id, "op":"core.status", "args":{}}))
++        .await;
++    let mut rooms = Vec::new();
++    loop {
++        let frame = window.read().await;
++        if frame["id"] == id {
++            ok(&frame);
++            return rooms;
++        }
++        let tab = &frame["data"]["terminal"];
++        if frame["name"] == "terminal.updated" && tab["id"] == terminal["id"] {
++            rooms.push(tab["limit_room"].clone());
++        }
++    }
++}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account/charge_notice.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account/charge_notice.rs
 index b4a160742..4e23474a0 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account/charge_notice.rs
@@ -9940,7 +10123,7 @@ index 6cdff818b..61ddead9d 100644
                          return Err(stale());
                      }
 diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan.rs b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
-index 2c3845f6f..be60faa90 100644
+index 2c3845f6f..c193258f3 100644
 --- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
 +++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
 @@ -14,16 +14,16 @@ use crate::{
@@ -10004,7 +10187,7 @@ index 2c3845f6f..be60faa90 100644
  ) -> Result<bool> {
      let Some(plan) = read(store, project)?.filter(|plan| plan.plan.auto_move) else {
          return Ok(false);
-@@ -137,17 +144,88 @@ pub(super) fn source_blocked(
+@@ -137,17 +144,102 @@ pub(super) fn source_blocked(
      {
          return Ok(true);
      }
@@ -10061,6 +10244,20 @@ index 2c3845f6f..be60faa90 100644
 +    Raised,
 +}
 +
++/// Whether room was asked for on the account of this stopped agent after its stop.
++pub(crate) fn room_since_stop(
++    store: &Store,
++    project: &str,
++    stopped: (&str, u64),
++    stop: &AccountGateStop,
++    account: &str,
++) -> std::result::Result<bool, StoreError> {
++    let Some(row) = store.account(account)? else {
++        return Ok(false);
++    };
++    Ok(since_stop(store, project, stopped, stop, &row)? == SinceStop::Room)
++}
++
 +fn since_stop(
 +    store: &Store,
 +    project: &str,
@@ -10104,7 +10301,7 @@ index 2c3845f6f..be60faa90 100644
  }
  
  /// The account of a start in a project on all accounts where no checked one can do this work: the
-@@ -304,6 +382,7 @@ pub(super) fn charge_read_gates(
+@@ -304,6 +396,7 @@ pub(super) fn charge_read_gates(
              .limit_probe
              .is_none()
          || service.accounts.proofs.names_a_key(row)
@@ -10112,7 +10309,7 @@ index 2c3845f6f..be60faa90 100644
          || account.extra_charges.as_ref().is_some_and(|answer| {
              account.overage == AccountOverage::Possible
                  && answer.source == Some(ExtraChargeSource::Person)
-@@ -410,6 +489,8 @@ struct Criteria {
+@@ -410,6 +503,8 @@ struct Criteria {
      /// where the token of a subscription pays. The token pays for the asking agent already, so the
      /// start may go there when no other account takes it (`or_own_token`).
      own_token: Option<String>,
@@ -10121,7 +10318,7 @@ index 2c3845f6f..be60faa90 100644
      /// This choice came to that point.
      token_admitted: bool,
  }
-@@ -757,6 +838,7 @@ impl Criteria {
+@@ -757,6 +852,7 @@ impl Criteria {
          }
          self.waive(store, &mut snapshot, false)?;
          self.admit_own_token(store, &mut snapshot)?;
@@ -10129,7 +10326,7 @@ index 2c3845f6f..be60faa90 100644
          if let Some(at) = admitted_at
              && let Some(account) = snapshot
                  .accounts
-@@ -780,10 +862,31 @@ impl Criteria {
+@@ -780,10 +876,31 @@ impl Criteria {
  }
  
  impl Pick {
@@ -10161,7 +10358,7 @@ index 2c3845f6f..be60faa90 100644
      /// Whether the start goes to the asking agent's own account on a token.
      fn on_own_token(&self) -> bool {
          self.criteria.admitted_token() == Some(self.selected.account_id.as_str())
-@@ -867,6 +970,9 @@ impl Pick {
+@@ -867,6 +984,9 @@ impl Pick {
          {
              return Err(held_after_choice(&hold));
          }
@@ -10171,7 +10368,7 @@ index 2c3845f6f..be60faa90 100644
          let decision = self.criteria.evaluate(
              store,
              &policy,
-@@ -1138,6 +1244,51 @@ pub(super) fn needing_person(
+@@ -1138,6 +1258,51 @@ pub(super) fn needing_person(
      Ok(accounts.into_iter().map(|row| row.account.id).collect())
  }
  
@@ -10223,7 +10420,7 @@ index 2c3845f6f..be60faa90 100644
  /// `waited`: the accounts whose kept reserve has just ended, which this try is for.
  pub(super) fn move_skips(
      error: &super::Failure,
-@@ -1152,6 +1303,15 @@ pub(super) fn move_skips(
+@@ -1152,6 +1317,15 @@ pub(super) fn move_skips(
      else {
          return;
      };
@@ -10239,7 +10436,7 @@ index 2c3845f6f..be60faa90 100644
      let mut seen = excluded.clone();
      for item in items {
          let Some(id) = item["account_id"]
-@@ -1336,6 +1496,8 @@ pub(super) struct Apart {
+@@ -1336,6 +1510,8 @@ pub(super) struct Apart {
      pub(super) chose_again: bool,
      /// Whoever waits has been told that the questions to a silent client are over.
      pub(super) end_told: bool,
@@ -10248,7 +10445,7 @@ index 2c3845f6f..be60faa90 100644
  }
  
  /// What a stopped agent waits for behind these skips, if anything: a hold, an overloaded model, the
-@@ -1365,7 +1527,7 @@ pub(super) fn wait_for_account(
+@@ -1365,7 +1541,7 @@ pub(super) fn wait_for_account(
      generation: u64,
      account: &str,
      looked: Looked,
@@ -10257,7 +10454,7 @@ index 2c3845f6f..be60faa90 100644
  ) -> Result<()> {
      use crate::wire::{events::SubscriptionData, terminals::State};
      let row = super::roles::role_terminal(store, role)?;
-@@ -1374,7 +1536,7 @@ pub(super) fn wait_for_account(
+@@ -1374,7 +1550,7 @@ pub(super) fn wait_for_account(
      }
      if let Some(block) = store.active_move_block(&row.id).map_err(store_failure)? {
          let tried = matches!(looked, Looked::AtStop(_));
@@ -10266,7 +10463,7 @@ index 2c3845f6f..be60faa90 100644
      }
      let evidence = match (waits_for(&skipped), looked) {
          // A recovery that looks for an account says by itself what it waits for.
-@@ -1411,15 +1573,19 @@ pub(super) fn wait_for_account(
+@@ -1411,15 +1587,19 @@ pub(super) fn wait_for_account(
          skipped,
          created_at: crate::supervisor::timestamp(at),
      };
@@ -10288,7 +10485,7 @@ index 2c3845f6f..be60faa90 100644
          false,
          at,
      )?;
-@@ -1445,13 +1611,23 @@ fn look_again(
+@@ -1445,13 +1625,23 @@ fn look_again(
      row: TerminalRecord,
      mut block: AccountMoveBlocked,
      skipped: Vec<AccountMoveSkip>,
@@ -10312,7 +10509,7 @@ index 2c3845f6f..be60faa90 100644
          let known = (block.skipped.iter_mut()).find(|known| known.account_id == skip.account_id);
          match known {
              Some(known) => *known = skip,
-@@ -1471,11 +1647,11 @@ fn look_again(
+@@ -1471,11 +1661,11 @@ fn look_again(
              }
          }
      }
@@ -10326,7 +10523,7 @@ index 2c3845f6f..be60faa90 100644
          .map_err(store_failure)?;
      crate::tasks::ended::account_follows(service, store, &row.id);
      service.pty.publish_updated(service, store, row)
-@@ -1490,6 +1666,7 @@ pub(super) fn still_blocked(
+@@ -1490,6 +1680,7 @@ pub(super) fn still_blocked(
      row: &TerminalRecord,
      waited: &BTreeSet<String>,
      skipped: &[AccountMoveSkip],
@@ -10334,7 +10531,7 @@ index 2c3845f6f..be60faa90 100644
  ) -> Result<bool> {
      let standing = store.active_move_block(&row.id).map_err(store_failure)?;
      let Some(block) = standing.filter(|block| {
-@@ -1500,7 +1677,15 @@ pub(super) fn still_blocked(
+@@ -1500,7 +1691,15 @@ pub(super) fn still_blocked(
      }) else {
          return Ok(false);
      };
@@ -10351,7 +10548,7 @@ index 2c3845f6f..be60faa90 100644
      Ok(true)
  }
  
-@@ -1514,7 +1699,7 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
+@@ -1514,7 +1713,7 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
      if service.pty.check_stopping().is_err() {
          return;
      }
@@ -10360,7 +10557,7 @@ index 2c3845f6f..be60faa90 100644
      let Ok(ended) = ended else {
          service.trace("account.end_follow_failed");
          return;
-@@ -1532,12 +1717,13 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
+@@ -1532,12 +1731,13 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
  }
  
  /// The tabs with an end that has come, each with the accounts whose kept reserve ended, and without
@@ -10376,7 +10573,7 @@ index 2c3845f6f..be60faa90 100644
      let mut ended = Vec::new();
      let mut blocks = Vec::<AccountMoveBlocked>::new();
      for reason in [
-@@ -1553,6 +1739,12 @@ fn ended_waits(
+@@ -1553,6 +1753,12 @@ fn ended_waits(
          }
      }
      for mut block in blocks {
@@ -10389,7 +10586,7 @@ index 2c3845f6f..be60faa90 100644
          let mut changed = false;
          let mut waited = BTreeSet::new();
          // While a time is still to come, nobody is told that the questions are over.
-@@ -1579,9 +1771,10 @@ fn ended_waits(
+@@ -1579,9 +1785,10 @@ fn ended_waits(
              }
          }
          let updated = kept_off::updated(service, store, &block, at)?;
@@ -10402,7 +10599,7 @@ index 2c3845f6f..be60faa90 100644
              silence::Due::Nothing => {}
              silence::Due::Asks(accounts) => {
                  waited.extend(accounts);
-@@ -1594,7 +1787,7 @@ fn ended_waits(
+@@ -1594,7 +1801,7 @@ fn ended_waits(
                  store
                      .update_move_block_skips(&block)
                      .map_err(store_failure)?;
@@ -10411,7 +10608,7 @@ index 2c3845f6f..be60faa90 100644
                  let row = super::terminal(store, &block.terminal_id)?;
                  service.pty.publish_updated(service, store, row)?;
                  continue;
-@@ -1632,17 +1825,25 @@ fn ended_waits(
+@@ -1632,17 +1839,25 @@ fn ended_waits(
                  excluded: silence::asked_later(store, &block, &waited)?,
                  waited,
                  end_told,
@@ -10439,7 +10636,7 @@ index 2c3845f6f..be60faa90 100644
  /// A plan change can remove a potential successor even from a stopped tab without a retry block.
  pub(super) fn follow_plan(service: &Service, shared: &SharedStore, project: &str) {
      let store = shared.lock().expect("store poisoned");
-@@ -1738,12 +1939,22 @@ pub(super) fn choose(
+@@ -1738,12 +1953,22 @@ pub(super) fn choose(
      request: pick::Request,
      review: Option<pick::ReviewInput>,
      cwd: &Path,
@@ -10464,7 +10661,7 @@ index 2c3845f6f..be60faa90 100644
  /// `choose` for a start that somebody asked for (`Criteria::or_unasked`).
  pub(super) fn choose_asked(
      service: &Service,
-@@ -1752,7 +1963,7 @@ pub(super) fn choose_asked(
+@@ -1752,7 +1977,7 @@ pub(super) fn choose_asked(
      request: pick::Request,
      review: Option<pick::ReviewInput>,
      cwd: &Path,
@@ -10473,7 +10670,7 @@ index 2c3845f6f..be60faa90 100644
  ) -> Result<Pick> {
      let scan = Scan {
          excluded,
-@@ -1771,7 +1982,15 @@ pub(super) fn choose_asked(
+@@ -1771,7 +1996,15 @@ pub(super) fn choose_asked(
          request,
          review,
          cwd,
@@ -10490,7 +10687,7 @@ index 2c3845f6f..be60faa90 100644
      )
  }
  
-@@ -1784,19 +2003,42 @@ pub(super) fn choose_after_reset(
+@@ -1784,19 +2017,42 @@ pub(super) fn choose_after_reset(
      request: pick::Request,
      review: Option<pick::ReviewInput>,
      cwd: &Path,
@@ -10545,7 +10742,7 @@ index 2c3845f6f..be60faa90 100644
  }
  
  fn choose_with(
-@@ -1806,8 +2048,13 @@ fn choose_with(
+@@ -1806,8 +2062,13 @@ fn choose_with(
      request: pick::Request,
      review: Option<pick::ReviewInput>,
      cwd: &Path,
@@ -10560,7 +10757,7 @@ index 2c3845f6f..be60faa90 100644
      let own = scan.own.take();
      let proven = scan.proven.take();
      let asker = scan.asker.clone();
-@@ -1821,6 +2068,7 @@ fn choose_with(
+@@ -1821,6 +2082,7 @@ fn choose_with(
              cwd,
              scan.clone(),
          )?;
@@ -10568,7 +10765,7 @@ index 2c3845f6f..be60faa90 100644
          let store = db.lock().expect("store poisoned");
          if let Some(account) = &proven {
              criteria.proven = Proven::of(service, &store, account.clone())?;
-@@ -1834,31 +2082,46 @@ fn choose_with(
+@@ -1834,31 +2096,46 @@ fn choose_with(
          let Some(pressed) = pressed.as_deref_mut().filter(|_| asker == Asker::Person) else {
              break (store, policy, criteria, inputs, decision);
          };
@@ -10630,7 +10827,7 @@ index 2c3845f6f..be60faa90 100644
      if asker != Asker::Core && matches!(decision.outcome, pick::Outcome::Refused { .. }) {
          let evaluate =
              |criteria: &Criteria| criteria.evaluate(&store, &policy, inputs.clone(), None, None);
-@@ -1896,13 +2159,21 @@ fn choose_with(
+@@ -1896,13 +2173,21 @@ fn choose_with(
              })
          }
          pick::Outcome::Refused { .. } => {
@@ -10657,7 +10854,7 @@ index 2c3845f6f..be60faa90 100644
              }
              criteria.name_by_hand(service, &store, &asker, &mut failure)?;
              Err(failure)
-@@ -1910,34 +2181,23 @@ fn choose_with(
+@@ -1910,34 +2195,23 @@ fn choose_with(
      }
  }
  
@@ -10699,7 +10896,7 @@ index 2c3845f6f..be60faa90 100644
          else {
              continue;
          };
-@@ -1956,21 +2216,50 @@ fn pressed_target(
+@@ -1956,21 +2230,50 @@ fn pressed_target(
              .iter()
              .any(|blocker| unread_gate(blocker.reason));
          if let Some(gate) = charge_read_gates(service, store, &row, project)?
@@ -10759,7 +10956,7 @@ index 2c3845f6f..be60faa90 100644
  /// Who asks for a start that names no account. What adehq starts by itself takes only an account
  /// with known room.
  #[derive(Clone, PartialEq, Eq)]
-@@ -2038,6 +2327,21 @@ struct Scan {
+@@ -2038,6 +2341,21 @@ struct Scan {
      new_project: bool,
  }
  
@@ -10781,7 +10978,7 @@ index 2c3845f6f..be60faa90 100644
  /// The session's own account, which has no room. The choice of another one leaves it out, so a
  /// refusal takes its reason and its time from here.
  #[derive(Clone)]
-@@ -2351,6 +2655,7 @@ fn prepare(
+@@ -2351,6 +2669,7 @@ fn prepare(
          proven: None,
          unasked: Vec::new(),
          own_token,
@@ -10789,7 +10986,7 @@ index 2c3845f6f..be60faa90 100644
          token_admitted: false,
      };
      Ok((policy, criteria))
-@@ -2425,31 +2730,16 @@ impl Walk {
+@@ -2425,33 +2744,18 @@ impl Walk {
          }
      }
  
@@ -10802,9 +10999,10 @@ index 2c3845f6f..be60faa90 100644
      pub(super) fn over(&mut self) -> bool {
          let further = std::mem::replace(&mut self.asked, true);
 -        further && (self.until).is_some_and(|until| std::time::Instant::now() >= until)
--    }
--}
--
++        further && self.spent()
+     }
+ }
+ 
 -/// Whether the client named a token just now on the asking agent's own account, which was chosen as
 -/// one of the plan. The next choice then leaves it for last (`Criteria::own_token`).
 -pub(super) fn token_named(
@@ -10818,16 +11016,17 @@ index 2c3845f6f..be60faa90 100644
 -        || !asker.may_take_unread(&pick.selected.account_id)
 -    {
 -        return Ok(false);
-+        further && self.spent()
-     }
+-    }
 -    let store = db.lock().expect("store poisoned");
 -    let row = store.account(&pick.selected.account_id);
 -    let row = row.map_err(store_failure)?;
 -    Ok(row.is_some_and(|row| service.token_named(&row)))
- }
- 
+-}
+-
  /// The refusal of a start that nobody pressed while the client says nothing of who is signed in.
-@@ -2566,6 +2856,24 @@ pub(super) fn held_since_choice(cause: &super::Failure) -> bool {
+ pub(super) fn payer_unanswered(account: &str) -> super::Failure {
+     error(
+@@ -2566,6 +2870,24 @@ pub(super) fn held_since_choice(cause: &super::Failure) -> bool {
          && cause.details.contains_key("until")
  }
  
@@ -10852,7 +11051,7 @@ index 2c3845f6f..be60faa90 100644
  /// `chosen`: the client that somebody chose, which the refusal names.
  fn no_room(
      decision: &Decision,
-@@ -2579,24 +2887,7 @@ fn no_room(
+@@ -2579,24 +2901,7 @@ fn no_room(
      let mut reasons: Vec<_> = decision
          .candidates
          .iter()
@@ -10878,7 +11077,7 @@ index 2c3845f6f..be60faa90 100644
          .collect();
      // Refused before any model was weighed, so there is none to name.
      if let Some(client) = chosen
-@@ -2829,7 +3120,7 @@ pub(crate) fn preview(
+@@ -2829,7 +3134,7 @@ pub(crate) fn preview(
          } => (project_id, None, plan.as_ref(), None),
      };
  
@@ -10887,7 +11086,7 @@ index 2c3845f6f..be60faa90 100644
          let store = db.lock().expect("store poisoned");
          let role = role_id
              .map(|id| super::roles::live_role(&store, id))
-@@ -2850,7 +3141,7 @@ pub(crate) fn preview(
+@@ -2850,7 +3155,7 @@ pub(crate) fn preview(
              plan: store.with_accounts(draft).map_err(store_failure)?,
          };
          let terminal = stored_role_terminal(&store, role.as_ref())?;
@@ -10896,7 +11095,7 @@ index 2c3845f6f..be60faa90 100644
              && row.state == State::Running
              && let Some(adapter) = store
                  .claude_generation(&row.id, row.generation)
-@@ -2865,11 +3156,14 @@ pub(crate) fn preview(
+@@ -2865,11 +3170,14 @@ pub(crate) fn preview(
                  .and_then(|session| session.running())
                  .is_some_and(|running| running.generation == row.generation)
          {
@@ -10915,7 +11114,7 @@ index 2c3845f6f..be60faa90 100644
          };
          let cwd = stored_launch_cwd(
              service,
-@@ -2896,7 +3190,9 @@ pub(crate) fn preview(
+@@ -2896,7 +3204,9 @@ pub(crate) fn preview(
              }
              outcome = switch_outcome(&store, role, &row.id, &stay)?;
          }
@@ -10926,7 +11125,7 @@ index 2c3845f6f..be60faa90 100644
      };
      let active_id = active.as_ref().map(|row| row.account_id.as_str());
      let mut unchecked = None;
-@@ -2957,6 +3253,14 @@ pub(crate) fn preview(
+@@ -2957,6 +3267,14 @@ pub(crate) fn preview(
          None
      };
      let (policy, mut criteria) = prepare(service, db, plan, request, review, cwd.as_path(), scan)?;
@@ -10941,7 +11140,7 @@ index 2c3845f6f..be60faa90 100644
      let store = db.lock().expect("store poisoned");
      let limits = service.editor_plan_limits(&store, project_id, &criteria.plan.plan)?;
      let inputs = criteria.inputs_now(&store)?;
-@@ -2965,15 +3269,42 @@ pub(crate) fn preview(
+@@ -2965,15 +3283,42 @@ pub(crate) fn preview(
      let automatic_accounts = automatic
          .then(|| automatic_rows(service, &store, &criteria, &decision, cwd.as_path()))
          .transpose()?;
@@ -10988,7 +11187,7 @@ index 2c3845f6f..be60faa90 100644
      } else {
          None
      };
-@@ -3031,13 +3362,38 @@ pub(crate) fn preview(
+@@ -3031,13 +3376,38 @@ pub(crate) fn preview(
      };
      let mut seen = BTreeSet::new();
      let taken = next.as_ref().and_then(|next| next["account_id"].as_str());
@@ -11034,7 +11233,7 @@ index 2c3845f6f..be60faa90 100644
  
      let active = active.map(|row| {
          let mut active = json!({"account_id": row.account_id, "client": row.client});
-@@ -3061,9 +3417,9 @@ pub(crate) fn preview(
+@@ -3061,9 +3431,9 @@ pub(crate) fn preview(
          answer.insert("automatic_accounts".into(), json!(rows));
      }
      if next.is_none()
@@ -11046,7 +11245,7 @@ index 2c3845f6f..be60faa90 100644
      }
      answer.extend(slowed.map(|slowed| (SLOWED_FROM.into(), slowed)));
      Ok(answer)
-@@ -3149,12 +3505,15 @@ fn automatic_rows(
+@@ -3149,12 +3519,15 @@ fn automatic_rows(
                          .all(|blocker| blocker.reason == "metered" || unread_gate(blocker.reason))
                  })
                  && charge_read_gates(service, store, &row, &criteria.request.project_id)?.is_some();
@@ -13348,7 +13547,7 @@ index d2902870c..0840ae913 100644
  
      /// Gives a recovered managed dialogue the line that tells it to go on, as a turn of adehq's
 diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
-index 7688a92fa..5c56b1f49 100644
+index 7688a92fa..29a4600f4 100644
 --- a/crates/ade-core/src/pty/mod.rs
 +++ b/crates/ade-core/src/pty/mod.rs
 @@ -16,7 +16,9 @@ mod mail_wake;
@@ -13396,6 +13595,24 @@ index 7688a92fa..5c56b1f49 100644
                  if let Some(adapter) = &mut adapter {
                      if let Some(at) = running.writer.last_write() {
                          adapter.input(at);
+@@ -1270,6 +1292,17 @@ impl Manager {
+                     terminal.account_move_blocked.as_ref(),
+                     account.map(|account| account.account_id.as_str()),
+                 )?;
++                if let (Some(stop), Some(project), Some(account)) =
++                    (&binding.gate_stop, &terminal.project_id, account)
++                {
++                    terminal.limit_room = lifecycle::managed_plan::room_since_stop(
++                        store,
++                        project,
++                        (&terminal.id, terminal.generation),
++                        stop,
++                        &account.account_id,
++                    )?;
++                }
+             }
+             let model_change = adapter
+                 .session_model
 diff --git a/crates/ade-core/src/pty/standing.rs b/crates/ade-core/src/pty/standing.rs
 index 514b6cf0c..a9643751f 100644
 --- a/crates/ade-core/src/pty/standing.rs
@@ -15028,7 +15245,7 @@ index 0fd588bf5..6c5bff29c 100644
          Checkout => "checkout",
          IdentityMismatch => "identity_mismatch",
 diff --git a/crates/ade-core/src/supervisor/views.rs b/crates/ade-core/src/supervisor/views.rs
-index 451608025..5ff71d843 100644
+index 451608025..4db6ecc60 100644
 --- a/crates/ade-core/src/supervisor/views.rs
 +++ b/crates/ade-core/src/supervisor/views.rs
 @@ -299,6 +299,7 @@ pub(crate) fn terminal(
@@ -15039,6 +15256,14 @@ index 451608025..5ff71d843 100644
          waits: None,
          restore_limit: None,
          return_stop_pending: false,
+@@ -308,6 +309,7 @@ pub(crate) fn terminal(
+         deaf: false,
+         gate_waits_until: None,
+         limit_goes_on: None,
++        limit_room: false,
+         background: None,
+         output_epoch: current.map_or_else(
+             || row.id.clone(),
 diff --git a/crates/ade-core/src/tasks/ci_receipts.rs b/crates/ade-core/src/tasks/ci_receipts.rs
 index 36c5b4503..3dbb3684f 100644
 --- a/crates/ade-core/src/tasks/ci_receipts.rs
@@ -16479,7 +16704,7 @@ index c6cd59caf..ec80f0712 100644
  
  impl AccountMoveSkip {
 diff --git a/crates/ade-core/src/wire/terminals.rs b/crates/ade-core/src/wire/terminals.rs
-index 30fdb1b84..87a1f9c0d 100644
+index 30fdb1b84..d68236048 100644
 --- a/crates/ade-core/src/wire/terminals.rs
 +++ b/crates/ade-core/src/wire/terminals.rs
 @@ -1,7 +1,7 @@
@@ -16538,6 +16763,33 @@ index 30fdb1b84..87a1f9c0d 100644
      #[serde(skip_serializing_if = "Option::is_none")]
      pub waits: Option<Waits>,
      /// The role generation stayed stopped at the account limit after restore.
+@@ -201,6 +227,9 @@ pub struct Terminal {
+     /// Whether the agent stopped at its subscription limit has a way on without the person.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub limit_goes_on: Option<bool>,
++    /// Room on the account was asked for after that stop, so its limit is known to be over.
++    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
++    pub limit_room: bool,
+     /// The turn is over, and the agent waits for work of its own and not for the person.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub background: Option<Background>,
+@@ -261,7 +290,7 @@ pub struct HandSession {
+ 
+ impl Terminal {
+     /// What the connection sees by its features `agents`, `accounts`, `window_close` and
+-    /// `unread_wait`, `try_failed_wait` and `limit_goes_on`.
++    /// `unread_wait`, `try_failed_wait` and `limit_goes_on`, which `limit_room` goes with.
+     pub(crate) fn filter_features(
+         &mut self,
+         (agents, accounts, window_close, late): (bool, bool, bool, LateWaits),
+@@ -294,6 +323,7 @@ impl Terminal {
+         }
+         if !agents || !accounts || !late.limit_goes_on {
+             self.limit_goes_on = None;
++            self.limit_room = false;
+         }
+     }
+ }
 diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
 index 73eda763e..54acf9130 100644
 --- a/docs/contracts/accounts.md
@@ -16606,9 +16858,18 @@ index 73eda763e..54acf9130 100644
  The stored record keeps `until`, and what the core shows of it follows the plan: while the project does not move its agents, or its plan no longer has that account, the skip has no `until` and nothing is promised. The tab and the task change as the plan is saved. Moves that are on again before that time bring the try after all, but not for an account with `unanswered`: the core's next look takes its stored `until` away, and that wait is over.
  
 diff --git a/docs/contracts/core-ipc.md b/docs/contracts/core-ipc.md
-index c59a53238..09a8582cf 100644
+index c59a53238..2731e137d 100644
 --- a/docs/contracts/core-ipc.md
 +++ b/docs/contracts/core-ipc.md
+@@ -243,7 +243,7 @@ Request schemas are the core's input contract and are strict. Response and event
+ 
+ `try_failed_wait` adds the value `try_failed` to the same list (waiting.md 2), for the same two kinds of connection and in the same way: without it such a tab comes without `waits`. Event: a page of the version before has no words for the reason.
+ 
+-`limit_goes_on` lets an owner window or a paired phone with `agents` and `accounts` receive `terminal.limit_goes_on` in a snapshot or update. For a role stopped at its subscription limit, `false` means the person has to start it and `true` means the core can try by itself. The field is absent while the core has yet to determine the answer and for connections without the feature.
++`limit_goes_on` lets an owner window or a paired phone with `agents` and `accounts` receive `terminal.limit_goes_on` in a snapshot or update. For a role stopped at its subscription limit, `false` means the person has to start it and `true` means the core can try by itself. The field is absent while the core has yet to determine the answer and for connections without the feature. `terminal.limit_room` goes with it under the same feature: present and `true` only where room on that account was asked for after the stop ([accounts.md](accounts.md) 5.3). Where `limit_goes_on` is `false`, the tab says with it that the limit has reset, and without it, once the reset that the stop named is over, that only this time has passed. Both lines ask the person to start the agent.
+ 
+ ### 2.8 Operation ids: admission, idempotency, expiry
+ 
 @@ -1711,7 +1711,7 @@ Any change to a project's worktree or terminal counts also publishes `project.up
  
  1. Every subscription event has `ev`, from one counter per core instance, strictly increasing. A subscription receives its events in `ev` order; filtering leaves gaps and never reorders.
@@ -17617,7 +17878,7 @@ index cd5912a6b..dc2348e8e 100644
      reset:
        "We’ll check Codex 1 after its weekly window resets Thursday at 14:00.",
 diff --git a/ui/e2e/role-tab.spec.ts b/ui/e2e/role-tab.spec.ts
-index 709a6f13f..e3919b6d5 100644
+index 709a6f13f..75553e3df 100644
 --- a/ui/e2e/role-tab.spec.ts
 +++ b/ui/e2e/role-tab.spec.ts
 @@ -1114,9 +1114,9 @@ for (const width of [390, 1024, 1200, 1440]) {
@@ -17633,7 +17894,159 @@ index 709a6f13f..e3919b6d5 100644
            if (hasStandaloneDialogue) {
              await actionRow
                .getByRole("button", { name: dialogue, exact: true })
-@@ -3211,7 +3211,9 @@ test.describe("limit gates", () => {
+@@ -3053,6 +3053,151 @@ test.describe("limit gates", () => {
+     }
+   });
+ 
++  // ADE-1024: after the reset nothing starts this agent, so its tab says what is
++  // known of the limit and leaves the start to the person.
++  for (const language of ["ru", "en"] as const) {
++    const lines = {
++      ru: {
++        read: "Лимит сброшен. Запустите агента сами.",
++        passed: "Время сброса лимита прошло. Запустите агента сами.",
++      },
++      en: {
++        read: "The limit has reset. Start the agent yourself.",
++        passed: "The limit's reset time has passed. Start the agent yourself.",
++      },
++    }[language];
++    test(`after the reset the tab leaves the start to the person, ${language}`, async ({
++      page,
++    }, info) => {
++      await page.clock.setFixedTime(new Date("2026-12-10T14:05:00.000Z"));
++      await page.addInitScript(
++        (value) => localStorage.setItem("ade.ui.language.v1", value),
++        language,
++      );
++      const stopped: Common_Terminal = {
++        ...terminal,
++        survivors: "none",
++        agent: {
++          ...terminal.agent!,
++          session: { ...terminal.agent!.session, resumable: true },
++          notes: [],
++          gate_stop: {
++            gate: "vendor_limit",
++            limit_percent: 100,
++            percent: 100,
++            window: "five_hour",
++            resets_at: reset,
++          },
++        },
++      };
++      const passed: Common_Terminal = { ...stopped, limit_goes_on: false };
++      const read: Common_Terminal = { ...passed, limit_room: true };
++      await addCoreBridge(page, coreBridge, {
++        project,
++        terminal: passed,
++        epoch,
++        at,
++        accounts: [subscription],
++        limitAnswer: true,
++      });
++      await page.goto(
++        `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
++      );
++      const update = (next: Common_Terminal) =>
++        page.evaluate((value) => {
++          const send = Reflect.get(window, "ADE_UPDATE_ROLE_TERMINAL") as (
++            terminal: Common_Terminal,
++          ) => void;
++          send(value);
++        }, next);
++      const line = page.locator(".role-tab-header .role-tab-gate");
++      for (const width of [390, 1200]) {
++        await page.setViewportSize({
++          width,
++          height: width === 390 ? 844 : 900,
++        });
++        for (const [state, tab] of [
++          ["passed", passed],
++          ["read", read],
++        ] as const) {
++          await update(tab);
++          await expect(line).toHaveText(lines[state]);
++          await expectColumns(page);
++          expect(
++            await page.evaluate(() => document.documentElement.scrollWidth),
++          ).toBeLessThanOrEqual(width);
++          await page.evaluate(() => document.fonts.ready);
++          await shot(page, {
++            path: info.outputPath(`ade-1024-${language}-${width}-${state}.png`),
++            animations: "disabled",
++          });
++        }
++      }
++      // A move, a recovery or a return is still due, or the core has not said.
++      for (const goesOn of [
++        { limit_goes_on: true },
++        { limit_goes_on: true, limit_room: true },
++        {},
++      ] as const) {
++        await update({ ...stopped, ...goesOn });
++        await expect(line).toHaveCount(0);
++        await update(passed);
++        await expect(line).toHaveText(lines.passed);
++      }
++    });
++  }
++
++  test("an account at its next limit is not called free", async ({ page }) => {
++    await page.clock.setFixedTime(new Date("2026-12-10T14:05:00.000Z"));
++    await addCoreBridge(page, coreBridge, {
++      project,
++      terminal: {
++        ...terminal,
++        survivors: "none",
++        limit_goes_on: false,
++        agent: {
++          ...terminal.agent!,
++          notes: [],
++          gate_stop: {
++            gate: "vendor_limit",
++            limit_percent: 100,
++            percent: 100,
++            window: "five_hour",
++            resets_at: reset,
++          },
++        },
++      },
++      epoch,
++      at,
++      accounts: [
++        {
++          ...subscription,
++          limits: {
++            source: "claude_usage_control",
++            read_at: "2026-12-10T14:04:00.000Z",
++            verdict: "full",
++            windows: [
++              {
++                name: "seven_day",
++                used_percent: 100,
++                resets_at: "2026-12-14T09:00:00.000Z",
++                window_minutes: 10080,
++                reached: true,
++              },
++            ],
++          },
++        },
++      ],
++      limitAnswer: true,
++    });
++    await page.goto(
++      `/?project=${projectId}&tab=worktree&terminal=${terminalId}`,
++    );
++    const header = page.locator(".role-tab-header");
++    await expect(header.locator(".role-tab-limit p")).toBeVisible();
++    await expect(header.getByText("Запустите агента сами")).toHaveCount(0);
++  });
++
+   const projectSettings = {
+     project_id: projectId,
+     auto_move: false,
+@@ -3211,7 +3356,9 @@ test.describe("limit gates", () => {
          block.getByText("Предел проекта 50 % исчерпан, сброс в 14:00"),
        ).toBeVisible();
        await expect(
@@ -20195,8 +20608,68 @@ index 012e8e3a9..f871e800d 100644
  /** One account that the core passed over, with the first reason against it. */
  export interface PassedOver {
    account_id?: unknown;
+diff --git a/ui/src/accounts/gates.test.ts b/ui/src/accounts/gates.test.ts
+index 00eda1322..acf2a285c 100644
+--- a/ui/src/accounts/gates.test.ts
++++ b/ui/src/accounts/gates.test.ts
+@@ -9,6 +9,7 @@ import { language, setLanguage, strings } from "../strings";
+ import type { Common_AccountGateStop } from "../ipc/wire.generated";
+ import {
+   commandWaitLine,
++  limitOverLine,
+   nextGateReset,
+   roleGateLine,
+   type RoleGate,
+@@ -36,6 +37,47 @@ const reachedShare: RoleGate = {
+   gate: { state: "at", percent: 61, window: "five_hour", resets_at: reset },
+ };
+ 
++describe("the end of a limit after which only the person starts the agent", () => {
++  const stop = { ...shareStop, gate: "vendor_limit" as const };
++  const after = Date.parse(reset);
++
++  test.each([
++    [
++      "ru",
++      "Лимит сброшен. Запустите агента сами.",
++      "Время сброса лимита прошло. Запустите агента сами.",
++    ],
++    [
++      "en",
++      "The limit has reset. Start the agent yourself.",
++      "The limit's reset time has passed. Start the agent yourself.",
++    ],
++  ] as const)("%s says no more than is known", (locale, read, passed) => {
++    const previous = language();
++    setLanguage(locale);
++    flush();
++    try {
++      expect(limitOverLine(stop, now, false, true)).toBe(read);
++      expect(limitOverLine(stop, after, false, true)).toBe(read);
++      expect(limitOverLine(stop, after, false, undefined)).toBe(passed);
++    } finally {
++      setLanguage(previous);
++      flush();
++    }
++  });
++
++  test("says nothing before the reset, of another stop, or where adehq still goes on", () => {
++    expect(limitOverLine(stop, now, false, undefined)).toBeNull();
++    const undated = { ...stop, resets_at: null };
++    expect(limitOverLine(undated, after, false, undefined)).toBeNull();
++    expect(limitOverLine(shareStop, after, false, true)).toBeNull();
++    expect(limitOverLine(undefined, after, false, true)).toBeNull();
++    for (const goesOn of [true, undefined])
++      for (const room of [true, undefined])
++        expect(limitOverLine(stop, after, goesOn, room)).toBeNull();
++  });
++});
++
+ describe("the role header's gate line", () => {
+   test.each([
+     [
 diff --git a/ui/src/accounts/gates.ts b/ui/src/accounts/gates.ts
-index 67f37a04d..6f83bd426 100644
+index 67f37a04d..4489106d1 100644
 --- a/ui/src/accounts/gates.ts
 +++ b/ui/src/accounts/gates.ts
 @@ -9,17 +9,17 @@ import { standingCeiling } from "./unmeasured";
@@ -20233,6 +20706,29 @@ index 67f37a04d..6f83bd426 100644
  }
  
  /** A project's share of one account, as Settings lists it. */
+@@ -90,6 +93,22 @@ function holds(gate: RoleGate, now: number): boolean {
+   return gate.gate?.state === "at" && !passed(gate.gate.resets_at, now);
+ }
+ 
++/**
++ * What is known of the end of the subscription limit that stopped the agent,
++ * where only the person can start it: room was read since, or no more than the
++ * time of the reset has passed (core-ipc.md, `limit_room`).
++ */
++export function limitOverLine(
++  stop: Common_AccountGateStop | undefined,
++  now: number,
++  goesOn: boolean | undefined,
++  room: boolean | undefined,
++): string | null {
++  if (stop?.gate !== "vendor_limit" || goesOn !== false) return null;
++  if (room) return text.limitHasReset;
++  return passed(stop.resets_at, now) ? text.resetTimePassed : null;
++}
++
+ /**
+  * The reason a role header shows (accounts.md 4.4): the stop the core
+  * recorded, until its window resets; otherwise the gate that stops the role at
 diff --git a/ui/src/accounts/limit-left.ts b/ui/src/accounts/limit-left.ts
 index 1d5ab779e..be609809b 100644
 --- a/ui/src/accounts/limit-left.ts
@@ -20571,10 +21067,15 @@ index 8a714fbc0..76bfe7a18 100644
        waiting ?? t.states[recovery.state],
        recovery.next_check_at ? t.nextCheck(recovery.next_check_at) : null,
 diff --git a/ui/src/core/RoleTabHeader.tsx b/ui/src/core/RoleTabHeader.tsx
-index 628e642b0..e3a77331a 100644
+index 628e642b0..0579ae2ac 100644
 --- a/ui/src/core/RoleTabHeader.tsx
 +++ b/ui/src/core/RoleTabHeader.tsx
-@@ -26,10 +26,19 @@ import {
+@@ -22,14 +22,24 @@ import {
+ } from "../accounts/AccountPlanStatus";
+ import {
+   commandWaitLine,
++  limitOverLine,
+   nextGateReset,
    roleGateLine,
    type RoleGate,
  } from "../accounts/gates";
@@ -20594,7 +21095,7 @@ index 628e642b0..e3a77331a 100644
  import { modelIdAttributes, modelName } from "../clients/model-name";
  import { clientNames } from "../terminal/agents";
  import type { Args } from "../ipc/wire";
-@@ -85,6 +94,7 @@ import {
+@@ -85,6 +95,7 @@ import {
    problemText,
  } from "./HookStatusLine";
  import { strings } from "../strings";
@@ -20602,7 +21103,7 @@ index 628e642b0..e3a77331a 100644
  import {
    payerUnknown,
    refusedAgain,
-@@ -93,10 +103,10 @@ import {
+@@ -93,10 +104,10 @@ import {
  import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
  import { DeafMark, useDeafFor } from "./DeafMark";
  import { UnreadMail } from "./UnreadMail";
@@ -20614,7 +21115,7 @@ index 628e642b0..e3a77331a 100644
    moveNoticeText,
    moveErrorText,
    moveSessionBlock,
-@@ -108,6 +118,7 @@ import {
+@@ -108,6 +119,7 @@ import {
    ownMoveSpeaks,
    refusedForBilling,
    returnedForBilling,
@@ -20622,7 +21123,7 @@ index 628e642b0..e3a77331a 100644
  } from "./moves";
  import {
    handoverErrorText,
-@@ -116,10 +127,11 @@ import {
+@@ -116,10 +128,11 @@ import {
    unfinished,
  } from "./handover";
  import {
@@ -20635,7 +21136,7 @@ index 628e642b0..e3a77331a 100644
    launchLine,
    newSessionPair,
    refusedBeforePress,
-@@ -131,6 +143,7 @@ import {
+@@ -131,6 +144,7 @@ import {
  import {
    createLegacyResolution,
    describeResolution,
@@ -20643,7 +21144,7 @@ index 628e642b0..e3a77331a 100644
    type ShownResolution,
  } from "./legacy-launch";
  import {
-@@ -174,6 +187,7 @@ import { focusQuietly } from "../actions/arrival";
+@@ -174,6 +188,7 @@ import { focusQuietly } from "../actions/arrival";
  import { roleHosts, type RoleHost } from "../actions/hosts";
  import type { ActionState } from "../actions/types";
  import { isRendered } from "../format";
@@ -20651,7 +21152,7 @@ index 628e642b0..e3a77331a 100644
  
  const text = strings.terminal.role;
  
-@@ -241,14 +255,25 @@ function usageTotal(terminal: Common_Terminal): number {
+@@ -241,14 +256,25 @@ function usageTotal(terminal: Common_Terminal): number {
  export function accountLimitLabel(
    account: Common_Account | undefined,
    now: number,
@@ -20683,7 +21184,41 @@ index 628e642b0..e3a77331a 100644
  }
  
  export function TerminalDialogueButton(props: {
-@@ -843,10 +868,12 @@ export function RoleTabHeader(props: {
+@@ -827,15 +853,27 @@ export function RoleTabHeader(props: {
+       { kind: "share", limit: share?.limit, gate: share?.gate },
+     ];
+   };
++  // The limit that stopped the role is over and only the person starts it. An account
++  // that has reached its next limit since still refuses the start, and its line says so.
++  const limitOver = () =>
++    reachedLimit()
++      ? null
++      : limitOverLine(
++          agent().gate_stop,
++          clock(),
++          props.terminal.limit_goes_on,
++          props.terminal.limit_room,
++        );
+   // Why the role stopped, stops at the end of its turn or cannot start.
+   const gateReason = () =>
+     commandWaitLine(
+-      roleGateLine(
+-        agent().gate_stop,
+-        gates(),
+-        clock(),
+-        props.terminal.limit_goes_on,
+-      ),
++      limitOver() ??
++        roleGateLine(
++          agent().gate_stop,
++          gates(),
++          clock(),
++          props.terminal.limit_goes_on,
++        ),
+       props.terminal.gate_waits_until,
+       clock(),
+     );
+@@ -843,10 +881,12 @@ export function RoleTabHeader(props: {
    const readingAccount = () =>
      liveAccount() ??
      accounts().find((account) => account.id === currentAccount());
@@ -20697,7 +21232,7 @@ index 628e642b0..e3a77331a 100644
        .filter((window) => window.reached)
        .map((window) => window.resets_at),
    ];
-@@ -864,7 +891,7 @@ export function RoleTabHeader(props: {
+@@ -864,7 +904,7 @@ export function RoleTabHeader(props: {
      const own = resetWait() ? undefined : agent().limit;
      const resets = [
        ...(own && current(own.resets_at) ? [own.resets_at] : []),
@@ -20706,7 +21241,7 @@ index 628e642b0..e3a77331a 100644
          .filter(
            (window) =>
              window.reached &&
-@@ -903,7 +930,24 @@ export function RoleTabHeader(props: {
+@@ -903,7 +943,24 @@ export function RoleTabHeader(props: {
        const day = rereadNote() ? new Date(clock()).setHours(24, 0, 0, 0) : null;
        const command = props.terminal.gate_waits_until;
        const stop = command ? Date.parse(command) : null;
@@ -20732,7 +21267,7 @@ index 628e642b0..e3a77331a 100644
          .filter((at): at is number => at != null && at > clock())
          .sort((a, b) => a - b)[0];
      },
-@@ -924,6 +968,65 @@ export function RoleTabHeader(props: {
+@@ -924,6 +981,65 @@ export function RoleTabHeader(props: {
        ? liveAccount()
        : accounts().find((account) => account.id === currentAccount())
      )?.label ?? null;
@@ -20798,7 +21333,7 @@ index 628e642b0..e3a77331a 100644
    const restoreLimitReason = () => {
      const reset = restoreLimit()?.resets_at;
      if (!reset && (restoreResumeAt() ?? 0) > clock())
-@@ -1013,30 +1116,12 @@ export function RoleTabHeader(props: {
+@@ -1013,30 +1129,12 @@ export function RoleTabHeader(props: {
    /** Why the session cannot move, apart from an operation it waits for. */
    const moveBlock = () =>
      moveSessionBlock(props.terminal, accountsRead().value, readingAccount());
@@ -20834,7 +21369,7 @@ index 628e642b0..e3a77331a 100644
    const moveLine = () => {
      const current = ownMove();
      if (!current) return undefined;
-@@ -1091,7 +1176,7 @@ export function RoleTabHeader(props: {
+@@ -1091,7 +1189,7 @@ export function RoleTabHeader(props: {
      if (reachedLimit())
        return badge() === text.state.at_limit ? undefined : text.limitReached;
      if (limitUnread()) return text.limitUnknown;
@@ -20843,7 +21378,7 @@ index 628e642b0..e3a77331a 100644
    };
  
    // ADE-73: one action beside «Диалог» and «⋯», the rest in «⋯». ADE-183:
-@@ -1853,23 +1938,83 @@ export function RoleTabHeader(props: {
+@@ -1853,23 +1951,83 @@ export function RoleTabHeader(props: {
    const shownForResume = () =>
      startSession() === "resume" && Boolean(startHint());
    const shownForNew = () => startSession() === "new" && Boolean(startHint());
@@ -20933,7 +21468,7 @@ index 628e642b0..e3a77331a 100644
    const startAction = () => (
      <RoleAction
        label={
-@@ -1885,17 +2030,20 @@ export function RoleTabHeader(props: {
+@@ -1885,17 +2043,20 @@ export function RoleTabHeader(props: {
        icon={<PlayIcon />}
        hint={props.startOnly ? startHint() : undefined}
        hintNote={props.startOnly ? startCost() : undefined}
@@ -20956,7 +21491,7 @@ index 628e642b0..e3a77331a 100644
              ]
                .filter(Boolean)
                .join(" ") || undefined
-@@ -1920,7 +2068,13 @@ export function RoleTabHeader(props: {
+@@ -1920,7 +2081,13 @@ export function RoleTabHeader(props: {
        compact
      />
    );
@@ -20971,7 +21506,7 @@ index 628e642b0..e3a77331a 100644
    // «Выбрать другой аккаунт» of a refused start opens the list of accounts.
    createEffect(
      () => props.controls.accountAsked() === agent().role_id,
-@@ -2268,8 +2422,10 @@ export function RoleTabHeader(props: {
+@@ -2268,8 +2435,10 @@ export function RoleTabHeader(props: {
          ),
        ),
      );
@@ -20982,7 +21517,7 @@ index 628e642b0..e3a77331a 100644
      state(id) {
        switch (id) {
          case "role.terminal":
-@@ -2578,6 +2734,7 @@ export function RoleTabHeader(props: {
+@@ -2578,6 +2747,7 @@ export function RoleTabHeader(props: {
    return (
      <section
        class="role-tab-header"
@@ -20990,7 +21525,7 @@ index 628e642b0..e3a77331a 100644
        ref={(element) => (section = element)}
        aria-labelledby={heading}
        data-single={props.single ? "" : undefined}
-@@ -2906,6 +3063,7 @@ export function RoleTabHeader(props: {
+@@ -2906,6 +3076,7 @@ export function RoleTabHeader(props: {
            </p>
          )}
        </Show>
@@ -20998,7 +21533,7 @@ index 628e642b0..e3a77331a 100644
        <Show when={limitNote()}>
          {(note) => (
            <div class="role-tab-limit">
-@@ -3148,7 +3306,6 @@ export function RoleTabHeader(props: {
+@@ -3148,7 +3319,6 @@ export function RoleTabHeader(props: {
                    const relied = billingUnverified()
                      ? {}
                      : { expect_billing_route_verified: true };
@@ -21006,7 +21541,7 @@ index 628e642b0..e3a77331a 100644
                    guarded(text.moveApply, (at) =>
                      props.controls.moveAccount(
                        {
-@@ -3268,13 +3425,39 @@ export function RoleTabHeader(props: {
+@@ -3268,13 +3438,39 @@ export function RoleTabHeader(props: {
            {text.returnStopPending}
          </p>
        </Show>
@@ -21047,7 +21582,7 @@ index 628e642b0..e3a77331a 100644
            showBlocked={
              !noRoomSaid() &&
              ((props.terminal.state !== "running" &&
-@@ -3295,6 +3478,19 @@ export function RoleTabHeader(props: {
+@@ -3295,6 +3491,19 @@ export function RoleTabHeader(props: {
            </p>
          )}
        </Show>
@@ -21067,7 +21602,7 @@ index 628e642b0..e3a77331a 100644
        <Show when={modelLine()}>
          {(line) => (
            <p class="role-tab-notice" role="status">
-@@ -3302,7 +3498,7 @@ export function RoleTabHeader(props: {
+@@ -3302,14 +3511,14 @@ export function RoleTabHeader(props: {
            </p>
          )}
        </Show>
@@ -21076,7 +21611,15 @@ index 628e642b0..e3a77331a 100644
          <div class="role-tab-notice">
            <p>
              {moveNoticeText(
-@@ -3422,6 +3618,8 @@ export function RoleAction(props: {
+               props.terminal,
+               accountLabel,
+               clock(),
+-              limitNote()?.limit,
++              limitNote()?.limit || limitOver() !== null,
+             )}
+             <Show when={blockedByHold(props.terminal)}>
+               {" "}
+@@ -3422,6 +3631,8 @@ export function RoleAction(props: {
    hint?: string;
    /** Additional information about the enabled action. */
    hintNote?: string;
@@ -21085,7 +21628,7 @@ index 628e642b0..e3a77331a 100644
    /** A reason on its own line above an enabled action's hint. */
    hintLead?: string;
    /** The longest hint that may still come while the menu is open. */
-@@ -3432,7 +3630,8 @@ export function RoleAction(props: {
+@@ -3432,7 +3643,8 @@ export function RoleAction(props: {
    hideReason?: boolean;
  }) {
    const reason = createUniqueId();
@@ -21095,7 +21638,7 @@ index 628e642b0..e3a77331a 100644
    const disabled = () => Boolean(props.reason) || props.unavailable;
    const hintNote = () => (!disabled() ? props.hintNote : undefined);
    const detail = () => props.reason ?? props.hint;
-@@ -3458,7 +3657,7 @@ export function RoleAction(props: {
+@@ -3458,7 +3670,7 @@ export function RoleAction(props: {
    const description = () =>
      [
        line() ? reason : undefined,
@@ -21104,7 +21647,7 @@ index 628e642b0..e3a77331a 100644
        props.describedBy,
      ]
        .filter(Boolean)
-@@ -3508,7 +3707,7 @@ export function RoleAction(props: {
+@@ -3508,7 +3720,7 @@ export function RoleAction(props: {
        </Show>
        <Show when={hintNote()}>
          {(note) => (
@@ -22492,7 +23035,7 @@ index d540d9826..1222cd36f 100644
          showState({
            phase: "failed",
 diff --git a/ui/src/i18n/en.ts b/ui/src/i18n/en.ts
-index e34309f56..a725bd8f8 100644
+index e34309f56..82fffc63f 100644
 --- a/ui/src/i18n/en.ts
 +++ b/ui/src/i18n/en.ts
 @@ -52,6 +52,7 @@ import type { Dimension, Period, ResourcePart } from "../usage/address";
@@ -22819,7 +23362,18 @@ index e34309f56..a725bd8f8 100644
        shareReached: (limit: number, reset: string | null) =>
          reset
            ? `Project limit ${percentOf(limit)} used up, resets ${at(reset)}`
-@@ -7320,9 +7408,7 @@ export const en = {
+@@ -7312,6 +7400,10 @@ export const en = {
+         reset
+           ? `Subscription limit reached, resets ${at(reset)}`
+           : "Subscription limit reached",
++      /** ADE-1024: nothing starts the agent, and the limit is over: read, or only by its time. */
++      limitHasReset: "The limit has reset. Start the agent yourself.",
++      resetTimePassed:
++        "The limit's reset time has passed. Start the agent yourself.",
+       startAfterReset:
+         "adehq will not go on by itself: start the agent after the reset.",
+       startWhenLimitFree:
+@@ -7320,9 +7412,7 @@ export const en = {
        waitsForCommand: (until: string) =>
          `The agent is waiting for its background command; ${appName} will stop it by ${moment(until)}.`,
        used: (percent: number, limit: number | null) =>
@@ -22830,7 +23384,7 @@ index e34309f56..a725bd8f8 100644
        unknown: "use unknown",
      },
      project: {
-@@ -8409,6 +8495,7 @@ export const en = {
+@@ -8409,6 +8499,7 @@ export const en = {
          settling: "for the old process to end",
          duty: "for the duty role to ask",
          sign_in_check: "for the account's sign-in check",
@@ -22838,7 +23392,7 @@ index e34309f56..a725bd8f8 100644
          sign_in: "for a sign-in to the account",
          account_held: "for the account's hold to end",
          model_overloaded: "for the provider's model to have capacity",
-@@ -8424,6 +8511,10 @@ export const en = {
+@@ -8424,6 +8515,10 @@ export const en = {
        tryFailed: "the try failed, start the agent",
        /** In place of a stopped agent's state (ADE-750). */
        comesBack: {
@@ -22849,7 +23403,7 @@ index e34309f56..a725bd8f8 100644
          starting: "adehq is starting the agent again",
          next: (at: string) =>
            `adehq will start the agent again, next try: ${moment(at)}`,
-@@ -8486,6 +8577,8 @@ export const en = {
+@@ -8486,6 +8581,8 @@ export const en = {
          account_policy: "the account is not allowed here",
          account_removed: "the account was removed",
          metered: "work on this account can cost money",
@@ -22975,7 +23529,7 @@ index 000000000..77de47ed4
 +  };
 +}
 diff --git a/ui/src/i18n/ru.ts b/ui/src/i18n/ru.ts
-index 6eedcb229..2c6f44c2d 100644
+index 6eedcb229..636a8a526 100644
 --- a/ui/src/i18n/ru.ts
 +++ b/ui/src/i18n/ru.ts
 @@ -51,6 +51,7 @@ import type { Dimension, Period, ResourcePart } from "../usage/address";
@@ -23300,7 +23854,17 @@ index 6eedcb229..2c6f44c2d 100644
        shareReached: (limit: number, reset: string | null) =>
          reset
            ? `Предел проекта ${percentOf(limit)} исчерпан, сброс ${at(reset)}`
-@@ -7353,9 +7439,7 @@ export const ru: typeof en = {
+@@ -7346,6 +7432,9 @@ export const ru: typeof en = {
+         reset
+           ? `Лимит подписки исчерпан, сброс ${at(reset)}`
+           : "Лимит подписки исчерпан",
++      /** ADE-1024: nothing starts the agent, and the limit is over: read, or only by its time. */
++      limitHasReset: "Лимит сброшен. Запустите агента сами.",
++      resetTimePassed: "Время сброса лимита прошло. Запустите агента сами.",
+       startAfterReset: "adehq сам не продолжит: запустите агента после сброса.",
+       startWhenLimitFree:
+         "adehq сам не продолжит: запустите агента, когда лимит освободится.",
+@@ -7353,9 +7442,7 @@ export const ru: typeof en = {
        waitsForCommand: (until: string) =>
          `Агент ждёт свою фоновую команду, ${appName} остановит его не позже ${moment(until)}.`,
        used: (percent: number, limit: number | null) =>
@@ -23311,7 +23875,7 @@ index 6eedcb229..2c6f44c2d 100644
        unknown: "расход неизвестен",
      },
      project: {
-@@ -8439,6 +8523,7 @@ export const ru: typeof en = {
+@@ -8439,6 +8526,7 @@ export const ru: typeof en = {
          settling: "конца старого процесса",
          duty: "просьбы дежурной роли",
          sign_in_check: "проверки входа в аккаунт",
@@ -23319,7 +23883,7 @@ index 6eedcb229..2c6f44c2d 100644
          sign_in: "входа в аккаунт",
          account_held: "конца паузы аккаунта",
          model_overloaded: "пока модель у поставщика освободится",
-@@ -8455,6 +8540,10 @@ export const ru: typeof en = {
+@@ -8455,6 +8543,10 @@ export const ru: typeof en = {
        tryFailed: "попытка не удалась, запустите агента",
        /** In place of a stopped agent's state (ADE-750). */
        comesBack: {
@@ -23330,7 +23894,7 @@ index 6eedcb229..2c6f44c2d 100644
          starting: "adehq запускает агента снова",
          next: (at: string) =>
            `adehq запустит агента снова, следующая попытка: ${moment(at)}`,
-@@ -8519,6 +8608,7 @@ export const ru: typeof en = {
+@@ -8519,6 +8611,7 @@ export const ru: typeof en = {
          account_policy: "аккаунт здесь не разрешён",
          account_removed: "аккаунт удалён",
          metered: "работа на этом аккаунте может стоить денег",
@@ -23339,10 +23903,18 @@ index 6eedcb229..2c6f44c2d 100644
          checkout: "рабочей копии больше нет",
          identity_mismatch: "ответила другая сессия",
 diff --git a/ui/src/ipc/wire.generated.ts b/ui/src/ipc/wire.generated.ts
-index eb185dd4f..ba8e04821 100644
+index eb185dd4f..707fc9857 100644
 --- a/ui/src/ipc/wire.generated.ts
 +++ b/ui/src/ipc/wire.generated.ts
-@@ -1940,6 +1940,20 @@ export type Common_Terminal = {
+@@ -1924,6 +1924,7 @@ export type Common_Terminal = {
+   deaf?: true;
+   gate_waits_until?: Common_Timestamp;
+   limit_goes_on?: boolean;
++  limit_room?: true;
+   background?: Common_Background;
+   accounts?: Common_AccountBinding[];
+   agent?: Common_AdapterBinding;
+@@ -1940,6 +1941,20 @@ export type Common_Terminal = {
      from_account_id: Common_Uuid7;
      resets_at: Common_Timestamp;
    };
@@ -23363,7 +23935,7 @@ index eb185dd4f..ba8e04821 100644
    waits?: Common_Waits;
    restore_limit?: {
      resets_at: Common_Timestamp | null;
-@@ -2665,12 +2679,14 @@ export type Common_account_plan_preview_result = {
+@@ -2665,12 +2680,14 @@ export type Common_account_plan_preview_result = {
    skipped: {
      account_id: Common_Uuid7;
      reason: string;
@@ -23378,7 +23950,7 @@ index eb185dd4f..ba8e04821 100644
    };
  };
  
-@@ -4490,6 +4506,20 @@ export type Common_AccountMoveBlocked = {
+@@ -4490,6 +4507,20 @@ export type Common_AccountMoveBlocked = {
    created_at: Common_Timestamp;
  };
  
@@ -23399,7 +23971,7 @@ index eb185dd4f..ba8e04821 100644
  export type Common_Waits = {
    id: string;
    reason:
-@@ -7280,19 +7310,7 @@ export type Common_AccountMoveEvidence = {
+@@ -7280,19 +7311,7 @@ export type Common_AccountMoveEvidence = {
  
  export type Common_AccountMoveSkip = {
    account_id: Common_Uuid7;
@@ -23420,7 +23992,7 @@ index eb185dd4f..ba8e04821 100644
    until?: Common_Timestamp;
    unanswered?: {
      client: Common_AccountClient;
-@@ -7309,6 +7327,7 @@ export type Common_RestartObstacle =
+@@ -7309,6 +7328,7 @@ export type Common_RestartObstacle =
    | "unsupported"
    | "unverified"
    | "metered"

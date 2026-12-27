@@ -1,0 +1,10 @@
+# Each half takes one part of the two lines away, chosen by ARM.
+d='crates/ade-core/src/'
+def r(p,a,b):
+    s=open(p).read(); assert s.count(a)==1,(p,s.count(a),a); open(p,'w').write(s.replace(a,b))
+has=lambda n:'std::env::var("ARM").is_ok_and(|arm| arm == "%s")'%n
+m=d+'pty/lifecycle/managed_plan.rs'
+r(m,'is_some_and(|(asked, ended)| asked > ended);','is_some_and(|(asked, ended)| asked > ended);\n    let after = after || '+has('any_room')+';')
+r(d+'accounts/limits.rs','        if verdict(&row) == before {','        if verdict(&row) == before || '+has('not_told')+' {')
+r(d+'events/mod.rs','            room: terminal.limit_room,','            room: terminal.limit_room && !'+has('not_compared')+',')
+r(d+'wire/terminals.rs','            self.limit_room = false;','            self.limit_room &= '+has('not_filtered')+';')
