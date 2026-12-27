@@ -101,6 +101,13 @@ describe("an agent that waits for the end of a reserve", () => {
     );
   });
 
+  test("a client that cannot read limits does not say the account was removed", () => {
+    const tab = waiting(null, ["b", "reading_unknown"]);
+    tab.account_move_blocked!.skipped[0]!.client_version = "too_old";
+    expect(notice(tab)).not.toContain(role.sentence(stop.accountRemoved));
+    expect(waitWord(tab)).toBe("move_blocked");
+  });
+
   test("after a limit its row outside the tab says so and when the next try comes", () => {
     const tab = waiting("vendor_limit", ["b", "slowed", early]);
     expect(moveBlockedText(tab)).toBe(role.moveTriesAgain("Worker", early));
@@ -247,10 +254,10 @@ test("the lines are the contract's own", () => {
     "R: subscription ceiling reached, adehq will try again after 04:30",
   );
   expect(inRu.sentence(ru.team.stop.accountRemoved)).toBe(
-    "Аккаунт убран из плана проекта.",
+    "Аккаунт убран из проекта.",
   );
   expect(inEn.sentence(en.team.stop.accountRemoved)).toBe(
-    "Its account was taken out of the project's plan.",
+    "Its account was removed from the project.",
   );
   expect(inRu.sentence(ru.team.stop.noAccountGoesOn("04:30"))).toBe(
     "Нет свободного аккаунта, adehq попробует снова после 04:30.",
@@ -260,8 +267,8 @@ test("the lines are the contract's own", () => {
   );
   for (const words of [inRu, inEn])
     expect(words.moveBlocked("R", "S")).toBe(`R: S. ${words.moveNowhere}`);
-  expect(ru.shell.card.waits.plan_stop).toBe("остановлен планом");
-  expect(en.shell.card.waits.plan_stop).toBe("stopped by the plan");
+  expect(ru.shell.card.waits.plan_stop).toBe("агент остановлен");
+  expect(en.shell.card.waits.plan_stop).toBe("agent stopped");
 });
 
 test("on another day the time has its day", () => {

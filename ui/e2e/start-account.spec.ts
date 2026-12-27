@@ -3291,7 +3291,7 @@ test.describe("a waiting role while every limit is used up", () => {
       "agents",
     );
     const { row, model, start } = waitingRow(page, "ru", upperRole);
-    const why = `${view.words.byPlanNone}.${startable.ru}`;
+    const why = `В проекте сейчас нет аккаунта с запасом.${startable.ru}`;
     await expect(row).toContainText(why);
     await expect(start).toBeDisabled();
     await expect(start).toHaveAccessibleDescription(why);
@@ -4248,7 +4248,7 @@ test.describe("a plan whose accounts cannot start", () => {
       const words = catalogs[language].core;
       const at = `${language}-${width}`;
       const spent = refusedByPlan(["vendor_limit_reached"], today.next);
-      const noRoomNow = `${words.launchAccount.byPlanNone}.${startable[language]}`;
+      const noRoomNow = `${language === "ru" ? "В проекте сейчас нет аккаунта с запасом." : "No account of the project has room now."}${startable[language]}`;
 
       test(`A first start with every limit used says so and when, ${language} ${width}`, async ({
         page,

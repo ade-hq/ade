@@ -299,13 +299,12 @@ test("the lines are the contract's own, with a time and without", () => {
   );
   expect(en.terminal.role.moveStartAgain("R")).toBe("R: start the agent again");
 
-  const itemRu = "По плану проекта: модель сейчас перегружена у поставщика";
-  const itemEn =
-    "By the project plan: the provider's model is overloaded right now";
+  const itemRu = "Автоматически: модель сейчас перегружена у поставщика";
+  const itemEn = "Automatic: the provider's model is overloaded right now";
   const eitherRu =
-    "По плану сейчас тоже не запустить: модель перегружена у поставщика.";
+    "adehq сейчас тоже не сможет запустить агента: модель перегружена у поставщика.";
   const eitherEn =
-    "The plan cannot start it now either: the provider's model is overloaded.";
+    "adehq cannot start the agent now either: the provider's model is overloaded.";
   const [launchRu, launchEn] = [ru.core.launchAccount, en.core.launchAccount];
   expect(launchRu.byPlanOverloaded).toBe(itemRu);
   expect(launchEn.byPlanOverloaded).toBe(itemEn);

@@ -6299,7 +6299,7 @@ test("a press that comes after adehq's own start shows the running agent and no 
 for (const [reason, words] of [
   [
     "share_unknown",
-    "Для этого аккаунта задана доля, а его лимиты adehq узнать не может. Снимите долю в плане проекта или выберите другой аккаунт.",
+    "Для этого аккаунта задан предел проекта, а его лимиты adehq узнать не может. Уберите предел в «Настройках» проекта или выберите другой аккаунт.",
   ],
   [
     "ceiling_unknown",
