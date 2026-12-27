@@ -1,0 +1,198 @@
+name: ADE-1072 recovery page and notice
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1072-recovery-page"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  CLAUDE: ipc::control::tests::account_plan::standing::charge_recovery::silent_charge_read_retries_once_for_two_recoveries_after_a_restart
+  CODEX: ipc::control::tests::account_plan::standing::charge_recovery::a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait
+jobs:
+  core:
+    name: Recovery lifecycle, command wording and native notice
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      clippy: ${{ steps.clippy.outcome }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &install
+        run: bun install --frozen-lockfile
+      - &build
+        run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Clippy
+        id: clippy
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - name: Exact recovery and wording cases
+        shell: bash
+        run: |
+          failed=0
+          for test in "$CLAUDE" "$CODEX" \
+            ipc::control::tests::account_plan::paid_sign_in::unpressed::by_task::unknown_charges::unknown_charges_keep_recovery_from_starting_after_a_reboot \
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::an_agent_that_would_cost_money_after_a_restart_is_told_with_that_word \
+            ipc::control::tests::account_plan::standing::charge_recovery::switching_off_the_waiting_recovery_prevents_its_charge_notice \
+            ipc::control::tests::account_plan::standing::charge_recovery::stopping_or_removing_the_last_waiter_resets_the_charge_retry_interval \
+            ipc::control::tests::account_plan::standing::stopped_work::own_stops::command::nothing_waits_for_a_command_where_one_more_turn_can_cost_money; do
+            log=$(mktemp)
+            if ! cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$test" -- --exact --nocapture 2>&1 | tee "$log" ||
+               ! grep -qF "test $test ... ok" "$log"; then
+              echo "::error::The case did not pass: $test"
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: Capture adehq's native desktop notice
+        if: always() && steps.clippy.outcome == 'success'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends dunst imagemagick xvfb xauth
+          mkdir -p artifacts
+          cat > "${RUNNER_TEMP}/capture-notice.sh" <<'SHELL'
+          set -euo pipefail
+          config=$(mktemp)
+          cat > "$config" <<'DUNST'
+          [global]
+          origin = top-right
+          offset = 12x12
+          width = 360
+          height = 150
+          padding = 12
+          font = Sans 12
+          format = "<b>%s</b>\n%b"
+          [urgency_normal]
+          timeout = 0
+          DUNST
+          dunst -conf "$config" >artifacts/dunst.log 2>&1 &
+          daemon=$!
+          dbus-monitor --session "type='method_call',interface='org.freedesktop.Notifications',member='Notify'" >artifacts/desktop-notice.log &
+          monitor=$!
+          trap 'kill "$monitor" "$daemon" 2>/dev/null || true' EXIT
+          gdbus wait --session --timeout 10 org.freedesktop.Notifications
+          test=ipc::control::tests::account_plan::standing::charge_recovery::silent_charge_read_retries_once_for_two_recoveries_after_a_restart
+          ADE_1072_NATIVE_NOTICE=1 cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$test" -- --exact --nocapture | tee artifacts/notice-case.log
+          grep -qF "test $test ... ok" artifacts/notice-case.log
+          for attempt in $(seq 1 20); do
+            if grep -qF 'Агент вернётся, когда Claude Code ответит, есть ли доплата.' artifacts/desktop-notice.log &&
+               [[ $(dunstctl count displayed) == 1 ]]; then
+              import -window root artifacts/ade-1072-native-notice-ru.png
+              exit 0
+            fi
+            sleep 0.25
+          done
+          echo 'The expected desktop notice was not displayed.'
+          exit 1
+          SHELL
+          dbus-run-session -- xvfb-run -a -s "-screen 0 620x260x24" bash "${RUNNER_TEMP}/capture-notice.sh"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1072-native-notice
+          path: artifacts/
+          if-no-files-found: ignore
+  webkit:
+    name: WebKit recovery tab at Russian 390
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - *checkout
+      - *node
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - *install
+      - *build
+      - run: bun run test:ui ui/src/core/comes-back.test.ts ui/src/i18n/english.test.ts
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - run: bun run e2e:browser --project=webkit --workers=1 comes-back.spec.ts --grep 'ADE-1072 a stopped tab'
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1072-recovery-tab
+          path: artifacts/
+          if-no-files-found: ignore
+  recovery:
+    name: Recovery (${{ matrix.check }})
+    needs: core
+    if: always() && github.repository == 'ade-hq/ade' && needs.core.outputs.clippy == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [claude-closes, codex-closes, per-role, no-backoff, no-notice, no-clean-wake]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Change one recovery rule and require its assertion to fail
+        shell: bash
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const role = 'crates/ade-core/src/pty/lifecycle/roles/recovery.rs';
+          const duty = 'crates/ade-core/src/supervisor/duty.rs';
+          const closes = [role, 'return replace(wait(EXTRA_CHARGES_UNANSWERED, reset, false));',
+            'return replace(Attempt::GiveUp(RecoveryEndReason::Metered));'];
+          const patches = {
+            'claude-closes': closes,
+            'codex-closes': closes,
+            'per-role': [duty, 'wait.next_at > at && !reset.is_some_and',
+              'wait.asked_by == episode && wait.next_at > at && !reset.is_some_and'],
+            'no-backoff': [duty, 'const CHARGE_RECHECK_MS: i64 = 300_000;', 'const CHARGE_RECHECK_MS: i64 = 60_000;'],
+            'no-notice': [duty, 'const CHARGE_WAIT_NOTICE_MS: i64 = 30 * 60_000;', 'const CHARGE_WAIT_NOTICE_MS: i64 = 31 * 60_000;'],
+            'no-clean-wake': [role, '        if matches!(exact.refusal, Some(RecoveryEndReason::Metered)) {',
+              '        if episode.wait_reason.as_deref() == Some(EXTRA_CHARGES_UNANSWERED) && exact.refusal.is_none() {\n            return Ok(wait(EXTRA_CHARGES_UNANSWERED, None, false));\n        }\n        if matches!(exact.refusal, Some(RecoveryEndReason::Metered)) {'],
+          };
+          const [file, from, to] = patches[process.env.CHECK];
+          const text = readFileSync(file, 'utf8');
+          if (text.split(from).length !== 2) throw Error(`Control did not match in ${file}`);
+          writeFileSync(file, text.replace(from, to));
+          NODE
+          test=$CLAUDE
+          case "$CHECK" in
+            claude-closes) marker='silence keeps the recovery open' ;;
+            codex-closes) test=$CODEX; marker='a missing credits block keeps recovery open' ;;
+            per-role) marker='one initial question for both roles' ;;
+            no-backoff) marker='left: 60000' ;;
+            no-notice) marker='one notice for both roles' ;;
+            no-clean-wake) marker='the agent came back on a clean answer' ;;
+          esac
+          log=$(mktemp)
+          set +e
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$test" -- --exact --nocapture 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ] && grep -qF "test $test ... FAILED" "$log" && grep -qF "$marker" "$log"; then
+            echo "Observed the named assertion failure for $CHECK."
+            exit 1
+          fi
+          echo "::error::The control did not fail on $marker."
+          exit 2

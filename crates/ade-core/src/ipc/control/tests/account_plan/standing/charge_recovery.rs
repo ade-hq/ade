@@ -180,6 +180,22 @@ async fn silent_charge_read_retries_once_for_two_recoveries_after_a_restart() {
     let old = now() - 30 * MINUTE;
     let delivery = "notifications.recovery_waiting_for_charges";
     let notices = traced(&core, delivery);
+    let wants_frame = std::env::var_os("ADE_1072_NATIVE_NOTICE").is_some();
+    if wants_frame {
+        let service = core.service();
+        let state = &service.platform.paths.dirs().state;
+        fs::write(state.join("ui-settings.json"), r#"{"language":"ru"}"#).unwrap();
+        service
+            .notifications
+            .configure(
+                &service,
+                crate::wire::session::NotificationChannels {
+                    desktop: true,
+                    telegram: false,
+                },
+            )
+            .unwrap();
+    }
     core.db()
         .execute(
             "UPDATE accounts SET extra_charge_evidence = json_set(extra_charge_evidence,
@@ -194,6 +210,17 @@ async fn silent_charge_read_retries_once_for_two_recoveries_after_a_restart() {
         notices + 1,
         "one notice for both roles"
     );
+    if wants_frame {
+        wait("the Linux desktop showed the charge notice", || {
+            let output = std::process::Command::new("dunstctl")
+                .args(["count", "displayed"])
+                .output()
+                .unwrap();
+            (output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "1")
+                .then_some(())
+        })
+        .await;
+    }
     restart_and_look(&mut core).await;
     assert_eq!(
         traced(&core, delivery),
