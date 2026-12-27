@@ -1,0 +1,72 @@
+name: ADE-1029 late or never
+# Question: does the start of an_unanswered_status_is_asked_again_before_an_automatic_move come late or never on Windows, and only with group 88?
+# On the probe branch only, never merged.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-88-late-or-never"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  look:
+    name: ${{ matrix.what }} on ${{ matrix.group }}, Windows
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [alone, standing]
+        group: ["88", "87"]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The head of the run
+        run: |
+          case "${{ matrix.group }}" in
+            88) head=1558632391eef46c91302987327f6d72eb1c0f61 ;;
+            87) head=9664e97f7149f051227d11a94a33408718ae32a1 ;;
+          esac
+          git checkout -q --detach "$head"
+          echo "UNDER TEST $(git rev-parse HEAD)"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Rounds
+        run: |
+          name=an_unanswered_status_is_asked_again_before_an_automatic_move
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
+          if [ "${{ matrix.what }}" = alone ]; then rounds=40; filter="$name"; else rounds=2; filter="ipc::control::tests::account_plan::standing::"; fi
+          red=0
+          for i in $(seq "$rounds"); do
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$filter" > "r$i.log" 2>&1 || red=1
+            echo "##### round $i"
+            grep -aE '^test .*FAILED$|^test result|panicked at|^the selected|^LATE|^NEVER|^NO START' "r$i.log" | cut -c1-600 || true
+            grep -aqE '^test result: .* [1-9][0-9]* passed|^test result: FAILED' "r$i.log" || { echo "NO CASE RAN"; red=1; }
+            if grep -aq '^NO START' "r$i.log"; then
+              echo "----- the record of round $i"
+              sed -n '/^NO START/,/^note: run with/p' "r$i.log" | cut -c1-500 | sed -n 1,260p
+              [ "$filter" = "$name" ] && break
+            fi
+          done
+          [ "$red" = 0 ]
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: late-${{ matrix.what }}-${{ matrix.group }}
+          path: r*.log
+          if-no-files-found: ignore
+          retention-days: 7
