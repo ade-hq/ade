@@ -597,6 +597,11 @@ async fn a_cut_turn_needs_a_proved_antigravity_payer_and_never_considers_qwen() 
     let mut owner = core.owner().await;
     let (pair, mut role, _, packs) = setup(&core, &mut owner).await;
     let (antigravity, _, launches) = agy(&core, &mut owner).await;
+    fs::write(
+        antigravity.home.join("fixture-antigravity-model.txt"),
+        "gemini-4-neon-xhigh",
+    )
+    .unwrap();
     let qwen = Account::register(&core, &mut owner, "qwen", AccountClient::QwenCode, false).await;
     qwen.reading(&core, 20, in_an_hour());
     let qwen_starts = Arc::new(AtomicUsize::new(0));
@@ -687,9 +692,9 @@ async fn a_quiet_successor_restores_the_original_session_without_another_attempt
     )
     .await;
     assert!(free.is_ok(), "the evidence wait locked the project");
-    let restored = assert_brought_back(&core, &role, &pair, &launches, 3).await;
+    let (restored, peer) = assert_brought_back(&core, &role, &pair, &launches, 3).await;
     role.terminal["generation"] = json!(3);
-    role.peer = verified_claude(&core, &role.terminal, &restored, true).await;
+    role.peer = peer;
     role.launch = restored;
     // Even after a fresh report of a turn cut at this reset, no program takes the same cut over.
     play(&mut role, "menu_open", reset).await;
@@ -808,7 +813,7 @@ async fn a_restored_cut_turn_goes_on_once_room_is_proved_after_its_reset() {
     assert_reset_switch_off(&core, &role);
     play(&mut role, "menu_open", in_an_hour()).await;
     let _ = received(&launches);
-    let restored = assert_brought_back(&core, &role, &pair, &launches, 3).await;
+    let (restored, _) = assert_brought_back(&core, &role, &pair, &launches, 3).await;
 
     show_room_and_age_proof(&core, &pair, &role, 3).await;
     assert_continued(&core, &role, &pair, &restored, 4).await;
@@ -816,9 +821,13 @@ async fn a_restored_cut_turn_goes_on_once_room_is_proved_after_its_reset() {
     assert!(launches.try_recv().is_err());
 }
 
-async fn finish_work_on_restored_claude(core: &Core, role: &mut Role, launch: Launch) {
+async fn finish_work_on_restored_claude(
+    core: &Core,
+    role: &mut Role,
+    (launch, peer): (Launch, Client),
+) {
     role.terminal["generation"] = json!(3);
-    role.peer = verified_claude(core, &role.terminal, &launch, true).await;
+    role.peer = peer;
     role.launch = launch;
     role.reports(
         "UserPromptSubmit",
@@ -1090,7 +1099,7 @@ async fn stale_room_does_not_continue_the_restored_cut() {
     let (pair, mut role, _, _) = setup(&core, &mut owner).await;
     play(&mut role, "menu_open", in_an_hour()).await;
     let _ = received(&launches);
-    let restored = assert_brought_back(&core, &role, &pair, &launches, 3).await;
+    let (restored, _) = assert_brought_back(&core, &role, &pair, &launches, 3).await;
     let reset = age_cut_limit(&core, &pair, &role, 3);
     two_looks(&core).await;
     prove_room(&core, &pair, reset, now() - 20 * MINUTE).await;
@@ -1295,7 +1304,7 @@ async fn a_core_crash_preserves_the_one_cut_turn_continuation() {
     let (pair, mut role, _, _) = setup(&core, &mut owner).await;
     play(&mut role, "menu_open", in_an_hour()).await;
     let _ = received(&launches);
-    let restored = assert_brought_back(&core, &role, &pair, &launches, 3).await;
+    let (restored, _) = assert_brought_back(&core, &role, &pair, &launches, 3).await;
     drop(owner);
     restart_from_crash_image(&mut core);
     let _owner = core.owner().await;
@@ -1342,7 +1351,7 @@ async fn an_orderly_restart_during_the_evidence_wait_restores_the_cut_turn_once(
     drop(owner);
     core.restart();
     let owner = core.owner().await;
-    let restored = assert_brought_back(&core, &role, &pair, &launches, 3).await;
+    let (restored, _) = assert_brought_back(&core, &role, &pair, &launches, 3).await;
     show_room_and_age_proof(&core, &pair, &role, 3).await;
     assert_continued(&core, &role, &pair, &restored, 4).await;
     drop(owner);
@@ -1362,7 +1371,7 @@ async fn an_orderly_restart_preserves_the_restored_cut_reset_and_its_hint() {
     let (pair, mut role, _, _) = setup(&core, &mut owner).await;
     play(&mut role, "menu_open", in_an_hour()).await;
     let _ = received(&launches);
-    let restored = assert_brought_back(&core, &role, &pair, &launches, 3).await;
+    let (restored, _) = assert_brought_back(&core, &role, &pair, &launches, 3).await;
     let reset = shown_cut_reset(&mut owner, &pair, &role).await;
     assert!(reset.is_string(), "the reset time is shown before restart");
     drop(owner);
@@ -1570,7 +1579,7 @@ async fn assert_brought_back(
     pair: &Pair,
     launches: &mpsc::Receiver<Launch>,
     generation: u64,
-) -> Launch {
+) -> (Launch, Client) {
     let resumed = last_launch(core);
     assert_resume(&resumed, &pair.first, &role.launch);
     assert_eq!(first_message(&resumed), None);
@@ -1578,7 +1587,7 @@ async fn assert_brought_back(
     assert!(active);
     assert_eq!(skipped[0]["reason"], "successor_did_not_start");
     let terminal = json!({"id":role.terminal["id"], "generation":generation});
-    let _peer = verified_claude(core, &terminal, &resumed, true).await;
+    let peer = verified_claude(core, &terminal, &resumed, true).await;
     assert_eq!(
         adapter(core, &terminal).unwrap()["binding"]["state"],
         "at_limit"
@@ -1587,5 +1596,5 @@ async fn assert_brought_back(
         launches.try_recv().is_err(),
         "there was a second handover attempt"
     );
-    resumed
+    (resumed, peer)
 }

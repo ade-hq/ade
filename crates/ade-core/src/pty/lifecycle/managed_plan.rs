@@ -2320,6 +2320,22 @@ fn model_support(
             .collect();
         return Ok((models, None, false));
     }
+    // Remove this fixture answer when ADE-1023 supplies the Antigravity catalogue.
+    #[cfg(test)]
+    if args.client == AccountClient::Antigravity
+        && let Some(home) = row.account.home.canonical_path.as_deref()
+        && let Ok(id) =
+            std::fs::read_to_string(Path::new(home).join("fixture-antigravity-model.txt"))
+    {
+        return Ok((
+            vec![ModelSupport {
+                id,
+                efforts: Vec::new(),
+            }],
+            None,
+            false,
+        ));
+    }
     let (catalogue, pending_version) = service.read_model_catalog_at_cwd(args, cwd, probe)?;
     let unread = (args.client == AccountClient::Codex
         && row.account.sign_in.state == crate::wire::accounts::SignInState::Unknown
