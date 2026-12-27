@@ -304,6 +304,30 @@ async fn a_second_close_while_the_agents_wait_loses_none_of_them_codex() {
     are_closed_again_while_they_wait(AccountClient::Codex).await;
 }
 
+/// Event: adehq was closed for the night, so the numbers of the account are ten hours old.
+async fn comes_back_after_a_night(client: AccountClient) {
+    let mut case = Case::of_a_window(client).await;
+    let agent = Resting::new(&case, "worker", &case.own).await;
+    case.closes().await;
+    case.since_the_reading(&case.own, Now::Plan);
+    (case.own).reading_at(&case.core, 20, now() - 6 * HOUR, now() - 10 * HOUR);
+    case.core.restart();
+    let line = agent.line(&case.core).await;
+    println!("{client:?}, after a night: {line}");
+    assert_eq!(line, "continued", "{client:?}");
+    case.come_back(&[&agent]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_comes_back_after_a_night_claude() {
+    comes_back_after_a_night(AccountClient::ClaudeCode).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_comes_back_after_a_night_codex() {
+    comes_back_after_a_night(AccountClient::Codex).await;
+}
+
 /// Event: the person has said that this account is paid by use, and works on it. Nothing about who
 /// pays has changed at the opening, so the agent goes on as before.
 async fn goes_on_where_the_person_pays(client: AccountClient) {

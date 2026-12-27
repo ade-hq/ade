@@ -39,6 +39,9 @@ pub(crate) struct RestoreRole {
     #[serde(default)]
     pub escape_sent: bool,
     pub problem: Option<String>,
+    /// Left over from an earlier opening: its client has not said yet who pays.
+    #[serde(default)]
+    pub waits: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +51,17 @@ pub(crate) struct RestoreList {
     pub roles: Vec<RestoreRole>,
     /// A crash during preparation does not opt in to automatic restore.
     pub committed: bool,
+}
+
+/// The list as it is stored while these agents wait.
+fn still_waiting(roles: Vec<RestoreRole>) -> Result<Option<String>, StoreError> {
+    let list = RestoreList {
+        tabs: Vec::new(),
+        roles,
+        committed: true,
+    };
+    let stored = (!list.roles.is_empty()).then(|| serde_json::to_string(&list));
+    Ok(stored.transpose()?)
 }
 
 impl Store {
@@ -98,24 +112,67 @@ impl Store {
             .map_err(Into::into)
     }
 
-    pub(crate) fn finish_restore(&self, summary: &[RestoreEntry]) -> Result<(), StoreError> {
+    /// `waiting`: the agents whose client has to say first who pays. They stay on the list.
+    pub(crate) fn finish_restore(
+        &self,
+        summary: &[RestoreEntry],
+        waiting: Vec<RestoreRole>,
+    ) -> Result<(), StoreError> {
         let transaction = self.connection.unchecked_transaction()?;
         for entry in summary {
-            if let crate::wire::session::RestoreOutcome::WaitingLimit { resets_at } = &entry.outcome
-            {
-                transaction.execute(
-                    "INSERT INTO window_restore_limits (terminal_id, generation, resets_at)
-                     VALUES (?1, ?2, ?3)
-                     ON CONFLICT (terminal_id) DO UPDATE SET generation = excluded.generation, resets_at = excluded.resets_at",
-                    params![entry.terminal_id, sqlite_integer(entry.generation)?, resets_at],
-                )?;
-            }
+            self.keep_restore_limit(entry)?;
         }
         transaction.execute(
-            "UPDATE window_close SET restore_list = NULL, restore_summary = ?1, summary_dismissed = 0 WHERE singleton = 1",
-            [(!summary.is_empty()).then(|| serde_json::to_string(summary)).transpose()?],
+            "UPDATE window_close SET restore_list = ?1, restore_summary = ?2, summary_dismissed = 0 WHERE singleton = 1",
+            params![
+                still_waiting(waiting)?,
+                (!summary.is_empty()).then(|| serde_json::to_string(summary)).transpose()?,
+            ],
         )?;
         transaction.commit()?;
+        Ok(())
+    }
+
+    /// Takes one agent off the list of those that wait, and adds its line to the summary. After a
+    /// summary that the person has dismissed a new one begins.
+    pub(crate) fn settle_restore(
+        &self,
+        settled: &RestoreRole,
+        line: Option<&RestoreEntry>,
+    ) -> Result<(), StoreError> {
+        let transaction = self.connection.unchecked_transaction()?;
+        let mut waiting = self
+            .restore_list()?
+            .map_or_else(Vec::new, |list| list.roles);
+        waiting.retain(|role| {
+            role.terminal_id != settled.terminal_id || role.generation != settled.generation
+        });
+        transaction.execute(
+            "UPDATE window_close SET restore_list = ?1 WHERE singleton = 1",
+            [still_waiting(waiting)?],
+        )?;
+        if let Some(line) = line {
+            self.keep_restore_limit(line)?;
+            let mut summary = self.restore_summary()?.unwrap_or_default();
+            summary.push(line.clone());
+            transaction.execute(
+                "UPDATE window_close SET restore_summary = ?1, summary_dismissed = 0 WHERE singleton = 1",
+                [serde_json::to_string(&summary)?],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    fn keep_restore_limit(&self, entry: &RestoreEntry) -> Result<(), StoreError> {
+        if let crate::wire::session::RestoreOutcome::WaitingLimit { resets_at } = &entry.outcome {
+            self.connection.execute(
+                "INSERT INTO window_restore_limits (terminal_id, generation, resets_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT (terminal_id) DO UPDATE SET generation = excluded.generation, resets_at = excluded.resets_at",
+                params![entry.terminal_id, sqlite_integer(entry.generation)?, resets_at],
+            )?;
+        }
         Ok(())
     }
 

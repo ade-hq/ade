@@ -1,14 +1,15 @@
 //! Persist the deliberate stop before touching a live role.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use serde_json::json;
 use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
 
 use crate::{
+    accounts::moves::no_answer,
     events::ConnectionId,
     ipc::{Receipt, error, internal, object},
-    pty::window_close::{active_limit, capture},
+    pty::window_close::{Payer, Returned, active_limit, capture},
     store::{
         Change, Completion, OperationProgress, Store, StoreError,
         window_close::{RestoreRole, StopState},
@@ -16,6 +17,7 @@ use crate::{
     wire::{
         JsonObject,
         common::{CoreState, Error, ErrorCode, Principal},
+        events::SubscriptionData,
         session::{
             CloseBehavior, RestoreEntry, RestoreOutcome, WindowCloseFailure, WindowCloseResult,
             WindowCloseRole,
@@ -30,6 +32,26 @@ type Result<T> = std::result::Result<T, Error<ErrorCode>>;
 /// How long a window close lets the requests under way end by themselves.
 const REQUESTS_END: Duration = Duration::from_secs(2);
 const REQUESTS_LOOK: Duration = Duration::from_millis(20);
+
+/// After how long a client that said nothing is asked again who pays: the network comes a few seconds
+/// after the computer, or it stays away. The last pause repeats.
+const ASK_AGAIN_MS: [i64; 4] = [5_000, 15_000, 60_000, 300_000];
+
+/// What the core remembers between two looks at the agents that wait for their client's word.
+#[derive(Default)]
+pub(super) struct Reopened {
+    /// Lines of the summary that no notice has told yet.
+    untold: Vec<RestoreEntry>,
+    /// How often the client of an account has said nothing, and when it is asked again.
+    silent: HashMap<String, (usize, i64)>,
+}
+
+/// What became of one agent, with its line.
+enum Line {
+    Told(RestoreEntry),
+    None,
+    Waits,
+}
 
 /// The turn of one step of a window close: no other step runs beside it, and no request either
 /// when the ones under way ended in time.
@@ -184,7 +206,7 @@ impl Service {
             stopped: Vec::new(),
             failures: Vec::new(),
         };
-        for entry in &list.roles {
+        for entry in list.roles.iter().filter(|entry| !entry.waits) {
             if matches!(
                 entry.stopped,
                 Some(StopState::AtRest | StopState::Interrupted)
@@ -305,6 +327,9 @@ impl Service {
         db.save_restore_list(&list)
     }
 
+    /// Brings back what adehq can judge by itself, before Ready. An agent whose client has to say
+    /// first who pays stays on the list for `reopened_tick`: a client answers in seconds, or not at
+    /// all while there is no network, and the window does not wait for it.
     pub(super) fn restore_window_close(
         self: &std::sync::Arc<Self>,
         store: &std::sync::Arc<std::sync::Mutex<Store>>,
@@ -314,9 +339,20 @@ impl Service {
             return Ok(());
         };
         let mut summary = Vec::new();
-        if cancel || list.committed {
+        let mut waiting = Vec::new();
+        let goes_on = cancel || list.committed;
+        if goes_on || list.roles.iter().any(|entry| entry.waits) {
             let mut projects: Vec<Vec<(usize, &RestoreRole)>> = Vec::new();
             for role in list.roles.iter().enumerate() {
+                // A close that was cancelled, or that a crash cut off, found it waiting, and it goes
+                // on waiting.
+                if role.1.waits && (cancel || !list.committed) {
+                    waiting.push(role);
+                    continue;
+                }
+                if !goes_on {
+                    continue;
+                }
                 match projects
                     .iter_mut()
                     .find(|roles| roles[0].1.project_id == role.1.project_id)
@@ -325,6 +361,7 @@ impl Service {
                     None => projects.push(vec![role]),
                 }
             }
+            let payer = if cancel { Payer::Same } else { Payer::Unasked };
             // A request that still waits for a client can hold its project's agents. The agents of
             // the other projects do not wait for it.
             let runtime = &tokio::runtime::Handle::current();
@@ -336,8 +373,9 @@ impl Service {
                             let _entered = runtime.enter();
                             let mut restored = Vec::new();
                             for (place, entry) in roles {
-                                if let Some(line) = self.restore_from_close(store, entry, cancel)? {
-                                    restored.push((*place, line));
+                                match self.restore_from_close(store, entry, payer)? {
+                                    Line::None => {}
+                                    line => restored.push((*place, *entry, line)),
                                 }
                             }
                             Ok::<_, StoreError>(restored)
@@ -350,12 +388,27 @@ impl Service {
                 }
                 Ok::<_, StoreError>(restored)
             })?;
-            restored.sort_by_key(|(place, _)| *place);
-            summary.extend(restored.into_iter().map(|(_, line)| line));
+            restored.sort_by_key(|(place, ..)| *place);
+            for (place, entry, line) in restored {
+                match line {
+                    Line::Told(line) => summary.push(line),
+                    Line::Waits => waiting.push((place, entry)),
+                    Line::None => {}
+                }
+            }
         }
+        waiting.sort_by_key(|(place, _)| *place);
+        let waiting: Vec<_> = waiting
+            .into_iter()
+            .map(|(_, entry)| RestoreRole {
+                waits: true,
+                ..entry.clone()
+            })
+            .collect();
+        let settled = waiting.is_empty();
         {
             let store = store.lock().expect("store poisoned");
-            store.finish_restore(&summary)?;
+            store.finish_restore(&summary, waiting)?;
             if cancel {
                 for entry in &summary {
                     if matches!(entry.outcome, RestoreOutcome::WaitingLimit { .. })
@@ -367,19 +420,144 @@ impl Service {
                 }
             }
         }
-        if !summary.is_empty() {
-            self.notifications.window_restored(self, &summary);
+        if cancel || settled {
+            if !summary.is_empty() {
+                self.notifications.window_restored(self, &summary);
+            }
+        } else {
+            // One notice tells of these and of what the first answers bring.
+            self.reopened.lock().expect("reopened poisoned").untold = summary;
         }
         Ok(())
     }
 
-    /// The agent's line in the summary, or `None` when the close has changed nothing for it.
+    /// The agents of a reopened window that wait for their client's word. Each account is asked once
+    /// for all its agents, beside the others, and again later while its client says nothing.
+    pub(super) fn reopened_tick(self: &std::sync::Arc<Self>) {
+        let Some(store) = self.store_handle() else {
+            return;
+        };
+        let list = store.lock().expect("store poisoned").restore_list();
+        let Ok(Some(list)) = list else {
+            return;
+        };
+        if !list.committed || self.window_close_pending() {
+            return;
+        }
+        let mut accounts: Vec<(&str, Vec<&RestoreRole>)> = Vec::new();
+        for entry in list.roles.iter().filter(|entry| entry.waits) {
+            let account = entry.account_id.as_deref().unwrap_or_default();
+            match accounts.iter_mut().find(|(id, _)| *id == account) {
+                Some((_, roles)) => roles.push(entry),
+                None => accounts.push((account, vec![entry])),
+            }
+        }
+        {
+            let reopened = self.reopened.lock().expect("reopened poisoned");
+            accounts.retain(|(id, _)| {
+                (reopened.silent.get(*id)).is_none_or(|(_, again)| *again <= now())
+            });
+        }
+        if accounts.is_empty() {
+            return;
+        }
+        let runtime = &tokio::runtime::Handle::current();
+        let store = &store;
+        std::thread::scope(|scope| {
+            for (account, roles) in accounts {
+                scope.spawn(move || {
+                    let _entered = runtime.enter();
+                    if self.bring_back(store, account, &roles).is_err() {
+                        self.trace("window_close.return_failed");
+                    }
+                });
+            }
+        });
+        let untold = std::mem::take(&mut self.reopened.lock().expect("reopened poisoned").untold);
+        if !untold.is_empty() {
+            self.notifications.window_restored(self, &untold);
+        }
+    }
+
+    fn bring_back(
+        self: &std::sync::Arc<Self>,
+        store: &std::sync::Arc<std::sync::Mutex<Store>>,
+        account: &str,
+        roles: &[&RestoreRole],
+    ) -> std::result::Result<(), StoreError> {
+        // The person can have started, removed or moved some of them, and then nobody is asked.
+        let mut waiting = Vec::new();
+        for entry in roles {
+            match self.restore_from_close(store, entry, Payer::Unasked)? {
+                Line::Waits => waiting.push(*entry),
+                line => self.settle_return(store, entry, line)?,
+            }
+        }
+        let Some(first) = waiting.first() else {
+            return Ok(());
+        };
+        let told = self.pty.ask_who_pays(self, store, first);
+        {
+            let mut reopened = self.reopened.lock().expect("reopened poisoned");
+            if told.as_ref().is_err_and(no_answer) {
+                let (tries, again) = reopened.silent.entry(account.into()).or_default();
+                *again = now() + ASK_AGAIN_MS[(*tries).min(ASK_AGAIN_MS.len() - 1)];
+                *tries += 1;
+                self.trace("window_close.payer_unanswered");
+                return Ok(());
+            }
+            reopened.silent.remove(account);
+        }
+        for entry in waiting {
+            let line = match &told {
+                Ok(()) => self.restore_from_close(store, entry, Payer::Plan)?,
+                Err(_) => {
+                    Line::Told(self.restore_line(store, entry, RestoreOutcome::Unavailable)?)
+                }
+            };
+            self.settle_return(store, entry, line)?;
+        }
+        Ok(())
+    }
+
+    fn settle_return(
+        &self,
+        store: &std::sync::Mutex<Store>,
+        entry: &RestoreRole,
+        line: Line,
+    ) -> std::result::Result<(), StoreError> {
+        // A close that began meanwhile has its own list with this agent on it, and its start was
+        // refused for that close alone.
+        if self.window_close_pending() {
+            return Ok(());
+        }
+        let line = match line {
+            Line::Told(line) => Some(line),
+            Line::None => None,
+            Line::Waits => return Ok(()),
+        };
+        store
+            .lock()
+            .expect("store poisoned")
+            .settle_restore(entry, line.as_ref())?;
+        if let Some(line) = line {
+            let mut reopened = self.reopened.lock().expect("reopened poisoned");
+            reopened.untold.push(line);
+        }
+        // An open window reads the summary again.
+        self.hub
+            .publish(SubscriptionData::CoreUpdated(self.status_data()), None);
+        Ok(())
+    }
+
+    /// The agent's line in the summary, if the close has changed anything for it.
     fn restore_from_close(
         self: &std::sync::Arc<Self>,
         store: &std::sync::Arc<std::sync::Mutex<Store>>,
         entry: &RestoreRole,
-        cancel: bool,
-    ) -> std::result::Result<Option<RestoreEntry>, StoreError> {
+        payer: Payer,
+    ) -> std::result::Result<Line, StoreError> {
+        let cancel = payer == Payer::Same;
         // The task queue owns the next launch for a returned generation.
         if store
             .lock()
@@ -387,7 +565,7 @@ impl Service {
             .return_stop(&entry.terminal_id, entry.generation)?
             .is_some()
         {
-            return Ok(None);
+            return Ok(Line::None);
         }
         let left_running = cancel
             && !matches!(
@@ -403,8 +581,27 @@ impl Service {
                         && generation.survivors == crate::wire::terminals::Survivors::None
                 });
         if left_running && !entry.escape_sent {
-            return Ok(None);
+            return Ok(Line::None);
         }
+        let outcome = if left_running {
+            RestoreOutcome::Interrupted
+        } else {
+            match self.pty.restore_role_from_close(self, store, entry, payer) {
+                Ok(Returned::Told(outcome)) => outcome,
+                Ok(Returned::Untouched) => return Ok(Line::None),
+                Ok(Returned::Waits) => return Ok(Line::Waits),
+                Err(_) => RestoreOutcome::Unavailable,
+            }
+        };
+        self.restore_line(store, entry, outcome).map(Line::Told)
+    }
+
+    fn restore_line(
+        &self,
+        store: &std::sync::Mutex<Store>,
+        entry: &RestoreRole,
+        outcome: RestoreOutcome,
+    ) -> std::result::Result<RestoreEntry, StoreError> {
         let account_label = if let Some(id) = &entry.account_id {
             store
                 .lock()
@@ -414,16 +611,7 @@ impl Service {
         } else {
             None
         };
-        let outcome = if left_running {
-            RestoreOutcome::Interrupted
-        } else {
-            match self.pty.restore_role_from_close(self, store, entry) {
-                Ok(Some(outcome)) => outcome,
-                Ok(None) => return Ok(None),
-                Err(_) => RestoreOutcome::Unavailable,
-            }
-        };
-        Ok(Some(RestoreEntry {
+        Ok(RestoreEntry {
             role_id: entry.role_id.clone(),
             project_id: entry.project_id.clone(),
             terminal_id: entry.terminal_id.clone(),
@@ -432,6 +620,6 @@ impl Service {
             client: entry.client,
             account_label,
             outcome,
-        }))
+        })
     }
 }
