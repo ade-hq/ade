@@ -14,6 +14,7 @@ use crate::{
 mod claude_reading_time;
 mod in_settings;
 mod reading_time;
+mod unnamed_token;
 
 /// The commands that the turns of the fixture's Claude start.
 struct Commands {
@@ -1132,6 +1133,7 @@ async fn a_reset_writes_the_line_to_a_dialogue_where_a_token_is_stored() {
     let role = dialogue.limited(&core, &mut owner, &pair).await;
     allow(&mut owner, &role, "ade", &["reset"], 0).await;
     signed_in_with(&core, &pair.first, "oauth_token");
+    payer_files::Names::Token.written(&core, &pair.first);
     has_room_after(&core, &pair, &role, now() - 30 * MINUTE).await;
     decided(&core, &role, &["sent", "delivered"]).await;
     assert_eq!(dialogue.told(), 1);
@@ -1345,8 +1347,10 @@ async fn a_reset_on_a_plan_whose_numbers_a_session_told_asks_who_pays() {
     }
 }
 
-/// Event: the same with the token of the person's own subscription. It pays for the agent that is
-/// there as before, so the reset sends that agent on (docs/contracts/accounts.md 1.4).
+/// Event: the same with the token of the person's own subscription. Where the settings name it, it
+/// pays for the agent that is there as before, so the reset sends that agent on. Where only the
+/// client names it, the agent stands, and its tab says that the payer is not known
+/// (docs/contracts/accounts.md 1.4).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reset_sends_an_agent_on_where_a_token_of_a_subscription_pays() {
     if !has_a_probe() {
@@ -1364,6 +1368,13 @@ async fn a_reset_sends_an_agent_on_where_a_token_of_a_subscription_pays() {
         }
         println!("a token, in the settings {in_settings}");
         write_hold(&store(&core), &pair.first.id, now() - 1);
+        if !in_settings {
+            let wait = held_back(&core, &mut owner, &pair, &role, "metered").await;
+            assert_eq!(wait["paid_elsewhere"], json!({"kind": "way"}), "{wait}");
+            assert!(lines(&core, &role).is_empty());
+            assert_eq!(ended(&core, &role, 1), None);
+            continue;
+        }
         restarted(&core, role, reset).await;
     }
 }
