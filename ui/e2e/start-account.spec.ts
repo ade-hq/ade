@@ -6643,7 +6643,13 @@ test(
 
 test(
   "ADE-1021 Check reads the named account before asking the person",
-  { tag: "@webkit" },
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "Both engines must render the Start warning after the native charges dialog closes.",
+    },
+  },
   async ({ page }) => {
     await addLateAnswers(page, "account.resolve");
     const terminal = legacyStopped(false);
@@ -6727,6 +6733,7 @@ test(
       overage: "possible",
       extra_charges: {
         source: "codex_credits",
+        checked_at: checkedAt,
         last_known: {
           checked_at: checkedAt,
           source: "codex_credits",
@@ -6744,6 +6751,22 @@ test(
       { account_id: unchecked.id },
       { account_id: unchecked.id },
     ]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    const header = page.locator(".role-tab-header");
+    const cost = header.locator(".role-launch-cost");
+    await expect(cost).toHaveText(view.words.overagePossible(unchecked.label));
+    await expect(header).toBeFocused();
+
+    for (const [sequence, extra_charges] of [
+      [11, { ask_codex_top_up: true }],
+      [12, { codex_top_up: "dont_know" }],
+    ] as const) {
+      await publishEvent(page, "account.updated", sequence, {
+        account: { ...unchecked, extra_charges } satisfies Common_Account,
+      });
+      await expect(cost).toHaveText(view.words.overageUnknown(unchecked.label));
+    }
     expect(await view.changes()).toEqual([]);
   },
 );
@@ -8862,3 +8885,143 @@ for (const overage of ["possible", "none"] as const) {
     });
   }
 }
+
+function moveCheckReviewScene() {
+  const active: Common_Account = {
+    ...own,
+    label: "Juniper",
+    overage: "none",
+    limits: {
+      source: "codex_app_server",
+      verdict: "room",
+      read_at: new Date().toISOString(),
+      windows: [
+        {
+          name: "seven_day",
+          used_percent: 99,
+          resets_at: until,
+          window_minutes: 10_080,
+          reached: false,
+        },
+      ],
+    },
+  };
+  const spare: Common_Account = {
+    ...planned,
+    label: "Willow",
+    overage: "unknown",
+    extra_charges: undefined,
+  };
+  const blocked: Preview = {
+    ...preview(null, "resume"),
+    active: { account_id: active.id, client: active.client },
+    reason: "metered",
+    skipped: [{ account_id: spare.id, reason: "metered" }],
+    charge_check: { account_id: spare.id, remaining_percent: 90 },
+  };
+  return { active, spare, blocked };
+}
+
+test(
+  "ADE-1021 an expired program warning offers Check again for its measured spare",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The move notice and its Check button must return on desktop and phone.",
+    },
+  },
+  async ({ page }) => {
+    const { active, spare, blocked } = moveCheckReviewScene();
+    const checkedAt = new Date(Date.now() - 6 * 60_000).toISOString();
+    const stale: Common_Account = {
+      ...spare,
+      overage: "possible",
+      extra_charges: {
+        source: "codex_credits",
+        last_known: {
+          source: "codex_credits",
+          checked_at: checkedAt,
+          overage: "possible",
+        },
+      },
+    };
+    const fresh = {
+      ...stale,
+      extra_charges: {
+        ...stale.extra_charges,
+        checked_at: new Date().toISOString(),
+      },
+    };
+    await open(page, "en", 390, {
+      accounts: [active, fresh],
+      planOf: [active, fresh],
+      previews: { new: blocked, resume: blocked },
+    });
+    const notice = page.locator(".role-tab-limit");
+    const check = notice.getByRole("button", {
+      name: en.accounts.extraCharges.check,
+      exact: true,
+    });
+    await expect(page.locator(".role-tab-header")).toBeVisible();
+    await expect(check).toHaveCount(0);
+    await publishEvent(page, "account.updated", 10, { account: stale });
+    await expect(
+      notice.getByText(
+        `${en.core.launchAccount.currentLimitNearlyUsed(active.label)} ${en.core.launchAccount.moveChecksProgram(spare.label, "90%")}`,
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(check).toHaveCount(1);
+  },
+);
+
+test(
+  "ADE-1021 the move notice uses the running role's observed model",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The same model window determines the desktop and phone tab notice.",
+    },
+  },
+  async ({ page }) => {
+    const { active, spare, blocked } = moveCheckReviewScene();
+    const model = "gpt-5.6";
+    const source = terminals[0]!;
+    const agent = source.agent!;
+    const scoped: Common_Account = {
+      ...active,
+      limits: {
+        ...active.limits!,
+        windows: [{ ...active.limits!.windows[0]!, model }],
+      },
+    };
+    await open(page, "en", 390, {
+      accounts: [scoped, spare],
+      planOf: [scoped, spare],
+      previews: { new: blocked, resume: blocked },
+      terminal: {
+        ...source,
+        state: "running",
+        accounts: [resolvedLaunch(scoped, "explicit").binding],
+        agent: {
+          ...agent,
+          client: "codex",
+          state: "waiting_input",
+          model: null,
+          observed_model: model,
+          limit: null,
+        },
+      },
+    });
+    await expect(
+      page
+        .locator(".role-tab-limit")
+        .getByText(
+          `${en.core.launchAccount.currentLimitNearlyUsed(active.label)} ${en.core.launchAccount.moveChecksProgram(spare.label, "90%")}`,
+          { exact: true },
+        ),
+    ).toBeVisible();
+  },
+);
