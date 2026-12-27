@@ -41,13 +41,14 @@ use crate::{
     strictness,
     supervisor::timestamp,
     wire::{
-        accounts::{AccountBinding, AccountKind, ResolveArgs, ResolvedBy},
+        accounts::{AccountBinding, AccountKind, ResolveArgs, ResolvedBy, parse_limit_timestamp},
         agents::{
             AccountClient, AdapterAgentMode, AdapterCwd, AdapterRole, AdapterRoleState,
             AdapterSession, AdapterSessionMode, AdapterVerification, ApplyPermissionDefaultArgs,
-            ApplyPermissionDefaultResult, RecoveryCause, RecoveryHistoryKind, RecoverySource,
-            RelaunchArgs, RolePermission, RoleProfile, RoleProfileInput, SandboxMode,
-            SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs, UnreadDispatchAfterReset,
+            ApplyPermissionDefaultResult, ConfirmFullLimit, RecoveryCause, RecoveryHistoryKind,
+            RecoverySource, RelaunchArgs, RolePermission, RoleProfile, RoleProfileInput,
+            SandboxMode, SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs,
+            UnreadDispatchAfterReset,
         },
         common::{CoreState, Principal, PrincipalKind},
         control::{ControlKeep, ControlRole, ControlSet, KeepArgs, RoleResult, SetControlArgs},
@@ -274,7 +275,7 @@ impl RoleLaunch {
                 &account,
                 self.row.project_id.as_deref(),
                 now(),
-                Gates::of(principal),
+                Gates::of(principal).without_full_confirmation(),
             )
             .map_err(store_failure)?
             {
@@ -309,8 +310,8 @@ pub(super) struct LaunchOptions<'a> {
     /// The admission of a recovery has judged those gates on the account's record as it stands
     /// after an announced reset, which the stored reading cannot show: planning does not ask them.
     pub(super) gates_judged: bool,
-    /// The account already asked within this press. Its gates still use the current stored answer.
-    pub(super) asked_account: Option<&'a str>,
+    /// The quota read already made or the time left to ask on this press.
+    pub(super) limit_check: Option<gate::StartLimitCheck<'a>>,
     /// How this start passes the gates when it does (`gated`, `gates_judged`): `Strict` for what
     /// adehq starts by itself.
     pub(super) gates: Gates,
@@ -375,6 +376,35 @@ fn refuse_go_on_arguments(args: &RelaunchArgs) -> Result<()> {
         Some((pointer, _)) => Err(invalid(pointer)),
         None => Ok(()),
     }
+}
+
+fn direct_launch_gates(
+    receipt: &Receipt,
+    confirmation: Option<&ConfirmFullLimit>,
+    named: bool,
+    by_plan_or_move: bool,
+) -> Result<Gates> {
+    let principal = &receipt.request.principal;
+    let Some(confirmation) = confirmation else {
+        return Ok(Gates::of(principal));
+    };
+    if !is_person(principal) {
+        return Err(error(
+            ErrorCode::PermissionDenied,
+            "Only the owner can confirm a start at the last known limit",
+            false,
+            json!({"reason": "owner_only", "pointer": "/args/confirm_full_limit"}),
+        ));
+    }
+    if !named || by_plan_or_move {
+        return Err(invalid("/args/confirm_full_limit"));
+    }
+    let read_at = parse_limit_timestamp(&confirmation.read_at)
+        .ok_or_else(|| invalid("/args/confirm_full_limit/read_at"))?;
+    Ok(Gates::PressedAtFull(gate::FullLimitPress {
+        read_at,
+        confirm_extra_charge: confirmation.confirm_extra_charge,
+    }))
 }
 
 /// What a relaunch is refused for on any account, with the role, its terminal and the session a
@@ -1074,10 +1104,13 @@ impl Manager {
         args: &StartArgs,
         approval_id: Option<&str>,
     ) -> Result<JsonObject> {
+        if args.confirm_full_limit.is_some() && !is_person(&receipt.request.principal) {
+            direct_launch_gates(receipt, args.confirm_full_limit.as_ref(), false, false)?;
+        }
         if crate::ipc::control::grants::asks_lead_promotion(&receipt.request.principal, args) {
             return self.promote_role(service, store, receipt, caller, args, approval_id);
         }
-        let named = args.account_id.is_some();
+        let named = args.account_id.is_some() && args.confirm_full_limit.is_none();
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
         self.start_role_choosing(service, store, receipt, caller, args, approval_id, choice)
     }
@@ -1202,7 +1235,12 @@ impl Manager {
         {
             return Err(invalid("/args/by_plan"));
         }
-        let gates = Gates::of(&receipt.request.principal);
+        let gates = direct_launch_gates(
+            receipt,
+            args.confirm_full_limit.as_ref(),
+            args.account_id.is_some() || args.expect_account_id.is_some(),
+            args.by_plan,
+        )?;
         let mut held_client = None;
         let mut unchecked = None;
         let (managed_plan, chosen) = {
@@ -1303,7 +1341,17 @@ impl Manager {
                             return Err(super::managed_plan::changed());
                         }
                     }
-                    if unchecked.is_some() {
+                    if let Some((_, account)) = &unchecked {
+                        if !args.by_plan {
+                            super::managed_plan::refuse_ambiguous_full(
+                                service,
+                                &store,
+                                (&project.id, &all.plan),
+                                (kind, bound),
+                                account,
+                                gates,
+                            )?;
+                        }
                         plan = None;
                     }
                 }
@@ -1311,6 +1359,14 @@ impl Manager {
             } else {
                 (None, None)
             }
+        };
+        let gates = if managed_plan.is_some() || unchecked.is_some() && args.by_plan {
+            if args.confirm_full_limit.is_some() {
+                return Err(invalid("/args/confirm_full_limit"));
+            }
+            gates.without_full_confirmation()
+        } else {
+            gates
         };
         if args.by_plan && managed_plan.is_none() && unchecked.is_none() {
             return Err(route::no_plan());
@@ -1449,6 +1505,14 @@ impl Manager {
                 )
             })
             .transpose()?;
+        let gates = if past.as_ref().is_some_and(past::Selection::moving) {
+            if args.confirm_full_limit.is_some() {
+                return Err(invalid("/args/confirm_full_limit"));
+            }
+            gates.without_full_confirmation()
+        } else {
+            gates
+        };
         let past_cwd = past.as_ref().map(|selection| selection.cwd.clone());
         let mut read = || -> Result<StartRead> {
             let scan = args.resume_from_session.as_ref().map(|request| {
@@ -1827,6 +1891,7 @@ impl Manager {
                     asker.clone(),
                     excluded.clone(),
                     asked.clone(),
+                    !args.by_plan,
                     &mut *pressed_charges,
                 );
                 let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
@@ -1999,8 +2064,18 @@ impl Manager {
         });
         if let Some((client, account)) = &chosen {
             let role = (project.id.as_str(), role.id.as_str());
-            route::check_choice(service, store, role, (*client, account), gates)?;
+            let (to, prior_read) = (
+                (*client, account.as_str()),
+                pressed_charges.gate_read(account),
+            );
+            if route::check_choice(service, store, role, to, gates, prior_read)? {
+                pressed_charges.note_gate_read(account);
+            }
         }
+        let limit_check = match account_id.as_deref() {
+            Some(id) => pressed_charges.gate_read(id),
+            None => pressed_charges.check(None),
+        };
         // Check an agent's authority before contacting the chosen server or reading its key.
         if role.local.is_some() && !is_person(&receipt.request.principal) {
             let approval = LaunchApproval {
@@ -2052,7 +2127,7 @@ impl Manager {
                     .or_else(|| past.as_ref().map(|s| &s.binding)),
                 gated: true,
                 gates_judged: false,
-                asked_account: account_id.as_deref().filter(|id| pressed_charges.read(id)),
+                limit_check: Some(limit_check),
                 gates: (account_pick.as_ref()).map_or(gates, |pick| pick.gates(gates)),
                 codex_rights: None,
             },
@@ -2072,8 +2147,10 @@ impl Manager {
             let principal = &receipt.request.principal;
             launch.client_choice = Choice::of(principal, args.client_chosen, !args.client_chosen);
         }
-        launch.saves_account =
-            chosen.is_none() && unchecked.is_none() && launch.role.local.is_none();
+        launch.saves_account = chosen.is_none()
+            && unchecked.is_none()
+            && args.confirm_full_limit.is_none()
+            && launch.role.local.is_none();
         launch.non_metered = past.as_ref().is_some_and(past::Selection::moving);
         launch.unnamed = unchecked.is_some() || (account_id.is_none() && past.is_none());
         launch.past = past;
@@ -2184,6 +2261,17 @@ impl Manager {
         first: &mut First,
         pressed: &mut super::managed_plan::PressedCharges,
     ) -> Result<JsonObject> {
+        let gates = direct_launch_gates(
+            receipt,
+            args.confirm_full_limit.as_ref(),
+            args.account_id.is_some() || args.expect_account_id.is_some() || args.go_on.is_some(),
+            args.by_plan || args.handover.is_some() || args.recovery_revision.is_some(),
+        )?;
+        let gates = if args.by_plan {
+            gates.without_full_confirmation()
+        } else {
+            gates
+        };
         // recovery.md: an integrated duty's recovery request goes through the
         // recovery admission of the role's open episode, never this relaunch.
         if let Some(revision) = args.recovery_revision {
@@ -2211,7 +2299,6 @@ impl Manager {
         }
         // Nobody pressed: the core restarts a role that stands after its limit has reset.
         let core = by_core(&receipt.request.principal);
-        let gates = Gates::of(&receipt.request.principal);
         let (project, key, prepare) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -2313,7 +2400,7 @@ impl Manager {
                 None
             }
         };
-        let named = args.account_id.is_some();
+        let named = args.account_id.is_some() && args.confirm_full_limit.is_none();
         let named_client = args.client.is_some();
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
         let route = if let Some(press) = press {
@@ -2341,7 +2428,8 @@ impl Manager {
         // Room alone ended the limit: the line's row then has no reset.
         let mut by_room = false;
         let mut pristine_account = None;
-        let mut moved = false;
+        let mut moved_to = None;
+        let mut restore_limit = None;
         let (mut role, row, location, resume, project_record, pristine) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
@@ -2374,6 +2462,9 @@ impl Manager {
                     let shares = route.is_some() && binding.client == AccountClient::Codex;
                     let target = args.account_id.as_deref();
                     if let Some(target) = target.filter(|id| *id != source && !shares) {
+                        if matches!(gates, Gates::PressedAtFull(_)) {
+                            return Err(invalid("/args/confirm_full_limit"));
+                        }
                         if args.managed.is_some() {
                             return Err(invalid("/args/managed"));
                         }
@@ -2409,8 +2500,10 @@ impl Manager {
                             project_id: Some(role.project_id.clone()),
                         },
                     )?;
-                    moved = target != source;
-                    if moved {
+                    if target != source {
+                        if matches!(gates, Gates::PressedAtFull(_)) {
+                            return Err(invalid("/args/confirm_full_limit"));
+                        }
                         if binding.client == AccountClient::OpenCode2 {
                             return Err(not_resumable("account_mismatch"));
                         }
@@ -2421,6 +2514,7 @@ impl Manager {
                         if let Some(refusal) = crate::accounts::moves::metered_refusal(&account) {
                             return Err(refusal);
                         }
+                        moved_to = Some(target);
                     }
                 }
                 if let Some(wait) = &args.go_on {
@@ -2430,7 +2524,13 @@ impl Manager {
                 }
                 // The route has weighed it for the session's own account.
                 if route.is_none() || args.go_on.is_some() {
-                    window_close::check_resume_limit(service, &store, &row)?;
+                    let gates = if moved_to.is_some() {
+                        gates.without_full_confirmation()
+                    } else {
+                        gates
+                    };
+                    restore_limit =
+                        window_close::check_pressed_resume_limit(service, &store, &row, gates)?;
                 }
                 Some(binding.clone())
             } else {
@@ -2558,6 +2658,20 @@ impl Manager {
                 .check(service, &db, &approval.request, terms)?;
         }
         let relaunch_account = args.account_id.as_ref().or(pristine_account.as_ref());
+        let asked = route.as_ref().filter(|route| route.charge_read);
+        let mut limit_check = pressed.check(asked.map(|route| route.account_id.as_str()));
+        if gates == Gates::Pressed
+            && let Some(target) = &moved_to
+            && service.check_full_limit_without_confirmation(target, limit_check)?
+        {
+            limit_check.account = Some(target);
+        }
+        let gates =
+            if moved_to.is_some() || route.as_ref().is_some_and(|route| route.pick.is_some()) {
+                gates.without_full_confirmation()
+            } else {
+                gates
+            };
         let mut mail_prompt = None;
         let mut launch = plan_launch(
             service,
@@ -2573,17 +2687,15 @@ impl Manager {
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
-                asked_account: route
-                    .as_ref()
-                    .filter(|route| route.charge_read)
-                    .map(|route| route.account_id.as_str()),
+                limit_check: Some(limit_check),
                 gates,
                 codex_rights: None,
             },
             None,
             task_start.as_ref().map(|start| &start.args),
             (read_mail && prompt.is_none()).then_some(&mut mail_prompt),
-        )?;
+        )
+        .map_err(|cause| window_close::keep_restore_reason(restore_limit, cause))?;
         let prompt = prompt.or(mail_prompt);
         if resume.is_some() {
             launch.task_cause = crate::wire::tasks::TaskEventDataCause::Resume;
@@ -2594,7 +2706,7 @@ impl Manager {
         )?;
         launch.choice = choice;
         launch.client_choice = client_choice;
-        if pristine_account.is_some() {
+        if pristine_account.is_some() || args.confirm_full_limit.is_some() {
             launch.saves_account = false;
         }
         if let Some(route) = &route {
@@ -2609,7 +2721,7 @@ impl Manager {
             pick.pin(service, &account, &mut launch.plan)?;
             launch.account_pick = Some(pick);
         } else if launch.non_metered
-            && !moved
+            && moved_to.is_none()
             && route.as_ref().is_some_and(|route| route.asked)
             && let Some(binding) = launch
                 .account
@@ -2644,7 +2756,7 @@ impl Manager {
         launch.task_start = task_start;
         let asked = route.as_ref().is_some_and(|route| route.asked);
         let payer = launch.ask_payer(service, store, &receipt.request.principal, asked)?;
-        if moved && !asked {
+        if moved_to.is_some() && !asked {
             // No session goes to an account that costs money, and its client may just have said so.
             launch.refuse_metered(&store.lock().expect("store poisoned"))?;
         }
@@ -3313,6 +3425,15 @@ impl Manager {
         let unless_banned;
         // A relaunch, a move and a handover have kept their choice where they were admitted.
         let admits = !admitted && handover.is_none();
+        // The copy of a long conversation takes its time, and nobody waits for the store meanwhile.
+        // What went wrong with it is told in its turn, after the checks.
+        let staged = (past.as_ref())
+            .filter(|selection| selection.carries_file())
+            .map(|selection| selection.stage_history(&plan.generation.home));
+        #[cfg(test)]
+        if let Some(selection) = &past {
+            selection.pass_copied(service);
+        }
         {
             let mut store = store.lock().expect("store poisoned");
             if service.window_close_pending() {
@@ -3362,39 +3483,58 @@ impl Manager {
                     return Err(not_found("account", &account.account_id));
                 };
                 service.require_account_home(&record)?;
-                // A move's rollback returns to work that was already running there.
-                if gated && !rollback {
-                    crate::accounts::gate::refuse_held(&store, &account.account_id)?;
-                }
-                // The kind and the overage are read here, in the section that
-                // commits the spawn, because the planning before it ran without
-                // the store's lock and the owner can edit the account meanwhile.
+                let project = row.project_id.as_deref();
+                // The caller queued the dispatch before these billing terms were known.
                 if gated
-                    && (non_metered || paused_since_stop)
+                    && account.client == AccountClient::Codex
+                    && task_start
+                        .as_ref()
+                        .is_some_and(|start| start.queued.is_some())
                     && let Some(refusal) = crate::accounts::moves::metered_refusal(&record)
                 {
                     return Err(refusal);
                 }
-                // The gates again right before the spawn: a limit or a reading
-                // can change while a relaunch waits (accounts.md 4.4).
-                if gated {
-                    let project = row.project_id.as_deref();
-                    let refusal = match &recovery {
-                        Some(admission) => {
-                            admission.start_refusal(service, &store, &record, project)?
+                if gated && by_person && gates.asked() && !rollback && recovery.is_none() {
+                    plan.generation.vendor_quota_confirmed_at = gate::check_person_start(
+                        service,
+                        &store,
+                        &record,
+                        project,
+                        gates,
+                        non_metered,
+                    )?;
+                } else {
+                    // A move's rollback returns to work that was already running there.
+                    if gated && !rollback {
+                        gate::refuse_held(&store, &account.account_id)?;
+                    }
+                    if gated {
+                        if (non_metered || paused_since_stop)
+                            && let Some(refusal) = crate::accounts::moves::metered_refusal(&record)
+                        {
+                            return Err(refusal);
                         }
-                        None => {
-                            let (fresh_ms, at) = (service.accounts.limits.fresh_ms, now());
-                            if gates.asked() {
-                                gate::asked_refusal(service, &store, &record, project, at, gates)
-                            } else {
-                                gate::start_refusal(&store, &record, project, at, fresh_ms)
+                        // A limit or a reading can change while a relaunch waits.
+                        let refusal = match &recovery {
+                            Some(admission) => {
+                                admission.start_refusal(service, &store, &record, project)?
                             }
-                            .map_err(store_failure)?
+                            None => {
+                                let at = now();
+                                let fresh_ms = service.accounts.limits.fresh_ms;
+                                if gates.asked() {
+                                    gate::asked_refusal(
+                                        service, &store, &record, project, at, gates,
+                                    )
+                                } else {
+                                    gate::start_refusal(&store, &record, project, at, fresh_ms)
+                                }
+                                .map_err(store_failure)?
+                            }
+                        };
+                        if let Some(refusal) = refusal {
+                            return Err(refusal);
                         }
-                    };
-                    if let Some(refusal) = refusal {
-                        return Err(refusal);
                     }
                 }
             }
@@ -3438,8 +3578,8 @@ impl Manager {
                     .map_err(store_failure)?
                     .map(|(episode, row)| (episode, vec![row])),
             };
-            if let Some(selection) = past.as_ref().filter(|s| s.carries_file()) {
-                selection.copy_history(&plan.generation.home)?;
+            if let Some(staged) = staged {
+                past::place(staged?)?;
             }
             let checked = if let Some(approval) = &approval {
                 if admitted {
@@ -4256,7 +4396,7 @@ fn plan_launch(
             &env,
             gates,
             managed,
-            options.asked_account,
+            options.limit_check,
         )?;
         if role.client == AccountClient::QwenCode {
             service.apply_qwen_runtime(&mut env, &account.account_id)?;

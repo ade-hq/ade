@@ -88,7 +88,8 @@ export function RosterOperation(props: { controls: ProjectTerminalActions }) {
       <Show
         when={
           !props.controls.managedPreparing() &&
-          !props.controls.checkingCharges()
+          !props.controls.checkingCharges() &&
+          !props.controls.awaitingFullLimit()
         }
       >
         <Progress

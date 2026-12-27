@@ -1941,6 +1941,20 @@ export type Common_Terminal = {
     from_account_id: Common_Uuid7;
     resets_at: Common_Timestamp;
   };
+  account_return_delay?: {
+    account_id: Common_Uuid7;
+    show_at: Common_Timestamp;
+    reason:
+      | {
+          kind:
+            "no_reading" | "working" | "unfinished_task" | "unsent" | "retry";
+        }
+      | {
+          kind: "blocked";
+          reason: Common_AccountMoveSkipReason;
+          until?: Common_Timestamp;
+        };
+  };
   waits?: Common_Waits;
   restore_limit?: {
     resets_at: Common_Timestamp | null;
@@ -2336,6 +2350,7 @@ export type Common_adapter_start_args = {
   account_id?: Common_Uuid7;
   by_plan?: boolean;
   expect_account_id?: Common_Uuid7;
+  confirm_full_limit?: Common_ConfirmFullLimit;
   model?: Common_AdapterModel;
   effort?: Common_AdapterEffort;
   prompt?: Common_AdapterPrompt;
@@ -2360,6 +2375,7 @@ export type Common_adapter_relaunch_args = {
   account_id?: Common_Uuid7;
   by_plan?: boolean;
   expect_account_id?: Common_Uuid7;
+  confirm_full_limit?: Common_ConfirmFullLimit;
   model?: Common_AdapterModel | null;
   effort?: Common_AdapterEffort | null;
   prompt?: Common_AdapterPrompt;
@@ -4491,6 +4507,20 @@ export type Common_AccountMoveBlocked = {
   created_at: Common_Timestamp;
 };
 
+export type Common_AccountMoveSkipReason =
+  | "home"
+  | "signed_out"
+  | "left_on_limit"
+  | "reading_full"
+  | "reading_unknown"
+  | "metered"
+  | "billing_route_unknown"
+  | "codex_trust_pending"
+  | "account_held"
+  | "slowed"
+  | "model_overloaded"
+  | "unavailable";
+
 export type Common_Waits = {
   id: string;
   reason:
@@ -4816,6 +4846,11 @@ export type Common_AdapterCwd =
   | {
       kind: "project";
     };
+
+export type Common_ConfirmFullLimit = {
+  read_at: Common_Timestamp;
+  confirm_extra_charge?: boolean;
+};
 
 export type Common_AdapterModel = string;
 
@@ -7281,19 +7316,7 @@ export type Common_AccountMoveEvidence = {
 
 export type Common_AccountMoveSkip = {
   account_id: Common_Uuid7;
-  reason:
-    | "home"
-    | "signed_out"
-    | "left_on_limit"
-    | "reading_full"
-    | "reading_unknown"
-    | "metered"
-    | "billing_route_unknown"
-    | "codex_trust_pending"
-    | "account_held"
-    | "slowed"
-    | "model_overloaded"
-    | "unavailable";
+  reason: Common_AccountMoveSkipReason;
   until?: Common_Timestamp;
   unanswered?: {
     client: Common_AccountClient;

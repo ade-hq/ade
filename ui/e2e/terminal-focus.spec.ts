@@ -15,6 +15,7 @@ import {
   teamProject,
   terminals,
 } from "./support/control-core";
+import { heldEnterProof, repeatEnterOn } from "./support/held-enter";
 
 const role: Common_Terminal = terminals[0]!;
 const shell: Common_Terminal = {
@@ -571,6 +572,47 @@ test("an ended agent of its own tab started again gets the focus", async ({
   await expect(input(page)).toBeFocused();
   await typed(page, claude);
 });
+
+for (const respawn of [false, true]) {
+  test(
+    respawn
+      ? "ADE-1010 a terminal respawn requires a new Enter"
+      : "ADE-1010 the terminal agent menu requires a new Enter",
+    heldEnterProof,
+    async ({ page }) => {
+      const initial = respawn ? { ...claude, ...ended } : shell;
+      await open(page, [initial]);
+      await shown(page, initial);
+      const bar = page.locator(
+        respawn ? ".terminal-standalone-menu" : ".terminals-bar",
+      );
+      await (
+        respawn
+          ? bar.locator(".more-menu-toggle")
+          : bar.getByRole("button", { name: "Терминал с агентом" })
+      ).click();
+      const press = bar.getByRole("button", {
+        name: respawn ? "Запустить снова" : "Запустить Claude",
+        exact: true,
+      });
+      await repeatEnterOn(page, press);
+      expect(
+        await page.evaluate(() =>
+          Boolean(
+            (window as unknown as { ADE_FOCUS_FIXTURE: Fixture })
+              .ADE_FOCUS_FIXTURE.release,
+          ),
+        ),
+        "a repeated Enter sent a terminal launch",
+      ).toBe(false);
+      await expect(press).toBeEnabled();
+      await press.press("Enter");
+      await held(page);
+      await release(page);
+      await shown(page, respawn ? { ...claude, generation: 2 } : claude);
+    },
+  );
+}
 
 test("a person on another tab keeps the focus there", async ({ page }) => {
   await open(page, [shell]);

@@ -1,6 +1,7 @@
 use std::{
+    cell::Cell,
     sync::{Weak, mpsc},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,31 @@ use crate::{
 };
 
 pub(crate) const DEFAULT_FRESH_MS: i64 = 300_000;
+const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
+
+/// The seconds that one press of a person may still spend on questions about limits and extra
+/// charges, however many accounts it asks and however often it chooses. Only the waiting counts.
+pub(crate) struct PressedWait(Cell<Duration>);
+
+impl Default for PressedWait {
+    fn default() -> Self {
+        Self(Cell::new(PRESSED_CHARGE_WAIT))
+    }
+}
+
+impl PressedWait {
+    pub(crate) fn is_spent(&self) -> bool {
+        self.0.get().is_zero()
+    }
+
+    /// The time of the reading that this question brought, if one came in what is left.
+    pub(crate) fn ask(&self, service: &Service, account: String) -> Option<String> {
+        let (left, began) = (self.0.get(), Instant::now());
+        let fresh = service.wait_for_pressed_charge_reading(account, began + left);
+        self.0.set(left.saturating_sub(began.elapsed()));
+        fresh
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -268,23 +294,36 @@ impl Answers {
 }
 
 impl Service {
+    /// `wait`: what is left of the press. Without one, this question is the press's only one.
+    pub(super) fn read_limits_for_press(
+        &self,
+        id: &str,
+        wait: Option<&PressedWait>,
+    ) -> Option<String> {
+        match wait {
+            Some(wait) => wait.ask(self, id.into()),
+            None => PressedWait::default().ask(self, id.into()),
+        }
+    }
+
     /// The pressed start can stop waiting without cancelling the account's ordinary quota probe.
     /// That probe owns the same per-account interval and locks as an explicit account check.
-    pub(crate) fn wait_for_pressed_charge_reading(&self, id: String, until: Instant) {
-        let Some(service) = self.self_weak.get().and_then(Weak::upgrade) else {
-            return;
-        };
-        let Some(runtime) = self.runtime_handle.get() else {
-            return;
-        };
+    fn wait_for_pressed_charge_reading(&self, id: String, until: Instant) -> Option<String> {
+        let service = self.self_weak.get().and_then(Weak::upgrade)?;
+        let runtime = self.runtime_handle.get()?;
         let (done, replied) = mpsc::sync_channel(1);
         runtime.spawn_blocking(move || {
-            if Instant::now() < until {
-                let _ = service.read_limits_for_start(&id);
-            }
-            let _ = done.send(());
+            let fresh = if Instant::now() < until {
+                service.read_limits_for_start(&id).ok().flatten()
+            } else {
+                None
+            };
+            let _ = done.send(fresh);
         });
-        let _ = replied.recv_timeout(until.saturating_duration_since(Instant::now()));
+        replied
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .ok()
+            .flatten()
     }
 
     /// Reuse the quota read and its per-account interval when the money evidence needs renewal.

@@ -79,7 +79,7 @@ import { usePlanRead } from "../accounts/AccountPlanStatus";
 import type { CoreClient } from "../ipc/client";
 import { Dropdown } from "../shell/Dropdown";
 import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
-import { createPress } from "../shell/press";
+import { createPress, requireFreshEnter } from "../shell/press";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
 import { createMinuteClock } from "../team/stop";
@@ -131,6 +131,7 @@ import {
   previewChargeAccounts,
 } from "./launch-charge-check";
 import { createClientPrompts } from "./client-prompts";
+import { canCheckFullPlan, supportsFullLimit } from "./FullLimitConfirmation";
 import { StartError } from "./StartError";
 import {
   createAction,
@@ -327,7 +328,8 @@ export function SingleAgent(props: {
           <Show
             when={
               !props.controls.managedPreparing() &&
-              !props.controls.checkingCharges()
+              !props.controls.checkingCharges() &&
+              !props.controls.awaitingFullLimit()
             }
           >
             <Progress
@@ -753,6 +755,7 @@ function HandAgent(props: {
             {(resume) => (
               <form
                 class="core-form"
+                ref={requireFreshEnter}
                 onPointerDown={press.begin}
                 onSubmit={(event) => {
                   event.preventDefault();
@@ -1096,6 +1099,7 @@ export function AgentLimits(props: {
                           resetsAt={value().resetsAt}
                           note={value().note}
                           end={value().end}
+                          separateLabel
                         />
                       </li>
                     );
@@ -1485,6 +1489,7 @@ export function StartForm(props: {
       <form
         id={props.id}
         class="core-form single-agent-start"
+        ref={requireFreshEnter}
         hidden={props.collapsed}
         aria-labelledby={ids.title}
         aria-describedby={ids.lead}
@@ -1517,7 +1522,8 @@ export function StartForm(props: {
             !account &&
             planMode() !== "none" &&
             !expected &&
-            !chargesToCheck()
+            !chargesToCheck() &&
+            !canCheckFullPlan(props.controls.client(), selection()?.preview)
           ) {
             setAsked((times) => times + 1);
             selection()?.again();
@@ -1525,9 +1531,10 @@ export function StartForm(props: {
             return;
           }
           const checksCharges = Boolean(chargesToCheck());
-          setStayForAnswer(
-            Boolean((resume || checksCharges) && props.onStarted),
-          );
+          const stayForConsent =
+            !local() && supportsFullLimit(props.controls.client());
+          const stay = resume || checksCharges || stayForConsent;
+          setStayForAnswer(Boolean(stay && props.onStarted));
           chargeProgress.begin(checksCharges);
           props.controls.mutateRole(
             "agent.start",
@@ -1563,10 +1570,10 @@ export function StartForm(props: {
               ...(model ? { model } : {}),
               ...(effort ? { effort } : {}),
             },
-            resume || checksCharges ? props.onStarted : undefined,
+            stay ? props.onStarted : undefined,
             resume ? past.refresh : undefined,
           );
-          if (!resume && !checksCharges) props.onStarted?.();
+          if (!stay) props.onStarted?.();
         }}
       >
         <div class="single-agent-start-head">
@@ -1890,6 +1897,9 @@ export function StartForm(props: {
                   controls={props.controls}
                   error={error()}
                   texts={adoptionText}
+                  openAccountPicker={() =>
+                    document.getElementById(ids.account)?.click()
+                  }
                 />
               }
             >

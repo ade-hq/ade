@@ -45,6 +45,7 @@ mod owner_pages;
 mod project_branches;
 mod project_run;
 mod prompt_context;
+mod reads;
 mod return_dispatch;
 mod start_message;
 mod stop_reasons;
@@ -213,6 +214,7 @@ impl Core {
         let claude = bin.join("claude");
         fs::write(&claude, "").unwrap();
         let (send, launches) = mpsc::channel();
+        let client_trace = platform.trace.clone();
         let installed = bin.join("claude-version");
         let asked = Arc::<Mutex<Vec<(i64, String)>>>::default();
         let notes = asked.clone();
@@ -271,6 +273,13 @@ impl Core {
                         json!({"authMethod": method, "configDirectory": home})
                     };
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
+                    if home.is_some_and(|home| home.join("trace-auth-answer").is_file()) {
+                        client_trace.emit(
+                            "claude auth status",
+                            Some(ctx.pid()),
+                            Stage::Core("fixture.claude_auth_answered"),
+                        );
+                    }
                     return;
                 }
                 if claude_answers::asked(&args) {

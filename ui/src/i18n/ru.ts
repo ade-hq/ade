@@ -51,6 +51,7 @@ import type { Dimension, Period, ResourcePart } from "../usage/address";
 import type { UsageProblem } from "../usage/usage-source";
 
 import { createFormatters } from "./formatters";
+import { createQuotaText, quotaRemaining } from "./quota";
 import { introductions } from "./introductions/en";
 import type { RestoreCounts } from "../core/RestoreSummary";
 import type { en } from "./en";
@@ -95,6 +96,8 @@ const {
   clock,
   moment,
   datedMoment,
+  longDate,
+  longMoment,
   wholeDay,
   ago,
   when,
@@ -113,8 +116,41 @@ const tokenCount = (count: number) =>
 /** «в 14:00» today, «12 дек., 14:00» on another day. */
 const at = (iso: string, space = " ") =>
   isToday(iso) ? `в${space}${moment(iso)}` : moment(iso);
-const weeklyQuotaLeft = (week: number) =>
-  `осталось ${percentOf(Math.max(0, 100 - week))} недели`;
+const quota = createQuotaText(percentOf, {
+  left: (amount) => `осталось ${amount}`,
+  used: (amount) => `израсходовано ${amount}`,
+  lessThan: (amount) => `меньше ${amount}`,
+  reached: "Лимит исчерпан",
+});
+const projectUsed = (
+  value: number,
+  cap: number | null,
+  period: string | null,
+  weekly = false,
+) => {
+  const scope = period ? ` (${period === "Неделя" ? "неделя" : period})` : "";
+  if (cap !== null)
+    return `Израсходовано ${percentOf(value)} при пределе проекта ${percentOf(cap)}${scope}`;
+  return weekly && period?.toLowerCase() === "неделя"
+    ? `Этот проект израсходовал ${percentOf(value)} недельного лимита аккаунта`
+    : `Этот проект израсходовал ${percentOf(value)} лимита аккаунта${scope}`;
+};
+const accountQuotaLeft = (remaining: number, period: string) =>
+  remaining > 0
+    ? `У аккаунта ${quota.left(remaining)} (${period})`
+    : `Лимит аккаунта исчерпан (${period})`;
+const weeklyQuotaLeft = (remaining: number) => {
+  const amount = quota.amount(remaining);
+  return amount === null ? "Лимит исчерпан" : `осталось ${amount} недели`;
+};
+
+const roleQuotaUsage = (fiveHour: number, week: number) => {
+  const short = quota.amount(quotaRemaining(fiveHour));
+  const weekly = quota.amount(quotaRemaining(week));
+  if (short !== null && weekly !== null)
+    return `Осталось: 5 ч ${short}, неделя ${weekly}`;
+  return `5 ч: ${quota.left(quotaRemaining(fiveHour))} · неделя: ${quota.left(quotaRemaining(week))}`;
+};
 
 /** The same of a `moment` that is ready. */
 const atReady = (time: string) =>
@@ -251,6 +287,13 @@ export const ru: typeof en = {
   skipToList: "К списку проектов",
   number: (value: number) => numbers.format(value),
   percentOf,
+  quota: {
+    ...quota,
+    projectUsed,
+    overflowUsed: (value: number, cap: number, period: string) =>
+      `Запасной аккаунт (${period.toLowerCase()}): ${quota.used(value)} при пороге ${percentOf(cap)}`,
+    ceiling: (limit: number) => `Потолок ${percentOf(limit)}`,
+  },
   money,
   moneyShort,
   portion,
@@ -1052,6 +1095,8 @@ export const ru: typeof en = {
     /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
     conversationOpen: (terminal: string) =>
       `Этот разговор открыт в терминале «${terminal}». Завершите его там, потом продолжите здесь.`,
+    /** Without the last sentence a person whose conversation is at work would press in circles. */
+    conversationChanged: `Разговор изменился, пока ${appName} его копировал. Запустите ещё раз. Если он открыт где-то ещё, сначала остановите его там.`,
     /** An older Antigravity takes the person's own settings, which lead off the subscription. */
     antigravityRoute: {
       provider: (version: string) =>
@@ -1111,7 +1156,6 @@ export const ru: typeof en = {
       day: "день",
       month: "месяц",
       left: (windows: string) => `Осталось: ${windows}`,
-      lessThanOne: `меньше ${percentOf(1)}`,
       reached: "Лимит исчерпан",
       reachedWindow: (window: string) => `Лимит исчерпан (${window})`,
       reset: (iso: string, now: number) => {
@@ -1158,6 +1202,36 @@ export const ru: typeof en = {
       paidStart: "Аккаунт платный: работа тратит деньги.",
       maybePaidStart: "Аккаунт может быть платным.",
       overageStart: "Сверх подписки возможна доплата.",
+      noPlanLimits: (until?: string) =>
+        `Сейчас ни на одном подходящем аккаунте не хватает лимита для запуска.${startable(until)}`,
+      chooseFullAccount: "Выбрать аккаунт и запустить",
+      chooseFullAccountHint:
+        "Выберите аккаунт сами, чтобы всё равно запустить.",
+      fullLimit: {
+        full: (name?: string) =>
+          name
+            ? `По последним данным лимит аккаунта «${name}» исчерпан.`
+            : "По последним данным лимит аккаунта исчерпан.",
+        fresh: (name?: string) =>
+          name
+            ? `Лимит аккаунта «${name}» исчерпан.`
+            : "Лимит аккаунта исчерпан.",
+        stale: (readAt: string) => {
+          const date = new Date(readAt);
+          const time = clock.format(date);
+          return isToday(readAt)
+            ? `В ${time} лимит был исчерпан, новее данных нет.`
+            : `${longDate(date)} в ${time} лимит был исчерпан, новее данных нет.`;
+        },
+        resetMoment: (time: string) => longMoment(time),
+        reset: (time: string) => `Ожидаемый сброс: ${time}.`,
+        noReset: "Время сброса неизвестно.",
+        startQuestion: "Всё равно запустить?",
+        resumeQuestion: "Всё равно продолжить?",
+        start: "Запустить",
+        resume: "Продолжить",
+        cancel: "Отмена",
+      },
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `Модель выберет adehq: ${model}.`,
       newByPlan: (account: string) =>
@@ -1916,6 +1990,32 @@ export const ru: typeof en = {
       stop: "Остановить",
       stopNow: "Остановить сейчас",
       returnStopPending: "Ожидает остановки",
+      onSpare: (reason: string) =>
+        `Агент пока на запасном аккаунте: ${reason}.`,
+      returnDelay: {
+        working: "агент ещё работает",
+        unfinished_task: "у агента есть незаконченная задача",
+        unsent: "в поле ввода есть неотправленный текст",
+        noReading: (account: string) =>
+          `свежих данных о свободном лимите на «${account}» ещё нет`,
+        noRoom: (account: string, until?: string) =>
+          `на «${account}» снова нет места${until ? `, сброс ${moment(until)}` : ""}`,
+        held: (account: string, until?: string) =>
+          `аккаунт «${account}» на паузе${until ? ` до ${moment(until)}` : ""}`,
+        billing: (account: string) =>
+          `не подтверждено, что запуск на «${account}» без доплаты`,
+        signIn: (account: string) => `на «${account}» нужен вход`,
+        home: (account: string) => `папка аккаунта «${account}» недоступна`,
+        leftOnLimit: (account: string) => `лимит «${account}» ещё не сбросился`,
+        codexTrust: (account: string) =>
+          `Codex на «${account}» ещё не подтвердил хуки adehq`,
+        slowed: (account: string) =>
+          `лимит «${account}» на исходе, остаток сохранён`,
+        overloaded: (account: string) =>
+          `модель на «${account}» сейчас перегружена у поставщика`,
+        retry: (account: string) =>
+          `adehq ещё раз проверит, можно ли вернуться на «${account}»`,
+      },
       returnStopWarning:
         "При остановке сейчас черновик или запрос из очереди может потеряться.",
       /** A role that should hear the team and has no open wait (docs/contracts/tasks.md 9.2). */
@@ -2791,6 +2891,14 @@ export const ru: typeof en = {
     startAgent: "Запустить агента",
     dismissResult: "Скрыть результат запуска",
     openOutput: "Открыть вывод последнего запуска",
+    /** A press on a palette row that is older than the button's state. */
+    late: {
+      ended: "Команда уже завершилась.",
+      another:
+        "Тот запуск уже завершился. Сейчас идёт новый, он не остановлен.",
+      running: "Команда уже выполняется.",
+      changed: "Команду этой кнопки изменили. Ничего не запущено.",
+    },
   },
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {
@@ -4293,8 +4401,7 @@ export const ru: typeof en = {
         title: (name: string) => `Аккаунт агента «${name}»`,
         text: "Агент перезапустится с этим аккаунтом в той же вкладке.",
         choice: "Аккаунт",
-        usage: (fiveHour: number, week: number) =>
-          `5 ч: ${percentOf(fiveHour)} · неделя: ${percentOf(week)}`,
+        usage: roleQuotaUsage,
         none: "Для программы этого агента нет аккаунтов.",
         exhausted: (reset: string | null) =>
           reset ? `лимит исчерпан, сброс ${atReady(reset)}` : "лимит исчерпан",
@@ -4389,9 +4496,7 @@ export const ru: typeof en = {
       accountHint: "Занятость как в «Лимитах».",
       accountHintPlanned:
         "Занятость как в «Лимитах», вместе с ролями, уже выбранными для нового проекта.",
-      usage: (fiveHour: number, week: number) =>
-        `5 ч: ${percentOf(fiveHour)} · неделя: ${percentOf(week)}`,
-      left: weeklyQuotaLeft,
+      usage: roleQuotaUsage,
       spent: (reset: string | null) =>
         reset ? `лимит исчерпан, сброс ${atReady(reset)}` : "лимит исчерпан",
       noAccounts: (program: string) =>
@@ -4425,8 +4530,11 @@ export const ru: typeof en = {
       withProject:
         "Роль запустится вместе с проектом, после «Да, создать» на последнем шаге.",
       cost: "Цена до вашего «Да»",
-      week: (account: string, before: number, after: number) =>
-        `${account}: неделя занята на ${percentOf(before)}, с ролью около ${percentOf(after)}`,
+      week: (account: string, before: number, after: number) => {
+        const now = quotaRemaining(before);
+        const next = quota.amount(quotaRemaining(after));
+        return `${account}: ${now > 0 ? weeklyQuotaLeft(now) : "недельный лимит исчерпан"}, ${next === null ? "с этой ролью лимит будет исчерпан" : `с этой ролью останется около ${next}`}`;
+      },
       weekUnknown: (account: string) =>
         `${account}: сколько недели займёт роль, пока не знаем`,
       reset: (time: string) => `сброс ${atReady(time)}`,
@@ -5210,9 +5318,6 @@ export const ru: typeof en = {
       working: (names: string, count: number) =>
         `${count === 1 ? "Работает" : "Работают"}: ${names}`,
       leftLabel: "осталось",
-      left: (percent: string) => `осталось ${percent}`,
-      projectUsed: (percent: string, window: string) =>
-        `Проект потратил ${percent} лимита (${window}).`,
       noProjectUsage: "Проект не работал на нём за последние 30 дней",
       noGroupUsage: "Проект не работал на этих аккаунтах за последние 30 дней",
       agentReports: "Новые числа появятся, когда агент сообщит лимиты.",
@@ -5944,7 +6049,6 @@ export const ru: typeof en = {
       readLabel: (account: string) => `Обновить лимиты: ${account}`,
       agyOpenForRefresh:
         "Лимитов нет. Проверьте установку agy и вход. Откройте аккаунт и нажмите «Обновить».",
-      usedLabel: "занято",
       readFailed: "Не удалось прочитать лимиты этого аккаунта.",
       qwenOpen: "Открыть окно Qwen",
       qwenTitle: (account: string) => `Qwen: ${account}`,
@@ -6085,7 +6189,7 @@ export const ru: typeof en = {
         allowed: "в списке проекта",
         bound: "работает сейчас",
         saved: "сохранён у роли или выбран по умолчанию",
-        used: "расход за 30 д",
+        used: "расход за 30\u00a0д",
       },
       ceiling: (limit: string, state: string) =>
         `Потолок adehq ${limit}: ${state}`,
@@ -6099,8 +6203,6 @@ export const ru: typeof en = {
       /** Under the projects, where one of them has a limit. */
       shareNote:
         "Расход аккаунта делится между проектами по записям adehq. Если за этот период записей нет, каждому проекту засчитан весь расход.",
-      now: (value: string) => `сейчас ${value}`,
-      counted: (value: string) => `засчитано ${value}`,
       windowReached: "лимит исчерпан",
       quotaReachedCeiling: "квота исчерпана, время сброса неизвестно",
       noCurrentWindow: "лимиты сброшены, новых данных нет",
@@ -6115,31 +6217,31 @@ export const ru: typeof en = {
         onTheseModels: "на этих моделях",
         until: (time: string | null) =>
           time ? `до ${moment(time)}` : "до сброса лимита",
-        no_room: (window: string, used: string, until: string, place: string) =>
-          `${window}: занято ${used}. Новые агенты ${place} не запускаются ${until}.`,
+        no_room: (window: string, left: string, until: string, place: string) =>
+          `${window}: ${left}. Новые агенты ${place} не запускаются ${until}.`,
         reserve_reached: (
           window: string,
-          used: string,
+          left: string,
           until: string,
           place: string,
         ) =>
-          `${window}: занято ${used}, остальное вы оставили в запас. Новые агенты ${place} не запускаются ${until}.`,
+          `${window}: ${left}, вы оставили этот остаток в запасе. Новые агенты ${place} не запускаются ${until}.`,
         new_worker_room: (
           window: string,
-          used: string,
+          left: string,
           until: string,
           place: string,
         ) =>
-          `${window}: занято ${used}, остаток оставлен начатой работе. Новые агенты ${place} не запускаются ${until}.`,
+          `${window}: ${left}, остаток оставлен начатой работе. Новые агенты ${place} не запускаются ${until}.`,
         high_risk_margin: (
           window: string,
-          used: string,
+          left: string,
           until: string,
           place: string,
         ) =>
-          `${window}: занято ${used}. Важные задачи ${place} не начинаются ${until}: лимита может не хватить, чтобы их закончить.`,
-        claude_week_spare: (used: string, until: string) =>
-          `Неделя: занято ${used}. Если на другом аккаунте Claude занято меньше ${percentOf(50)}, новые агенты ${until} сначала берут его.`,
+          `${window}: ${left}. Важные задачи ${place} не начинаются ${until}: лимита может не хватить, чтобы их закончить.`,
+        claude_week_spare: (left: string, until: string) =>
+          `Неделя: ${left}. Если на другом аккаунте Claude осталось больше ${percentOf(50)}, новые агенты ${until} сначала берут его.`,
         weekly_pace: (end: string, reset: string) =>
           `При таком расходе недельный лимит кончится примерно ${at(end)}, раньше сброса ${moment(reset)}. Новые агенты сначала берут другую подходящую модель, если она есть.`,
       },
@@ -6635,8 +6737,6 @@ export const ru: typeof en = {
         `Агент работает на «${to}»: аккаунт «${from}» замедлен до ${until ? moment(until) : "сброса лимита"}.`,
       claudeReserve:
         "На аккаунтах Claude осталось мало лимита, он оставлен для других задач. Агент работает на другой модели.",
-      switchedShare: (to: string, from: string, share: number) =>
-        `Переключил на ${to}: ${from} потратил ${percentOf(share)} на этом проекте`,
       /** ADE-683: a new session that ADE opened by itself on another model. */
       modelChanged: (from: string, to: string, reason?: string) =>
         `Сменил модель с ${from} на ${to}${reason ? `: ${reason}` : ""}.`,
@@ -6717,9 +6817,10 @@ export const ru: typeof en = {
           : "Сессия продолжится, если программа агента подтвердит перенос",
       fresh: "Начнёт новую сессию с передачей контекста",
       start: "Начнёт новую сессию",
-      total: (value: number) => `Всего у аккаунта ${percentOf(value)}`,
+      total: (value: number, period = "неделя", reached = false) =>
+        accountQuotaLeft(quotaRemaining(value, reached), period),
       use: (name: string, value: number, cap: number | null) =>
-        `На этом проекте (${name.toLowerCase()}): ${percentOf(value)}${cap === null ? "" : ` из ${percentOf(cap)}`}`,
+        projectUsed(value, cap, name || null, true),
       reset: (when: string) => `Сброс: ${when}`,
       blocked: (role: string, why: string) => `${role}: ${why}`,
       worker: (number: string) => `Исполнитель ${number}`,
@@ -6857,6 +6958,8 @@ export const ru: typeof en = {
         burstHelp: "Если число меняли на время, оставьте своё.",
         burstNone: `В роутере 0, новые сессии запрещены. В ${appName} наименьшее значение 1, правило не переносится.`,
         accountReserve: (account: string) => `Запас аккаунта «${account}»`,
+        reserveAmount: (percent: number) =>
+          percent === 0 ? "без запаса" : `запас ${percentOf(percent)}`,
         accountReserveHelp: (percent: number) =>
           `Когда свободно ${percentOf(percent)} или меньше, новая работа не начинается, начатая продолжается.`,
         project: (project: string) => `Проект «${project}»`,
@@ -7335,7 +7438,9 @@ export const ru: typeof en = {
       ceilingUnknown: (limit: number) =>
         `Потолок ${percentOf(limit)}: расход неизвестен, новые сессии не запускаются`,
       ceilingUsed: (limit: number, used: number) =>
-        `Потолок ${percentOf(limit)}, израсходовано ${percentOf(used)}`,
+        `Потолок ${percentOf(limit)}, ${quota.used(used)}`,
+      ceilingUnread: (limit: number) =>
+        `Потолок ${percentOf(limit)}, расход неизвестен`,
       shareReached: (limit: number, reset: string | null) =>
         reset
           ? `Предел проекта ${percentOf(limit)} исчерпан, сброс ${at(reset)}`
@@ -7357,9 +7462,7 @@ export const ru: typeof en = {
       waitsForCommand: (until: string) =>
         `Агент ждёт свою фоновую команду, ${appName} остановит его не позже ${moment(until)}.`,
       used: (percent: number, limit: number | null) =>
-        limit == null
-          ? `${percentOf(percent)} лимитов аккаунта`
-          : `${percentOf(percent)} из ${percentOf(limit)}`,
+        projectUsed(percent, limit, null),
       unknown: "расход неизвестен",
     },
     project: {
