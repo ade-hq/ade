@@ -39,6 +39,49 @@ impl Service {
         (verdict != LimitVerdict::Unknown).then_some((reading, verdict))
     }
 
+    /// The account's own whole answer about itself since the role left it, and when the leave was.
+    /// An answer from before the leave says nothing of an early reset. Where no time of a leave is
+    /// kept, any current one counts.
+    pub(crate) fn answer_since_left<'a>(
+        &self,
+        store: &Store,
+        role_key: &str,
+        account: &str,
+        reading: Option<&'a AccountLimitReading>,
+    ) -> Result<Option<(&'a AccountLimitReading, LimitVerdict, i64, Option<i64>)>, StoreError> {
+        let Some((reading, verdict)) = self.own_answer(reading) else {
+            return Ok(None);
+        };
+        let Some(read_at) = parse_limit_timestamp(&reading.read_at) else {
+            return Ok(None);
+        };
+        let left = store.left_at(role_key, account)?;
+        let before = left.is_some_and(|left| read_at < left);
+        Ok((!reading.incomplete && !before).then_some((reading, verdict, read_at, left)))
+    }
+
+    /// Whether the account has just answered in full and shows no room, asked at `since` or a
+    /// reading interval before. The refusal of a person's move says which of the two it found.
+    pub(crate) fn answered_full(
+        &self,
+        store: &Store,
+        account: &str,
+        since: i64,
+    ) -> Result<bool, StoreError> {
+        let Some(row) = store.account(account)? else {
+            return Ok(false);
+        };
+        let since = since.saturating_sub(self.accounts.limits.min_interval_ms);
+        let answer = self.own_answer(row.account.limits.as_ref());
+        Ok(row.limit_failure.is_none()
+            && answer.is_some_and(|(reading, verdict)| {
+                let read_at = parse_limit_timestamp(&reading.read_at);
+                verdict == LimitVerdict::Full
+                    && !reading.incomplete
+                    && read_at.is_some_and(|read_at| read_at >= since)
+            }))
+    }
+
     /// Whether the account's own reading proves that the window the role left it on was reset.
     pub(crate) fn reset_early(
         &self,
@@ -50,10 +93,9 @@ impl Service {
         let Some(row) = store.account(account)? else {
             return Ok(false);
         };
-        let Some((reading, verdict)) = self.own_answer(row.account.limits.as_ref()) else {
-            return Ok(false);
-        };
-        let Some(read_at) = parse_limit_timestamp(&reading.read_at) else {
+        let answer =
+            self.answer_since_left(store, role_key, account, row.account.limits.as_ref())?;
+        let Some((reading, verdict, read_at, left)) = answer else {
             return Ok(false);
         };
         if verdict != LimitVerdict::Room || !shows_room(reading, read_at) {
@@ -62,7 +104,7 @@ impl Service {
         let By::Itself { project } = by else {
             return Ok(true);
         };
-        let Some(left) = store.left_at(role_key, account)? else {
+        let Some(left) = left else {
             return Ok(false);
         };
         if read_at < left.saturating_add(EARLY_AFTER_MS) {

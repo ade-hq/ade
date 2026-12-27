@@ -1974,6 +1974,11 @@ export const en = {
       } as Partial<Record<string, string>>,
       moveSkippedHeld: (until: string) =>
         `This account is on hold until ${moment(until)}.`,
+      /** ADE-985: the person's move to an account the role left, after asking it. */
+      moveLeftNoRoom: (until?: string) =>
+        `The role left this account at its limit. ${appName} has just checked: the limit has no room yet.${until ? ` It resets ${moment(until)}.` : ""}`,
+      moveLeftNoAnswer: (until?: string) =>
+        `The role left this account at its limit. ${appName} has just asked the account but got no full answer.${until ? ` It resets ${moment(until)}.` : ""}`,
       moveSkippedSlowed: (until: string) =>
         `This account is close to its limit, and the rest is kept until ${moment(until)}.`,
       moveSkippedOverloaded: (until: string) =>

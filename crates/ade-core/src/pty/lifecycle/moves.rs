@@ -343,6 +343,7 @@ fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
         account_id,
         reason,
         until,
+        asked: None,
     }
 }
 
@@ -1352,6 +1353,7 @@ impl Manager {
                             account_id,
                             reason: MoveSkipReason::CodexTrustPending,
                             until: None,
+                            asked: None,
                         });
                     }
                 }
@@ -1428,6 +1430,7 @@ impl Manager {
                                         account_id: account_id.clone(),
                                         reason: MoveSkipReason::Unavailable,
                                         until: None,
+                                        asked: None,
                                     });
                                     excluded.insert(account_id);
                                     continue;

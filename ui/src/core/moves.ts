@@ -384,10 +384,16 @@ export const moveErrorText: ErrorTexts = (code, details) => {
     return text.moveUnproven;
   if (code !== "no_move_target") return undefined;
   const one = details.skipped;
-  const reason =
-    typeof one === "object" && one !== null && "reason" in one
-      ? one.reason
-      : undefined;
+  if (typeof one !== "object" || one === null || !("reason" in one))
+    return undefined;
+  const { reason } = one;
+  // The person's own move to an account the role left: adehq has just asked it.
+  if (reason === "left_on_limit" && "asked" in one) {
+    const until =
+      "until" in one && typeof one.until === "string" ? one.until : undefined;
+    if (one.asked === "no_room") return text.moveLeftNoRoom(until);
+    if (one.asked === "no_answer") return text.moveLeftNoAnswer(until);
+  }
   return typeof reason === "string" ? moveSkipText(reason) : undefined;
 };
 

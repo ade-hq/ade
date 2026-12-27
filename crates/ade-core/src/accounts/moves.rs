@@ -24,7 +24,8 @@ use crate::{
     wire::{
         accounts::{
             AccountClient, AccountLimitReading, AccountSignIn, HomeLocation, HomeState,
-            LimitSource, LimitVerdict, MoveSkipReason, SignInState, parse_limit_timestamp,
+            LimitSource, LimitVerdict, MoveAsked, MoveSkipReason, SignInState,
+            parse_limit_timestamp,
         },
         agents::RolePermission,
         common::ErrorCode,
@@ -319,11 +320,13 @@ impl Service {
         // ends it (`apply_qwen_effect`), and a sign-in change does not.
         match departure {
             Some(Some(until)) if until > now() => {
+                // The person's move asks now. adehq's own goes by what was read anyway.
+                let asked_at = now();
+                let asks_now = request.by_hand && asks != Asks::Nothing;
+                if asks_now {
+                    let _ = self.read_limits_for_start(id);
+                }
                 let by = if request.by_hand {
-                    // The person's move asks now. adehq's own goes by what was read anyway.
-                    if asks != Asks::Nothing {
-                        let _ = self.read_limits_for_start(id);
-                    }
                     By::Hand
                 } else {
                     By::Itself {
@@ -335,6 +338,17 @@ impl Service {
                 if !early.map_err(super::store_error)? {
                     let mut refusal = skipped(id, MoveSkipReason::LeftOnLimit);
                     refusal.details["skipped"]["until"] = json!(timestamp(until));
+                    // Only a person's move asked, so only its refusal says what came of it.
+                    let client = row.account.client.definition();
+                    if asks_now && client.capabilities.limit_probe.is_some() {
+                        let full = self.answered_full(&store, id, asked_at);
+                        let asked = if full.map_err(super::store_error)? {
+                            MoveAsked::NoRoom
+                        } else {
+                            MoveAsked::NoAnswer
+                        };
+                        refusal.details["skipped"]["asked"] = json!(asked);
+                    }
                     return Err(refusal);
                 }
             }

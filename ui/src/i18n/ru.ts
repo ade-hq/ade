@@ -1974,6 +1974,11 @@ export const ru: typeof en = {
       } as Partial<Record<string, string>>,
       moveSkippedHeld: (until: string) =>
         `Этот аккаунт на паузе до ${moment(until)}.`,
+      /** ADE-985: the person's move to an account the role left, after asking it. */
+      moveLeftNoRoom: (until?: string) =>
+        `Роль ушла с этого аккаунта из-за лимита. ${appName} только что проверил: лимит ещё не освободился.${until ? ` Сброс ${moment(until)}.` : ""}`,
+      moveLeftNoAnswer: (until?: string) =>
+        `Роль ушла с этого аккаунта из-за лимита. ${appName} только что спросил аккаунт, но полного ответа не получил.${until ? ` Сброс ${moment(until)}.` : ""}`,
       moveSkippedSlowed: (until: string) =>
         `Лимит этого аккаунта на исходе, остаток сохранён до ${moment(until)}.`,
       moveSkippedOverloaded: (until: string) =>

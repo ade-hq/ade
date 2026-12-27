@@ -459,7 +459,10 @@ impl Snapshot {
                     .reset_early(store, &self.role.id, &target.account.id, By::Hand)
                     .map_err(|_| internal())?;
                 if !proved {
-                    let answer = service.own_answer(target.account.limits.as_ref());
+                    let limits = target.account.limits.as_ref();
+                    let answer = service
+                        .answer_since_left(store, &self.role.id, &target.account.id, limits)
+                        .map_err(|_| internal())?;
                     if answer.is_some() {
                         resume.reasons.push(Reason::LeftOnLimit);
                     } else {

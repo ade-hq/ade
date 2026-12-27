@@ -7256,6 +7256,7 @@ export type Common_AccountMoveSkip = {
     | "model_overloaded"
     | "unavailable";
   until?: Common_Timestamp;
+  asked?: "no_room" | "no_answer";
 };
 
 export type Common_RestartObstacle =

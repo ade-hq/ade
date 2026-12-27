@@ -115,6 +115,56 @@ impl Attempt {
             _ => other,
         }
     }
+
+    /// An account passed over because the role left it at a limit takes the role again at `reset`.
+    /// A wait with no time, a past one or a later one gets that hour, so that it neither ends nor
+    /// asks on before it. A wait for a hold or a sign-in keeps its reason: the person can end it.
+    fn or_left(self, account: &str, reset: i64, now: i64) -> Self {
+        match self {
+            Self::Wait { reason: "busy", .. } => self,
+            Self::Wait {
+                until: Some(until), ..
+            } if until > now && until <= reset => self,
+            Self::Wait {
+                reason,
+                account: own,
+                ..
+            } => {
+                let theirs = !matches!(reason, "account_held" | "sign_in" | "sign_in_check");
+                Self::Wait {
+                    reason: if theirs { "limit" } else { reason },
+                    until: Some(reset),
+                    evidence: true,
+                    account: if theirs {
+                        Some(account.to_owned())
+                    } else {
+                        own
+                    },
+                }
+            }
+            other => other,
+        }
+    }
+}
+
+/// The accounts of the plan that the role left at a limit and that are still not back, each with
+/// the reset that was announced (accounts.md 5.3, check 2).
+fn passed_over(
+    service: &Service,
+    store: &Store,
+    exact: &ExactResume,
+) -> Result<Vec<(String, Option<i64>)>> {
+    let by = crate::accounts::departure::By::Itself {
+        project: Some(&exact.role.project_id),
+    };
+    let mut passed = Vec::new();
+    for left in store.departures(&exact.role.id).map_err(store_failure)? {
+        let holds = service.departure_holds(store, &exact.role.id, &left, by);
+        if let Some(reset) = holds.map_err(store_failure)? {
+            passed.push((left, reset));
+        }
+    }
+    Ok(passed)
 }
 
 /// What the plan's pick did for the session on another account.
@@ -1002,9 +1052,30 @@ impl Manager {
             let kept = (spare, &mut *timed);
             let other =
                 self.recover_on_successor(service, store, &exact, episode, op_id, duty, kept)?;
-            Ok(match other {
+            let own = match other {
                 Some(other) => otherwise.or_overloaded(other),
                 None => otherwise,
+            };
+            let passed = passed_over(service, &store.lock().expect("store poisoned"), &exact)?;
+            let planned = |id: &str| {
+                plan.as_ref().is_some_and(|plan| {
+                    let allowed = plan
+                        .plan
+                        .allowed
+                        .iter()
+                        .map(|entry| &entry.account.account_id);
+                    let overflow = plan.plan.overflow.iter().map(|entry| &entry.account_id);
+                    allowed.chain(overflow).any(|planned| planned == id)
+                })
+            };
+            let first = passed
+                .into_iter()
+                .filter(|(left, _)| left != source && planned(left))
+                .filter_map(|(left, reset)| Some((reset?, left)))
+                .min();
+            Ok(match first {
+                Some((reset, left)) => own.or_left(&left, reset, now()),
+                None => own,
             })
         };
         let wait = |reason, until, evidence| Attempt::Wait {
@@ -1385,15 +1456,8 @@ impl Manager {
         // An account that the role left at its limit is passed over, as by a move.
         {
             let db = store.lock().expect("store poisoned");
-            let by = crate::accounts::departure::By::Itself {
-                project: Some(&exact.role.project_id),
-            };
-            for left in db.departures(&exact.role.id).map_err(store_failure)? {
-                let holds = service.departure_holds(&db, &exact.role.id, &left, by);
-                if holds.map_err(store_failure)?.is_some() {
-                    excluded.insert(left);
-                }
-            }
+            let passed = passed_over(service, &db, exact)?;
+            excluded.extend(passed.into_iter().map(|(left, _)| left));
         }
         let (kind, review) = managed_plan::active_route(store, &exact.role)?;
         let (asked, mut request) = {

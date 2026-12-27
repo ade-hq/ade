@@ -763,6 +763,7 @@ pub(super) fn move_skips(
                 account_id: id.into(),
                 reason: MoveSkipReason::AccountHeld,
                 until: held["until"].as_str().map(str::to_owned),
+                asked: None,
             });
             continue;
         }
@@ -775,6 +776,7 @@ pub(super) fn move_skips(
                 account_id: id.into(),
                 reason,
                 until,
+                asked: None,
             });
             continue;
         }
@@ -785,6 +787,7 @@ pub(super) fn move_skips(
                 account_id: id.into(),
                 reason: MoveSkipReason::ReadingUnknown,
                 until: Some(crate::supervisor::timestamp(next_try())),
+                asked: None,
             });
             continue;
         }
@@ -817,6 +820,7 @@ pub(super) fn move_skips(
             account_id: id.into(),
             reason,
             until: None,
+            asked: None,
         });
     }
 }
@@ -852,6 +856,7 @@ pub(super) fn held_skip(store: &Store, account: &str) -> Result<Option<AccountMo
         account_id: hold.account_id,
         reason: MoveSkipReason::AccountHeld,
         until: Some(crate::supervisor::timestamp(hold.until)),
+        asked: None,
     }))
 }
 
