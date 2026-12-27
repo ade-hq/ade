@@ -43,10 +43,16 @@ async fn stopped_beside_a_silent_client(key: bool) -> (Team, Role, Work) {
         team.pair.first.reading(&team.core, 100, now() + 3 * HOUR);
     });
     check_gates(&team.core, &team.pair.project);
-    wait("the word about the stop", || {
-        (!work.told(&team.core).is_empty()).then_some(())
+    let mut started = None;
+    wait("the word about the stop, or a start", || {
+        started = team.core.launches.try_recv().ok();
+        (started.is_some() || !work.told(&team.core).is_empty()).then_some(())
     })
     .await;
+    assert!(
+        started.is_none(),
+        "a session began on the account whose client said nothing, a key {key}"
+    );
     wait("the person's notice", || {
         (person_reads(&team, ASKS_AGAIN) > 0).then_some(())
     })
