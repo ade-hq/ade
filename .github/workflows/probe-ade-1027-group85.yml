@@ -1,0 +1,188 @@
+name: ADE-1027 group 85 core
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1027-group85"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  UNKNOWN_CHARGES_CASE: "ipc::control::tests::account_plan::paid_sign_in::unpressed::by_task::unknown_charges::unknown_charges_when_claude_cannot_be_asked_block_unpressed_starts"
+jobs:
+  clippy:
+    name: Clippy (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults: &bash
+      run:
+        shell: bash
+    steps:
+      - &windows-checkout
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &linux-setup
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &windows-setup
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &install
+        run: bun install --frozen-lockfile
+      - &build
+        run: bun run build
+      - name: Clippy standalone core
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+
+  verify:
+    name: Group 85 cases (${{ matrix.os }})
+    needs: clippy
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults: *bash
+    steps:
+      - *windows-checkout
+      - *checkout
+      - *node
+      - *linux-setup
+      - *windows-setup
+      - *install
+      - *build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run the case with the native unavailable reason
+        run: |
+          log=$(mktemp)
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$UNKNOWN_CHARGES_CASE" -- --exact --nocapture 2>&1 | tee "$log"
+          grep -qF "test $UNKNOWN_CHARGES_CASE ... ok" "$log"
+          reason=ProbeNotEligible
+          if [ "$RUNNER_OS" = Windows ]; then reason=ClaudePlatformUnsupported; fi
+          grep -qF "Claude usage probe unavailable: $reason" "$log"
+      - name: Run the full account plan suite
+        if: runner.os == 'Linux' && !cancelled()
+        run: "cargo test --locked -p ade-core --features test-loopback,sandbox --lib ipc::control::tests::account_plan::"
+      - name: Run the recovery neighbors
+        if: runner.os == 'Windows' && !cancelled()
+        run: |
+          status=0
+          while IFS= read -r case_name; do
+            case "${case_name##*::}" in
+              an_unpressed_resume_goes_to_the_spare_after_the_last_payer_read_turns_on|a_start_that_fails_after_the_stop_is_left_to_the_recovery|a_start_that_is_refused_after_the_stop_is_left_to_the_recovery|a_wait_that_belongs_to_no_process_left_holds_the_restart_back|an_askable_spare_does_not_inherit_the_left_accounts_announced_reset)
+                echo "NOT RUN on Windows (Claude usage probe unavailable): $case_name"
+                continue
+                ;;
+            esac
+            log=$(mktemp)
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" -- --exact --nocapture 2>&1 | tee "$log" || status=1
+            grep -qF "test $case_name ... ok" "$log" || status=1
+            rm "$log"
+          done <<'CASES'
+          ipc::control::tests::account_plan::all_accounts::with_no_subscription_left_a_start_is_refused_as_with_an_empty_plan
+          ipc::control::tests::account_plan::overloaded::an_agent_whose_account_left_the_plan_gets_its_try_at_the_end_too
+          ipc::control::tests::account_plan::room_wakes::an_agent_passed_over_says_why_it_waits_when_nothing_is_left
+          ipc::control::tests::account_plan::standing::beside::an_unpressed_resume_goes_to_the_spare_after_the_last_payer_read_turns_on
+          ipc::control::tests::account_plan::standing::restart::a_start_that_fails_after_the_stop_is_left_to_the_recovery
+          ipc::control::tests::account_plan::standing::restart::a_start_that_is_refused_after_the_stop_is_left_to_the_recovery
+          ipc::control::tests::account_plan::standing::restart::a_wait_that_belongs_to_no_process_left_holds_the_restart_back
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::a_person_resumes_a_refused_new_session_on_the_account_that_the_move_left
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::after_a_try::a_try_after_the_account_left_the_plan_names_no_time_of_it
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::after_a_try::an_agent_whose_account_left_the_plan_is_not_tried
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::an_agent_that_waits_for_a_reading_of_the_left_account_is_looked_at_when_one_comes
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::an_agent_whose_account_left_the_plan_is_told_once
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::an_agent_whose_left_account_is_not_read_yet_waits_for_that_reading
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::an_agent_whose_left_account_stays_full_is_tried_again_where_the_move_put_it
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::an_agent_whose_reset_account_is_held_has_one_try_left_on_the_other
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::a_silent_left_account_is_passed_over_and_keeps_its_try
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::a_silent_left_account_with_no_other_to_go_to_is_waited_for
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::an_askable_spare_does_not_inherit_the_left_accounts_announced_reset
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::the_kept_try_goes_to_a_codex_account_while_a_key_pays_for_the_left_one
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::command::a_ceiling_waits_for_the_process_that_a_codex_agent_left_running
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::kept_try::an_early_reset_of_the_left_account_lets_the_one_kept_try_go_there
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::kept_try::only_a_person_starts_the_agent_before_the_reset_of_the_account_that_was_left
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::signed_out::a_try_that_fails_while_the_left_account_is_signed_out_leaves_no_time_in_the_record
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::signed_out::an_agent_whose_left_account_is_full_after_the_sign_in_has_the_time_in_its_record
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::signed_out::an_agent_whose_left_account_is_signed_out_after_its_reset_goes_on_on_the_other
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::signed_out::an_agent_whose_left_account_is_signed_out_has_no_try_kept_after_one_fails
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::signed_out::an_agent_whose_left_account_signs_out_before_its_reset_goes_on_at_once
+          ipc::control::tests::account_plan::standing::stopped_work::own_stops::signed_out::an_agent_whose_left_accounts_sign_in_is_unknown_still_waits_for_its_reading
+          CASES
+          exit "$status"
+      - name: Run the store library and integration suites
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib store::
+          cargo test --locked -p ade-core --features test-loopback,sandbox --test 'store_*'
+
+  control:
+    name: Unknown charges treated as free (${{ matrix.os }})
+    needs: clippy
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults: *bash
+    steps:
+      - *windows-checkout
+      - *checkout
+      - *node
+      - *linux-setup
+      - *windows-setup
+      - *install
+      - *build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Prove that treating unknown as free admits the unpressed plan start
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync, writeFileSync} from 'node:fs';
+          const path = 'crates/ade-core/src/wire/accounts.rs';
+          const before = 'self.has_no_plan() || self.overage != AccountOverage::None';
+          const after = 'self.has_no_plan() || (self.overage != AccountOverage::None && !(self.client == AccountClient::ClaudeCode && self.overage == AccountOverage::Unknown))';
+          const source = readFileSync(path, 'utf8');
+          if (source.split(before).length !== 2) throw new Error('Expected one metered check');
+          writeFileSync(path, source.replace(before, after));
+          JS
+          log=$(mktemp)
+          set +e
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$UNKNOWN_CHARGES_CASE" -- --exact --nocapture 2>&1 | tee "$log"
+          code=${PIPESTATUS[0]}
+          set -e
+          if [ "$code" -ne 0 ] &&
+             grep -qE '^running 1 test[[:space:]]*$' "$log" &&
+             grep -qF "test $UNKNOWN_CHARGES_CASE ... FAILED" "$log" &&
+             grep -qF 'the unpressed plan start:' "$log"; then
+            echo "Observed intended failure: $UNKNOWN_CHARGES_CASE admitted the unpressed plan start"
+            exit 1
+          fi
+          echo "::error::The control did not fall at the unpressed plan start assertion"
+          exit 2
