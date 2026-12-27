@@ -926,6 +926,7 @@ async fn a_queued_dispatch_in_another_project_starts_while_antigravity_is_silent
         .expect("the first project's queue did not ask Antigravity for usage");
 
     // The observation window fits inside the vendor timeout while the usage answer is parked.
+    let mut last_queue = Value::Null;
     let started = tokio::time::timeout(BOUND, async {
         let response = dispatch(&mut other.owner, second_task).await;
         let op = ok(&response)["queued_dispatch"]["op_id"]
@@ -935,6 +936,7 @@ async fn a_queued_dispatch_in_another_project_starts_while_antigravity_is_silent
             let detail = task_detail(&mut other.owner, &task).await;
             let queue = &detail["queued_dispatches"][0];
             assert_eq!(queue["op_id"], op);
+            last_queue = queue.clone();
             if queue["state"] == "admitted" {
                 if let Ok(launch) = codex_launches.try_recv() {
                     return (detail, launch);
@@ -946,6 +948,9 @@ async fn a_queued_dispatch_in_another_project_starts_while_antigravity_is_silent
         }
     })
     .await;
+    if started.is_err() {
+        eprintln!("Second queue entry before releasing Antigravity: {last_queue}");
+    }
     release.send(()).unwrap();
 
     let (detail, launch) = started
