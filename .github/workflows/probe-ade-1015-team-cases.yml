@@ -1,0 +1,68 @@
+name: ADE-1015 team project cases
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1015-team-cases"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+defaults:
+  run:
+    shell: bash
+jobs:
+  cases:
+    if: github.repository == 'ade-hq/ade'
+    name: CI receipts and merge (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - id: assets
+        run: bun run build
+      - name: Run both close cases three times
+        run: |
+          mkdir -p out
+          failed=0
+          for test in a_poll_selected_before_close_runs_no_git_after_the_reply close_answers_after_one_deadline_while_an_admitted_git_read_is_held; do
+            case_name="tasks::ci_receipts::tests::poll_close::$test"
+            for round in 1 2 3; do
+              log="out/$test-$round.log"
+              echo "$case_name round $round"
+              if ! cargo test --locked -p ade-core --features test-loopback --lib "$case_name" -- --exact 2>&1 | tee "$log" ||
+                ! grep -qF "test $case_name ... ok" "$log"; then
+                failed=1
+              fi
+            done
+          done
+          exit "$failed"
+      - name: CI receipt cases
+        if: always() && steps.assets.outcome == 'success'
+        run: |
+          cargo test --locked -p ade-core --features test-loopback --lib tasks::ci_receipts::tests:: 2>&1 | tee out/ci-receipts.log
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed' out/ci-receipts.log
+      - name: Task merge cases
+        if: always() && steps.assets.outcome == 'success'
+        run: |
+          cargo test --locked -p ade-core --features test-loopback --lib tasks::tests::merge:: 2>&1 | tee out/merge.log
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed' out/merge.log
