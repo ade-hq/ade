@@ -126,6 +126,15 @@ button.primary .icon {
   flex-basis: 100%;
 }
 
+/* The two sentences of a core that still closes do so too, up to the width where
+   they fit in the first row beside the whole search. */
+@media (max-width: 87.99rem) {
+  .topbar-demo:has([data-core="closing"]) {
+    order: 2;
+    flex-basis: 100%;
+  }
+}
+
 .topbar-actions {
   display: flex;
   gap: 2px;
