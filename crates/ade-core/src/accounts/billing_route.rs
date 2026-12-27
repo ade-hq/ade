@@ -3,7 +3,7 @@
 use std::{
     ffi::OsStr,
     io::{self, ErrorKind},
-    path::Path,
+    path::{Component, Path, PathBuf},
 };
 
 use ade_platform::Environment;
@@ -21,7 +21,7 @@ use crate::{
 mod tests;
 
 use super::{
-    launch::{CLAUDE_OVERRIDES, CODEX_OVERRIDES},
+    launch::{CLAUDE_OVERRIDES, CODEX_OVERRIDES, CODEX_SQLITE_VARIABLE},
     moves::Whose,
 };
 
@@ -59,6 +59,28 @@ pub(crate) enum NoPlan {
 
 type Shown = Result<(), NoPlan>;
 
+#[derive(Clone, Copy)]
+pub(crate) enum CodexBilling<'a> {
+    New,
+    Resume {
+        id: &'a str,
+        store: CodexResumeStore,
+    },
+    Move {
+        openai: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum CodexResumeStore {
+    /// The launch sets CODEX_SQLITE_HOME to ADE's shared directory.
+    Assigned,
+    /// In the absence of an explicit location, verify against the prior shared history.
+    Legacy,
+    /// ADE-969: for an adopted account, the sign-in is enough without an explicit location.
+    Plain,
+}
+
 fn in_file(kind: Kind, path: &Path) -> NoPlan {
     NoPlan::Named(PaidElsewhere {
         kind,
@@ -83,14 +105,14 @@ fn first_of(found: impl IntoIterator<Item = Shown>) -> Shown {
     found.min_by_key(rank).map_or(Ok(()), Err)
 }
 
-/// Codex resume prefers thread metadata in the shared state database. Also check the
-/// rollout so the file fallback uses the same provider.
+/// A move requires the ADE shared store on both sides. Check its rollout as well as the
+/// thread metadata so that the file fallback uses the same provider.
 pub(crate) fn codex_saved_openai(service: &Service, id: &str) -> bool {
     codex_saved_by_openai(service, id) == Some(true)
 }
 
 /// `None` where the thread or its record cannot be read, or does not name a provider.
-pub(crate) fn codex_saved_by_openai(service: &Service, id: &str) -> Option<bool> {
+fn codex_saved_by_openai(service: &Service, id: &str) -> Option<bool> {
     let store = service.ensure_codex_store().ok()?;
     let rollout = crate::dialogue::codex::find(&store.join("sessions"), id)
         .ok()
@@ -103,23 +125,110 @@ pub(crate) fn codex_saved_by_openai(service: &Service, id: &str) -> Option<bool>
     let path = store.join("sqlite/state_5.sqlite");
     match std::fs::symlink_metadata(&path) {
         Err(error) => (error.kind() == ErrorKind::NotFound).then_some(true),
-        Ok(meta) if meta.is_file() => Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .and_then(|db| {
-            db.busy_timeout(std::time::Duration::ZERO)?;
-            db.query_row(
-                "SELECT model_provider = 'openai' FROM threads WHERE id = ?1",
-                [id],
-                |row| row.get::<_, bool>(0),
-            )
-            .optional()
-        })
-        .ok()
-        .map(|openai| openai.unwrap_or(true)),
+        Ok(meta) if meta.is_file() => {
+            sqlite_provider(&path, id).map(|openai| openai.unwrap_or(true))
+        }
         Ok(_) => None,
     }
+}
+
+fn sqlite_provider(path: &Path, id: &str) -> Option<Option<bool>> {
+    if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return None;
+    }
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .ok()?;
+    db.busy_timeout(std::time::Duration::ZERO).ok()?;
+    db.query_row(
+        "SELECT model_provider = 'openai' FROM threads WHERE id = ?1",
+        [id],
+        |row| row.get::<_, bool>(0),
+    )
+    .optional()
+    .ok()
+}
+
+fn sqlite_directory(value: &str, base: &Path, user_home: &Path) -> Option<PathBuf> {
+    let value = Path::new(value);
+    let path = match value.strip_prefix("~") {
+        Ok(suffix) => user_home.join(suffix),
+        Err(_) => base.join(value),
+    };
+    if !path.is_absolute() {
+        return None;
+    }
+    // Codex resolves AbsolutePathBuf lexically before the SQLite open.
+    let mut directory = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir if directory.file_name().is_some() => {
+                directory.pop();
+            }
+            Component::ParentDir | Component::CurDir => {}
+            part => directory.push(part),
+        }
+    }
+    Some(directory)
+}
+
+/// Use the same history location for plan admission and the approval shown on a named resume.
+/// An explicit location needs a readable thread record. Only the legacy shared-store check can
+/// return `Ok(None)` for an unknown provider.
+pub(super) fn resume_codex_provider(
+    service: &Service,
+    home: &Path,
+    cwd: &Path,
+    env: &Environment,
+    (id, store): (&str, CodexResumeStore),
+) -> Result<Option<bool>, NoPlan> {
+    let fs = StdFs::new(service.platform.paths.clone());
+    for (root, file) in codex_outer_configs(&fs, home, cwd) {
+        if read_codex_config(&fs, root, file)?
+            .is_some_and(|config| config.contains_key("sqlite_home"))
+        {
+            // This file may choose a different database from the account's settings.
+            return Err(NoPlan::Unproven);
+        }
+    }
+    let config = read_codex_config(&fs, home, "config.toml")?;
+    let configured = config.as_ref().and_then(|config| config.get("sqlite_home"));
+    let inherited = env
+        .get(OsStr::new(CODEX_SQLITE_VARIABLE))
+        .and_then(OsStr::to_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let user_home = service.platform.paths.home();
+    let user_home = if std::env::consts::OS == "windows" {
+        user_home
+    } else {
+        env.get(OsStr::new("HOME"))
+            .map(Path::new)
+            .filter(|path| path.is_absolute())
+            .unwrap_or(user_home)
+    };
+    let directory = if let Some(value) = configured {
+        sqlite_directory(value.as_str().ok_or(NoPlan::Unproven)?, home, user_home)
+    } else if let Some(value) = inherited.filter(|_| !matches!(store, CodexResumeStore::Assigned)) {
+        sqlite_directory(value, cwd, user_home)
+    } else {
+        return match store {
+            CodexResumeStore::Plain => Ok(Some(true)),
+            CodexResumeStore::Assigned | CodexResumeStore::Legacy => {
+                Ok(codex_saved_by_openai(service, id))
+            }
+        };
+    };
+    let directory = fs
+        .canonicalize(&directory.ok_or(NoPlan::Unproven)?)
+        .map_err(|_| NoPlan::Unproven)?;
+    let database = directory.join("state_5.sqlite");
+    sqlite_provider(&database, id)
+        .flatten()
+        .map(Some)
+        .ok_or(NoPlan::Unproven)
 }
 
 /// The subscription launch strips these shell overrides before applying the settings
@@ -142,7 +251,7 @@ pub(super) fn prepare(
     home: &Path,
     cwd: &Path,
     env: &mut Environment,
-    codex_openai_thread: bool,
+    codex: CodexBilling<'_>,
     whose: Whose,
 ) -> Shown {
     let fs = StdFs::new(service.platform.paths.clone());
@@ -150,8 +259,16 @@ pub(super) fn prepare(
     let claude_config = |root: &Path, file: &str| claude_config(&fs, root, file, token);
     match client {
         AccountClient::Codex => {
-            prepare_codex(&fs, home, cwd, env)?;
-            codex_openai_thread.then_some(()).ok_or(NoPlan::Unproven)
+            prepare_codex(&fs, home, cwd, env, codex)?;
+            match codex {
+                CodexBilling::New => Ok(()),
+                CodexBilling::Resume { id, store } => {
+                    (resume_codex_provider(service, home, cwd, env, (id, store))? == Some(true))
+                        .then_some(())
+                        .ok_or(NoPlan::Unproven)
+                }
+                CodexBilling::Move { openai } => openai.then_some(()).ok_or(NoPlan::Unproven),
+            }
         }
         AccountClient::ClaudeCode => {
             let mut found = claude_environment(env);
@@ -217,30 +334,35 @@ fn claude_kind(name: &str) -> Kind {
     }
 }
 
-fn prepare_codex(fs: &dyn HomeFs, home: &Path, cwd: &Path, env: &mut Environment) -> Shown {
+fn prepare_codex(
+    fs: &dyn HomeFs,
+    home: &Path,
+    cwd: &Path,
+    env: &mut Environment,
+    codex: CodexBilling<'_>,
+) -> Shown {
     let mut found: Vec<Shown> = CODEX_ROUTE
         .iter()
         .filter(|name| env.get(OsStr::new(name)).is_some())
         .map(|name| Err(in_environment(Kind::Way, name)))
         .collect();
     let mut names = Vec::new();
-    let canonical_home = fs.canonicalize(home).ok();
-    found.push(codex_config(fs, home, "config.toml", &mut names));
-    for root in project_ancestors(cwd) {
-        let dot_codex = root.join(".codex");
-        let of_account = dot_codex == home
-            || canonical_home.as_ref().is_some_and(|home| {
-                fs.canonicalize(&dot_codex)
-                    .as_ref()
-                    .is_ok_and(|dir| dir == home)
-            });
-        if !of_account {
-            found.push(codex_config(fs, root, ".codex/config.toml", &mut names));
+    let check = |root: &Path, file, names: &mut Vec<String>, allow_sqlite| {
+        if allow_sqlite {
+            codex_config(fs, root, file, names)
+        } else {
+            check_codex_config(fs, root, file, names, false)
         }
-    }
-    if std::env::consts::OS == "linux" {
-        let machine = Path::new("/etc/codex");
-        found.push(codex_config(fs, machine, "config.toml", &mut names));
+    };
+    found.push(check(
+        home,
+        "config.toml",
+        &mut names,
+        !matches!(codex, CodexBilling::Move { .. }),
+    ));
+    let allow_sqlite = !matches!(codex, CodexBilling::Move { .. });
+    for (root, file) in codex_outer_configs(fs, home, cwd) {
+        found.push(check(root, file, &mut names, allow_sqlite));
     }
     first_of(found)?;
     // Only the automatic target spawn uses this environment. Keep the verified
@@ -250,6 +372,31 @@ fn prepare_codex(fs: &dyn HomeFs, home: &Path, cwd: &Path, env: &mut Environment
         env.remove(OsStr::new(&name));
     }
     Ok(())
+}
+
+fn codex_outer_configs<'a>(
+    fs: &dyn HomeFs,
+    home: &Path,
+    cwd: &'a Path,
+) -> Vec<(&'a Path, &'static str)> {
+    let canonical_home = fs.canonicalize(home).ok();
+    let mut files = Vec::new();
+    for root in project_ancestors(cwd) {
+        let dot_codex = root.join(".codex");
+        let of_account = dot_codex == home
+            || canonical_home.as_ref().is_some_and(|home| {
+                fs.canonicalize(&dot_codex)
+                    .as_ref()
+                    .is_ok_and(|dir| dir == home)
+            });
+        if !of_account {
+            files.push((root, ".codex/config.toml"));
+        }
+    }
+    if std::env::consts::OS == "linux" {
+        files.push((Path::new("/etc/codex"), "config.toml"));
+    }
+    files
 }
 
 /// Match the default vendor root search, including .git files in linked worktrees.
@@ -303,17 +450,50 @@ fn json_config(
 }
 
 fn codex_config(fs: &dyn HomeFs, root: &Path, file: &str, names: &mut Vec<String>) -> Shown {
+    check_codex_config(fs, root, file, names, true)
+}
+
+fn read_codex_config(
+    fs: &dyn HomeFs,
+    root: &Path,
+    file: &str,
+) -> Result<Option<toml::Table>, NoPlan> {
     let path = root.join(file);
     let config = match config_bytes(fs, root, Path::new(file)) {
-        Ok(None) => return Ok(()),
+        Ok(None) => return Ok(None),
         Ok(Some(bytes)) => std::str::from_utf8(&bytes)
             .ok()
             .and_then(|text| toml::from_str::<toml::Table>(text).ok()),
         Err(_) => None,
     };
-    let config = config.ok_or_else(|| in_file(Kind::Unreadable, &path))?;
-    if codex_plan(&config, names) {
+    config
+        .map(Some)
+        .ok_or_else(|| in_file(Kind::Unreadable, &path))
+}
+
+/// Either side of a move must use the shared store assigned by ADE.
+pub(super) fn codex_uses_shared_store(service: &Service, home: &Path) -> bool {
+    let fs = StdFs::new(service.platform.paths.clone());
+    read_codex_config(&fs, home, "config.toml")
+        .is_ok_and(|config| config.is_none_or(|config| !config.contains_key("sqlite_home")))
+}
+
+fn check_codex_config(
+    fs: &dyn HomeFs,
+    root: &Path,
+    file: &str,
+    names: &mut Vec<String>,
+    allow_sqlite: bool,
+) -> Shown {
+    let Some(config) = read_codex_config(fs, root, file)? else {
         return Ok(());
+    };
+    if codex_plan(&config, names) {
+        return if allow_sqlite || !config.contains_key("sqlite_home") {
+            Ok(())
+        } else {
+            Err(NoPlan::Unproven)
+        };
     }
     // The other keys are refused because a move cannot follow them, not because somebody else pays.
     let elsewhere = config
@@ -333,7 +513,7 @@ fn codex_config(fs: &dyn HomeFs, root: &Path, file: &str, names: &mut Vec<String
                 || profile.contains_key("chatgpt_base_url")
         });
     Err(match elsewhere {
-        true => in_file(Kind::Way, &path),
+        true => in_file(Kind::Way, &root.join(file)),
         false => NoPlan::Unproven,
     })
 }
@@ -351,14 +531,12 @@ fn codex_plan(config: &toml::Table, names: &mut Vec<String>) -> bool {
         .get("model_provider")
         .is_none_or(|value| value.as_str() == Some("openai"));
     if !selected
-        || [
-            "profile",
-            "openai_base_url",
-            "chatgpt_base_url",
-            "sqlite_home",
-        ]
-        .iter()
-        .any(|key| config.contains_key(*key))
+        || ["profile", "openai_base_url", "chatgpt_base_url"]
+            .iter()
+            .any(|key| config.contains_key(*key))
+        || config
+            .get("sqlite_home")
+            .is_some_and(|value| !value.is_str())
         || config.get("project_root_markers").is_some_and(|value| {
             !value.as_array().is_some_and(
                 |markers| matches!(markers.as_slice(), [marker] if marker.as_str() == Some(".git")),

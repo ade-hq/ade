@@ -73,6 +73,10 @@ export function Dropdown<T extends string>(props: {
   invalid?: boolean;
   /** Fields that shorten their value still show the whole label on hover. */
   fullValueTitle?: boolean;
+  /** Show the selected option's description under the field. */
+  showSelectedDescription?: boolean;
+  /** Whether the selected option's detail also describes the control itself. */
+  describeSelectedOption?: (value: T) => boolean;
   class?: string;
   onOpen?: () => void;
   onClose?: () => void;
@@ -131,10 +135,19 @@ export function Dropdown<T extends string>(props: {
   const selected = () => props.options[selectedIndex()];
   const emptyLabel = () => (selected() ? undefined : props.allowEmpty);
   const description = () => selected()?.description;
+  const controlDescription = () =>
+    (props.describeSelectedOption?.(props.value) ?? true)
+      ? description()
+      : undefined;
+  const describesWithHint = (option: DropdownOption<T>) =>
+    props.showSelectedDescription &&
+    !!option.description &&
+    option.hint === option.description;
+  const hintId = (index: number) => `${optionId(index)}-hint`;
   const describedBy = () =>
     [
       props.describedBy,
-      description() || emptyLabel() ? descriptionId : undefined,
+      emptyLabel() || controlDescription() ? descriptionId : undefined,
     ]
       .filter(Boolean)
       .join(" ") || undefined;
@@ -617,7 +630,11 @@ export function Dropdown<T extends string>(props: {
 
   return (
     <div
-      class={["dropdown", props.class]}
+      class={[
+        "dropdown",
+        props.class,
+        props.showSelectedDescription && "dropdown-with-description",
+      ]}
       ref={(element) => (root = element)}
       data-open={open() ? "" : undefined}
       data-has-footer={props.footer ? "" : undefined}
@@ -655,7 +672,7 @@ export function Dropdown<T extends string>(props: {
         aria-label={props.labelledBy ? undefined : props.label}
         aria-describedby={describedBy()}
         aria-invalid={props.invalid ? "true" : undefined}
-        title={description()}
+        title={controlDescription()}
         aria-activedescendant={open() ? optionId(active()) : undefined}
         disabled={props.disabled}
         aria-disabled={props.busy ? "true" : undefined}
@@ -684,7 +701,11 @@ export function Dropdown<T extends string>(props: {
       </button>
       <Show when={description()}>
         {(value) => (
-          <span id={descriptionId} hidden>
+          <span
+            id={descriptionId}
+            class="dropdown-selected-description"
+            hidden={!props.showSelectedDescription || !selected()?.value}
+          >
             {value()}
           </span>
         )}
@@ -730,7 +751,17 @@ export function Dropdown<T extends string>(props: {
                       class="dropdown-option"
                       role="option"
                       title={option.title ?? option.description}
-                      aria-description={option.description}
+                      aria-label={
+                        describesWithHint(option) ? option.label : undefined
+                      }
+                      aria-describedby={
+                        describesWithHint(option) ? hintId(index) : undefined
+                      }
+                      aria-description={
+                        describesWithHint(option)
+                          ? undefined
+                          : option.description
+                      }
                       aria-selected={
                         index === selectedIndex() ? "true" : "false"
                       }
@@ -761,7 +792,16 @@ export function Dropdown<T extends string>(props: {
                         </span>
                         <Show when={option.hint}>
                           {(hint) => (
-                            <span class="dropdown-option-hint">{hint()}</span>
+                            <span
+                              id={
+                                describesWithHint(option)
+                                  ? hintId(index)
+                                  : undefined
+                              }
+                              class="dropdown-option-hint"
+                            >
+                              {hint()}
+                            </span>
                           )}
                         </Show>
                       </span>

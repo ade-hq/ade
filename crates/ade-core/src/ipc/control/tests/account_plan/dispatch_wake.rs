@@ -1001,6 +1001,65 @@ async fn codex_reaches_limit(core: &Core, account: &Account, worker: &Value, lau
     .await;
 }
 
+async fn a_codex_move_refuses_separate_history(configure_source: bool) {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let source = Account::create_codex(&mut owner, "source").await;
+    let target = Account::create_codex(&mut owner, "target").await;
+    source.catalogue(&["gpt-6.2-sol"]);
+    target.catalogue(&["gpt-6.2-sol"]);
+    let started = start_codex(&mut owner, &project, &source, "worker").await;
+    let terminal = &started["terminal"];
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&source, &launch);
+    prove_codex(&core, terminal, &launch, false).await;
+    codex_reaches_limit(&core, &source, &started, &launch).await;
+
+    let configured = if configure_source { &source } else { &target };
+    // A top-level setting must precede any tables already in the fixture config.
+    let file = configured.home.join("config.toml");
+    let original = fs::read_to_string(&file).unwrap();
+    fs::write(file, format!("sqlite_home = 'separate-state'\n{original}")).unwrap();
+    super::paid_sign_in::trust_hooks(&core, &target);
+    target.reading(&core, 20, now() + FIVE_HOURS);
+    source.reading(&core, 100, now() + FIVE_HOURS);
+
+    let args = json!({"terminal_id":terminal["id"], "expect_generation":terminal["generation"],
+        "to_account_id":target.id});
+    let preview = owner.req("account.move.preview", args.clone()).await;
+    let response = owner.mutation("account.move", args, Uuid::now_v7()).await;
+    assert_eq!(
+        ok(&preview)["billing_route_verified"],
+        false,
+        "a move with separate SQLite history must be unverified: preview {preview}, move {response}"
+    );
+    assert_eq!(
+        response["error"]["code"], "move_not_supported",
+        "{response}"
+    );
+    assert_eq!(
+        response["error"]["details"]["reason"], "plain_home",
+        "{response}"
+    );
+    assert!(
+        move_states(&core, terminal).is_empty(),
+        "a move was recorded"
+    );
+    assert!(launches.try_recv().is_err(), "Codex launched on the target");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_move_refuses_a_separate_sqlite_home_on_the_source() {
+    a_codex_move_refuses_separate_history(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_move_refuses_a_separate_sqlite_home_on_the_target() {
+    a_codex_move_refuses_separate_history(false).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_question_on_a_closed_task_does_not_block_the_next_dispatch() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);

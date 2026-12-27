@@ -320,11 +320,16 @@ export function createCoreUsageSource(
         mark(id, state);
         pump();
       };
-      client.request("account.read_limits", { account_id: id }).then(
-        () => done(null),
-        // A lost connection says nothing about the account.
-        (error: unknown) => done(error instanceof CoreError ? "failed" : null),
-      );
+      client
+        .request("account.read_limits", { account_id: id }, undefined, {
+          background: true,
+        })
+        .then(
+          () => done(null),
+          // A lost connection says nothing about the account.
+          (error: unknown) =>
+            done(error instanceof CoreError ? "failed" : null),
+        );
     }
   }
   function queue(client: CoreClient, id: string, active: () => boolean) {
@@ -355,6 +360,8 @@ export function createCoreUsageSource(
           client.request(
             "usage.limits",
             projectId === null ? {} : { project_id: projectId },
+            undefined,
+            { background: true },
           ),
         rule: createLimitsRule,
         next: (result) => delayUntil(result.as_of, result.next_change_at),
@@ -394,7 +401,8 @@ export function createCoreUsageSource(
         args,
         minMs: LEDGER_MS,
         subscribe: ({ filter }) => ledgerTopics(filter?.project_id),
-        ask: (client, asked) => client.request("usage.spend", asked),
+        ask: (client, asked) =>
+          client.request("usage.spend", asked, undefined, { background: true }),
         rule: createLedgerRule,
         next: (result) => {
           // An archived month has already ended. Its retention boundary can
@@ -425,7 +433,10 @@ export function createCoreUsageSource(
             scope.topics.push("tasks");
           return scope;
         },
-        ask: (client, asked) => client.request("usage.models", asked),
+        ask: (client, asked) =>
+          client.request("usage.models", asked, undefined, {
+            background: true,
+          }),
         rule: () => {
           const ledger = createLedgerRule();
           return {

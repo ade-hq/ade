@@ -112,6 +112,9 @@ const tokenCount = (count: number) =>
 
 /** «в 14:00» today, «12 дек., 14:00» on another day. */
 const at = (iso: string) => (isToday(iso) ? `в ${moment(iso)}` : moment(iso));
+const weeklyQuotaLeft = (week: number) =>
+  `осталось ${percentOf(Math.max(0, 100 - week))} недели`;
+
 /** The same of a `moment` that is ready. */
 const atReady = (time: string) =>
   /^\d{2}:\d{2}$/.test(time) ? `в ${time}` : time;
@@ -1103,6 +1106,30 @@ export const ru: typeof en = {
       vendor_limit_unknown: "Текущий лимит подписки неизвестен.",
       account_held: "Аккаунт на паузе",
     } as Partial<Record<string, string>>,
+    limitLeft: {
+      week: "неделя",
+      fiveHours: "5 часов",
+      day: "день",
+      month: "месяц",
+      left: (windows: string) => `Осталось: ${windows}`,
+      lessThanOne: `меньше ${percentOf(1)}`,
+      reached: "Лимит исчерпан",
+      reachedWindow: (window: string) => `Лимит исчерпан (${window})`,
+      reset: (iso: string, now: number) => {
+        const time = moment(iso, new Date(now)).replace(
+          /,? (\d{2}:\d{2})$/,
+          " в $1",
+        );
+        return `сброс ${atReady(time).replace(/в (?=\d{2}:\d{2}$)/, "в\u00a0")}`;
+      },
+      unknown: "Лимит неизвестен",
+      awaitingReading: "Лимит сбросился, ждём новых данных",
+      asOf: (line: string, iso: string, now: number) =>
+        `${line} · на ${moment(iso, new Date(now))}`,
+      apiKey: "Оплата по ключу",
+      now: (account: string, line: string) => `Сейчас: ${account}, ${line}`,
+      weekLeft: weeklyQuotaLeft,
+    },
     /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
     launchAccount: {
       byPlan: (account: string) => `Автоматически: «${account}»`,
@@ -1449,7 +1476,6 @@ export const ru: typeof en = {
     pickAccount: "Выберите аккаунт",
     defaultAccount: (label: string | null) =>
       label ? `По умолчанию · ${label}` : "По умолчанию",
-    limitLine: (value: string) => `Лимит: ${value}`,
     context: "Контекст",
     resume: "Продолжить эту сессию",
     fresh: "Новая сессия с передачей контекста",
@@ -2960,7 +2986,14 @@ export const ru: typeof en = {
     more: "Показать ещё",
     loadFailed: "Не удалось загрузить раздел.",
     emptyProposals: "Здесь пока нет предложений.",
+    emptyProposalsHelp:
+      "Здесь команда спрашивает вас, когда выбрать должны вы: варианты и кнопки ответа. Пока вопросов нет.",
     emptyDecisions: "Здесь пока нет решений.",
+    emptyCurrentDecisions:
+      "Здесь хранятся ваши решения, вашими словами, чтобы агенты не спрашивали об одном и том же. Они появляются, когда PM записывает их из разговора с вами. Если какого-то нет, попросите PM его записать.",
+    emptyWithdrawnDecisions: "Отозванных решений нет.",
+    importEmptyHint: (button: string) =>
+      `Если команда вела предложения и решения в файлах до adehq, их перенесёт кнопка «${button}».`,
     current: "Действующие",
     withdrawn: "Отозванные",
     decisionHistory: "История решения",
@@ -4353,8 +4386,7 @@ export const ru: typeof en = {
         "Занятость как в «Лимитах», вместе с ролями, уже выбранными для нового проекта.",
       usage: (fiveHour: number, week: number) =>
         `5 ч: ${percentOf(fiveHour)} · неделя: ${percentOf(week)}`,
-      left: (week: number) =>
-        `осталось ${percentOf(Math.max(0, 100 - week))} недели`,
+      left: weeklyQuotaLeft,
       spent: (reset: string | null) =>
         reset ? `лимит исчерпан, сброс ${atReady(reset)}` : "лимит исчерпан",
       noAccounts: (program: string) =>
@@ -6641,6 +6673,14 @@ export const ru: typeof en = {
       held: "Аккаунт на паузе",
       overloaded: "Модель сейчас перегружена у поставщика",
       paused: "Проект на паузе",
+      limitsUnknown: "Лимиты ещё не проверены",
+      noRoom: "Не хватает свободного лимита",
+      reserveReached: "Остался только запас этого аккаунта",
+      newWorkerRoom: "Остаток лимита оставлен уже работающим агентам",
+      burstCap: "За 20 минут здесь запущено много агентов, новый чуть позже",
+      homeMissing: "Папка аккаунта не найдена",
+      homeChanged: "Папка аккаунта заменена",
+      noEligibleOption: "Сейчас ни одна модель этого аккаунта не подходит",
       noCandidate: "Нет доступного аккаунта",
       resume: (program: string | undefined) =>
         program

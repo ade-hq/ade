@@ -10,6 +10,7 @@ import {
   createUniqueId,
   onCleanup,
   onSettled,
+  untrack,
 } from "solid-js";
 import { revealQuietly } from "../actions/arrival";
 import { notConnected } from "../data/start-reason";
@@ -20,6 +21,7 @@ import type {
   Common_Waits,
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
+import { createReadPacer } from "../usage/refresh";
 import { asksInTerminal, type questionTaps } from "./keys";
 
 const text = strings.terminal.answer;
@@ -206,33 +208,70 @@ export function AnswerStrip(props: {
   );
   const [told, setTold] = createSignal<"sent" | "late">();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let reads = 0;
+  let reads: ReturnType<typeof createReadPacer> | undefined;
+  let lastWait: Common_Waits | undefined;
+  let answered = 0;
   let shownNow = true;
   onCleanup(() => {
     shownNow = false;
     clearTimeout(timer);
   });
 
-  async function read(client: CoreClient, terminal_id: string) {
-    const mine = ++reads;
-    const next = await client.request("agent.question", { terminal_id }).then(
-      ({ question }) => question,
-      () => null,
-    );
-    if (mine === reads) setQuestion(next);
+  function update(waits: Common_Waits | undefined) {
+    const first = !asksInTerminal(lastWait) || lastWait?.id !== waits?.id;
+    lastWait = waits;
+    if (first || !asksInTerminal(waits)) setQuestion(null);
+    if (asksInTerminal(waits)) void reads?.poke(!first);
   }
 
-  // Every update of the tab brings a new `waits`: the core sends one when the
-  // question or the number of the others has changed.
   createEffect(
-    () => [props.client, props.terminalId, props.waits] as const,
-    ([client, id, waits]) => {
-      if (asksInTerminal(waits)) {
-        void read(client, id);
-        return;
-      }
-      reads++;
+    () => [props.client, props.terminalId] as const,
+    ([client, terminal_id]) => {
+      const visit = new AbortController();
+      const { signal } = visit;
+      const pacer = createReadPacer(0, async (background) => {
+        const waiting = untrack(() => props.waits);
+        const beforeAnswer = answered;
+        if (!asksInTerminal(waiting)) return;
+        const next = await client
+          .request("agent.question", { terminal_id }, undefined, {
+            background,
+            read: true,
+            signal,
+          })
+          .then(
+            ({ question }) => question,
+            (error: unknown) =>
+              error instanceof CoreError && error.code === "not_found"
+                ? null
+                : undefined,
+          );
+        if (next === undefined) return;
+        const current = untrack(() => props.waits);
+        if (
+          !signal.aborted &&
+          beforeAnswer === answered &&
+          asksInTerminal(current) &&
+          current?.id === waiting?.id
+        )
+          setQuestion(next);
+      });
+      reads = pacer;
+      lastWait = undefined;
       setQuestion(null);
+      update(untrack(() => props.waits));
+      return () => {
+        reads = undefined;
+        pacer.stop();
+        visit.abort();
+      };
+    },
+  );
+  // An update can change the question or the number waiting after it.
+  createEffect(
+    () => props.waits,
+    (waits) => {
+      if (waits !== lastWait) update(waits);
     },
   );
 
@@ -263,8 +302,10 @@ export function AnswerStrip(props: {
     choice: string,
   ): Promise<"silent" | undefined> {
     const { client, terminalId: terminal_id } = props;
-    const close = () =>
+    const close = () => {
+      answered++;
       setQuestion((now) => (now?.id === asked.id ? null : now));
+    };
     try {
       await client.request("agent.answer", {
         terminal_id,
@@ -276,7 +317,8 @@ export function AnswerStrip(props: {
       if (!shownNow) return undefined;
       tell("late");
       close();
-      void read(client, terminal_id);
+      if (client === props.client && terminal_id === props.terminalId)
+        void reads?.poke(false);
       return undefined;
     }
     if (!shownNow) return undefined;

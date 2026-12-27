@@ -19,7 +19,7 @@ import {
 import { Portal } from "@solidjs/web";
 import { ProjectsSourceContext, takesOver } from "../data/projects-source";
 import { notConnected } from "../data/start-reason";
-import type { CoreClient } from "../ipc/client";
+import { CoreSilent, type CoreClient } from "../ipc/client";
 import { utf8 } from "../ipc/wire";
 import type { Common_AdapterState, Common_Waits } from "../ipc/wire.generated";
 import { OutputActions } from "../output/OutputActions";
@@ -116,6 +116,7 @@ export function TerminalView(props: {
 }) {
   /** Nobody was asked for the terminal: there is no connection. */
   const [cutOff, setCutOff] = createSignal(false);
+  const [silent, setSilent] = createSignal(false);
   const [status, setStatus] = createSignal<Status>(
     props.initiallyDetached ? "detached" : "attaching",
   );
@@ -788,6 +789,7 @@ export function TerminalView(props: {
         (state, error) => {
           if (next !== attachment) return;
           setCutOff(state === "error" && notConnected(error));
+          setSilent(state === "error" && error instanceof CoreSilent);
           const previous = status();
           if (state === "attaching") lastWanted = undefined;
           setStatus(state);
@@ -1062,7 +1064,9 @@ export function TerminalView(props: {
             <p class="terminal-empty" role="status">
               {cutOff() && !ended()
                 ? strings.handover.disconnected
-                : strings.terminal.emptyScreen[ended() ? "ended" : status()]}
+                : silent() && !ended() && status() === "error"
+                  ? strings.core.noCore.desktop.no_answer[0]
+                  : strings.terminal.emptyScreen[ended() ? "ended" : status()]}
             </p>
           </Show>
           <div

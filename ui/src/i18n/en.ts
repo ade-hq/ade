@@ -104,6 +104,9 @@ const {
 
 /** "at 14:00" today, "Dec 12, 14:00" on another day. */
 const at = (iso: string) => (isToday(iso) ? `at ${moment(iso)}` : moment(iso));
+const weeklyQuotaLeft = (week: number, period = "weekly quota") =>
+  `${percentOf(Math.max(0, 100 - week))} of ${period} left`;
+
 /** The same of a `moment` that is ready. */
 const atReady = (time: string) =>
   /^\d{2}:\d{2}$/.test(time) ? `at ${time}` : time;
@@ -1102,6 +1105,30 @@ export const en = {
       vendor_limit_unknown: "The account's current vendor limit is unknown.",
       account_held: "The account is on hold",
     } as Partial<Record<string, string>>,
+    limitLeft: {
+      week: "week",
+      fiveHours: "5 hours",
+      day: "day",
+      month: "month",
+      left: (windows: string) => `Left: ${windows}`,
+      lessThanOne: `less than ${percentOf(1)}`,
+      reached: "Limit reached",
+      reachedWindow: (window: string) => `Limit reached (${window})`,
+      reset: (iso: string, now: number) => {
+        const time = moment(iso, new Date(now)).replace(
+          /,? (\d{2}:\d{2})$/,
+          " at $1",
+        );
+        return `resets ${atReady(time).replace(/at (?=\d{2}:\d{2}$)/, "at\u00a0")}`;
+      },
+      unknown: "Limit unknown",
+      awaitingReading: "The limit has reset, waiting for new numbers",
+      asOf: (line: string, iso: string, now: number) =>
+        `${line} · as of ${moment(iso, new Date(now))}`,
+      apiKey: "Paid by API key",
+      now: (account: string, line: string) => `Now: ${account}, ${line}`,
+      weekLeft: (used: number) => weeklyQuotaLeft(used, "the week"),
+    },
     /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
     launchAccount: {
       byPlan: (account: string) => `Automatic: “${account}”`,
@@ -1449,7 +1476,6 @@ export const en = {
     pickAccount: "Choose an account",
     defaultAccount: (label: string | null) =>
       label ? `Default · ${label}` : "Default",
-    limitLine: (value: string) => `Limit: ${value}`,
     context: "Context",
     resume: "Continue this session",
     fresh: "New session with the context handed over",
@@ -2956,7 +2982,14 @@ export const en = {
     more: "Show more",
     loadFailed: "Could not load this view.",
     emptyProposals: "No proposals here.",
+    emptyProposalsHelp:
+      "When a choice is yours, the team asks here: the options and buttons to answer. No questions yet.",
     emptyDecisions: "No decisions here.",
+    emptyCurrentDecisions:
+      "Your decisions are kept here, in your own words, so that agents do not ask the same thing twice. They appear when the PM records them from your talks. If one is missing, ask the PM to record it.",
+    emptyWithdrawnDecisions: "No withdrawn decisions.",
+    importEmptyHint: (button: string) =>
+      `If your team kept proposals and decisions in files before adehq, "${button}" brings them in.`,
     current: "Current",
     withdrawn: "Withdrawn",
     decisionHistory: "Decision history",
@@ -4321,8 +4354,7 @@ export const en = {
         "Usage matches Limits and includes the roles already planned for this project.",
       usage: (fiveHour: number, week: number) =>
         `5h: ${percentOf(fiveHour)} · week: ${percentOf(week)}`,
-      left: (week: number) =>
-        `${percentOf(Math.max(0, 100 - week))} of weekly quota left`,
+      left: weeklyQuotaLeft,
       spent: (reset: string | null) =>
         reset ? `limit reached, resets ${atReady(reset)}` : "limit reached",
       noAccounts: (program: string) =>
@@ -6595,6 +6627,15 @@ export const en = {
       held: "Account on hold",
       overloaded: "The provider's model is overloaded right now",
       paused: "The project is paused",
+      limitsUnknown: "Limits have not been checked",
+      noRoom: "Not enough limit left",
+      reserveReached: "Only this account's reserve is left",
+      newWorkerRoom: "The rest of the limit is kept for agents already at work",
+      burstCap:
+        "Many agents were started here within 20 minutes, a new one a little later",
+      homeMissing: "Account folder is missing",
+      homeChanged: "The account's folder was replaced",
+      noEligibleOption: "None of this account's models fits right now",
       noCandidate: "No eligible account",
       resume: (program: string | undefined) =>
         program

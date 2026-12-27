@@ -27,6 +27,7 @@ pub(crate) const NOT_DONE: &str = "Not done: ";
 
 const GIVE: &str = "Give a task the person's exact words (--words) and add no condition to them. A new yes goes there too, at once.";
 const ANSWER: &str = "Begin your answer to the person with what was not done, word for word as ade task show prints it: \"Not done: <what>: <why>\". What you left out of an order yourself stands there too.";
+pub(crate) const RECORD_DECISIONS: &str = "When the owner makes or confirms a decision that will still matter after this task (a rule, a choice, scope, money, a priority), record it in their own words with ade decision add before you reply. Do not record a plain go-ahead for the current step, and never a password or key. Say it is recorded only after the command succeeded.";
 const LAST_MESSAGE: &str =
     "Begin your last message with what you left out: \"Not done: <what>: <why>\".";
 const COMPARE: &str = "Compare the change with the person's words. A part that is missing and not named as not done is a finding.";
@@ -38,7 +39,7 @@ pub(crate) const HAS_A_TEAM: &str = "This project has a team now. What you were 
 /// What a role gets with each of its launches.
 pub(crate) fn launch(set: ControlSet) -> String {
     let own: &[&str] = match set {
-        ControlSet::Pm => &[GIVE, ANSWER],
+        ControlSet::Pm => &[GIVE, ANSWER, RECORD_DECISIONS],
         ControlSet::Lead => &[GIVE],
         ControlSet::Agent => &[LAST_MESSAGE],
         ControlSet::Duty | ControlSet::Worker | ControlSet::Reviewer => &[],
