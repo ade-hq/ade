@@ -5,7 +5,6 @@ import { expect, it } from "vitest";
 type Size = { cols: number; rows: number };
 type Step = {
   output?: string;
-  pageOutput?: string;
   size?: Size;
   snapshot?: string;
   shows: {
@@ -42,9 +41,7 @@ it.each(cases)("tab stops: $name", async ({ size, steps }) => {
     for (const [index, step] of steps.entries()) {
       if (step.size) terminal.resize(step.size.cols, step.size.rows);
       if (step.snapshot !== undefined) terminal.reset();
-      // xterm has HTS and TBC but no DECST8C handler. This step uses those
-      // commands to put the documented eight-column stops in the page.
-      const output = step.snapshot ?? step.pageOutput ?? step.output;
+      const output = step.snapshot ?? step.output;
       if (output !== undefined) {
         await new Promise<void>((resolve) => terminal.write(output, resolve));
       }

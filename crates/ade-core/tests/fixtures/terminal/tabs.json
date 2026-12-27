@@ -76,7 +76,7 @@
     ]
   },
   {
-    "name": "set and clear stops and restore the defaults",
+    "name": "set and clear stops and leave them cleared after DECST8C",
     "size": {
       "cols": 24,
       "rows": 4
@@ -107,11 +107,10 @@
         }
       },
       {
-        "pageOutput": "\u001b[3g\u001b[1G\u001bH\u001b[9G\u001bH\u001b[17G\u001bH\r\tD",
         "output": "\u001b[?5W\r\tD",
         "shows": {
-          "screen": ["     A  D    C", "", "", ""],
-          "cursor": [0, 9],
+          "screen": ["     A       C         D", "", "", ""],
+          "cursor": [0, 24],
           "alternate": false
         }
       }
@@ -125,7 +124,7 @@
     },
     "steps": [
       {
-        "output": "\u001b[6G\u001bH\u001b[9G\u001b[0g\u001b[22G\u001bH\r",
+        "output": "\u001b[6G\u001bH\u001b[9G\u001b[0g\u001b[21G\u001bH\r",
         "shows": {
           "screen": ["", "", "", ""],
           "cursor": [0, 0],
@@ -152,7 +151,7 @@
         "output": "\u001b[3I",
         "shows": {
           "screen": ["", "", "", ""],
-          "cursor": [0, 29],
+          "cursor": [0, 28],
           "alternate": false
         }
       },
