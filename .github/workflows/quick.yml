@@ -115,6 +115,10 @@ jobs:
           node scripts/check-policy.mjs
           node --test scripts/ci/fixtures/package-cache.fixture.mjs
 
+      - name: Prove page side runner routing
+        if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
+        run: python3 scripts/ci/page-side-route.fixture.py
+
       # The same fixtures as in gate.yml's plan; scripts/check-policy.mjs keeps the two equal.
       - name: Prove the gate path map and required job results
         if: steps.lane.outputs.lane == 'quick' || steps.lane.outputs.lane == 'docs'
