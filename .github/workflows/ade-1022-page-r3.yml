@@ -1,0 +1,106 @@
+name: ADE-1022 account plan page r3
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1022-page-r3"]
+
+permissions:
+  contents: read
+
+jobs:
+  page:
+    name: Linux account plan preview and Russian frames
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+
+      - name: Check the new page in Chromium and WebKit and capture two frames
+        id: frames
+        run: |
+          mkdir -p artifacts/ade-1022-frames
+          for engine in chromium webkit; do
+            log="$(mktemp)"
+            bun run e2e:browser --project="$engine" --workers=1 --reporter=list \
+              account-choice.spec.ts --grep 'ADE-1022 r3' 2>&1 | tee "$log"
+            grep -Eq '^[[:space:]]*4 passed' "$log"
+            if [ "$engine" = chromium ]; then
+              find artifacts/browser -type f -name 'ade-1022-ru-*.png' -exec cp {} artifacts/ade-1022-frames/ \;
+            fi
+          done
+          test "$(find artifacts/ade-1022-frames -name '*.png' | wc -l)" -eq 2
+
+      - name: Require three page assertions to fail on the previous UI
+        run: |
+          git restore --source=a3feb258103caae3a90748e035eb61e006c67ea2 -- \
+            ui/src/accounts/{AccountChoiceRow.tsx,AccountPlanEditor.tsx,AccountPlanStatus.tsx,account-choice.ts}
+          bun run build
+          log="$(mktemp)"
+          if bun run e2e:browser --project=chromium --workers=1 --reporter=list \
+            account-choice.spec.ts --grep 'ADE-1022 r3 (waits|shows|uses)' 2>&1 | tee "$log"; then
+            echo "The previous UI passed unexpectedly"
+            exit 1
+          fi
+          grep -Eq '^[[:space:]]*3 failed' "$log"
+          grep -Fq 'the count must wait for the cold catalogue' "$log"
+          grep -Fq 'the row must show the project pause' "$log"
+          grep -Fq 'Папка аккаунта заменена' "$log"
+          git restore --source=HEAD -- ui/src/accounts
+          bun run build
+
+      - name: Check passive, spare, paused and billing previews through core IPC
+        run: |
+          log="$(mktemp)"
+          cargo test --locked -p ade-core --lib \
+            ipc::control::tests::account_plan::shared_codex_home::the_automatic_account_preview_ \
+            -- --test-threads=1 2>&1 | tee "$log"
+          grep -Fq 'test result: ok. 4 passed' "$log"
+
+      - name: Require cold, spare and paused previews to fail on the previous core
+        run: |
+          git restore --source=a3feb258103caae3a90748e035eb61e006c67ea2 -- \
+            crates/ade-core/src/accounts/model_catalog.rs \
+            crates/ade-core/src/accounts/model_catalog/codex.rs \
+            crates/ade-core/src/pty/lifecycle/managed_plan.rs
+          log="$(mktemp)"
+          if cargo test --locked -p ade-core --lib \
+            ipc::control::tests::account_plan::shared_codex_home::the_automatic_account_preview_ \
+            -- --test-threads=1 2>&1 | tee "$log"; then
+            echo "The previous core passed unexpectedly"
+            exit 1
+          fi
+          grep -Fq 'test result: FAILED. 1 passed; 3 failed' "$log"
+          grep -Fq 'the cold catalogue must be pending' "$log"
+          grep -Fq 'an eligible primary or spare must have no refusal' "$log"
+          grep -Fq 'the row must report the pause' "$log"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.frames.outcome == 'success' }}
+        with:
+          name: ade-1022-page-r3-ru
+          path: artifacts/ade-1022-frames
+          if-no-files-found: error
+          retention-days: 7
