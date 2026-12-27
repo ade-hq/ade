@@ -1663,8 +1663,8 @@ async fn the_persons_own_start_on_their_choice_asks_nobody_who_pays() {
 
 /// Event: the computer restarts, and the agent's own account has the token of the person's
 /// subscription. The agent comes back there by itself, as by the plan's own sign-in, where the client
-/// names the token now. Where it names a key, or gives no answer, the stored token starts nobody, and
-/// the agent's row says which of the two it is.
+/// names the token now and the settings name it. Where no settings do, or the client names a key or
+/// gives no answer, the stored token starts nobody, and the agent's row says why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_ended_agent_comes_back_on_its_own_token_only_where_the_client_names_it() {
     let token = ("subscription", "none", Some("oauth_token"));
