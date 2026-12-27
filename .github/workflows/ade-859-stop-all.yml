@@ -86,6 +86,14 @@ jobs:
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
       - *cases
+      - name: Run the existing orderly stop case from the Windows report
+        if: runner.os == 'Windows'
+        run: |
+          name=a_stop_on_record_is_told_anew_only_when_it_ended_with_the_process
+          log="artifacts/ade-859/$name.log"
+          cargo test --locked -p ade-core --lib "$name" -- --test-threads=1 2>&1 | tee "$log"
+          grep -Fx 'running 1 test' "$log"
+          grep -F "$name ... ok" "$log"
       - name: Named stop, synthetic session end and ADE-971 joined publications
         if: runner.os == 'Windows'
         run: |
