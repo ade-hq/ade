@@ -418,15 +418,10 @@ fn an_owned_claude_key_names_settings_with_a_policy_helper() {
         json!({"policyHelper": {"path": VALUE}}).to_string(),
     )
     .unwrap();
+    let mut env = Environment::new();
+    env.set("ProgramFiles", root.join("ProgramFiles"));
     assert_eq!(
-        owned_key_settings(
-            &files.fs,
-            AccountClient::ClaudeCode,
-            root,
-            root,
-            &Environment::new(),
-            &[]
-        ),
+        owned_key_settings(&files.fs, AccountClient::ClaudeCode, root, root, &env, &[]),
         Err(in_file(Kind::Way, &config)),
     );
 }
