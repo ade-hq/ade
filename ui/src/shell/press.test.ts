@@ -22,7 +22,7 @@ function allowed(target: Element, key: string, repeat: boolean) {
   return target.dispatchEvent(Object.assign(event, { key, repeat }));
 }
 
-test.each(["button", "input"])("a %s drops only repeated Enter", () => {
+test("a non-editable control drops only repeated Enter", () => {
   expect(allowed(new Element(), "Enter", true)).toBe(false);
   expect(allowed(new Element(), "Enter", false)).toBe(true);
   expect(allowed(new Element(), "ArrowDown", true)).toBe(true);

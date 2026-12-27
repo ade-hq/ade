@@ -596,7 +596,6 @@ for (const respawn of [false, true]) {
         exact: true,
       });
       await repeatEnterOn(page, press);
-      await expect(press).toBeEnabled();
       expect(
         await page.evaluate(() =>
           Boolean(
@@ -606,6 +605,7 @@ for (const respawn of [false, true]) {
         ),
         "a repeated Enter sent a terminal launch",
       ).toBe(false);
+      await expect(press).toBeEnabled();
       await press.press("Enter");
       await held(page);
       await release(page);
