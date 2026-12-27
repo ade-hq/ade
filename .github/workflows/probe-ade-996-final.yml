@@ -1,0 +1,88 @@
+name: ADE-996 final account plan
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-996-final"]
+
+permissions:
+  contents: read
+
+env:
+  ADE_996_HEAD: a77d32fc21d630d8da5f023776217ed8f74b2e01
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  check:
+    name: Clippy on the exact delivery head
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults: &shell
+      run:
+        shell: bash
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: a77d32fc21d630d8da5f023776217ed8f74b2e01
+          persist-credentials: false
+      - &pin
+        name: Verify the delivery source
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "$ADE_996_HEAD"
+          test -z "$(git status --porcelain)"
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &web
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Clippy with warnings denied
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+
+  account-plan-linux:
+    name: Whole account plan and standing cases (Linux)
+    if: github.repository == 'ade-hq/ade'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    defaults: *shell
+    steps:
+      - *checkout
+      - *pin
+      - *node
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - *web
+      - &whole
+        name: Run and count the whole account plan and standing groups
+        run: |
+          failed=0
+          for suite in ipc::control::tests::account_plan:: agents::standing::tests a_qwen_quota_event_leaves_no_quota_to_ask_for tasks::ended::down::tests; do
+            log="ade-996-${suite//:/-}.log"
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$suite" -- --show-output > "$log" 2>&1 || failed=1
+            grep -aE 'ADE996|^running [0-9]+ tests?$|^test result:|^test .+(status_line_after_the_named_reset|status_line_below_the_project_share|codex_keeps_its_unread_task_at_its_own_limit_on_resume)|panicked at|FAILED|^error' "$log" || true
+            grep -aqE '^running [1-9][0-9]* tests?$' "$log" || failed=1
+          done
+          test "$failed" = 0
+
+  account-plan-windows:
+    name: Whole account plan and standing cases (Windows)
+    if: github.repository == 'ade-hq/ade'
+    needs: check
+    runs-on: windows-2025
+    timeout-minutes: 55
+    defaults: *shell
+    steps:
+      - run: git config --global core.autocrlf false
+      - *checkout
+      - *pin
+      - *node
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - *web
+      - *whole
