@@ -48,7 +48,8 @@ const ASK_AGAIN_MS: [i64; 4] = [5_000, 15_000, 60_000, 300_000];
 /// told that the client is silent, and it is asked on.
 const SILENT_AFTER_MS: i64 = 120_000;
 
-/// How long a person's press waits for a question to the client that is under way.
+/// How long a person's press waits in all: for its turn and for the client's word, whoever asks. The
+/// question itself can last longer, and then goes on without the press.
 const PRESS_WAITS: Duration = Duration::from_secs(30);
 const PRESS_LOOK: Duration = Duration::from_millis(50);
 
@@ -764,6 +765,10 @@ impl Service {
     ) -> std::result::Result<bool, StoreError> {
         let own = (entry.terminal_id.clone(), entry.generation);
         let marks = || self.reopened.lock().expect("reopened poisoned");
+        // A handover or a move takes the agent on, and one that fails leaves it to the next look.
+        if (store.lock().expect("store poisoned")).is_taken_on(&entry.role_id)? {
+            return Ok(false);
+        }
         {
             let mut marks = marks();
             if marks.pressed.contains(&own) {
@@ -791,6 +796,17 @@ impl Service {
         if !marks().asking.insert(account.into()) {
             return None;
         }
+        Some(self.ask_in_turn(store, account, entry))
+    }
+
+    /// The question itself. The caller has put the account under `asking`.
+    fn ask_in_turn(
+        self: &std::sync::Arc<Self>,
+        store: &std::sync::Arc<std::sync::Mutex<Store>>,
+        account: &str,
+        entry: &RestoreRole,
+    ) -> Result<()> {
+        let marks = || self.reopened.lock().expect("reopened poisoned");
         let asked = now();
         let told = self.pty.ask_who_pays(self, store, entry);
         let heard = Heard::of(&told);
@@ -811,10 +827,10 @@ impl Service {
         if heard == Heard::Nothing {
             self.trace("window_close.payer_unanswered");
         }
-        Some(told)
+        told
     }
 
-    /// What the client says, by a question that is under way or by one of the press itself.
+    /// What the client says until then, by a question that is under way or by one of the press itself.
     fn hear_payer(
         self: &std::sync::Arc<Self>,
         store: &std::sync::Arc<std::sync::Mutex<Store>>,
@@ -824,9 +840,17 @@ impl Service {
     ) -> Result<Heard> {
         let marks = || self.reopened.lock().expect("reopened poisoned");
         let ended = || marks().heard.get(account).copied();
-        let before = ended().map_or(0, |(ended, _)| ended);
-        if let Some(told) = self.ask_once(store, account, entry) {
-            return Ok(Heard::of(&told));
+        let (before, asks) = {
+            let mut reopened = marks();
+            let before = reopened.heard.get(account).map_or(0, |(ended, _)| *ended);
+            (before, reopened.asking.insert(account.into()))
+        };
+        if asks {
+            let (service, store) = (self.clone(), store.clone());
+            let (account, entry) = (account.to_owned(), entry.clone());
+            tokio::runtime::Handle::current().spawn_blocking(move || {
+                let _ = service.ask_in_turn(&store, &account, &entry);
+            });
         }
         loop {
             if let Some((_, heard)) = ended().filter(|(ended, _)| *ended > before) {
@@ -845,15 +869,17 @@ impl Service {
 
     /// A person's press is consent only to the words that stood before it (core-ipc.md 4.10). For an
     /// agent that adehq holds back after an opening this waits for its client, and refuses the press
-    /// where the person has not read yet that a key pays or that the client is silent. The agent is the
-    /// press's own until the mark is dropped. Called with no lock held.
+    /// where the answer is worse than what the person has read, by the order of `PayerSeen`. The agent
+    /// is the press's own until the mark is dropped, also where the press takes it to another account,
+    /// client or session, whose own words say who pays. Called with no lock held.
     pub(crate) fn admit_press(
         self: &std::sync::Arc<Self>,
         store: &std::sync::Arc<std::sync::Mutex<Store>>,
         args: &RelaunchArgs,
     ) -> Result<Option<PressedAgent>> {
         let until = Instant::now() + PRESS_WAITS;
-        let seen = args.payer_seen;
+        let has_read = |due| args.payer_seen >= Some(due);
+        let account = (args.account_id.as_deref()).or(args.expect_account_id.as_deref());
         let (mark, opening, entry) = loop {
             let held = {
                 let store = store.lock().expect("store poisoned");
@@ -874,14 +900,17 @@ impl Service {
                         .find(|role| own(&role.terminal_id, &role.role_id, role.generation))?;
                     Some((list.opening?, entry))
                 });
-                let named = args.account_id.as_deref();
-                let label = named.and_then(|id| store.account(id).ok().flatten());
+                let label = account.and_then(|id| store.account(id).ok().flatten());
                 (line, waits, label.map(|row| row.account.label))
             };
             let (line, waits, label) = held;
             let Some((opening, entry)) = waits else {
                 // It waits no more, and who pays can be why.
-                let own = line.filter(|line| label.is_none() || label == line.account_label);
+                let own = line.filter(|line| {
+                    (label.is_none() || label == line.account_label)
+                        && args.client.is_none_or(|client| client == line.client)
+                        && args.handover.is_none()
+                });
                 let Some(line) = own else {
                     return Ok(None);
                 };
@@ -892,17 +921,14 @@ impl Service {
                     RestoreOutcome::PayerHidden { .. } => (PayerSeen::Unknown, "payer_unknown"),
                     _ => return Ok(None),
                 };
-                if seen == Some(due) {
+                if has_read(due) {
                     return Ok(None);
                 }
                 return Err(press_refused(reason, &line));
             };
-            // Another account has its own words on who pays.
-            if (args.account_id.as_deref())
-                .is_some_and(|id| entry.account_id.as_deref() != Some(id))
-            {
-                return Ok(None);
-            }
+            let elsewhere = account.is_some_and(|id| entry.account_id.as_deref() != Some(id))
+                || args.client.is_some_and(|client| client != entry.client)
+                || args.handover.is_some();
             let own = (entry.terminal_id.clone(), entry.generation);
             {
                 let mut reopened = self.reopened.lock().expect("reopened poisoned");
@@ -912,6 +938,9 @@ impl Service {
                         service: self.clone(),
                         own,
                     };
+                    if elsewhere {
+                        return Ok(Some(mark));
+                    }
                     let silent = line.is_some_and(|l| l.outcome == RestoreOutcome::PayerSilent);
                     break (mark, opening, (entry, silent));
                 }
@@ -919,6 +948,9 @@ impl Service {
             // adehq is starting it just now, or another press is.
             self.pty.check_stopping()?;
             if Instant::now() >= until {
+                if elsewhere {
+                    return Ok(None);
+                }
                 let line = self.restore_line(store, &entry, RestoreOutcome::CheckingPayer);
                 return Err(press_refused(
                     "payer_unanswered",
@@ -941,8 +973,8 @@ impl Service {
         loop {
             match self.pty.known_payer(self, store, &entry)? {
                 Known::Agreed => return Ok(Some(mark)),
-                Known::Key if seen == Some(PayerSeen::Key) => return Ok(Some(mark)),
-                Known::Hidden(_) if seen == Some(PayerSeen::Unknown) => return Ok(Some(mark)),
+                Known::Key if has_read(PayerSeen::Key) => return Ok(Some(mark)),
+                Known::Hidden(_) if has_read(PayerSeen::Unknown) => return Ok(Some(mark)),
                 Known::Hidden(paid_elsewhere) => {
                     let line = line(RestoreOutcome::PayerHidden { paid_elsewhere })?;
                     let refused = press_refused("payer_unknown", &line);
@@ -956,7 +988,7 @@ impl Service {
                     settle(Line::Told(line))?;
                     return Err(refused);
                 }
-                Known::Unasked if asked || silent && seen == Some(PayerSeen::Silent) => {
+                Known::Unasked if asked || silent && has_read(PayerSeen::Silent) => {
                     return Ok(Some(mark));
                 }
                 Known::Unasked => {}
@@ -971,6 +1003,7 @@ impl Service {
                     settle(Line::Stands(line))?;
                     return Err(refused);
                 }
+                Heard::Nothing if has_read(PayerSeen::Silent) => return Ok(Some(mark)),
                 Heard::Nothing => {
                     self.tell_silent_account(store, account)
                         .map_err(|_| internal())?;

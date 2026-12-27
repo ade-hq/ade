@@ -2367,7 +2367,7 @@ export type Common_adapter_relaunch_args = {
   handover?: Common_AdapterHandoverRequest;
   recovery_revision?: number;
   go_on?: string;
-  payer_seen?: "checking" | "silent" | "key" | "unknown";
+  payer_seen?: "checking" | "silent" | "unknown" | "key";
 };
 
 export type Common_adapter_relaunch_result = {

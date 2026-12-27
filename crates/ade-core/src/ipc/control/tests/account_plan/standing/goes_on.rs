@@ -729,6 +729,51 @@ async fn a_question_that_stays_silent_holds_a_close_for_a_second_at_most() {
     }
 }
 
+/// Event: the second of the stop is over, something else still holds the store open, and only then the
+/// client answers. The answer is stored, so the trace does not call it dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_that_still_reaches_the_store_of_a_stop_is_not_called_dropped() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
+    let on = (pair.project.as_str(), &pair.first);
+    let _role = idle_role(&core, &mut owner, on, "worker", &["reboot"]).await;
+    client.leaves(&core);
+    let (question, answer) = holds_a_question(&client, &pair.first);
+    let change = |db: &Connection| figures(db, &pair.first, reset, 3 * MINUTE);
+    drop(restarts_after(&mut core, change).await);
+    question.recv_timeout(BOUND).expect("the client was asked");
+    client.goes.store(true, Ordering::SeqCst);
+
+    let service = core.service();
+    let folders = service.accounts.folders.clone();
+    let file = Connection::open(core.db().path().unwrap()).unwrap();
+    let dropped = traced(&core, "account.answer_dropped");
+    let stop = service.pty.park_stop_after_the_wait();
+    let asked = core.lifetime.stop_in_order(Duration::ZERO);
+    assert!(asked.is_err(), "the core has just been asked");
+    assert!(stop.parks_within(BOUND), "the stop has waited");
+    assert!(folders.awaits_answer(), "the wait ended without the answer");
+    assert_eq!(stored_sign_in(&file, &pair.first), "signed_in");
+    answer.send(()).expect("the client is still held");
+    wait("the late answer in the store", || {
+        (stored_sign_in(&file, &pair.first) == "signed_out").then_some(())
+    })
+    .await;
+    stop.open();
+    wait("the word that the store is closed", || {
+        core.lifetime.running().unwrap()?.shutdown_ready
+    })
+    .await;
+    assert_eq!(traced(&core, "account.answer_dropped"), dropped);
+    assert!(folders.wait_idle(BOUND), "a client goes on");
+    drop(service);
+    core.thread.take().unwrap().join().unwrap().unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_retries_an_attempt_that_had_not_proved_its_session() {
     let (mut core, _vendor, mut owner, pair) =

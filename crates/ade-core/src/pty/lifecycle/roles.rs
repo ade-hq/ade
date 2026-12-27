@@ -2107,18 +2107,18 @@ impl Manager {
             }
             (role.project_id, prepare)
         };
-        if prepare {
-            managed_package::prepare(service)?;
-        }
-        if let Some(request) = &args.handover {
-            return self.relaunch_handover(service, store, receipt, args, request);
-        }
         // Before the project's turn: the client can take half a minute, and other agents start meanwhile.
         let _pressed = if by_person {
             service.admit_press(store, args)?
         } else {
             None
         };
+        if prepare {
+            managed_package::prepare(service)?;
+        }
+        if let Some(request) = &args.handover {
+            return self.relaunch_handover(service, store, receipt, args, request);
+        }
         let operations = self.project_role_operations(&project);
         let _order = operations.lock().expect("role operations poisoned");
         let store_handle = store;

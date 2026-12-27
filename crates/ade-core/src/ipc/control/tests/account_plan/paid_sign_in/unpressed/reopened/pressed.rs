@@ -171,6 +171,8 @@ async fn is_told_of_a_key_named_since(client: AccountClient) {
     for seen in [Some("silent"), Some("checking"), Some("unknown"), None] {
         let press = agent.is_pressed(&case, &case.own, seen).await;
         is_told(&press.await.unwrap(), "key_pays");
+        let row = agent.row(&mut owner).await.expect("its row");
+        assert_eq!(row["reason"], "key", "the row says why: {row}");
         case.nobody_launched();
     }
     // The tab says so also after the summary is dismissed.
@@ -196,9 +198,9 @@ async fn a_press_that_has_not_read_of_the_key_starts_nobody_codex() {
 }
 
 /// Event: a setting sends the work to another address, so nobody can say who pays. The row names the file
-/// and no value from it. A press that has not read so starts nobody, and the one that has starts the
-/// agent.
-async fn is_told_that_the_payer_is_hidden(client: AccountClient) {
+/// and no value from it. A press that has not read so starts nobody, and the one that has, or that has
+/// read of a key, which is worse, starts the agent.
+async fn is_told_that_the_payer_is_hidden(client: AccountClient, read: &str) {
     let mut case = Case::of_a_window(client).await;
     let agent = Resting::new(&case, "worker", &case.own).await;
     let _window = case.closes().await;
@@ -228,7 +230,7 @@ async fn is_told_that_the_payer_is_hidden(client: AccountClient) {
         fs::canonicalize(named).unwrap(),
         fs::canonicalize(&file).unwrap()
     );
-    for seen in [None, Some("checking"), Some("silent"), Some("key")] {
+    for seen in [None, Some("checking"), Some("silent")] {
         let press = agent.is_pressed(&case, &case.own, seen).await;
         let answer = press.await.unwrap();
         is_told(&answer, "payer_unknown");
@@ -237,7 +239,7 @@ async fn is_told_that_the_payer_is_hidden(client: AccountClient) {
     }
     assert!(!row.to_string().contains(&value), "{row}");
     assert_eq!(questions(&case.own), asked, "the client cannot tell");
-    let press = agent.is_pressed(&case, &case.own, Some("unknown")).await;
+    let press = agent.is_pressed(&case, &case.own, Some(read)).await;
     case.come_back(&[&agent]).await;
     ok(&press.await.unwrap());
     agent.waits_no_more(&mut owner).await;
@@ -245,12 +247,17 @@ async fn is_told_that_the_payer_is_hidden(client: AccountClient) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_setting_that_hides_who_pays_is_named_and_starts_nobody_unread_claude() {
-    is_told_that_the_payer_is_hidden(AccountClient::ClaudeCode).await;
+    is_told_that_the_payer_is_hidden(AccountClient::ClaudeCode, "unknown").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_that_has_read_of_a_key_starts_also_where_a_setting_hides_who_pays() {
+    is_told_that_the_payer_is_hidden(AccountClient::ClaudeCode, "key").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_setting_that_hides_who_pays_is_named_and_starts_nobody_unread_codex() {
-    is_told_that_the_payer_is_hidden(AccountClient::Codex).await;
+    is_told_that_the_payer_is_hidden(AccountClient::Codex, "unknown").await;
 }
 
 /// Event: the person closes adehq while a press still waits for the client. The press starts nobody, and
@@ -305,4 +312,157 @@ async fn the_rows_begin_with_the_agent_that_needs_the_person() {
     assert_eq!(shown[1]["role_id"], checked.started["role"]["id"]);
     fs::remove_file(case.other.home.join(HANGS)).unwrap();
     case.come_back(&[&checked]).await;
+}
+
+/// Event: the row still says that the client is silent, and adehq has the client's word by now: the
+/// plan pays. Nothing worse than the row said stands in the way, so the session goes on once and no
+/// second press is asked for. The press itself can come after adehq's own start of the agent, and is
+/// told so.
+async fn needs_one_press_where_the_plan_pays(client: AccountClient) {
+    let mut case = Case::of_a_window(client).await;
+    let agent = Resting::new(&case, "worker", &case.own).await;
+    let _window = case.closes().await;
+    case.since_the_reading(&case.own, Now::Plan);
+    signs_in_with(&case, methods(client).0);
+    hangs_at_the_opening(&mut case).await;
+    let mut owner = case.core.owner().await;
+    agent.is_silent(&case, &mut owner).await;
+    let held = case.core.service().hold_outcome();
+    answers(&case);
+    is_held(&held).await;
+    assert_eq!(agent.shown(&mut owner).await.as_deref(), Some(WAITS[1]));
+    let press = agent.is_pressed(&case, &case.own, Some("silent")).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    is_let_go(&held).await;
+    let answer = press.await.unwrap();
+    println!("{client:?}, the press beside the plan's start: {answer}");
+    let code = &answer["error"]["code"];
+    assert!(
+        answer["ok"] == true || code == "generation_mismatch",
+        "{answer}"
+    );
+    case.come_back(&[&agent]).await;
+    let row = agent.shown(&mut owner).await;
+    assert!(!matches!(
+        row.as_deref(),
+        Some("payer_silent" | "unavailable")
+    ));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    case.nobody_launched();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_press_is_enough_where_the_plan_pays_claude() {
+    needs_one_press_where_the_plan_pays(AccountClient::ClaudeCode).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_press_is_enough_where_the_plan_pays_codex() {
+    needs_one_press_where_the_plan_pays(AccountClient::Codex).await;
+}
+
+/// Event: a press waits for the client. The same request comes once more, as after a lost connection, and
+/// so does a second press. The agent starts once: the repeated request gets the answer of the first one,
+/// and the second press is told that the agent has started meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeated_request_and_a_second_press_start_the_agent_once() {
+    let client = AccountClient::ClaudeCode;
+    let mut case = Case::of_a_window(client).await;
+    let agent = Resting::new(&case, "worker", &case.own).await;
+    let _window = case.closes().await;
+    case.since_the_reading(&case.own, Now::Plan);
+    signs_in_with(&case, methods(client).0);
+    let asked = hangs_at_the_opening(&mut case).await;
+    let press = json!({"role_id": agent.started["role"]["id"], "expect_generation": 1,
+        "grace_ms": 0, "session": "resume", "account_id": case.own.id, "payer_seen": "checking"});
+    let first = Uuid::now_v7();
+    let mut presses = Vec::new();
+    for id in [first, first, Uuid::now_v7()] {
+        let (mut owner, press) = (case.core.owner().await, press.clone());
+        presses.push(tokio::spawn(async move {
+            owner.mutation("agent.relaunch", press, id).await
+        }));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert!(
+        presses.iter().all(|press| !press.is_finished()),
+        "they wait"
+    );
+    case.nobody_launched();
+    answers(&case);
+    case.come_back(&[&agent]).await;
+    let mut told = Vec::new();
+    for press in presses {
+        told.push(press.await.unwrap());
+    }
+    println!("three requests: {told:?}");
+    assert_eq!(ok(&told[0])["terminal"]["generation"], 2);
+    assert_eq!(ok(&told[1])["terminal"]["generation"], 2);
+    assert_eq!(told[2]["error"]["code"], "generation_mismatch");
+    assert_eq!(questions(&case.own), asked, "one question for all of them");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    case.nobody_launched();
+}
+
+/// Event: two presses on one agent, one behind the other, and the client says nothing to anybody. The
+/// second one would wait for its turn and then for a question of its own. Each ends within half a
+/// minute in all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_waits_for_half_a_minute_in_all() {
+    let mut case = Case::of_a_window(AccountClient::ClaudeCode).await;
+    let agent = Resting::new(&case, "worker", &case.own).await;
+    let _window = case.closes().await;
+    case.since_the_reading(&case.own, Now::Plan);
+    hangs_at_the_opening(&mut case).await;
+    let mut ends = Vec::new();
+    for _ in 0..2 {
+        let since = Instant::now();
+        let press = agent.is_pressed(&case, &case.own, Some("checking")).await;
+        ends.push(tokio::spawn(async move {
+            (press.await.unwrap(), since.elapsed())
+        }));
+    }
+    for end in ends {
+        let (answer, took) = end.await.unwrap();
+        println!("a press on an agent of a silent client: {took:?}, {answer}");
+        is_told(&answer, "payer_unanswered");
+        assert!(took < Duration::from_secs(33), "{took:?}");
+    }
+    case.nobody_launched();
+    answers(&case);
+}
+
+/// Event: the person hands an agent that waits over to another account and has not confirmed that yet,
+/// and its client names the plan. The old session does not start beside the handover. Once the person
+/// has cancelled it, the session goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_handover_keeps_the_old_session_down() {
+    let client = AccountClient::ClaudeCode;
+    let mut case = Case::of_a_window(client).await;
+    let agent = Resting::new(&case, "worker", &case.own).await;
+    let _window = case.closes().await;
+    case.since_the_reading(&case.own, Now::Plan);
+    signs_in_with(&case, methods(client).0);
+    hangs_at_the_opening(&mut case).await;
+    pack_git(&case.core, true);
+    let role = agent.started["role"]["id"].clone();
+    let press = json!({"role_id": role, "expect_generation": 1, "session": "new", "wait_ms": 0,
+        "account_id": case.other.id, "handover": {"note": "skip", "confirm": true}});
+    let mut owner = case.core.owner().await;
+    let handed = owner
+        .mutation("agent.relaunch", press, Uuid::now_v7())
+        .await;
+    let handover = ok(&handed)["handover"].clone();
+    assert_eq!(handover["phase"], "confirming", "{handover}");
+    answers(&case);
+    // Several looks, one a second, with the plan's word there.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    case.nobody_launched();
+    let cancel = json!({"role_id": role, "action": "cancel", "handover_id": handover["id"]});
+    let cancelled = owner
+        .mutation("agent.handover_confirm", cancel, Uuid::now_v7())
+        .await;
+    ok(&cancelled);
+    case.come_back(&[&agent]).await;
+    assert_eq!(agent.line(&case.core).await, "continued");
 }

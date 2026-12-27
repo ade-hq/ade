@@ -1137,6 +1137,11 @@ impl Manager {
         self.park(&format!("{terminal}/left-out"))
     }
 
+    /// Holds a stop of the core after its wait for the answers that are owed, with the store open.
+    pub(crate) fn park_stop_after_the_wait(&self) -> Arc<Gate> {
+        self.park("stop/after-the-wait")
+    }
+
     fn park(&self, id: &str) -> Arc<Gate> {
         let gate = Arc::new(Gate::default());
         let mut parked = self.standing.parked.lock().expect("gates poisoned");
@@ -1144,7 +1149,7 @@ impl Manager {
         gate
     }
 
-    pub(super) fn pass_gate(&self, id: &str) {
+    pub(crate) fn pass_gate(&self, id: &str) {
         let mut parked = self.standing.parked.lock().expect("gates poisoned");
         let gate = parked.remove(id);
         drop(parked);

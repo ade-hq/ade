@@ -3362,7 +3362,7 @@
         },
         "payer_seen": {
           "description": "What the person read of who pays when they pressed, for an agent that adehq holds back after an opening (core-ipc.md 4.10). Only in a person's request.",
-          "enum": ["checking", "silent", "key", "unknown"]
+          "enum": ["checking", "silent", "unknown", "key"]
         }
       },
       "additionalProperties": false

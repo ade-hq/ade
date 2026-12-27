@@ -1512,10 +1512,14 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         let folders = service.accounts.folders.clone();
         if folders.awaits_answer() {
             service.trace("account.answer_awaited");
+            // One that comes later still reaches the store while that is open (`closing`).
             let waited = tokio::task::spawn_blocking(move || folders.wait_answers(drained_by));
-            if !waited.await.unwrap_or(false) {
-                // The next core asks again before it starts anybody by that answer.
-                service.trace("account.answer_dropped");
+            let _ = waited.await;
+            #[cfg(test)]
+            {
+                let service = service.clone();
+                let held = move || service.pty.pass_gate("stop/after-the-wait");
+                let _ = tokio::task::spawn_blocking(held).await;
             }
         }
         if let Some(endpoint) = remote {
@@ -1574,6 +1578,11 @@ fn closing(
     };
     let (guard, folders, failed) = (guard.clone(), folders.clone(), trace.clone());
     let word = move || {
+        // The store has closed, so an answer that is still owed cannot reach it. The next core asks
+        // again before it starts anybody by that answer.
+        if folders.awaits_answer() {
+            failed("account.answer_dropped");
+        }
         let held_client =
             (folders.still_running()).and_then(|client| {
                 match serde_json::to_value(client).ok()? {

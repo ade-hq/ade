@@ -701,6 +701,8 @@ export type ControlSetup = {
     | "wait_over"
     | "local_server"
     | "no_account"
+    /** core-ipc 4.10: nothing starts, and the agent's row says by then that a key pays. */
+    | "key_pays"
     | { held: string; account: string }
   )[];
   /** Hold relaunch requests until the case lets the core answer. */
@@ -1878,6 +1880,18 @@ function controlBridge(setup: BridgeSetup) {
           });
         if (launch === "wait_over")
           return refuse(id, "conflict", { reason: "wait_over" });
+        if (launch === "key_pays") {
+          setup.restoreSummary = setup.restoreSummary?.map((entry) =>
+            entry.role_id === args.role_id
+              ? { ...entry, state: "unavailable", reason: "key" }
+              : entry,
+          );
+          publish("core.updated", status);
+          return refuse(id, "conflict", {
+            reason: "key_pays",
+            client: "claude_code",
+          });
+        }
         if (launch !== "started" && launch !== "spawn_failed")
           return refuse(id, "unavailable", {
             what: "managed_dialogue",

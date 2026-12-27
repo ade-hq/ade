@@ -1,7 +1,7 @@
 // ADE-1004: what the person sees of an agent that waits, after adehq was opened again, until its
 // client has said who pays. Which line stands when is in the core's cases. The core is the bridge of
 // `control-core.ts`.
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
 import type {
@@ -18,6 +18,7 @@ import {
   terminals,
   workerRole,
   workerTerminal,
+  type ControlSetup,
 } from "./support/control-core";
 import { nothingWaits } from "./support/waiting-core";
 
@@ -160,6 +161,58 @@ for (const { width, language } of views)
       },
     );
 
+/** The tab of the stopped agent with this row, opened from the summary at 390 px in Russian. */
+async function opensTheTab(
+  page: Page,
+  row: Session_RestoreEntry,
+  says: string,
+  launches: ControlSetup["launches"],
+) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() =>
+    localStorage.setItem("ade.ui.language.v1", "ru"),
+  );
+  const setup = nothingWaits();
+  setup.waiting.terminals = [stopped];
+  await addControlCore(page, {
+    available: true,
+    sessions: [],
+    consents: [],
+    launches,
+    roles: roles.map((role) =>
+      role.id === workerRole
+        ? {
+            ...role,
+            state: "ended" as const,
+            control: { ...role.control!, launch: null },
+          }
+        : role,
+    ),
+    restoreSummary: [row],
+    ...setup,
+  });
+  await page.goto("/?section=overview");
+  await page
+    .locator(".section-page .restore-summary")
+    .getByRole("link")
+    .filter({ hasText: says })
+    .click();
+  const tab = page.locator(".project-panel-terminals");
+  return {
+    words: tab.locator(".restore-tab-note p"),
+    anyway: tab.getByRole("button", {
+      name: ru.windowClose.continueAnyway,
+      exact: true,
+    }),
+  };
+}
+
+/** What each press told the core that the person had read. */
+const wordsRead = async (page: Page) =>
+  (await controlRequests(page))
+    .filter(({ op }) => op === "agent.relaunch")
+    .map(({ args }) => ({ role: args.role_id, read: args.payer_seen }));
+
 /** Event: the project's settings hide who pays, and the person starts the agent all the same. */
 test(
   "a hidden payer is named with its file, and the press says that it was read",
@@ -169,64 +222,60 @@ test(
       kind: "address" as const,
       path: "/work/team/.claude/settings.json",
     };
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.addInitScript(() =>
-      localStorage.setItem("ade.ui.language.v1", "ru"),
+    const says = ru.windowClose.payerHidden("Personal");
+    const { words, anyway } = await opensTheTab(
+      page,
+      {
+        ...line("payer_hidden"),
+        account_label: "Personal",
+        paid_elsewhere: named,
+      },
+      says,
+      ["started"],
     );
-    const setup = nothingWaits();
-    setup.waiting.terminals = [stopped];
-    await addControlCore(page, {
-      available: true,
-      sessions: [],
-      consents: [],
-      launches: ["started"],
-      roles: roles.map((role) =>
-        role.id === workerRole
-          ? {
-              ...role,
-              state: "ended" as const,
-              control: { ...role.control!, launch: null },
-            }
-          : role,
-      ),
-      restoreSummary: [
-        {
-          ...line("payer_hidden"),
-          account_label: "Personal",
-          paid_elsewhere: named,
-        },
-      ],
-      ...setup,
-    });
-    await page.goto("/?section=overview");
-    await page
-      .locator(".section-page .restore-summary")
-      .getByRole("link")
-      .filter({ hasText: ru.windowClose.payerHidden("Personal") })
-      .click();
-    const tab = page.locator(".project-panel-terminals");
-    await expect(tab.locator(".restore-tab-note p")).toHaveText([
-      ru.windowClose.payerHidden("Personal"),
-      ru.waiting.payer.notStarted(named),
-    ]);
-    const button = tab.getByRole("button", {
-      name: ru.windowClose.continueAnyway,
-      exact: true,
-    });
-    await expect(button).toBeInViewport({ ratio: 1 });
+    await expect(words).toHaveText([says, ru.waiting.payer.notStarted(named)]);
+    await expect(anyway).toBeInViewport({ ratio: 1 });
     await shot(page, {
       path: info.outputPath("ade-1004-payer_hidden-tab-ru-390.png"),
       animations: "disabled",
     });
-    await button.click();
+    await anyway.click();
     await expect
-      .poll(async () =>
-        (await controlRequests(page))
-          .filter(({ op }) => op === "agent.relaunch")
-          .map(({ args }) => args),
-      )
-      .toMatchObject([
-        { role_id: workerRole, session: "resume", payer_seen: "unknown" },
+      .poll(() => wordsRead(page))
+      .toEqual([{ role: workerRole, read: "unknown" }]);
+  },
+);
+
+/**
+ * Event: the row says that the client is silent, the person presses all the same, and by then the client
+ * has named a key. Nothing starts, and the row says why at once, with the button for the next press.
+ */
+test(
+  "a press refused for a key turns the row into the words about the key",
+  { tag: "@chromium" },
+  async ({ page }, info) => {
+    const says = ru.windowClose.payerSilent("Claude Code");
+    const { words, anyway } = await opensTheTab(
+      page,
+      line("payer_silent"),
+      says,
+      ["key_pays", "started"],
+    );
+    await expect(words).toHaveText([says]);
+    await anyway.click();
+    await expect(words).toHaveText([ru.windowClose.keyPays]);
+    await expect(anyway).toBeEnabled();
+    await expect(anyway).toBeInViewport({ ratio: 1 });
+    await shot(page, {
+      path: info.outputPath("ade-1004-key-after-press-tab-ru-390.png"),
+      animations: "disabled",
+    });
+    await anyway.click();
+    await expect
+      .poll(() => wordsRead(page))
+      .toEqual([
+        { role: workerRole, read: "silent" },
+        { role: workerRole, read: "key" },
       ]);
   },
 );

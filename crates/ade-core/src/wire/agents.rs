@@ -874,13 +874,15 @@ pub struct RelaunchArgs {
     pub payer_seen: Option<PayerSeen>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// What a row says of who pays, from the best word to the worst. A press is consent to the word that it
+/// read and to every one before it, so the order here is the rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PayerSeen {
     Checking,
     Silent,
-    Key,
     Unknown,
+    Key,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

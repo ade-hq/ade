@@ -238,6 +238,11 @@ impl Store {
         )
     }
 
+    /// Whether a handover or an account move of the role has begun and not ended.
+    pub(crate) fn is_taken_on(&self, role_id: &str) -> Result<bool, StoreError> {
+        Ok(self.unfinished_handover(role_id)?.is_some() || self.running_move(role_id)?.is_some())
+    }
+
     pub fn running_moves(&self) -> Result<Vec<MoveRecord>, StoreError> {
         read_many(
             &self.connection,

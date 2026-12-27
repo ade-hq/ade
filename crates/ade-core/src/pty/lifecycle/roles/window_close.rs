@@ -491,6 +491,10 @@ impl Manager {
             {
                 return told(RestoreOutcome::Unavailable { reason: None });
             }
+            // It has begun since the look was made, and it holds the project's turn only at times.
+            if entry.waits && store.is_taken_on(&role.id).map_err(store_failure)? {
+                return Ok(Returned::Waits);
+            }
             let location = role_location(service, &store, &project.id, &role_cwd(&row))?;
             if location.cwd != row.cwd_canonical {
                 return told(RestoreOutcome::Unavailable { reason: None });
