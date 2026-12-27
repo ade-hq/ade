@@ -90,7 +90,7 @@ index b6476b868..9f320f964 100644
          "asked": { "description": "left_on_limit: the refusal of a person's move asked the account then. no_room: it answered in full and showed no room. no_answer: no whole answer came. Absent for a move that adehq makes.", "enum": ["no_room", "no_answer"] }
        }
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/kept_reserve.rs b/crates/ade-core/src/ipc/control/tests/account_plan/kept_reserve.rs
-index 9d1be77ae..98b974be4 100644
+index 9d1be77ae..99bcbca3b 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/kept_reserve.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/kept_reserve.rs
 @@ -577,3 +577,478 @@ async fn an_account_whose_model_is_overloaded_too_is_tried_after_the_later_end()
@@ -294,12 +294,12 @@ index 9d1be77ae..98b974be4 100644
 +        if on_reset == Some(true) {
 +            recovery_waits(&core).await;
 +            ends(&core, agent.terminal(), || {});
-+            let tab = shows(&mut owner, &agent.pair.project, agent.terminal(), |skip| {
-+                skip["account_id"] == second.id && skip["until"].is_null()
-+            })
-+            .await;
 +            looks(&core).await;
-+            assert!(!tab.to_string().contains("unread_since"), "{tab}");
++            looks(&core).await;
++            let left = kept(&core, agent.terminal());
++            let hour = left.iter().any(|skip| skip["unread_since"].is_string());
++            assert!(!hour, "an hour beside a recovery that is open: {left:?}");
++            assert!(left.iter().all(|skip| skip["until"].is_null()), "{left:?}");
 +            assert_eq!(traced(&core, &[TRIED, UNKNOWN]), 0);
 +            assert_no_launch(&core);
 +
