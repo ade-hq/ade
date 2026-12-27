@@ -123,7 +123,7 @@ impl Service {
                 .seen
                 .get(&row.account.id)
             && key.slot == Some(*slot)
-            && *state != AccountKeyState::Stored
+            && (*state != AccountKeyState::Stored || key.state == AccountKeyState::Locked)
         {
             key.state = *state;
         }
@@ -407,10 +407,18 @@ impl Service {
                 Err(failure) => return Err(vendor_failure(failure)),
             },
             Ok(None) => (Err(unusable(id, "key_missing")), AccountKeyState::Missing),
-            Err(KeyStoreError::Locked) => (
-                Err(store_failure(KeyStoreError::Locked)),
-                AccountKeyState::Locked,
-            ),
+            Err(failure @ KeyStoreError::Locked) => {
+                let _pass = self
+                    .lan
+                    .fence
+                    .pass(principal)
+                    .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
+                if let Some(slot) = key_metadata(&row)?.slot {
+                    self.remember_key_access(id, slot, AccountKeyState::Locked);
+                }
+                self.publish_account(row, false);
+                return Err(store_failure(failure));
+            }
             Err(KeyStoreError::Rejected) => (
                 Err(store_failure(KeyStoreError::Rejected)),
                 AccountKeyState::Rejected,

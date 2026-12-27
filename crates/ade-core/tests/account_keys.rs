@@ -379,6 +379,48 @@ impl Write for WireLog {
 }
 
 #[test]
+fn a_declined_key_check_recovers_on_restart_without_changing_the_last_vendor_reading() {
+    let root = tempfile::tempdir().unwrap();
+    let stand_in = synthetic_key();
+    let vendor = Vendor::openai(vec![(&stand_in, 200)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let added = write(
+        &core,
+        &mut *stream,
+        "account.key_add",
+        Uuid::now_v7(),
+        json!({"client": "codex", "key": stand_in}),
+    );
+    let original = &added["result"]["account"];
+    assert_eq!(original["payer_ref"], "a2d8");
+    let id = &original["id"];
+    machine.set_faults(|faults| faults.secrets.prompt = PromptAnswer::Dismiss);
+    machine.lock_secrets(true);
+    let refused = core.request(
+        &mut *stream,
+        3,
+        "account.key_check",
+        json!({"account_id": id}),
+    );
+    assert_eq!(refused["error"]["details"]["reason"], "store_locked");
+    let locked = core.request(&mut *stream, 4, "account.list", json!({"client": "codex"}));
+    assert_eq!(locked["result"]["accounts"][0]["key"]["state"], "locked");
+    core.stop(&mut *stream);
+    drop(core);
+    machine.lock_secrets(false);
+    let (mut core, _, mut stream) = serve(machine.another_instance(), machine, &vendor);
+    let listed = core.request(&mut *stream, 3, "account.list", json!({"client": "codex"}));
+    let recovered = &listed["result"]["accounts"][0];
+    assert_eq!(
+        recovered["key"], original["key"],
+        "unlocking must recover the saved vendor reading"
+    );
+    assert_eq!(recovered["payer_ref"], original["payer_ref"]);
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
 fn a_cancelled_save_leaves_no_submitted_key_and_the_previous_key_still_works() {
     let log = WireLog::default();
     let writer = log.clone();
