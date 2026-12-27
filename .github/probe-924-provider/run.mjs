@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer as httpServer } from "node:http";
 import { createServer as socketServer } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -140,7 +140,7 @@ async function standIn(key) {
   return { server, count, url: `http://127.0.0.1:${server.address().port}` };
 }
 
-async function helperPeer(root, terminal, key) {
+async function helperPeer(path, terminal, key) {
   const count = { requests: 0 };
   const server = socketServer((socket) => {
     let request = Buffer.alloc(0);
@@ -171,8 +171,8 @@ async function helperPeer(root, terminal, key) {
       }
     });
   });
-  await mkdir(join(root, "run"), { mode: 0o700 });
-  await listen(server, join(root, "run", "core.sock"));
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await listen(server, path);
   return { server, count };
 }
 
@@ -267,9 +267,11 @@ function errorName(error) {
 
 async function diagnoseHelper(helper, report) {
   const root = process.env.ADE_TEST_HOOK_ROOT;
-  const socket = root
-    ? await stat(join(root, "run", "core.sock")).catch(() => null)
-    : null;
+  const runtime = process.env.XDG_RUNTIME_DIR;
+  const path = root
+    ? join(root, "run", "core.sock")
+    : runtime && join(runtime, "ade", "core.sock");
+  const socket = path ? await stat(path).catch(() => null) : null;
   const context = {
     terminal: Boolean(process.env.ADE_TERMINAL_ID),
     generation: Boolean(process.env.ADE_GENERATION),
@@ -303,8 +305,10 @@ async function diagnoseHelper(helper, report) {
   process.exitCode = child.status ?? 1;
 }
 
-async function runCase(binary, helper, mode, { phase, layer, change }) {
-  const label = `${mode} ${phase} ${layer} ${change}`;
+async function runCase(binary, helper, mode, test) {
+  const { phase, layer, change, name, foreignToken } = test;
+  const scenario = name ?? `${phase} ${layer} ${change}`;
+  const label = `${mode} ${scenario}`;
   let step = "case-directory";
   let root;
   let cli;
@@ -324,7 +328,13 @@ async function runCase(binary, helper, mode, { phase, layer, change }) {
     listenServers.push(a.server);
     const b = await standIn(key);
     listenServers.push(b.server);
-    const peer = await helperPeer(root, terminal, key);
+    const runtime = join(root, "run");
+    await mkdir(runtime, { mode: 0o700 });
+    const peer = await helperPeer(
+      join(runtime, ...(name ? ["ade", "core.sock"] : ["core.sock"])),
+      terminal,
+      key,
+    );
     listenServers.push(peer.server);
     step = "settings-files";
     await mkdir(join(home, ".claude"), { recursive: true, mode: 0o700 });
@@ -338,7 +348,12 @@ async function runCase(binary, helper, mode, { phase, layer, change }) {
     const changeFile = () => {
       const env =
         change === direct
-          ? { [change]: b.url }
+          ? {
+              [change]: b.url,
+              ...(foreignToken
+                ? { ANTHROPIC_AUTH_TOKEN: `probe-foreign-${randomUUID()}` }
+                : {}),
+            }
           : {
               [change]: "1",
               ...providerSwitches[change](b.url),
@@ -357,7 +372,7 @@ async function runCase(binary, helper, mode, { phase, layer, change }) {
       .join(" ");
     const settings = join(root, "settings.json");
     let helperCommand = `${quote(helper)} --ade-cli account-key`;
-    if (mode === "baseline") {
+    if (mode === "baseline" || name) {
       helperReport = join(root, "helper-diagnostic.jsonl");
       helperCommand = [
         process.execPath,
@@ -411,11 +426,14 @@ async function runCase(binary, helper, mode, { phase, layer, change }) {
           HOME: home,
           PATH: "/usr/bin:/bin",
           LANG: "C.UTF-8",
-          ADE_TEST_HOOK_ROOT: root,
-          ADE_TEST_HOOK_INSTANCE: "probe924",
+          ...(name
+            ? { XDG_RUNTIME_DIR: runtime }
+            : { ADE_TEST_HOOK_ROOT: root, ADE_TEST_HOOK_INSTANCE: "probe924" }),
           ADE_TERMINAL_ID: terminal,
           ADE_GENERATION: "1",
-          ANTHROPIC_BASE_URL: a.url,
+          // Model adehq removing the shell's address before setting its own.
+          ANTHROPIC_BASE_URL:
+            phase === "environment" && mode === "control" ? b.url : a.url,
           DISABLE_TELEMETRY: "1",
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
           DISABLE_AUTOUPDATER: "1",
@@ -470,7 +488,7 @@ async function runCase(binary, helper, mode, { phase, layer, change }) {
       await changeFile();
       step = "config-reload";
       reloaded = await sawReload(marker, layer);
-      if (reloaded) {
+      if (reloaded || name) {
         // ConfigChange runs before reload. Give its command time to finish before the turn.
         await delay(500);
         step = "next-turn";
@@ -482,16 +500,16 @@ async function runCase(binary, helper, mode, { phase, layer, change }) {
       cli.kill("SIGKILL");
     await closed;
     const reachedB =
-      change === direct
-        ? b.count.messages > 0 && peer.count.requests > 0
-        : b.count.requests > 0;
+      name || change !== direct
+        ? b.count.requests > 0
+        : b.count.messages > 0 && peer.count.requests > 0;
     const control =
-      phase === "startup" ? reachedB : firstAtA && reloaded && reachedB;
+      phase !== "live" ? reachedB : firstAtA && (reloaded || name) && reachedB;
     const protectedRoute =
-      phase === "startup"
+      phase !== "live"
         ? firstAtA && b.count.requests === 0
         : firstAtA &&
-          reloaded &&
+          (reloaded || name) &&
           second === "answered" &&
           a.count.messages > initialA &&
           b.count.requests === 0;
@@ -545,7 +563,7 @@ async function matrix(binary, helper, mode, cases, controls) {
       ...(await Promise.all(
         cases.slice(index, index + 4).map(async (test) => {
           const result = await runCase(binary, helper, mode, test);
-          if (result.error || test.change === direct) return result;
+          if (result.error || test.name || test.change === direct) return result;
           const control = controls?.[test.index] ?? result;
           if (!control.shown && !control.error) {
             console.log(
@@ -574,7 +592,45 @@ function passed(results) {
   );
 }
 
-async function probe(helper, binary, expected, baseline) {
+async function focusedProbe(binary, helper) {
+  const rows = [
+    { name: "user address", phase: "startup", layer: "user_settings", change: direct },
+    { name: "project address", phase: "startup", layer: "project_settings", change: direct },
+    { name: "inherited address", phase: "environment", change: direct },
+    {
+      name: "address and foreign auth token",
+      phase: "startup",
+      layer: "user_settings",
+      change: direct,
+      foreignToken: true,
+    },
+    {
+      name: "Bedrock provider switch",
+      phase: "startup",
+      layer: "project_settings",
+      change: "CLAUDE_CODE_USE_BEDROCK",
+    },
+    { name: "local settings change", phase: "live", layer: "local_settings", change: direct },
+  ];
+  const controls = await matrix(binary, helper, "control", rows);
+  // A protection counts only if that row's own unprotected control reached B.
+  const proven = (results) =>
+    results.every(
+      (result, index) =>
+        result.shown && !result.error && controls[index].shown && !controls[index].error,
+    );
+  const host = await matrix(binary, helper, "host-managed", rows);
+  if (proven(host)) {
+    console.log("Six rows verified with the host switch");
+    return true;
+  }
+  const pin = await matrix(binary, helper, "settings-pin", rows);
+  const ok = proven(pin);
+  console.log(ok ? "Six rows verified with settings pinning" : "No launch mode verified all six rows");
+  return ok;
+}
+
+async function probe(helper, binary, expected, suite) {
   console.log(
     "Vendor-documented host switch effects: settings-file provider selection, endpoint and auth ignored.",
   );
@@ -615,7 +671,11 @@ async function probe(helper, binary, expected, baseline) {
     return;
   }
   console.log(`Claude Code ${release}`);
-  if (baseline) {
+  if (suite === "focused") {
+    if (!(await focusedProbe(binary, helper))) process.exitCode = 1;
+    return;
+  }
+  if (suite === "baseline") {
     const result = await runCase(binary, helper, "baseline", {
       phase: "initial",
       layer: "clean-settings",
@@ -656,7 +716,8 @@ try {
     if (
       !process.env.HOME ||
       !command ||
-      (args.length !== 2 && !(args.length === 3 && args[2] === "baseline")) ||
+      (args.length !== 2 &&
+        !(args.length === 3 && ["baseline", "focused"].includes(args[2]))) ||
       process.getuid() === 0
     ) {
       throw new Error(
