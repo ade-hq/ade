@@ -649,123 +649,12 @@ index 08db1fc31..ccc027ea4 100644
  
  const ASKED_LAST: &str = "notifications.sign_in_unanswered";
  /// A try of the core that found no account.
-diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
-index 279d8861d..ac62ac42e 100644
---- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
-+++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
-@@ -502,6 +502,106 @@ async fn a_try_for_another_account_does_not_ask_the_silent_client_before_its_tim
-     assert_eq!(questions() - before, 2, "its own look comes at its time");
- }
- 
-+/// Changes how the block that stands names each account.
-+fn renames(db: &rusqlite::Connection, terminal: &Value, change: impl Fn(&mut Value)) {
-+    let block = "SELECT block_id, skipped FROM account_move_blocks
-+                 WHERE terminal_id = ?1 AND cleared_at IS NULL";
-+    let (block, skipped): (String, String) = db
-+        .query_row(block, [terminal["id"].as_str()], |row| {
-+            Ok((row.get(0)?, row.get(1)?))
-+        })
-+        .unwrap();
-+    let mut skipped: Vec<Value> = serde_json::from_str(&skipped).unwrap();
-+    skipped.iter_mut().for_each(change);
-+    let changed = "UPDATE account_move_blocks SET skipped = ?2 WHERE block_id = ?1";
-+    let changed = db.execute(changed, params![block, json!(skipped).to_string()]);
-+    assert_eq!(changed.unwrap(), 1);
-+}
-+
-+/// Event: the one more look at the silent client passes while the agent still waits for the reserve
-+/// of a third account, or adehq is closed for that night. By the end of the reserve another agent has
-+/// used that account up. The try there asks the silent client nothing, and says once that the agent
-+/// stays down.
-+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-+async fn a_reserve_that_ends_after_the_one_look_and_has_no_room_ends_the_wait_with_a_word() {
-+    for closed in [false, true] {
-+        let (mut team, role, work) = works().await;
-+        pack_git(&team.core, true);
-+        let claude = AccountClient::ClaudeCode;
-+        let third = Account::register(&team.core, &mut team.owner, "third", claude, false).await;
-+        let accounts = [&team.pair.first, &team.pair.second, &third].map(|one| (one, None));
-+        plan(&team.core, &team.pair.project, &accounts, &[], true);
-+        // Nobody can ask for numbers there on any system, so it gets one more look.
-+        fs::write(team.pair.second.home.join("remote-settings.json"), "{}").unwrap();
-+        client_says(&team.pair.second, "silent");
-+        under_lock(&team.core, || {
-+            nearly_used(&team.core, &third, 94, now() + 2 * HOUR);
-+        });
-+        let asked = team.pair.second.home.join("asked");
-+        let questions = || fs::read(&asked).map_or(0, |all| all.len());
-+        let before = questions();
-+        at_its_limit(&team);
-+        let third_waits = |team: &Team| {
-+            (skipped(&team.core, &role.terminal).iter())
-+                .any(|skip| skip["account_id"] == json!(third.id) && skip["until"].is_string())
-+        };
-+        wait("the two accounts that the agent waits for", || {
-+            (second(&team, &role)["until"].is_string() && third_waits(&team)).then_some(())
-+        })
-+        .await;
-+        assert_eq!(questions() - before, 1, "one question at the stop");
-+        if !closed {
-+            within_the_hour("the one more look", || {
-+                let second = second(&team, &role);
-+                second["unanswered"].is_object() && second["until"].is_null()
-+            })
-+            .await;
-+            two_looks(&team.core).await;
-+            assert!(third_waits(&team), "the agent still waits for the third");
-+            assert_eq!(traced(&team.core, ASKED_LAST), 0);
-+            assert_eq!(work.told(&team.core).len(), 1);
-+        }
-+        let asks = if closed { 1 } else { 2 };
-+        assert_eq!(questions() - before, asks);
-+        under_lock(&team.core, || {
-+            third.reading(&team.core, 100, now() + 3 * HOUR);
-+        });
-+        let ago = |ms| json!(timestamp(now() - ms));
-+        let (since, asked_at) = (ago(9 * HOUR), ago(9 * HOUR - MINUTE));
-+        let (id, ended) = (json!(third.id), ago(MINUTE));
-+        let ends = move |skip: &mut Value| {
-+            if skip["account_id"] == id {
-+                skip["until"] = ended.clone();
-+            } else if closed && skip["unanswered"].is_object() {
-+                skip["unanswered"]["since"] = since.clone();
-+                skip["until"] = asked_at.clone();
-+            }
-+        };
-+        if closed {
-+            let terminal = role.terminal.clone();
-+            team.restarts_after(move |db| renames(db, &terminal, ends))
-+                .await;
-+        } else {
-+            under_lock(&team.core, || {
-+                renames(&team.core.db(), &role.terminal, ends);
-+            });
-+        }
-+        within_the_hour("the end of the wait", || traced(&team.core, ASKED_LAST) > 0).await;
-+        // Longer than until another look.
-+        tokio::time::sleep(Duration::from_secs(8)).await;
-+        println!(
-+            "closed {closed}: {} questions, {:?}",
-+            questions() - before,
-+            work.told(&team.core)
-+        );
-+        stays_down(&team, &role, &work);
-+        assert_eq!(questions() - before, asks, "no further question");
-+        if !closed {
-+            assert_eq!(reads(&team, STAYS), 1);
-+        }
-+    }
-+}
-+
- /// Event: an agent that comes back after a restart by itself would cost money on its account: the
- /// settings hold a key and nobody knows of extra charges, or it works on OpenCode.
- #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/under_way.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/under_way.rs
 new file mode 100644
-index 000000000..20b0ecf8f
+index 000000000..8024abe0e
 --- /dev/null
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/under_way.rs
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,249 @@
 +//! A try to bring the stopped agent back lasts longer than the time that was written before it, as
 +//! where the computer sleeps in the middle (docs/contracts/accounts.md 5.3). Nobody is told that the
 +//! agent stays down while it is on its way.
@@ -943,46 +832,77 @@ index 000000000..20b0ecf8f
 +    starts_once(&team, &role, &work).await;
 +}
 +
++/// What a try of adehq finds at the second account while the person's move has the agent.
++#[derive(Clone, Copy, Debug)]
++enum Finds {
++    /// Its client says nothing, and that was the last question.
++    Silent,
++    /// Its limit is used up, and nobody knows until when.
++    Full,
++}
++
 +/// Event: the person has sent the agent to the second account themselves. A try of adehq that began
-+/// before finds its client silent, and that was the last question.
++/// before finds nobody.
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-+async fn a_last_question_without_an_answer_tells_no_end_while_a_person_moves_the_agent() {
-+    let (team, role, work) = waits_for_the_client().await;
-+    let terminal = role.terminal["id"].as_str().unwrap();
-+    let asks = team.core.service().pty.park_try_of(terminal);
-+    let moves = team.core.service().pty.park_carried_of(terminal);
-+    client_says(&team.pair.second, "claude.ai");
-+    assert!(asks.parks_within(LONG), "no try");
-+    let args = json!({"role_id": role.id, "expect_generation": 1, "session": "resume",
-+        "grace_ms": 0, "account_id": team.pair.second.id});
-+    let mut person = team.core.owner().await;
-+    let pressed = tokio::spawn(async move {
-+        person
-+            .mutation("agent.relaunch", args, Uuid::now_v7())
-+            .await
-+    });
-+    let parked = moves.parks_within(BOUND);
-+    client_says(&team.pair.second, "silent");
-+    team.core.service().accounts.proofs.age(MINUTE);
-+    nine_hours_pass(&team.core, &role.terminal);
-+    asks.open();
-+    if parked {
-+        // The try is over when the core says that it found nobody.
-+        wait("the end of the try", || {
-+            (traced(&team.core, TRIED) > 0).then_some(())
-+        })
-+        .await;
++async fn a_try_that_finds_nobody_tells_no_end_while_a_person_moves_the_agent() {
++    for finds in [Finds::Silent, Finds::Full] {
++        let (team, role, work) = waits_for_the_client().await;
++        let terminal = role.terminal["id"].as_str().unwrap();
++        let asks = team.core.service().pty.park_try_of(terminal);
++        let moves = team.core.service().pty.park_carried_of(terminal);
++        client_says(&team.pair.second, "claude.ai");
++        assert!(asks.parks_within(LONG), "no try");
++        assert_eq!(traced(&team.core, TRIED), 0, "a try is over already");
++        let args = json!({"role_id": role.id, "expect_generation": 1, "session": "resume",
++            "grace_ms": 0, "account_id": team.pair.second.id});
++        let mut person = team.core.owner().await;
++        let pressed = tokio::spawn(async move {
++            person
++                .mutation("agent.relaunch", args, Uuid::now_v7())
++                .await
++        });
++        let parked = moves.parks_within(BOUND);
++        client_says(&team.pair.second, "silent");
++        team.core.service().accounts.proofs.age(MINUTE);
++        nine_hours_pass(&team.core, &role.terminal);
++        if let Finds::Full = finds {
++            under_lock(&team.core, || {
++                team.pair.second.reading(&team.core, 100, now() + 2 * HOUR);
++            });
++        }
++        asks.open();
++        if parked {
++            // The try is over when the core says that it found nobody.
++            wait("the end of the try", || {
++                (traced(&team.core, TRIED) > 0).then_some(())
++            })
++            .await;
++        }
++        looks_pass(&team.core).await;
++        // Whatever else looks at the work meanwhile, as after a change of a hold.
++        let store = team.core.service().store_handle().unwrap();
++        crate::tasks::ended::account_follows(
++            &team.core.service(),
++            &mut store.lock().unwrap(),
++            terminal,
++        );
++        let meanwhile = heard(&team, &work);
++        println!(
++            "beside the person's move, {finds:?}: {meanwhile:?}, {:?}",
++            skipped(&team.core, &role.terminal)
++        );
++        client_says(&team.pair.second, "claude.ai");
++        under_lock(&team.core, || {
++            team.pair.second.reading(&team.core, 20, now() + 2 * HOUR);
++        });
++        moves.open();
++        if !parked {
++            panic!("the person's move did not begin: {:?}", pressed.await);
++        }
++        assert_eq!(meanwhile, (1, 0, json!(true)), "{finds:?}");
++        starts_once(&team, &role, &work).await;
++        ok(&pressed.await.unwrap());
 +    }
-+    looks_pass(&team.core).await;
-+    let meanwhile = heard(&team, &work);
-+    moves.open();
-+    if !parked {
-+        panic!("the person's move did not begin: {:?}", pressed.await);
-+    }
-+    println!("beside the person's move: {meanwhile:?}");
-+    assert_eq!(meanwhile, (1, 0, json!(true)));
-+    starts_once(&team, &role, &work).await;
-+    ok(&pressed.await.unwrap());
 +}
 diff --git a/crates/ade-core/src/pty/lifecycle.rs b/crates/ade-core/src/pty/lifecycle.rs
 index d6856f744..6c6b0f27f 100644
@@ -1083,19 +1003,10 @@ index 93e47a8f3..1beb396de 100644
      }
  }
 diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan.rs b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
-index 90c63a8cc..578662c84 100644
+index 84a379192..a1141a423 100644
 --- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
 +++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
-@@ -1167,6 +1167,8 @@ pub(super) struct Apart {
-     pub(super) unanswered: std::sync::Arc<std::sync::atomic::AtomicBool>,
-     /// The try has chosen once more already, for an answer that came after its first choice.
-     pub(super) chose_again: bool,
-+    /// Whoever waits has been told that the questions to a silent client are over.
-+    pub(super) end_told: bool,
- }
- 
- /// What a stopped agent waits for behind these skips, if anything: a hold, an overloaded model, the
-@@ -1379,8 +1381,16 @@ fn ended_waits(
+@@ -1382,6 +1382,12 @@ fn ended_waits(
          }
      }
      for mut block in blocks {
@@ -1107,108 +1018,25 @@ index 90c63a8cc..578662c84 100644
 +        }
          let mut changed = false;
          let mut waited = BTreeSet::new();
-+        // While a time is still to come, nobody is told that the questions are over.
-+        let end_told = !silence::brings_a_try(&block.skipped);
-         for skip in &mut block.skipped {
-             let until = skip.until.as_deref().and_then(parse_limit_timestamp);
-             // No overload lasts longer: this end was written by a clock that has been set back.
-@@ -1434,6 +1444,7 @@ fn ended_waits(
-             let apart = Apart {
-                 excluded: silence::asked_later(store, &block, &waited)?,
-                 waited,
-+                end_told,
-                 ..Apart::default()
-             };
-             ended.push((row, apart));
-diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs b/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
-index 651f2a82b..2b5fd6034 100644
---- a/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
-+++ b/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
-@@ -45,14 +45,15 @@ fn since(skip: &AccountMoveSkip) -> Option<i64> {
- /// Gives each silent account its next question. `asked`: those whose client said nothing when it
- /// was asked who is signed in, `true` for one that is asked only once more. One whose old reading
- /// could not be renewed, since the client did not answer, is silent too. `keys`: those whose client
--/// named a key, which is an answer. Whether the last question has passed, and nothing else brings a
--/// try.
-+/// named a key, which is an answer. `left_out`: those that the try did not look at, where nobody has
-+/// been told of an end yet. Whether the last question has passed, and nothing else brings a try.
- pub(in crate::pty::lifecycle) fn mark(
-     store: &Store,
-     role: &str,
-     (terminal, generation): (&str, u64),
-     asked: BTreeMap<String, bool>,
-     keys: &BTreeSet<String>,
-+    left_out: &BTreeSet<String>,
-     skipped: &mut Vec<AccountMoveSkip>,
- ) -> Result<bool> {
-     let ended = store
-@@ -84,6 +85,12 @@ pub(in crate::pty::lifecycle) fn mark(
-     let mut over = false;
-     for known in standing.iter().flat_map(|block| &block.skipped) {
-         let id = &known.account_id;
-+        // Its last question passed while another account's time was still to come.
-+        if known.unanswered.is_some() && known.until.is_none() && left_out.contains(id) {
-+            over = true;
-+            skipped.push(known.clone());
-+            continue;
-+        }
-         if known.unanswered.is_some() && known.until.is_some() && keys.contains(id) {
-             over = true;
-             skipped.retain(|skip| skip.account_id != *id);
-@@ -147,7 +154,7 @@ pub(in crate::pty::lifecycle) fn mark(
-     Ok(over && !brings_a_try(skipped))
- }
- 
--fn brings_a_try(skipped: &[AccountMoveSkip]) -> bool {
-+pub(super) fn brings_a_try(skipped: &[AccountMoveSkip]) -> bool {
-     (skipped.iter()).any(|skip| gives_a_try(skip) && skip.until.is_some())
- }
- 
-@@ -273,6 +280,11 @@ pub(in crate::pty::lifecycle) fn end(
-     if row.generation != generation || !matches!(row.state, State::Exited | State::Lost) {
-         return Ok(());
-     }
-+    // Another move has the agent, as one that a person has asked for. If it fails, a later look
-+    // finds the time of the last question past and ends the wait then.
-+    if service.pty.moves(&row.id) {
-+        return Ok(());
-+    }
-     let client = (skipped.iter())
-         .find_map(|skip| skip.unanswered.as_ref())
-         .map(|unanswered| unanswered.client);
+         // While a time is still to come, nobody is told that the questions are over.
 diff --git a/crates/ade-core/src/pty/lifecycle/moves.rs b/crates/ade-core/src/pty/lifecycle/moves.rs
-index ce678664c..657ba3c27 100644
+index 44edca1ce..91681c072 100644
 --- a/crates/ade-core/src/pty/lifecycle/moves.rs
 +++ b/crates/ade-core/src/pty/lifecycle/moves.rs
-@@ -717,11 +717,19 @@ impl Manager {
-             mut excluded,
-             waited,
-             mut fetch,
-+            end_told,
-             ..
-         } = match &boundary {
-             ManagedBoundary::Gate(apart) => apart.clone(),
-             ManagedBoundary::Failback { .. } => Apart::default(),
-         };
-+        // The wait for an account that the plan no longer has ends without a word.
-+        let planned =
-+            |id: &&String| crate::accounts::gate::managed::entry(&plan.plan, id.as_str()).is_some();
-+        let left_out: BTreeSet<_> = (excluded.iter())
-+            .filter(|id| !end_told && planned(id))
-+            .cloned()
-+            .collect();
-         if at_limit {
-             excluded.insert(source.account_id.clone());
-         }
-@@ -788,6 +796,7 @@ impl Manager {
-                             (terminal_id, generation),
-                             silent,
-                             &keys,
-+                            &left_out,
-                             &mut skipped,
-                         )?;
-                     if over {
-@@ -1192,7 +1201,12 @@ impl Manager {
+@@ -781,6 +781,12 @@ impl Manager {
+                             stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
+                         });
+                     let mut db = store.lock().expect("store poisoned");
++                    // Another move has the agent, as one that a person has asked for: what this try
++                    // found is no end. If that move fails, a later look goes on from the times that
++                    // still stand.
++                    if at_limit && self.moves(terminal_id) {
++                        return Err(cause);
++                    }
+                     let from = source.account_id.as_str();
+                     let keys = managed_plan::kept_off::named_keys(
+                         service, &db, from, &excluded, &skipped,
+@@ -1202,7 +1208,12 @@ impl Manager {
          let store = store.clone();
          let id = row.id.clone();
          let generation = row.generation;
@@ -1221,7 +1049,7 @@ index ce678664c..657ba3c27 100644
              let tried = match prompt {
                  Some(prompt) => {
                      let automatic = Some((prompt, apart));
-@@ -1210,6 +1224,7 @@ impl Manager {
+@@ -1220,6 +1231,7 @@ impl Manager {
              if tried.is_err() {
                  service.trace("account.managed_successor_unavailable");
              }
@@ -1229,39 +1057,23 @@ index ce678664c..657ba3c27 100644
              service.pty.stays_down(&service, &store, &id);
          }));
          true
-@@ -1280,6 +1295,7 @@ impl Manager {
-             mut fetch,
-             unanswered,
-             chose_again,
-+            end_told,
-         } = apart.unwrap_or_default();
-         let left_out = excluded.clone();
-         let (row, role, adapter, source, project, session, resume, restored, managed) = {
-@@ -1631,6 +1647,7 @@ impl Manager {
-                                         fetch,
-                                         unanswered,
-                                         chose_again,
-+                                        end_told,
-                                     }),
-                                 )?;
-                                 return Ok(JsonObject::new());
-@@ -1752,6 +1769,7 @@ impl Manager {
-                             fetch,
-                             unanswered,
-                             chose_again,
-+                            end_told,
-                         };
-                         (key, apart)
-                     }),
-@@ -1865,6 +1883,7 @@ impl Manager {
-                         fetch,
-                         unanswered,
-                         chose_again: true,
-+                        end_told,
-                     };
-                     let again = automatic.map(|key| (key, apart));
-                     return self.move_from_prompt(
-@@ -2691,6 +2710,9 @@ impl Run {
+@@ -2313,6 +2325,15 @@ impl Run {
+         }
+         drop(hold);
+         self.session.end_move();
++        // What stands on the work was left alone meanwhile (`account_follows`).
++        if !moved && self.manager().check_stopping().is_ok() {
++            let mut store = self.store.lock().expect("store poisoned");
++            crate::tasks::ended::account_follows(
++                &self.service,
++                &mut store,
++                &self.record.terminal_id,
++            );
++        }
+         moved
+     }
+ 
+@@ -2706,6 +2727,9 @@ impl Run {
              sha256: carried.sha256.clone(),
          }]);
          self.save(&[])?;
@@ -1271,7 +1083,7 @@ index ce678664c..657ba3c27 100644
          Ok(Verify::File(Expected {
              path: carried.path,
              bytes: carried.bytes,
-@@ -3374,6 +3396,7 @@ pub(super) fn carry_failure(cause: carry::CarryError) -> Failure {
+@@ -3389,6 +3413,7 @@ pub(super) fn carry_failure(cause: carry::CarryError) -> Failure {
      match cause {
          carry::CarryError::Missing => not_resumable("missing"),
          carry::CarryError::Conflict => unsupported("history_conflict"),
@@ -1396,7 +1208,7 @@ index bb30bab4d..71f044bac 100644
              let checked = if let Some(approval) = &approval {
                  if admitted {
 diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
-index 078d21239..4f4290a7a 100644
+index 078d21239..d33db8245 100644
 --- a/crates/ade-core/src/pty/mod.rs
 +++ b/crates/ade-core/src/pty/mod.rs
 @@ -1005,6 +1005,17 @@ impl Manager {
@@ -1404,7 +1216,7 @@ index 078d21239..4f4290a7a 100644
      }
  
 +    /// Whether a move has the tab now.
-+    fn moves(&self, terminal: &str) -> bool {
++    pub(crate) fn moves(&self, terminal: &str) -> bool {
 +        let sessions = self.sessions.lock().expect("PTY manager poisoned");
 +        (sessions.get(terminal)).is_some_and(|session| session.moving().is_some())
 +    }
@@ -1444,11 +1256,27 @@ index 5657d1ed5..6a18436e0 100644
      fn park(&self, id: &str) -> Arc<Gate> {
          let gate = Arc::new(Gate::default());
          let mut parked = self.standing.parked.lock().expect("gates poisoned");
+diff --git a/crates/ade-core/src/tasks/ended/way_on.rs b/crates/ade-core/src/tasks/ended/way_on.rs
+index 21d1799d1..cb3caaeaf 100644
+--- a/crates/ade-core/src/tasks/ended/way_on.rs
++++ b/crates/ade-core/src/tasks/ended/way_on.rs
+@@ -210,6 +210,11 @@ fn follow_account(service: &Service, store: &mut Store, terminal: &str) -> Resul
+             unanswered: way.unanswered,
+             ..previous.clone()
+         };
++        // Nobody is told that the agent stays down while a move has it. A move that fails looks again.
++        let ends = previous.goes_on == Some(true) && ended.goes_on.is_none();
++        if ends && service.pty.moves(terminal) {
++            continue;
++        }
+         if ended != *previous {
+             write(service, store, &task, assignment, Some(ended))?;
+         }
 diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
-index e81f61cc1..4287ac055 100644
+index 4c62eb6f8..7aab13df1 100644
 --- a/docs/contracts/accounts.md
 +++ b/docs/contracts/accounts.md
-@@ -817,11 +817,11 @@ A move chooses as if every account were `slowed`, also where a person set `full`
+@@ -817,7 +817,7 @@ A move chooses as if every account were `slowed`, also where a person set `full`
  
  A role that ADE has stopped waits for that time. Where the project moves its agents, such a skip with a known `until` alone makes an `AccountMoveBlocked` record, with the evidence signal `slowed` when no limit prompt caused it. At `until` the core tries the move once more, in the way and with the ends of an overload ([pick.md](pick.md#an-overloaded-model)), also after a restart. The try chooses anew, so a client that a person chose for the role stays (pick.md, "The client a person chose"). Other agents use that account too, and each use can move the end of its reserve on a little. After a try, no `until` of a kept reserve in that record is therefore earlier than 15 minutes later, the interval at which a recovery looks at a dated wait (`DATED_RECHECK_MS`). When a try finds the account whose reserve has ended without a reading, as where its client gives no new numbers, the skip gets the reason `reading_unknown` with `until` 15 minutes later, and the core tries again then. An account whose time was never known gets no try.
  
@@ -1456,11 +1284,6 @@ index e81f61cc1..4287ac055 100644
 +**A client that does not say who is signed in (ADE-969).** An account can be left out of the move after a stop only because its client said nothing: when it was asked who is signed in, or when an old reading had to be renewed first. Its skip has the reason `reading_unknown` and `unanswered`, with the client and the time of its first silence, and alone makes a record as a kept reserve does. The core asks again 1, 6, 21, 36, 51 and 60 minutes after that first silence, each time with a whole try, and an answer that allows the start starts the agent. When the last question has passed and nothing else in the record brings a try, the wait ends: a new record with a new `block_id` has the skip without `until`, `AccountMoveBlocked` is published, the person gets one notice and whoever gave out the work one letter, and nobody asks any more. The next time is written into the record before a question is put, so a restart of the core neither loses the wait nor asks more often. While a try or a move of the agent is under way, nobody else is asked for it and no end is written or told, however long it takes, as where the computer sleeps meanwhile; what stands when it is over is looked at then. A core that was closed at the time of a question asks once when it runs again; one that comes back after the hour asks nothing and ends the wait at once. Where the end of another account's reserve or overload has come by the same look, the whole try for that one goes first, which can put the question once more, and the wait ends with it if it finds nobody. The wait also ends, without a notice, when a person stops the agent, when the project stops moving its agents or its plan no longer has the account, and when the recovery of the role is switched on, which asks by itself. A start, a move by a person and a finished move clear the record as always. A core or a window that does not know `unanswered` sees an account without a reading and with the time of the next try.
  
  In some places Claude Code gets no question about the limits (4.4): on Windows, and on every system in a folder with an organisation's settings, on a plan of an organisation for as long as no session has told its numbers, and with a version older than 2.1.318. There every start that nobody pressed asks who is signed in beside a client that is only introduced (1.5, rule 11), right before the start: ADE's own automatic move of a session that stands at its limit, a new session that ADE begins by itself and the recovery alike. So a key with which a person has signed the account in outside ADE starts nobody there (ADE-967), and when nobody answers, the start waits.
- 
--After a stop at a gate the move of the agent's session asks there as well: it runs `claude auth status`, once in a try. Whatever it answers counts for that whole try: when it says nothing or names a key, no new session is begun on the account, since the stored sign-in does not speak for a client that has just been asked. Event: a person has signed the account in with a key outside ADE since the last reading. Each such run can cost a sign-in that is being renewed, so a silent client is asked only once more, one minute after its silence. That look ends the wait whatever it finds, also when the reading has grown too old for a move by then, in which case it asks nothing: nobody can ask for a new reading there. The notices are the same as above.
-+After a stop at a gate the move of the agent's session asks there as well: it runs `claude auth status`, once in a try. Whatever it answers counts for that whole try: when it says nothing or names a key, no new session is begun on the account, since the stored sign-in does not speak for a client that has just been asked. Event: a person has signed the account in with a key outside ADE since the last reading. Each such run can cost a sign-in that is being renewed, so a silent client is asked only once more, one minute after its silence. That look ends the wait whatever it finds, also when the reading has grown too old for a move by then, in which case it asks nothing: nobody can ask for a new reading there. While the end of another account's reserve or overload is still to come, the wait ends with the try at that end instead: it does not ask the silent client again, and if it finds nobody, it says so. The notices are the same as above.
- 
- The stored record keeps `until`, and what the core shows of it follows the plan: while the project does not move its agents, or its plan no longer has that account, the skip has no `until` and nothing is promised. The tab and the task change as the plan is saved. Moves that are on again before that time bring the try after all, but not for an account with `unanswered`: the core's next look takes its stored `until` away, and that wait is over.
  
 diff --git a/docs/contracts/past-sessions.md b/docs/contracts/past-sessions.md
 index 56fa28fbf..7e73a2732 100644
@@ -1485,3 +1308,101 @@ index 56fa28fbf..7e73a2732 100644
  | `not_resumable` | `lease_held` | An ADE terminal holds the session or an earlier process may still be running. `details.terminal` names a plain terminal that has it open ([adapters I4](adapters.md#12-invariants-no-dead-tabs)). |
  | `not_resumable` | `outside_authority` | An outside launcher owns recovery for this session. |
  | `move_not_supported` | `plain_home` | Codex or Qwen history is unavailable on the other account. Continue on the source. |
+diff --git a/ui/src/core/conversation-open.test.ts b/ui/src/core/conversation-open.test.ts
+index 0cdd4ca6e..f5c0ad5d2 100644
+--- a/ui/src/core/conversation-open.test.ts
++++ b/ui/src/core/conversation-open.test.ts
+@@ -23,6 +23,8 @@ const texts = {
+   ru: {
+     open: "Этот разговор открыт в терминале «Codex · 3». Завершите его там, потом продолжите здесь.",
+     held: "Эту сессию сейчас нельзя продолжить",
++    changed:
++      "Разговор изменился, пока adehq его копировал. Запустите ещё раз. Если он открыт где-то ещё, сначала остановите его там.",
+     tooOld:
+       "Сессия не продолжена: версия Antigravity слишком старая или не определена. Обновите Antigravity и начните новую сессию.",
+     waiting: "Ждёт, пока разговор не завершат в терминале проекта",
+@@ -34,6 +36,8 @@ const texts = {
+   en: {
+     open: "This conversation is open in the terminal “Codex · 3”. End it there, then continue here.",
+     held: "This session cannot be resumed right now",
++    changed:
++      "The conversation changed while adehq was copying it. Start it again. If it is open somewhere else, stop it there first.",
+     tooOld:
+       "The session was not resumed: the Antigravity version is too old or unknown. Update Antigravity and start a new session.",
+     waiting: "Waiting until the conversation ends in the project terminal",
+@@ -66,6 +70,21 @@ describe.each(["ru", "en"] as const)(
+       expect(describeError(refused).text).toBe(line);
+     });
+ 
++    // ADE-1024: the words stand also where a screen of moves has words of its own.
++    test("the refusal of a conversation that changed while it was copied", async () => {
++      const { CoreError, describeError } = await load(lang);
++      const { moveErrorText } = await import("./moves");
++      const refused = new CoreError({
++        code: "not_resumable",
++        message: "The core's words",
++        retryable: false,
++        admitted: false,
++        details: { reason: "changed" },
++      });
++      for (const texts of [undefined, moveErrorText])
++        expect(describeError(refused, false, texts).text).toBe(words.changed);
++    });
++
+     // ADE-644: the client is older than the versions that can resume the session.
+     test.each([
+       ["antigravity", words.tooOld],
+diff --git a/ui/src/core/errors.ts b/ui/src/core/errors.ts
+index 8b53e36b7..2e57155d1 100644
+--- a/ui/src/core/errors.ts
++++ b/ui/src/core/errors.ts
+@@ -101,6 +101,15 @@ function clientName(client: unknown): string | undefined {
+   return Object.entries(clientNames).find(([key]) => key === client)?.[1];
+ }
+ 
++/** Somebody went on with the conversation while a start copied it (past-sessions.md). */
++const conversationChanged = (
++  code: string,
++  details: Record<string, unknown>,
++): string | undefined =>
++  code === "not_resumable" && details.reason === "changed"
++    ? text.conversationChanged
++    : undefined;
++
+ /** What about the client keeps a session from its resume (adapters.md 4.1, 4.4, 4.5). */
+ function clientRefusalText(
+   details: Record<string, unknown>,
+@@ -204,6 +213,7 @@ export function reasonText(
+     unusableText(code, details) ??
+     openCodeModelText(details) ??
+     conversationOpenText(details) ??
++    conversationChanged(code, details) ??
+     clientRefusalText(details) ??
+     antigravityRouteText(details) ??
+     (details.what === "permission_profile_blocked"
+diff --git a/ui/src/i18n/en.ts b/ui/src/i18n/en.ts
+index a6a638666..09c8870a2 100644
+--- a/ui/src/i18n/en.ts
++++ b/ui/src/i18n/en.ts
+@@ -1048,6 +1048,8 @@ export const en = {
+     /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
+     conversationOpen: (terminal: string) =>
+       `This conversation is open in the terminal “${terminal}”. End it there, then continue here.`,
++    /** Without the last sentence a person whose conversation is at work would press in circles. */
++    conversationChanged: `The conversation changed while ${appName} was copying it. Start it again. If it is open somewhere else, stop it there first.`,
+     /** An older Antigravity takes the person's own settings, which lead off the subscription. */
+     antigravityRoute: {
+       provider: (version: string) =>
+diff --git a/ui/src/i18n/ru.ts b/ui/src/i18n/ru.ts
+index 9ef43151d..476511fd9 100644
+--- a/ui/src/i18n/ru.ts
++++ b/ui/src/i18n/ru.ts
+@@ -1048,6 +1048,8 @@ export const ru: typeof en = {
+     /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
+     conversationOpen: (terminal: string) =>
+       `Этот разговор открыт в терминале «${terminal}». Завершите его там, потом продолжите здесь.`,
++    /** Without the last sentence a person whose conversation is at work would press in circles. */
++    conversationChanged: `Разговор изменился, пока ${appName} его копировал. Запустите ещё раз. Если он открыт где-то ещё, сначала остановите его там.`,
+     /** An older Antigravity takes the person's own settings, which lead off the subscription. */
+     antigravityRoute: {
+       provider: (version: string) =>
