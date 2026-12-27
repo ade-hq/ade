@@ -482,6 +482,8 @@ impl Manager {
         launch.saves_account = false;
         // The person closed the window with this agent in it and has opened it again.
         launch.by_person = true;
+        // Nobody has asked this agent for anything yet.
+        launch.plan.generation.brought_back = true;
         self.launch_role(service, store, None, &session, (launch, turn), false)?;
         Ok(Some(if resume.is_none() {
             RestoreOutcome::StartedNew

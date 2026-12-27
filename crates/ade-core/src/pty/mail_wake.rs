@@ -12,7 +12,7 @@ use std::{
 
 use uuid::Uuid;
 
-use super::{Running, Session, open_wait::still_hears};
+use super::{Running, Session, brought_back::keeps_letters, open_wait::still_hears};
 use crate::{
     agents::{
         continuation::Choice,
@@ -316,6 +316,10 @@ pub(super) fn tick(
         return;
     };
     if letters.is_empty() {
+        return;
+    }
+    if keeps_letters(service, store, &session.id, process, adapter).is_some() {
+        state.not_before = at + LOOK_AGAIN_MS;
         return;
     }
     let letters: Vec<_> = letters.into_iter().map(|letter| letter.id).collect();

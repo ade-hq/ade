@@ -3169,6 +3169,16 @@ impl Manager {
             if let Some(allowed) = launching.keeps(service, &store, chosen) {
                 plan.recorded["allowed"] = json!(allowed);
             }
+            let allowed_by_person = by_person
+                || (checked.as_ref())
+                    .or_else(|| approval.as_ref()?.checked.as_ref())
+                    .is_some_and(Checked::approved);
+            if !allowed_by_person && row.generation > 1 {
+                let before = store
+                    .claude_generation(&row.id, row.generation - 1)
+                    .map_err(store_failure)?;
+                plan.generation.brought_back = before.is_some_and(|before| before.brought_back);
+            }
             prepared = store
                 .prepare_claude_launch(&row.id, &plan)
                 .map_err(store_failure)?;

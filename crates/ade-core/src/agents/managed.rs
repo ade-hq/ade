@@ -486,6 +486,10 @@ struct TransportState {
     /// The person's messages wait until then: the limit refused a turn of this session on this
     /// account, and nothing has gone through since.
     held_until: Option<i64>,
+    /// The person has sent this client a message.
+    person_wrote: bool,
+    /// What others queued waits until a person writes (accounts.md 5.3).
+    others_kept: bool,
 }
 
 /// Where the line that tells a recovered role to go on stands (recovery.md).
@@ -1093,10 +1097,26 @@ impl Runtime {
     /// The place of the turn that goes out next.
     fn upcoming(&self) -> Option<usize> {
         let held = self.held_until().is_some();
-        self.queue
-            .0
-            .iter()
-            .position(|turn| turn.view.state == State::Queued && !(held && turn.waits()))
+        self.queue.0.iter().position(|turn| {
+            turn.view.state == State::Queued
+                && !(held && turn.waits())
+                && !(self.transport.others_kept && !turn.of_person())
+        })
+    }
+
+    /// Whether a turn that is not the person's waits to go out.
+    pub(crate) fn others_wait(&self) -> bool {
+        let mut turns = self.queue.0.iter();
+        turns.any(|turn| turn.view.state == State::Queued && !turn.of_person())
+    }
+
+    pub(crate) fn keep_others(&mut self, keep: bool) {
+        self.transport.others_kept = keep;
+    }
+
+    /// Whether a message of the person's has gone to this client, which runs for one generation.
+    pub(crate) fn person_wrote(&self) -> bool {
+        self.transport.person_wrote
     }
 
     /// The reset until which the person's messages wait.
@@ -1236,7 +1256,9 @@ impl Runtime {
             None => message["client_composed"] = true.into(),
         }
         turn.view.state = State::Submitting;
+        let of_person = turn.of_person();
         self.save(next)?;
+        self.transport.person_wrote |= of_person;
         if self.send.try_send(message).is_err() {
             self.transport.fault = true;
         }

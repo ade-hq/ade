@@ -3,7 +3,8 @@
 //! running process knows of it, and when its notice is due.
 
 use super::{
-    Manager, Result, Running, Session, mail_wake, open_wait::managed, rest, store_failure,
+    Manager, Result, Running, Session, brought_back::keeps_letters, mail_wake, open_wait::managed,
+    rest, store_failure,
 };
 use crate::{
     agents::{
@@ -104,6 +105,7 @@ fn idle_since(process: &Running, adapter: &Generation) -> Option<i64> {
 
 fn reads_now(
     service: &Service,
+    store: &Store,
     terminal: &str,
     process: &Running,
     adapter: &Generation,
@@ -117,7 +119,10 @@ fn reads_now(
     ) || match waker(adapter) {
         // A running turn ends with a Stop that asks for the wait.
         Waker::ItsWait => adapter.binding.state == AdapterState::Running,
-        Waker::Core => managed(adapter) || mail_wake::wakes_now(process, adapter),
+        Waker::Core => {
+            (managed(adapter) || mail_wake::wakes_now(process, adapter))
+                && keeps_letters(service, store, terminal, process, adapter).is_none()
+        }
         Waker::Nobody => false,
     }
 }
@@ -320,7 +325,7 @@ impl Manager {
         };
         let state = adapter.binding.state;
         if state == AdapterState::Running
-            || reads_now(service, &row.id, &process, &adapter, Some(task))
+            || reads_now(service, store, &row.id, &process, &adapter, Some(task))
         {
             return Ok(DispatchReadiness::Mail);
         }
@@ -433,7 +438,7 @@ impl Manager {
         if matches!(state, AdapterState::WaitingApproval | AdapterState::AtLimit) {
             return Reader::Later;
         }
-        if reads_now(service, &terminal, &process, &adapter, None) {
+        if reads_now(service, store, &terminal, &process, &adapter, None) {
             Reader::Woken
         } else {
             Reader::Unwoken

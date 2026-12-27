@@ -1122,6 +1122,7 @@ impl Manager {
                     .is_some_and(|plan| plan.generation.prompt_passed()),
             )),
             mail_wake: Default::default(),
+            payer: Default::default(),
             gate_pending: false.into(),
             returns: Mutex::default(),
             sign_in_account,
@@ -2455,6 +2456,8 @@ fn update_adapter(
     if let Some(refusal) = limit {
         adapter.refused_at_limit(refusal, now());
     }
+    // It is put to work now, whatever pays for it.
+    adapter.brought_back &= !process.person_wrote();
     adapter.binding.usage = store
         .generation_usage(&session.id, Some(process.generation))
         .map_err(store_failure)?;
