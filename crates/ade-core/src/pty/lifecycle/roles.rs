@@ -2980,7 +2980,7 @@ impl Manager {
         role.patch_profile(args.profile);
         let session = self.session(&row)?;
         super::moves::refuse_moving(&session)?;
-        let (task_start, task_key) = if let Some(promotion) = promotion {
+        let (task_start, task_key) = if let Some(promotion) = &promotion {
             role.control.as_mut().ok_or_else(internal)?.set = ControlSet::Lead;
             promotion.prepare_task(service, store, &role, &row)?
         } else {

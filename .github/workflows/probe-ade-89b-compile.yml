@@ -8,7 +8,7 @@ defaults:
   run:
     shell: bash
 env:
-  PRODUCT_HEAD: 07af571db17a758f308aaf3ab89db2fea11bd669
+  PRODUCT_HEAD: 2aacbbd1139820ac8eb6ef03a912ce9b39ca3cbc
   CARGO_INCREMENTAL: "1"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
