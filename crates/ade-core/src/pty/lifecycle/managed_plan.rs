@@ -1179,6 +1179,8 @@ pub(super) struct Apart {
     pub(super) unanswered: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The try has chosen once more already, for an answer that came after its first choice.
     pub(super) chose_again: bool,
+    /// Whoever waits has been told that the questions to a silent client are over.
+    pub(super) end_told: bool,
 }
 
 /// What a stopped agent waits for behind these skips, if anything: a hold, an overloaded model, the
@@ -1263,6 +1265,7 @@ pub(super) fn wait_for_account(
         &role.id,
         (&row.id, generation),
         Some(&block),
+        false,
         at,
     )?;
     service.hub.publish(
@@ -1393,6 +1396,8 @@ fn ended_waits(
     for mut block in blocks {
         let mut changed = false;
         let mut waited = BTreeSet::new();
+        // While a time is still to come, nobody is told that the questions are over.
+        let end_told = !silence::brings_a_try(&block.skipped);
         for skip in &mut block.skipped {
             let until = skip.until.as_deref().and_then(parse_limit_timestamp);
             // No overload lasts longer: this end was written by a clock that has been set back.
@@ -1446,6 +1451,7 @@ fn ended_waits(
             let apart = Apart {
                 excluded: silence::asked_later(store, &block, &waited)?,
                 waited,
+                end_told,
                 ..Apart::default()
             };
             ended.push((row, apart));

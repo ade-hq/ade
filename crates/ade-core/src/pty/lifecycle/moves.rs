@@ -704,11 +704,19 @@ impl Manager {
             mut excluded,
             waited,
             mut fetch,
+            end_told,
             ..
         } = match &boundary {
             ManagedBoundary::Gate(apart) => apart.clone(),
             ManagedBoundary::Failback { .. } => Apart::default(),
         };
+        // The wait for an account that the plan no longer has ends without a word.
+        let planned =
+            |id: &&String| crate::accounts::gate::managed::entry(&plan.plan, id.as_str()).is_some();
+        let left_out: BTreeSet<_> = (excluded.iter())
+            .filter(|id| !end_told && planned(id))
+            .cloned()
+            .collect();
         if at_limit {
             excluded.insert(source.account_id.clone());
         }
@@ -775,6 +783,7 @@ impl Manager {
                             (terminal_id, generation),
                             silent,
                             &keys,
+                            &left_out,
                             &mut skipped,
                         )?;
                     if over {
@@ -802,6 +811,7 @@ impl Manager {
                             &role.id,
                             (terminal_id, generation),
                             None,
+                            false,
                             now(),
                         )?;
                     }
@@ -1278,6 +1288,7 @@ impl Manager {
             mut fetch,
             unanswered,
             chose_again,
+            end_told,
         } = apart.unwrap_or_default();
         let left_out = excluded.clone();
         let (row, role, adapter, source, project, session, resume, restored, managed) = {
@@ -1629,6 +1640,7 @@ impl Manager {
                                         fetch,
                                         unanswered,
                                         chose_again,
+                                        end_told,
                                     }),
                                 )?;
                                 return Ok(JsonObject::new());
@@ -1750,6 +1762,7 @@ impl Manager {
                             fetch,
                             unanswered,
                             chose_again,
+                            end_told,
                         };
                         (key, apart)
                     }),
@@ -1863,6 +1876,7 @@ impl Manager {
                         fetch,
                         unanswered,
                         chose_again: true,
+                        end_told,
                     };
                     let again = automatic.map(|key| (key, apart));
                     return self.move_from_prompt(
@@ -1905,6 +1919,7 @@ impl Manager {
                         &role.id,
                         (&row.id, generation),
                         Some(&block),
+                        false,
                         at,
                     )?;
                     service.hub.publish(

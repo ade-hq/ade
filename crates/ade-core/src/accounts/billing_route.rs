@@ -11,6 +11,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 
 use crate::{
+    agents::claude,
     homes::{HomeFs, StdFs, fs::EntryKind, guard::Guard},
     supervisor::Service,
     wire::accounts::{AccountClient, PaidElsewhere, PaidElsewhereKind as Kind},
@@ -268,7 +269,10 @@ pub(super) fn prepare(
             found.push(claude_config(home, "remote-settings.json"));
             for root in project_ancestors(cwd) {
                 found.push(claude_config(root, ".claude/settings.json"));
-                found.push(claude_config(root, ".claude/settings.local.json"));
+                found.push(claude_config(root, claude::LOCAL_SETTINGS));
+            }
+            if let Some(root) = claude::local_settings_root(cwd, env) {
+                found.push(claude_config(&root, claude::LOCAL_SETTINGS));
             }
             found.extend(claude_managed(&fs, env, token));
             first_of(found)
