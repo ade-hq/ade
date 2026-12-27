@@ -1,4 +1,4 @@
-name: ADE-1010 saved choice before the route fix
+name: ADE-1010 confirmed saved choice
 on:
   push:
     branches: ["DXVSI/probe-ade-1010-saved-choice-red"]
@@ -10,7 +10,7 @@ env:
   CARGO_TERM_COLOR: never
 jobs:
   core:
-    name: Saved choice refusal (${{ matrix.os }})
+    name: Confirmed saved choice (${{ matrix.os }})
     if: github.repository == 'ade-hq/ade'
     strategy:
       fail-fast: false
@@ -38,7 +38,6 @@ jobs:
       - if: runner.os == 'Windows'
         run: bash scripts/ci/hosted-setup.sh bun
       - name: Prepare the pinned source
-        id: prepare
         run: |
           bun install --frozen-lockfile
           bun run build
@@ -49,13 +48,15 @@ jobs:
           test -d 'D:/'
           mkdir -p /d/t
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Windows loopback and sandbox Clippy
-        if: runner.os == 'Windows'
+      - name: Loopback and sandbox Clippy
         run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
-      - name: Compile the loopback cases
-        id: compile
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
-      - name: The confirmed press wrongly reports outside_plan
+      - name: The previous route wrongly reports outside_plan
         env:
           RUST_BACKTRACE: "1"
-        run: bash scripts/ci/probe-ade-1010-review.sh saved-choice
+        run: |
+          route=crates/ade-core/src/pty/lifecycle/managed_plan/route.rs
+          git restore --source=d69d6d10c4645ae0b190796b407835b604b6bf1b -- "$route"
+          trap 'git restore --source=HEAD -- "$route"' EXIT
+          bash scripts/ci/probe-ade-1010-review.sh saved-choice
+      - name: Confirm the saved choice and keep the move and key checks
+        run: bash scripts/ci/probe-ade-1010-review.sh current-saved-choice

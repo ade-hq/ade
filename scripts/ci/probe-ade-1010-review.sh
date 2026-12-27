@@ -41,6 +41,12 @@ case "$1" in
     grep -F 'confirmation must use the role' "$log" |
       grep -F '"reason":"outside_plan"' || failed=1
     ;;
+  current-saved-choice)
+    vendor_window=standing::stopped_work::own_stops::announced_reset::vendor_window
+    run_case "$saved_choice"
+    run_case "$vendor_window::confirmed_resume_still_obeys_the_plan_and_role_choice"
+    run_case "$vendor_window::a_confirmation_cannot_move_a_session_or_pay_by_key"
+    ;;
   cases)
     for attempt in 1 2 3; do
       for name in "$full_plan" "$handover" "$ceiling" "$full_queue" "$credit_flip" "$approval"; do
