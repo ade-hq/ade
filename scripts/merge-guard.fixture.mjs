@@ -75,6 +75,8 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     "Unit tests (core library, loopback)",
     "Unit tests (core library tasks, loopback)",
     "Unit tests (core library control)",
+    "Unit tests (core library standing)",
+    "Unit tests (core library standing, loopback)",
   ];
   const gateCheck = { id: 1, name: "gate" };
   const unitChecks = [
@@ -84,6 +86,8 @@ if (endpoint === "repos/ade-hq/ade/commits/${sha}/check-runs?per_page=100") {
     { id: 5, name: libraryJobs[2] },
     { id: 6, name: "Unit tests (loopback and desktop)" },
     { id: 7, name: libraryJobs[3] },
+    { id: 8, name: libraryJobs[4] },
+    { id: 9, name: libraryJobs[5] },
   ];
   const shardChecks = (engine, total, id) =>
     Array.from({ length: total }, (_, index) => ({
