@@ -513,7 +513,7 @@ impl Core {
             .collect();
         let over = now() - zero;
         format!(
-            "{}; {more} more; {left}; over at {over} ms",
+            "{}; {more} more; {left}; over at {over} ms; core_stopping_utc_ms={zero}",
             steps.join(", ")
         )
     }
