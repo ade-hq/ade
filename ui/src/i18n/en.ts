@@ -128,8 +128,8 @@ const accountQuotaLeft = (remaining: number, period: string) =>
   remaining > 0
     ? `Account has ${quota.left(remaining)} (${period.toLowerCase()})`
     : `Account limit reached (${period.toLowerCase()})`;
-const weeklyQuotaLeft = (week: number, period = "weekly quota") => {
-  const amount = quota.amount(quotaRemaining(week));
+const weeklyQuotaLeft = (remaining: number, period = "weekly quota") => {
+  const amount = quota.amount(remaining);
   return amount === null ? "Limit reached" : `${amount} of ${period} left`;
 };
 
@@ -1165,7 +1165,7 @@ export const en = {
         `${line} · as of ${moment(iso, new Date(now))}`,
       apiKey: "Paid by API key",
       now: (account: string, line: string) => `Now: ${account}, ${line}`,
-      weekLeft: (used: number) => weeklyQuotaLeft(used, "the week"),
+      weekLeft: (remaining: number) => weeklyQuotaLeft(remaining, "the week"),
     },
     /** ADE-485: the account a role starts on in a project with a plan (accounts.md 3.4). */
     launchAccount: {
@@ -4416,7 +4416,7 @@ export const en = {
       week: (account: string, before: number, after: number) => {
         const now = quotaRemaining(before);
         const next = quota.amount(quotaRemaining(after));
-        return `${account}: ${now > 0 ? weeklyQuotaLeft(before) : "weekly limit reached"}, ${next === null ? "this role is expected to use it up" : `about ${next} left with this role`}`;
+        return `${account}: ${now > 0 ? weeklyQuotaLeft(now) : "weekly limit reached"}, ${next === null ? "this role is expected to use it up" : `about ${next} left with this role`}`;
       },
       weekUnknown: (account: string) =>
         `${account}: no weekly usage estimate for this role yet`,
@@ -6582,8 +6582,6 @@ export const en = {
         `The agent runs on “${to}”: account “${from}” is slowed down until ${until ? moment(until) : "the limit resets"}.`,
       claudeReserve:
         "Little of the limit is left on the Claude accounts, and it is kept for other tasks. The agent runs on another model.",
-      switchedShare: (to: string, from: string, share: number) =>
-        `Switched to ${to}: ${from} used ${percentOf(share)} on this project`,
       /** ADE-683: a new session that ADE opened by itself on another model. */
       modelChanged: (from: string, to: string, reason?: string) =>
         `Changed the model from ${from} to ${to}${reason ? `: ${reason}` : ""}.`,

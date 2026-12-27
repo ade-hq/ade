@@ -1945,7 +1945,7 @@ for (const viewport of sizes) {
         ],
       });
       await expect(row).toContainText("Месяц");
-      await expect(row).toContainText(/43\s?%/);
+      await expect(row).toContainText(/осталось 57\s?%/);
       await opener(row).click();
       await expect(page.locator(".usage-account-detail")).toContainText(
         "Прочитано",
@@ -3323,7 +3323,7 @@ const paceWords = {
       [paceUnknown]: {
         rooms: ["Новым агентам места нет"],
         reasons: [
-          "Неделя: осталось 2 %. Новые агенты здесь не запускаются до сброса лимита.",
+          "Неделя: осталось 1 %. Новые агенты здесь не запускаются до сброса лимита.",
         ],
       },
       [paceOlder]: { rooms: [], reasons: [] },
@@ -3367,7 +3367,7 @@ const paceWords = {
       [paceUnknown]: {
         rooms: ["No room for new agents"],
         reasons: [
-          "Week: 2% left. New agents do not start here until the limit resets.",
+          "Week: 1% left. New agents do not start here until the limit resets.",
         ],
       },
       [paceOlder]: { rooms: [], reasons: [] },
@@ -3717,7 +3717,7 @@ test.describe("the limits of an OpenCode account at 390px", () => {
       );
       await expect(row(none)).toContainText(noLimits);
       await expect(row(none)).not.toContainText(second);
-      await expect(row(shown)).toContainText(/25\s?%/);
+      await expect(row(shown)).toContainText(/осталось 75\s?%/);
       await expect(row(unread)).toContainText(
         "Не удалось прочитать лимиты OpenCode",
       );
@@ -3782,14 +3782,14 @@ test.describe("the limits of an OpenCode account at 390px", () => {
       });
       await expect(row(waiting)).toContainText(noLimits);
       await stored(waiting.account_id, windows);
-      await expect(row(waiting)).toContainText(/25\s?%/);
+      await expect(row(waiting)).toContainText(/осталось 75\s?%/);
       // The server stops answering: the last windows stay with their time.
       await stored(waiting.account_id, { ...windows, no_new_data: true });
       await opener(row(waiting)).click();
       await expect(page.locator(".usage-account-detail")).toContainText(
         "новых данных нет",
       );
-      await expect(row(waiting)).toContainText(/25\s?%/);
+      await expect(row(waiting)).toContainText(/осталось 75\s?%/);
       expect(await reads()).toHaveLength(5);
 
       // The project's card says the first sentence alone.
@@ -5406,7 +5406,7 @@ test("ADE-947 applies the selected period to both tables without rereading limit
     matrix.locator("tfoot"),
     "late spend cannot replace the matrix total",
   ).toContainText("112");
-  await expect(window).toHaveText(/75\s%/);
+  await expect(window).toHaveText(/осталось 25\s%/);
   expect(
     await window.evaluate((shown, previous) => shown === previous, original),
   ).toBe(true);

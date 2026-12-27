@@ -146,6 +146,22 @@ describe("why an account is slowed down", () => {
     }
   });
 
+  test.each(["reserve_reached", "new_worker_room"] as const)(
+    "a spent window says there is no room instead of announcing a reserve (%s)",
+    (code) => {
+      expect(
+        paceText(reason({ reason: code, used_percent: 100 }), [week()]),
+      ).toBe(
+        words.no_room(
+          strings.usage.limits.classes.week,
+          strings.quota.left(0),
+          words.until(at),
+          words.here,
+        ),
+      );
+    },
+  );
+
   test("speaks of the reset when its time is not known", () => {
     expect(paceText(reason({ until: null }), [week()])).toMatch(
       /до сброса лимита\.$|until the limit resets\.$/,

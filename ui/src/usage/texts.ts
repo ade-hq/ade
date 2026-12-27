@@ -249,7 +249,7 @@ export function roomText(
     );
   if (stopped) return limits.pace.noRoom;
   return limits.pace.room(
-    room < 1 ? `< ${strings.percentOf(1)}` : strings.percentOf(room),
+    strings.quota.amount(room, "short") ?? `< ${strings.percentOf(1)}`,
   );
 }
 
@@ -262,7 +262,8 @@ export function paceText(
   const { pace } = limits;
   const shown = windows.find((window) => window.name === reason.window);
   const name = shown ? windowName(shown, windows) : limits.names.other;
-  const left = strings.quota.left(quotaRemaining(reason.used_percent));
+  const remaining = quotaRemaining(reason.used_percent);
+  const left = strings.quota.left(remaining);
   const until = pace.until(reason.until);
   switch (reason.reason) {
     case "claude_week_spare":
@@ -271,13 +272,20 @@ export function paceText(
       return reason.runs_out_at && reason.until
         ? pace.weekly_pace(reason.runs_out_at, reason.until)
         : null;
-    default:
-      return pace[reason.reason](
+    default: {
+      const code =
+        remaining === 0 &&
+        (reason.reason === "reserve_reached" ||
+          reason.reason === "new_worker_room")
+          ? "no_room"
+          : reason.reason;
+      return pace[code](
         name,
         left,
         until,
         reason.some_models ? pace.onTheseModels : pace.here,
       );
+    }
   }
 }
 

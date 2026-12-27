@@ -40,7 +40,6 @@ import {
 import {
   inOrder,
   limitNow,
-  percentLeft,
   projectAccounts,
   projectNow,
   type ProjectNow,
@@ -275,12 +274,7 @@ function LimitCell(props: {
         : text.unknown;
     const { reached, used_percent } = limit.window;
     if (reached || used_percent === null) return text.reached;
-    const left = percentLeft(used_percent);
-    if (left === 0) return text.reached;
-    const amount = strings.quota.amount(
-      left ?? quotaRemaining(used_percent),
-      "short",
-    );
+    const amount = strings.quota.amount(quotaRemaining(used_percent), "short");
     return amount === null ? text.reached : text.left(amount);
   };
   /** Beside the value: a phone shows no more than that of the reading. */

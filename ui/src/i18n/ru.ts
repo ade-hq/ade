@@ -136,8 +136,8 @@ const accountQuotaLeft = (remaining: number, period: string) =>
   remaining > 0
     ? `У аккаунта ${quota.left(remaining)} (${period.toLowerCase()})`
     : `Лимит аккаунта исчерпан (${period.toLowerCase()})`;
-const weeklyQuotaLeft = (week: number) => {
-  const amount = quota.amount(quotaRemaining(week));
+const weeklyQuotaLeft = (remaining: number) => {
+  const amount = quota.amount(remaining);
   return amount === null ? "Лимит исчерпан" : `осталось ${amount} недели`;
 };
 
@@ -4448,7 +4448,7 @@ export const ru: typeof en = {
       week: (account: string, before: number, after: number) => {
         const now = quotaRemaining(before);
         const next = quota.amount(quotaRemaining(after));
-        return `${account}: ${now > 0 ? weeklyQuotaLeft(before) : "недельный лимит исчерпан"}, ${next === null ? "с этой ролью лимит будет исчерпан" : `с этой ролью останется около ${next}`}`;
+        return `${account}: ${now > 0 ? weeklyQuotaLeft(now) : "недельный лимит исчерпан"}, ${next === null ? "с этой ролью лимит будет исчерпан" : `с этой ролью останется около ${next}`}`;
       },
       weekUnknown: (account: string) =>
         `${account}: сколько недели займёт роль, пока не знаем`,
@@ -6628,8 +6628,6 @@ export const ru: typeof en = {
         `Агент работает на «${to}»: аккаунт «${from}» замедлен до ${until ? moment(until) : "сброса лимита"}.`,
       claudeReserve:
         "На аккаунтах Claude осталось мало лимита, он оставлен для других задач. Агент работает на другой модели.",
-      switchedShare: (to: string, from: string, share: number) =>
-        `Переключил на ${to}: ${from} потратил ${percentOf(share)} на этом проекте`,
       /** ADE-683: a new session that ADE opened by itself on another model. */
       modelChanged: (from: string, to: string, reason?: string) =>
         `Сменил модель с ${from} на ${to}${reason ? `: ${reason}` : ""}.`,

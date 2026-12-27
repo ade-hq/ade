@@ -2,6 +2,8 @@
 // names, in which order the projects stand, and what is said of their limits
 // when a part of them is not known.
 import { describe, expect, test } from "vitest";
+import { quotaRemaining } from "../i18n/quota";
+import { catalogs } from "../strings";
 import type { Project } from "../data/projects-source";
 import type {
   Common_TaskSummary,
@@ -12,7 +14,6 @@ import type { LimitsAccount } from "../usage/usage-source";
 import {
   inOrder,
   limitNow,
-  percentLeft,
   projectAccounts,
   projectNow,
   type ProjectNow,
@@ -379,10 +380,17 @@ describe("what is said of the limits", () => {
     expect(ids(projectAccounts(accounts, "docs"))).toEqual(["both", "theirs"]);
   });
 
-  test("what is left makes 100 with what the rings show, and is not rounded to nothing", () => {
-    expect([0, 28.5, 71.5, 99, 100, 104].map(percentLeft)).toEqual([
-      100, 71, 28, 1, 0, 0,
+  test("rounds the summary down without rounding a positive remainder to zero", () => {
+    const shown = (used: number) =>
+      catalogs.en.quota.amount(quotaRemaining(used), "short");
+    expect([0, 28.5, 71.5, 99, 100, 104].map(shown)).toEqual([
+      "100%",
+      "71%",
+      "28%",
+      "1%",
+      null,
+      null,
     ]);
-    expect(percentLeft(99.6)).toBeNull();
+    expect(shown(99.6)).toBe("< 1%");
   });
 });

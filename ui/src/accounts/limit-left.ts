@@ -135,21 +135,20 @@ function limitLeft(
       continue;
     }
 
-    const displayedRemaining = Math.floor(remaining);
-    const lowReset = displayedRemaining <= 10 ? reset : "";
+    const lowReset = remaining < 11 ? reset : "";
     if (
       preview &&
       measured.length === 1 &&
       isWeek(window) &&
       !window.model &&
       !windowGroup(window.name) &&
-      displayedRemaining >= 1
+      remaining >= 1
     ) {
-      const line = text.weekLeft(100 - displayedRemaining);
+      const line = text.weekLeft(remaining);
       previewWeek = lowReset ? `${line}, ${lowReset}` : line;
       continue;
     }
-    const value = strings.quota.amount(remaining, "floor");
+    const value = strings.quota.amount(remaining);
     const line = `${windowLabel(window)} ${value}`;
     left.push(lowReset ? `${line} (${lowReset})` : line);
   }

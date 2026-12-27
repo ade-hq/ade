@@ -173,6 +173,7 @@ type Setup = FixtureBuild & {
   control?: true;
   /** The model lists, by account id. Without them the core cannot give any. */
   models?: Record<string, Result<"account.model_options">>;
+  usageLimits?: Result<"usage.limits">;
 };
 
 function bridge(setup: Setup) {
@@ -263,6 +264,15 @@ function bridge(setup: Setup) {
         return result({ root: "/projects", projects: [setup.project] });
       case "account.list":
         return result({ accounts: setup.accounts });
+      case "usage.limits":
+        return result(
+          setup.usageLimits ?? {
+            as_of: at,
+            fresh_ms: 600_000,
+            next_change_at: null,
+            accounts: [],
+          },
+        );
       case "terminal.list": {
         const { past_sessions } = args as Args<"terminal.list">;
         const sessions = past_sessions && setup.past?.[past_sessions.client];
@@ -530,6 +540,7 @@ function bridge(setup: Setup) {
                   "accounts",
                   "account_plan",
                   "agents",
+                  ...(setup.usageLimits ? ["usage"] : []),
                   ...(setup.control ? ["control"] : []),
                   ...(setup.models ? ["account_model_catalog"] : []),
                 ],
@@ -556,7 +567,9 @@ async function open(
     Pick<Setup, "byRole" | "named" | "models" | "secondPlanRead" | "resolves"> &
     Pick<Setup, "byClient" | "past" | "unplanned" | "control" | "planOf"> &
     Pick<Setup, "planStays" | "unusable"> &
-    Partial<Pick<Setup, "project" | "accounts" | "roles" | "terminal">>,
+    Partial<
+      Pick<Setup, "project" | "accounts" | "roles" | "terminal" | "usageLimits">
+    >,
   /** A tab of the project, or the common «Агенты». */
   tab: "terminals" | "agents" | "common list" = "terminals",
   running = true,
@@ -7847,4 +7860,206 @@ test.describe("ADE-1019 account quota", () => {
     ).toHaveAccessibleDescription("Left: week 1% · as of Dec 26, 14:07");
     await shot(page, { path: info.outputPath("ade-1019-handover-en-800.png") });
   });
+});
+
+test.describe("ADE-1055 quota rounding", () => {
+  test.use({ timezoneId: "UTC" });
+
+  const readAt = "2026-12-27T14:07:00.000Z";
+  const resetsAt = "2026-12-31T08:00:00.000Z";
+  const week = {
+    name: "seven_day",
+    used_percent: 42.5,
+    reached: false,
+    resets_at: resetsAt,
+    window_minutes: 10_080,
+  };
+  const measured: Common_Account = {
+    ...own,
+    label: "Cedar",
+    kind: "subscription",
+    limits: {
+      source: "codex_app_server",
+      verdict: "room",
+      read_at: readAt,
+      windows: [week],
+    },
+  };
+  const spent: Common_Account = {
+    ...planned,
+    label: "Juniper",
+    kind: "subscription",
+    limits: {
+      source: "codex_app_server",
+      verdict: "full",
+      read_at: readAt,
+      windows: [{ ...week, used_percent: 100, reached: true }],
+    },
+  };
+  const unknown: Common_Account = {
+    ...chosen,
+    label: "Willow",
+    kind: "subscription",
+    limits: null,
+  };
+  const options = [measured, spent, unknown];
+  const usageLimits: Result<"usage.limits"> = {
+    as_of: readAt,
+    fresh_ms: 600_000,
+    next_change_at: null,
+    accounts: options.map(({ id, client, label, kind, limits }) => ({
+      account_id: id,
+      client,
+      label,
+      kind,
+      is_default: id === measured.id,
+      sign_in: "configured",
+      place: id === measured.id ? "bound" : "allowed",
+      reading: limits
+        ? {
+            state: "fresh",
+            source: limits.source,
+            read_at: readAt,
+            completeness: "complete",
+            headline: week.name,
+            windows: limits.windows.map((window) => ({
+              ...window,
+              class: "week",
+              state: "current",
+              ends_at: resetsAt,
+              ends_by: "reset",
+            })),
+          }
+        : { state: "none", why: "no_reading" },
+      projects: [
+        {
+          project_id: teamProject.id,
+          name: teamProject.name,
+          relations:
+            id === measured.id ? ["allowed", "bound", "used"] : ["allowed"],
+          ...(id === measured.id
+            ? {
+                share: {
+                  limit_percent: null,
+                  gate: {
+                    state: "none",
+                    percent: null,
+                    window: week.name,
+                    resets_at: resetsAt,
+                  },
+                  basis: "observed",
+                  inferred_end: false,
+                  attributed_percent: 17,
+                },
+              }
+            : {}),
+        },
+      ],
+    })),
+  };
+  const scene = {
+    accounts: options,
+    planOf: options,
+    usageLimits,
+    previews: {
+      new: preview(measured, "start"),
+      resume: preview(measured, "resume"),
+    },
+  };
+
+  const frames = process.env.ADE_1055_FRAMES === "1";
+  const languages = frames ? (["ru", "en"] as const) : (["en"] as const);
+  const widths = frames ? [390, 1200] : [390];
+  for (const language of languages)
+    for (const width of widths)
+      test(
+        `one reading of 42.5% used shows 57% left in the ring, Limits and account list (${language}, ${width})`,
+        {
+          tag: "@webkit",
+          annotation: [
+            {
+              type: "why-widths",
+              description:
+                "The hosted frame capture shows both phone and desktop layouts. The regular suite runs one width.",
+            },
+            {
+              type: "why-languages",
+              description:
+                "The hosted frame capture shows the two approved translations. The regular suite runs one language.",
+            },
+          ],
+        },
+        async ({ page }, info) => {
+          await page.clock.setFixedTime(new Date(readAt));
+          await open(page, language, width, scene, "agents");
+          const words = catalogs[language];
+          const amount = language === "ru" ? "57 %" : "57%";
+          const left = language === "ru" ? "осталось 57 %" : "57% left";
+          const listHint =
+            language === "ru" ? "Осталось: неделя 57 %" : "Left: week 57%";
+          const capture = async (view: string) => {
+            if (frames)
+              await shot(page, {
+                path: info.outputPath(
+                  `ade-1055-${view}-${language}-${width}.png`,
+                ),
+                animations: "disabled",
+              });
+          };
+
+          await page.goto(`/?project=${teamProject.id}`);
+          const ring = page
+            .getByRole("region", { name: words.overview.limits.title })
+            .locator(`[data-account="${measured.id}"] .ov-limit-window`);
+          await expect(ring.locator(".ov-limit-value")).toHaveText(amount);
+          await expect(ring.locator(".visually-hidden")).toHaveText(left);
+          await expect(ring.locator(".ov-limit-fill")).toHaveAttribute(
+            "stroke-dasharray",
+            "57.5 100",
+          );
+          await ring.scrollIntoViewIfNeeded();
+          await capture("project-overview");
+
+          await page.goto("/?section=limits");
+          const row = page.locator(
+            `.usage-account-summary[data-account="${measured.id}"]`,
+          );
+          const line = row.locator(
+            `[data-window="${week.name}"] .usage-percent`,
+          );
+          await expect(line).toHaveText(left);
+          await capture("limits");
+          await row.locator("[data-usage-row]").click();
+          await expect(line).toHaveText(left);
+          await capture("limits-expanded");
+
+          await page.goto(`/?project=${teamProject.id}&tab=agents`);
+          await page
+            .getByRole("button", { name: words.team.roster.add, exact: true })
+            .click();
+          const form = page.getByRole("form", {
+            name: words.team.roleForm.title,
+          });
+          await form
+            .getByRole("radio", {
+              name: words.team.roleForm.areas.design,
+              exact: true,
+            })
+            .check();
+          await form
+            .getByRole("combobox", {
+              name: words.terminal.single.account,
+              exact: true,
+            })
+            .click();
+          const option = page
+            .getByRole("listbox", { name: words.terminal.single.account })
+            .getByRole("option", { name: measured.label, exact: true });
+          await expect(option.locator(".dropdown-option-hint")).toHaveText(
+            listHint,
+          );
+          await expect(option).toHaveAccessibleDescription(listHint);
+          await capture("account-list");
+        },
+      );
 });

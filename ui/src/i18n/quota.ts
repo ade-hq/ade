@@ -12,13 +12,13 @@ export function createQuotaText(
     reached: string;
   },
 ) {
-  function amount(remaining: number, style?: "short" | "floor"): string | null {
+  function amount(remaining: number, style?: "short"): string | null {
     if (remaining <= 0) return null;
     if (remaining < 1) {
       const one = percentOf(1);
       return style === "short" ? `< ${one}` : words.lessThan(one);
     }
-    return percentOf(style === "floor" ? Math.floor(remaining) : remaining);
+    return percentOf(Math.floor(remaining));
   }
 
   return {

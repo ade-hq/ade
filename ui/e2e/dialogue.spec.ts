@@ -3124,7 +3124,7 @@ for (const shell of ["hand-started", "hand-account", "long-folder"] as const) {
       await account.evaluate((item) => item.scrollWidth <= item.clientWidth),
     ).toBe(true);
     await expect(panel.getByText("Лимит", { exact: true })).toBeVisible();
-    await expect(panel.getByText(/65\s*%/)).toBeVisible();
+    await expect(panel.getByText(/осталось 35\s*%/)).toBeVisible();
     await expect(adopt).toBeEnabled();
     await expect(adopt).toBeInViewport({ ratio: 1 });
     await expectFullGrid(page);
