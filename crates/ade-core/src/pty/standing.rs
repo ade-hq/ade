@@ -460,6 +460,7 @@ impl Manager {
             by_plan: false,
             expect_account_id: None,
             confirm_full_limit: None,
+            confirm_unknown_limit: None,
             model: None,
             effort: None,
             prompt: None,
@@ -1068,16 +1069,21 @@ impl Manager {
             service.require_account_home(&record)?;
             let project = terminal_row(store, terminal)?.project_id;
             let (project, at) = (project.as_deref(), now());
-            let metered = if gate::confirmed_full_at(service, &record, at, gates).is_none() {
-                metered_refusal(&record)
-            } else {
+            let confirmed = gate::confirmed_full_at(service, &record, at, gates).is_some()
+                || gate::confirmed_unknown(service, store, &record, project, at, gates)
+                    .map_err(store_failure)?;
+            let metered = if confirmed {
                 None
+            } else {
+                metered_refusal(&record)
             };
-            let full_press = matches!(gates, Gates::PressedAtFull(_))
-                || (gates == Gates::Pressed
+            let limit_press = gates.confirmation_pointer().is_some()
+                || gate::can_offer_unknown(service, store, &record, project, at, gates)
+                    .map_err(store_failure)?
+                || (gates.direct_press()
                     && gate::can_offer_full_confirmation(service, store, &record, project, at)
                         .map_err(store_failure)?);
-            if !full_press && let Some(refusal) = metered.as_ref() {
+            if !limit_press && let Some(refusal) = metered.as_ref() {
                 return Err(refusal.clone());
             }
             let refused = if core {
