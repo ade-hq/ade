@@ -9459,7 +9459,10 @@ async function openChargeSettings(
   await open(page, language, width, {
     accounts: [active, spare],
     planOf: [active, spare],
-    previews: [],
+    previews: {
+      new: preview(spare, "start"),
+      resume: preview(active, "resume"),
+    },
   });
   await page.goto("/?section=settings&settings=accounts");
   const text = catalogs[language].accounts;
