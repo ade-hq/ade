@@ -4,11 +4,14 @@ on:
     branches: ["DXVSI/probe-ade-group89"]
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash
 env:
   CARGO_INCREMENTAL: "1"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
-  DELIVERY: 3e16d24fb239c5c43c3b6d300087f8ad4359cfe9
+  DELIVERY: 7236b4720bd0c6f6dc9da5b160a480c8ef62d5cd
 jobs:
   clippy:
     name: Workspace and loopback Clippy
@@ -35,10 +38,19 @@ jobs:
           bun install --frozen-lockfile
           bun run build
       - name: Workspace Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: |
+          mkdir -p artifacts/group89
+          cargo clippy --locked --workspace --all-targets -- -D warnings 2>&1 | tee artifacts/group89/workspace-clippy.log
       - name: Loopback and sandbox Clippy
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+        run: |
+          cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings 2>&1 | tee artifacts/group89/loopback-clippy.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: group89-clippy
+          path: artifacts/group89/
+          if-no-files-found: warn
   page:
     needs: clippy
     name: Page types and unit tests
@@ -66,7 +78,15 @@ jobs:
         run: bun run types
       - name: Page unit tests
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
-        run: bun run test:ui
+        run: |
+          mkdir -p artifacts/group89
+          bun run test:ui 2>&1 | tee artifacts/group89/page-unit.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: group89-page-unit
+          path: artifacts/group89/
+          if-no-files-found: warn
   core:
     name: Launch admission and billing (${{ matrix.os }})
     needs: clippy
@@ -111,16 +131,26 @@ jobs:
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
       - name: Windows loopback and sandbox Clippy
         if: runner.os == 'Windows'
-        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+        run: |
+          mkdir -p artifacts/group89
+          cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings 2>&1 | tee artifacts/group89/windows-clippy.log
       - name: Compile the loopback cases
         id: compile
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+        run: |
+          mkdir -p artifacts/group89
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run 2>&1 | tee artifacts/group89/core-compile.log
       - name: Named launch, consent, and billing cases
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: bash scripts/ci/probe-ade-group89.sh cases
       - name: Without the final queued-credit check Codex is admitted
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: bash scripts/ci/probe-ade-group89.sh queued-control
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: group89-core-${{ matrix.os }}
+          path: artifacts/group89/
+          if-no-files-found: warn
   browser:
     name: Saved-role and consent questions (${{ matrix.engine }})
     strategy:
@@ -154,8 +184,15 @@ jobs:
           bun install --frozen-lockfile
           bun run build
           bash scripts/browser-e2e.sh --pull-image
+          mkdir -p artifacts/group89
           bun run e2e:browser --project=${{ matrix.engine }} --reporter=list \
             --grep 'a saved PM retries on the sole full account|a saved waiting PM can ask about unknown limits|leaving an unknown-limit question' \
-            ui/e2e/unknown-limit.spec.ts ui/e2e/full-limit.spec.ts | tee dialog.log
-          grep -F 'a saved PM retries on the sole full account' dialog.log
-          grep -E '[1-9][0-9]* passed' dialog.log
+            ui/e2e/unknown-limit.spec.ts ui/e2e/full-limit.spec.ts 2>&1 | tee artifacts/group89/dialog.log
+          grep -F 'a saved PM retries on the sole full account' artifacts/group89/dialog.log
+          grep -E '[1-9][0-9]* passed' artifacts/group89/dialog.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: group89-browser-${{ matrix.engine }}
+          path: artifacts/group89/
+          if-no-files-found: warn

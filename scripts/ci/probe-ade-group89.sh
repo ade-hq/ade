@@ -12,14 +12,15 @@ prefix=ipc::control::tests::account_plan
 passed=0
 failed=0
 missing=0
-log=$(mktemp)
-trap 'rm -f "$log"' EXIT
+log_dir=artifacts/group89
+mkdir -p "$log_dir"
 
 run_cases() {
-  local module=$1 case_name full_name status
+  local module=$1 case_name full_name status log
   shift
   for case_name in "$@"; do
     full_name="$prefix::$module::$case_name"
+    log="$log_dir/${module//::/-}--$case_name.log"
     status=0
     cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$full_name" -- --exact --nocapture >"$log" 2>&1 || status=$?
 
@@ -91,6 +92,7 @@ index = text.index(start)
 source.write_text(text[:index] + text[text.index(end, index):], encoding="utf-8", newline="\n")
 PYTHON
     git diff --check
+    log="$log_dir/queued-control.log"
     status=0
     cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
       "$prefix::dispatch_wake::$queued" -- --exact --nocapture >"$log" 2>&1 || status=$?
