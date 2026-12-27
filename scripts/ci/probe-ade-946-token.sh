@@ -22,12 +22,17 @@ assert text.count(old) == 1, (text.count(old), old)
 open(name, "w", encoding="utf8").write(text.replace(old, new))
 PY
 }
-told() { grep -aE "^(told by a session|not asked yet|the client says|Key,|Silent,|Plan,|Key:|ProjectKey:|the plan of the first|the first project)" run.log | cut -c1-600; }
+told() { grep -aE "^(told by a session|not asked yet|the client says|Key,|Silent,|Plan,|Key:|ProjectKey:|stored |possible|unknown|named|not named|no way named|the plan after|B: |the plan of the first|the first project)" run.log | cut -c1-600; }
 m=crates/ade-core/src/accounts/moves.rs
 u=crates/ade-core/src/accounts/claude_usage.rs
 g=crates/ade-core/src/accounts/gate.rs
 p=crates/ade-core/src/pty/lifecycle/managed_plan.rs
 NEW="a_plan_whose_numbers_a_session_told a_reset_on_a_plan_whose_numbers a_plan_of_an_organisation_without_told a_lead_on_a_token_whose_numbers"
+T="a_lead_on_a_token a_lead_starts_nobody_on_the_token an_agent_starts_on_its_account_without an_agent_that_names_its_own_account_with an_agent_starts_nobody_on_its_account"
+q=crates/ade-core/src/accounts/claude_question.rs
+s=crates/ade-core/src/accounts/sign_in.rs
+c=crates/ade-core/src/control/consent.rs
+n=crates/ade-core/src/ipc/control/tests/account_plan/never_numbered.rs
 FIRST=the_wizards_first_agent_starts_on_the_only_subscription
 half() {
   echo "=== $1"; git diff -U0 -- crates | grep -a "^[-+@]"; shift
@@ -38,12 +43,57 @@ stored() { change $m " && !claude_usage::told_since_refused(row) {" " {"; }
 wider() { change $u "    told && matches!(" "    (told || !told) && matches!("; }
 person() { change $g "Payer::Plan => gates.asked()," "Payer::Plan => false,"; }
 unread() { change $p "    if let Some(account) = unread {" "    if let Some(account) = unread.filter(|_| false) {"; }
+named() { change $g "Payer::Token => matches!(gates, Gates::Pressed | Gates::AskedOnOwn)," "Payer::Token => gates.asked(),"; }
+untold() {
+  change $s "    auth_method: Method,
+" "    #[serde(default = \"plan\")]
+    auth_method: Method,
+"
+  change $s "#[derive(Deserialize)]
+#[serde(untagged)]
+enum Expiry {" "fn plan() -> Method {
+    Method::Subscription
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Expiry {"
+}
+asks() { change $q "        self.denied(row).is_some_and(|live| {
+            let mut account" "        self.denied(row).filter(|_| false).is_some_and(|live| {
+            let mut account"; }
+memory() { change $m "Some(live) if whose == Whose::AgentsOwn && names_a_token(row, &live) => Ok(())," "Some(_) if whose == Whose::AgentsOwn => Ok(()),"; }
+consent() { change $c "if account.account.overage != AccountOverage::None {" "if account.account.overage != AccountOverage::None && false {"; }
+# In the probe only: what is stored and what is answered, with the first set-up and with the one of now.
+setups() {
+  change $n "    // adehq asks for no numbers where a token is stored, so a stored reading stands here.
+    own.reading(&case.core, 20, now() + HOUR);
+" "    let stored = \"SELECT (SELECT reading FROM account_readings WHERE account_id = ?1)\";
+    case.used(&own, 20);
+    let answer = names(&mut pm, &case.project, \"first-set-up\", &own).await;
+    let reading: Option<String> =
+        (case.core.db().query_row(stored, params![own.id], |row| row.get(0))).unwrap();
+    println!(\"B: the client would say 20, stored {reading:?}, answer {answer}\");
+    own.reading(&case.core, 20, now() + HOUR);
+    let reading: Option<String> =
+        (case.core.db().query_row(stored, params![own.id], |row| row.get(0))).unwrap();
+    println!(\"B: a stored reading, {reading:?}\");
+"
+}
 case $PART in
 compile)
   cargo clippy --locked --workspace --all-targets -- -D warnings && cargo clippy --locked -p ade-core --all-targets $F -- -D warnings && echo "CLIPPY clean" || failed=1 ;;
 cases)
   run --no-fail-fast --lib -- $NEW --nocapture; told
   run --no-fail-fast --lib -- account_plan::paid_sign_in:: account_plan::never_numbered:: account_plan::all_accounts:: ;;
+setups)
+  setups; run --no-fail-fast --lib -- an_agent_that_names_its_own_account_with an_agent_starts_nobody_on_its_account --nocapture; told ;;
+bounds)
+  named; half "HALF named: a token without a number passes for an agent that names the account" --lib -- $T
+  untold; half "HALF untold: a status without a way of signing in reads as the plan" --lib -- $T
+  asks; memory; half "HALF memory: a key that the client named asks nobody and does not count" --lib -- $T
+  consent; half "HALF consent alone: extra charges ask nobody" --lib -- $T
+  failed=0 ;;
 resets)
   run --no-fail-fast --lib -- announced_reset standing::restart:: ;;
 wizard)

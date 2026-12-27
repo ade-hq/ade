@@ -552,7 +552,8 @@ async fn an_agent_that_names_its_own_account_with_a_token_needs_a_number_with_ro
     case.started_on(&started, &own);
     assert!(!case.numbered(&own));
 
-    case.used(&own, 20);
+    // adehq asks for no numbers where a token is stored, so a stored reading stands here.
+    own.reading(&case.core, 20, now() + HOUR);
     let started = names(&mut pm, &case.project, "named-with-room", &own).await;
     println!("named, with room: {started}");
     case.started_on(&started, &own);
@@ -560,7 +561,7 @@ async fn an_agent_that_names_its_own_account_with_a_token_needs_a_number_with_ro
 }
 
 /// Event: the same agent, and its client answers the question who is signed in without naming a way.
-/// Nobody can say who pays then, so nobody starts until it names the plan.
+/// That is no answer: nobody starts, and the start can be tried again once the client names the plan.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_starts_nobody_on_its_account_while_the_client_names_no_way_of_signing_in() {
     let Some(mut case) = Case::new().await else {
@@ -573,7 +574,9 @@ async fn an_agent_starts_nobody_on_its_account_while_the_client_names_no_way_of_
     fs::write(own.home.join("auth-method"), "untold").unwrap();
     let refused = unnamed(&mut pm, &case.project, "worker").await;
     println!("no way named: {refused}");
-    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    assert_eq!(refused["error"]["code"], "conflict", "{refused}");
+    let reason = &refused["error"]["details"]["reason"];
+    assert_eq!(reason, "sign_in_unanswered", "{refused}");
     assert_no_launch(&case.core);
 
     fs::write(own.home.join("auth-method"), "claude.ai").unwrap();
