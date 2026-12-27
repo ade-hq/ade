@@ -97,6 +97,7 @@ impl Service {
                 .seen
                 .get(&row.account.id)
             && key.slot == Some(*slot)
+            && *state != AccountKeyState::Stored
         {
             key.state = *state;
         }
@@ -156,12 +157,7 @@ impl Service {
             }
             access.seen.get(id).copied()
         };
-        let state = match self.read_owned_key(id, Some(slot), Interaction::NotAllowed) {
-            Ok(Some(_)) => key.state,
-            Ok(None) => AccountKeyState::Missing,
-            Err(KeyStoreError::Rejected) => AccountKeyState::Rejected,
-            Err(KeyStoreError::Locked | KeyStoreError::Unavailable) => AccountKeyState::Locked,
-        };
+        let state = self.probe_key_access(id, slot);
         let store = store.lock().expect("store poisoned");
         if store.account(id)?.and_then(|row| row.account.key).as_ref() == Some(&key) {
             let mut access = self
@@ -174,6 +170,41 @@ impl Service {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn refresh_startup_keys(
+        &self,
+        store: &Mutex<Store>,
+    ) -> std::result::Result<(), StoreError> {
+        let accounts = store.lock().expect("store poisoned").accounts()?;
+        let mut locked = false;
+        for row in accounts {
+            let Some(key) = row
+                .account
+                .key
+                .filter(|key| key.state != AccountKeyState::Missing)
+            else {
+                continue;
+            };
+            let Some(slot) = key.slot else { continue };
+            let state = if locked {
+                AccountKeyState::Locked
+            } else {
+                self.probe_key_access(&row.account.id, slot)
+            };
+            locked |= state == AccountKeyState::Locked;
+            self.remember_key_access(&row.account.id, slot, state);
+        }
+        Ok(())
+    }
+
+    fn probe_key_access(&self, id: &str, slot: Uuid) -> AccountKeyState {
+        match self.read_owned_key(id, Some(slot), Interaction::NotAllowed) {
+            Ok(Some(_)) => AccountKeyState::Stored,
+            Ok(None) => AccountKeyState::Missing,
+            Err(KeyStoreError::Rejected) => AccountKeyState::Rejected,
+            Err(KeyStoreError::Locked | KeyStoreError::Unavailable) => AccountKeyState::Locked,
+        }
     }
 
     pub(crate) fn key_for_launch(&self, row: &AccountRecord) -> Result<SecretValue> {

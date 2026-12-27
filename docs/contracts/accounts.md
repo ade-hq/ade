@@ -221,6 +221,8 @@ Each account selects one entry in the system secret store under service `ADE`. A
 
 The core releases the database lock before asking the system key store. The window asks the person to unlock the store in the system window and offers a retry if the store remains locked. No start or move switches to another payer while the store is locked. An unattended start never opens an unlock window. A start on an account whose key is being deleted is refused until the deletion finishes.
 
+An agent that works on a key can read it.
+
 An accepted check reports `payer: key` and the models allowed by the vendor for the selected key and usable by the client. When the vendor supplies its organization ID, `Account.payer_ref` contains its last four characters. The vendor does not report a balance on this key. The window links to the vendor's billing console. The account operations belong to the owner. The window and the encrypted connection from a paired phone may submit a key. The home-network page cannot submit one because that connection uses plain HTTP.
 
 A key that ADE meets in a folder or in the environment is never copied into the store and never turns spending on.
