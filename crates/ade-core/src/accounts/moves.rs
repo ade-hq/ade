@@ -13,7 +13,6 @@ use super::{
     Result,
     billing_route::NoPlan,
     claude_question::{Live, Start},
-    claude_usage,
     departure::By,
     gate::Gates,
     get, invalid,
@@ -758,23 +757,6 @@ impl Service {
         billing: BillingCheck<'_>,
         whose: Whose,
     ) -> Result<()> {
-        if crate::supervisor::duty::cannot_be_asked(row) && !claude_usage::told_since_refused(row) {
-            self.route_stands(row, cwd, billing, whose)
-                .map_err(|cause| left_out(row, cause))?;
-            // Another road can have asked, and reading its answer asks nobody.
-            return match self.accounts.proofs.denied(row) {
-                None => Ok(()),
-                Some(live) if whose == Whose::AgentsOwn && names_a_token(row, &live) => Ok(()),
-                Some(live) if live.state == SignInState::SignedIn => Err(left_out(
-                    row,
-                    RouteFailure::GiveUp(RecoveryEndReason::BillingRoute),
-                )),
-                Some(_) => Err(left_out(
-                    row,
-                    RouteFailure::GiveUp(RecoveryEndReason::SignIn),
-                )),
-            };
-        }
         self.route(row, cwd, billing, Start::Unpressed, whose)
             .map_err(|cause| left_out(row, cause))
     }

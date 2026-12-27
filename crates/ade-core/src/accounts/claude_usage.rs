@@ -222,6 +222,22 @@ pub(super) fn unavailable(row: &AccountRecord) -> Option<UsageNoneWhy> {
     })
 }
 
+/// Nothing of its own beside what it was asked.
+///
+/// Not CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: with it the client never asks the service for the
+/// limits, and gives the copy it has kept as if it were new.
+pub(super) fn quiet(env: &mut Environment) {
+    for switch in [
+        "DISABLE_AUTOUPDATER",
+        "DISABLE_TELEMETRY",
+        "DISABLE_ERROR_REPORTING",
+    ] {
+        env.set(switch, "1");
+    }
+    env.set("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1");
+    env.set("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+}
+
 pub(super) struct Question {
     pub(super) version: String,
     pub(super) spec: LaunchSpec,
@@ -251,17 +267,7 @@ pub(super) fn prepare(
     env.set("HOME", platform.paths.home().as_os_str());
     env.set("LANG", "C.UTF-8");
     env.set("CI", "1");
-    // Not CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: with it the client never asks the service for
-    // the limits, and gives the copy it has kept as if it were new.
-    for switch in [
-        "DISABLE_AUTOUPDATER",
-        "DISABLE_TELEMETRY",
-        "DISABLE_ERROR_REPORTING",
-    ] {
-        env.set(switch, "1");
-    }
-    env.set("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1");
-    env.set("ENABLE_CLAUDEAI_MCP_SERVERS", "false");
+    quiet(&mut env);
     apply_environment(&mut env, row);
 
     let cwd = platform.paths.empty_dir().map_err(|_| unavailable)?;
