@@ -1,4 +1,4 @@
-name: ADE-1000 Codex 0.180.0 comparison
+name: ADE-1000 Codex full real-client comparison
 on:
   push:
     branches: ["real/DXVSI/probe-ade-1000-codex-0180"]
@@ -12,19 +12,24 @@ env:
 
 jobs:
   real-codex:
-    name: Codex 0.180.0 (${{ matrix.tree }})
+    name: Codex ${{ matrix.version }} (${{ matrix.tree }})
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
         tree: [delivery, base]
+        version: ["0.178.0", "0.180.0"]
         include:
           - tree: delivery
-            ref: 2ae6e16a79da171ad748d7232c7ad41206ba4827
+            ref: 8b57ce8d009711c63f5166fd0ecc5ada753d030e
           - tree: base
             ref: 244c95d0a320639b6ea11ccbd14ca017f5e9b357
+          - version: "0.178.0"
+            sha256: 0509630fd2a65c6dd96b3bb6fdd7e3922c78899b324be86748f6fc3535b8705f
+          - version: "0.180.0"
+            sha256: 5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 5
@@ -35,8 +40,8 @@ jobs:
       - name: Download the official build and check its hash
         timeout-minutes: 5
         env:
-          VERSION: 0.180.0
-          SHA256: 5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008
+          VERSION: ${{ matrix.version }}
+          SHA256: ${{ matrix.sha256 }}
         run: |
           name=codex-x86_64-unknown-linux-musl
           url=https://github.com/openai/codex/releases/download/rust-v$VERSION/$name.tar.gz
@@ -83,6 +88,72 @@ jobs:
           bun install --frozen-lockfile
           bun run build
 
+      - name: Print the last Codex session event kinds on a failure
+        env:
+          EXPECTED_HEAD: ${{ matrix.ref }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          cat >> crates/ade-core/tests/codex_real.rs <<'RUST'
+
+          // Probe diagnostic only. Data fields in the session records are never printed.
+          impl Drop for Bench {
+              fn drop(&mut self) {
+                  if !thread::panicking() {
+                      return;
+                  }
+                  let mut pending = vec![self.home.join("sessions")];
+                  let mut files = Vec::new();
+                  while let Some(dir) = pending.pop() {
+                      for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                          let path = entry.path();
+                          if path.is_dir() {
+                              pending.push(path);
+                          } else if path.extension().is_some_and(|ext| ext == "jsonl") {
+                              let time = entry.metadata().ok().and_then(|info| info.modified().ok());
+                              files.push((time, path));
+                          }
+                      }
+                  }
+                  files.sort_unstable();
+                  eprintln!("Codex session records: {}", files.len());
+                  for (number, (_, path)) in files.iter().rev().take(3).enumerate() {
+                      let Ok(text) = fs::read_to_string(path) else {
+                          eprintln!("Codex record {} could not be read", number + 1);
+                          continue;
+                      };
+                      let lines: Vec<_> = text.lines().collect();
+                      eprintln!("Codex record {}, {} rows:", number + 1, lines.len());
+                      for line in &lines[lines.len().saturating_sub(8)..] {
+                          let Ok(entry) = serde_json::from_str::<Value>(line) else {
+                              eprintln!("  incomplete row");
+                              continue;
+                          };
+                          let kind = |value: &Value| match value.as_str() {
+                              Some("session_meta") => "session_meta",
+                              Some("turn_context") => "turn_context",
+                              Some("response_item") => "response_item",
+                              Some("event_msg") => "event_msg",
+                              Some("message") => "message",
+                              Some("task_started") => "task_started",
+                              Some("task_complete") => "task_complete",
+                              Some("turn_aborted") => "turn_aborted",
+                              Some("agent_message") => "agent_message",
+                              Some("user_message") => "user_message",
+                              Some("token_count") => "token_count",
+                              Some("hook_started") => "hook_started",
+                              Some("hook_completed") => "hook_completed",
+                              Some("error") => "error",
+                              Some(_) => "other",
+                              None => "absent",
+                          };
+                          eprintln!("  {} {}", kind(&entry["type"]), kind(&entry["payload"]["type"]));
+                      }
+                  }
+              }
+          }
+          RUST
+          git diff --check
+
       - name: Build the core and the cases
         timeout-minutes: 20
         run: |
@@ -92,10 +163,10 @@ jobs:
           [[ -x $cases ]]
           echo "CASES=$cases" >> "$GITHUB_ENV"
 
-      - name: Run the cases without a network
-        timeout-minutes: 10
+      - name: Run all five cases five times without a network
+        timeout-minutes: 20
         env:
-          VERSION: 0.180.0
+          VERSION: ${{ matrix.version }}
         run: |
           mkdir -p "$RUNNER_TEMP/scratch" "$RUNNER_TEMP/first-home"
           cat > "$RUNNER_TEMP/cases.sh" <<'EOS'
@@ -108,22 +179,30 @@ jobs:
           echo "the build says: $have"
           [[ $have == "codex-cli $VERSION" ]] || { echo '::error title=Wrong build::--version names another version'; exit 1; }
           cd crates/ade-core
-          case_name=a_named_permission_profile_comes_through
-          found=$("$CASES" --ignored --list --exact "$case_name" | grep -c ': test$') || true
-          [[ $found == 1 ]] || { echo "::error title=Wrong cases::$found cases found, expected exactly 1"; exit 1; }
-          failures=0
-          for round in 1 2 3; do
-            echo "::group::$case_name round $round"
+          found=$("$CASES" --ignored --list | grep -c ': test$') || true
+          [[ $found == 5 ]] || { echo "::error title=Wrong cases::$found cases found, expected 5"; exit 1; }
+          groups_passed=0
+          cases_passed=0
+          cases_failed=0
+          for round in 1 2 3 4 5; do
+            echo "::group::Codex $VERSION round $round"
             result=0
-            "$CASES" --ignored --nocapture --exact "$case_name" > "$RUNNER_TEMP/round-$round.log" 2>&1 || result=$?
+            "$CASES" --ignored --nocapture --test-threads=2 > "$RUNNER_TEMP/round-$round.log" 2>&1 || result=$?
             cat "$RUNNER_TEMP/round-$round.log"
-            if [[ $result != 0 ]] || ! grep -q 'test result: ok. 1 passed;' "$RUNNER_TEMP/round-$round.log"; then
-              failures=$((failures + 1))
+            row=$(grep -E '^test result: (ok|FAILED)\. [0-9]+ passed; [0-9]+ failed;' "$RUNNER_TEMP/round-$round.log")
+            [[ $row =~ ([0-9]+)\ passed\;\ ([0-9]+)\ failed ]] || { echo "::error::Round $round did not report a result"; exit 1; }
+            passed=${BASH_REMATCH[1]}
+            failed=${BASH_REMATCH[2]}
+            [[ $((passed + failed)) == 5 ]] || { echo "::error::Round $round did not run all 5 cases"; exit 1; }
+            cases_passed=$((cases_passed + passed))
+            cases_failed=$((cases_failed + failed))
+            if [[ $result == 0 && $passed == 5 ]]; then
+              groups_passed=$((groups_passed + 1))
             fi
             echo "::endgroup::"
           done
-          echo "$case_name: $((3-failures))/3 passed"
-          [[ $failures == 0 ]]
+          echo "Codex $VERSION: $groups_passed/5 complete rounds passed; $cases_passed passed and $cases_failed failed across 25 cases"
+          [[ $groups_passed == 5 ]] || exit 1
           EOS
           runtime="/run/user/$(id -u)"
           sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- env "$@"' "$(id -un)" \
