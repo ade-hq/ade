@@ -1129,6 +1129,7 @@ impl Manager {
         let mut first = First::default();
         let mut pressed = super::managed_plan::PressedCharges::default();
         loop {
+            let mut seen = None;
             let result = self.start_role_once(
                 service,
                 store,
@@ -1138,6 +1139,7 @@ impl Manager {
                 approval_id,
                 choice,
                 &mut first,
+                &mut seen,
                 &mut pressed,
             );
             // The chosen account was put on hold before the start was admitted, or the agent changed
@@ -1145,13 +1147,17 @@ impl Manager {
             // Once admitted, the receipt has the outcome and a new start chooses.
             match result {
                 Err(cause)
-                    if (super::managed_plan::held_since_choice(&cause)
-                        || changed_while_asked(&cause))
-                        && matches!(
-                            receipt.check(&*store.lock().expect("store poisoned")),
-                            Ok(None)
-                        ) =>
+                    if matches!(
+                        receipt.check(&*store.lock().expect("store poisoned")),
+                        Ok(None)
+                    ) =>
                 {
+                    let cause = self.refused_after_question(store, &mut first, seen, cause);
+                    if !super::managed_plan::held_since_choice(&cause)
+                        && !changed_while_asked(&cause)
+                    {
+                        return Err(cause);
+                    }
                     #[cfg(test)]
                     self.pass_choice();
                 }
@@ -1171,6 +1177,8 @@ impl Manager {
         approval_id: Option<&str>,
         choice: Choice,
         first: &mut First,
+        // The agent as it was before the question under way.
+        seen: &mut Option<Basis>,
         pressed_charges: &mut super::managed_plan::PressedCharges,
     ) -> Result<JsonObject> {
         // A saved wizard role can be started by key, including on a project with a plan. A role that
@@ -1267,7 +1275,7 @@ impl Manager {
                     // The question about extra charges below can take seconds.
                     let tab = role.terminal_id.as_ref();
                     let row = tab.and_then(|_| role_terminal(&store, role).ok());
-                    first.sees(self, role, row.as_ref())?;
+                    *seen = Some(first.sees(self, &store, role, row.as_ref())?);
                 }
                 let had = role.as_ref().map(super::managed_plan::kind);
                 let usual = role.as_ref().map(|role| role.client);
@@ -1477,7 +1485,7 @@ impl Manager {
                     && let Some(role) = &existing
                     && let Ok(row) = role_terminal(&store, role)
                 {
-                    first.sees(self, role, Some(&row))?;
+                    *seen = Some(first.sees(self, &store, role, Some(&row))?);
                 }
                 prepare
             };
@@ -1485,6 +1493,7 @@ impl Manager {
                 managed_package::prepare(service)?;
             }
         }
+        *seen = None;
         // Another start of the same agent waits for this one. One of another agent does not: the
         // project's order is given back while a client is asked.
         let operations = self.project_role_operations(&args.project_id);
@@ -1781,6 +1790,7 @@ impl Manager {
             StartRead::Done(result) => return Ok(result),
             StartRead::Goes(facts) => *facts,
         };
+        *seen = Some(basis);
         drop(turn);
         drop(order);
         let was_local = role.local.is_some();
@@ -2181,11 +2191,14 @@ impl Manager {
             ),
         );
         let _order = operations.lock().expect("role operations poisoned");
+        let before = seen.take();
         let turn = repository_turn(service, store, &args.project_id)?;
         let adoption = match read()? {
             StartRead::Done(result) => return Ok(result),
             StartRead::Goes(facts) => {
-                basis.stands(&facts.basis)?;
+                if let Some(before) = before {
+                    before.stands(&facts.basis)?;
+                }
                 if facts.row.generation == 0 {
                     // Another agent can have got a tab meanwhile.
                     launch.row.position = facts.row.position;
@@ -2222,6 +2235,7 @@ impl Manager {
         let mut first = First::default();
         let mut pressed = super::managed_plan::PressedCharges::default();
         loop {
+            let mut seen = None;
             let result = self.relaunch_role_with(
                 service,
                 store,
@@ -2230,17 +2244,21 @@ impl Manager {
                 approval_id,
                 None,
                 &mut first,
+                &mut seen,
                 &mut pressed,
             );
             // As on a first start (`start_role_choosing`).
             match result {
                 Err(cause)
-                    if changed_while_asked(&cause)
-                        && matches!(
-                            receipt.check(&*store.lock().expect("store poisoned")),
-                            Ok(None)
-                        ) =>
+                    if matches!(
+                        receipt.check(&*store.lock().expect("store poisoned")),
+                        Ok(None)
+                    ) =>
                 {
+                    let cause = self.refused_after_question(store, &mut first, seen, cause);
+                    if !changed_while_asked(&cause) {
+                        return Err(cause);
+                    }
                     #[cfg(test)]
                     self.pass_choice();
                 }
@@ -2259,6 +2277,7 @@ impl Manager {
         approval_id: Option<&str>,
         promotion: Option<promotion::Promotion<'_>>,
         first: &mut First,
+        seen: &mut Option<Basis>,
         pressed: &mut super::managed_plan::PressedCharges,
     ) -> Result<JsonObject> {
         let gates = direct_launch_gates(
@@ -2343,7 +2362,7 @@ impl Manager {
                 )?;
                 let row = role_terminal(&store, &role)?;
                 expect_generation(row.generation, Some(args.expect_generation))?;
-                first.sees(self, &role, Some(&row))?;
+                *seen = Some(first.sees(self, &store, &role, Some(&row))?);
                 (role.project_id, role.key, Some(row))
             } else {
                 (role.project_id, role.key, None)
@@ -2352,6 +2371,7 @@ impl Manager {
         if let Some(row) = &prepare {
             super::super::managed::prepare_restart(service, store, row)?;
         }
+        *seen = None;
         if let Some(request) = &args.handover {
             if prepare.is_some() {
                 let store = store.lock().expect("store poisoned");
@@ -2359,7 +2379,7 @@ impl Manager {
                     return Ok(result);
                 }
                 let role = live_role(&store, &args.role_id)?;
-                first.sees(self, &role, Some(&role_terminal(&store, &role)?))?;
+                first.sees(self, &store, &role, Some(&role_terminal(&store, &role)?))?;
             }
             return self.relaunch_handover(service, store, receipt, args, request);
         }
@@ -2375,7 +2395,6 @@ impl Manager {
             first.holds(&read)?;
             Ok::<_, Failure>(read)
         };
-        let mut before = None;
         let store_handle = store;
         let press = {
             let store = store.lock().expect("store poisoned");
@@ -2386,7 +2405,7 @@ impl Manager {
                 // The route asks vendors, so what no account changes is refused before it.
                 let (role, row, _, pristine) =
                     relaunchable(service, &store, receipt, args, approval_id)?;
-                before = Some(basis(&store, &role, &row)?);
+                *seen = Some(basis(&store, &role, &row)?);
                 let session = self.session(&row)?;
                 super::moves::refuse_moving(&session)?;
                 if pristine.is_some() {
@@ -2441,10 +2460,10 @@ impl Manager {
                 promotion::check_target(&store, &role, &row, self.session(&row)?.as_ref())?;
             }
             let read = basis(&store, &role, &row)?;
-            if let Some(before) = before.take() {
+            if let Some(before) = seen.take() {
                 before.stands(&read)?;
             }
-            before = Some(read);
+            *seen = Some(read);
             let resume = if role.local.is_some() {
                 binding
             } else if let Some(binding) = &binding {
@@ -2837,6 +2856,7 @@ impl Manager {
             }
         };
         let _order = operations.lock().expect("role operations poisoned");
+        let before = seen.take();
         {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {

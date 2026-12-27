@@ -9,7 +9,8 @@ pub(in crate::pty::lifecycle) struct Basis {
     role: AdapterRole,
     session: Option<(AccountClient, Option<String>)>,
     tab: (String, u64, Option<i64>),
-    place: (ade_platform::CanonicalPath, Option<String>),
+    /// `None` before the start has looked for it.
+    place: Option<(ade_platform::CanonicalPath, Option<String>)>,
     choice: Option<(AccountClient, String)>,
     client: Option<AccountClient>,
     stops: u64,
@@ -25,6 +26,21 @@ impl Basis {
         location: &Location,
         registered: bool,
     ) -> Result<Self> {
+        let place = (location.cwd.clone(), location.worktree.clone());
+        Ok(Self {
+            place: Some(place),
+            ..Self::of(manager, store, role, Some(row), registered)?
+        })
+    }
+
+    /// `row`: its tab, if it has one.
+    fn of(
+        manager: &Manager,
+        store: &Store,
+        role: &AdapterRole,
+        row: Option<&TerminalRecord>,
+        registered: bool,
+    ) -> Result<Self> {
         let session = role.session.as_ref();
         let session = session.map(|session| (session.client, session.id.clone()));
         let role = AdapterRole {
@@ -37,17 +53,21 @@ impl Basis {
             updated_at: String::new(),
             ..role.clone()
         };
-        let known = row.generation != 0;
+        let known = row.filter(|row| row.generation != 0);
         Ok(Self {
-            tab: (row.id.clone(), row.generation, row.closed_at),
-            place: (location.cwd.clone(), location.worktree.clone()),
+            tab: row
+                .map(|row| (row.id.clone(), row.generation, row.closed_at))
+                .unwrap_or_default(),
+            place: None,
             choice: store.role_choice(&role.id).map_err(store_failure)?,
-            client: if known {
-                store.chosen_client(&row.id).map_err(store_failure)?
-            } else {
-                None
+            client: match known {
+                Some(row) => store.chosen_client(&row.id).map_err(store_failure)?,
+                None => None,
             },
-            stops: stops(manager, row)?,
+            stops: match known {
+                Some(row) => manager.session(row)?.stops(),
+                None => 0,
+            },
             registered,
             session,
             role,
@@ -77,13 +97,6 @@ impl Basis {
     }
 }
 
-fn stops(manager: &Manager, row: &TerminalRecord) -> Result<u64> {
-    if row.generation == 0 {
-        return Ok(0);
-    }
-    Ok(manager.session(row)?.stops())
-}
-
 /// The agent as a request read it first. The request can choose again several times, and a stop or a
 /// removal that came since then wins over every later attempt too.
 #[derive(Clone, Default)]
@@ -110,14 +123,13 @@ impl First {
     pub(in crate::pty::lifecycle) fn sees(
         &mut self,
         manager: &Manager,
+        store: &Store,
         role: &AdapterRole,
         row: Option<&TerminalRecord>,
-    ) -> Result<()> {
-        let (tab, stops) = match row {
-            Some(row) => (row.id.as_str(), stops(manager, row)?),
-            None => ("", 0),
-        };
-        self.compare(Some(&role.id), tab, stops)
+    ) -> Result<Basis> {
+        let now = Basis::of(manager, store, role, row, true)?;
+        self.holds(&now)?;
+        Ok(now)
     }
 
     fn compare(&mut self, role: Option<&String>, tab: &str, stops: u64) -> Result<()> {
@@ -164,5 +176,39 @@ impl Manager {
     /// within it.
     pub(in crate::pty::lifecycle) fn role_turn(&self, project: &str, key: &str) -> Arc<Mutex<()>> {
         self.project_role_operations(&format!("{project}/{key}"))
+    }
+
+    /// The answer to a request that ended with `cause` before it was admitted. `seen`: the agent as
+    /// it was when a client was asked, or a package fetched, if the request has not looked at it
+    /// since. A refusal for an agent that a person has stopped or removed meanwhile would offer them
+    /// a start that they have ended, and one for another setup is no answer to the present one.
+    pub(in crate::pty::lifecycle) fn refused_after_question(
+        &self,
+        store: &SharedStore,
+        first: &mut First,
+        seen: Option<Basis>,
+        cause: Failure,
+    ) -> Failure {
+        // Nobody can stop an agent that only this request knows.
+        let Some(before) = seen.filter(|seen| seen.registered) else {
+            return cause;
+        };
+        let operations = self.project_role_operations(&before.role.project_id);
+        let _order = operations.lock().expect("role operations poisoned");
+        let store = store.lock().expect("store poisoned");
+        let look = || -> Result<()> {
+            let id = &before.role.id;
+            let role = live_role(&store, id)?;
+            if role.removed_at.is_some() {
+                return Err(not_found("role", id));
+            }
+            let tab = role.terminal_id.as_ref();
+            let row = tab.and_then(|_| role_terminal(&store, &role).ok());
+            let mut now = first.sees(self, &store, &role, row.as_ref())?;
+            // The next attempt looks for the place itself.
+            now.place.clone_from(&before.place);
+            before.stands(&now)
+        };
+        look().err().unwrap_or(cause)
     }
 }

@@ -742,6 +742,128 @@ async fn a_stop_while_extra_charges_are_checked_wins_over_the_start() {
     }
 }
 
+/// What happens to the agent while the client is asked and says nothing.
+#[derive(Clone, Copy)]
+enum Meanwhile {
+    Stopped,
+    Removed,
+    Renamed,
+    Nothing,
+}
+
+/// The answer to a person's press whose question ends as a refusal. `chosen`: on the account they
+/// chose, which is used up by old numbers; without it by the plan, whose account has an old answer
+/// about extra charges.
+async fn refused_after_a_question(op: &str, chosen: bool, meanwhile: Meanwhile) -> Value {
+    let core = core();
+    let vendor = claude_probe(&core, ClaudeReply::Enabled(json!(false)));
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = register(&core, &mut owner, AccountClient::ClaudeCode, "unknown").await;
+    plan(&core, &project, &[(&account, None)], &[], false);
+    read(&mut owner, &account).await;
+    let started = worker_at_rest(&mut owner, &vendor, &project).await;
+    let role = started["role"]["id"].clone();
+    if chosen {
+        account.reading_at(&core, 100, now() + HOUR_MS, now() - HOUR_MS / 10);
+        super::super::choice::choose(&core, &role, &account);
+    } else {
+        charges_are_old(&core, &account);
+    }
+    let release = Arc::new(AtomicBool::new(false));
+    *vendor.reply.lock().unwrap() = ClaudeReply::Held {
+        release: release.clone(),
+        enabled: false,
+    };
+    let before = vendor.reads.load(Ordering::SeqCst);
+    let gate = matches!(meanwhile, Meanwhile::Renamed).then(|| core.service().pty.park_choice());
+    let mut window = core.owner().await;
+    let restart = json!({"role_id": role, "expect_generation": 1, "grace_ms": 0,
+        "session": "new"});
+    let restarts = op == "agent.relaunch";
+    let press = tokio::spawn(async move {
+        if restarts {
+            let id = Uuid::now_v7();
+            window.mutation("agent.relaunch", restart, id).await
+        } else {
+            start(&mut window, &project, "worker").await
+        }
+    });
+    wait("the question to the client", || {
+        (vendor.reads.load(Ordering::SeqCst) > before).then_some(())
+    })
+    .await;
+    match meanwhile {
+        Meanwhile::Stopped => {
+            let stop = stop(&started);
+            ok(&owner.mutation("agent.stop", stop, Uuid::now_v7()).await);
+        }
+        Meanwhile::Removed => {
+            let id = json!({"role_id": role});
+            ok(&owner.mutation("role.remove", id, Uuid::now_v7()).await);
+        }
+        Meanwhile::Renamed => {
+            let title = "UPDATE roles SET title = 'renamed' WHERE id = ?1";
+            assert_eq!(core.db().execute(title, [role.as_str()]).unwrap(), 1);
+        }
+        Meanwhile::Nothing => {}
+    }
+    assert!(!press.is_finished(), "{op}: the press waits for the answer");
+    if let Some(gate) = gate {
+        wait("the press to choose again", || {
+            gate.parks_within(Duration::ZERO).then_some(())
+        })
+        .await;
+        gate.open();
+    }
+    let answer = press.await.unwrap();
+    release.store(true, Ordering::SeqCst);
+    assert_eq!(vendor.launches.load(Ordering::SeqCst), 1, "{op}: {answer}");
+    answer["error"].clone()
+}
+
+/// Event: the client says nothing for the five seconds of a press, so the start is refused, by an
+/// offer to start anyway where the account is used up. Meanwhile the person has stopped the agent,
+/// has removed it, has renamed it, or has done nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_during_a_question_wins_over_its_refusal() {
+    if !claude_usage_is_supported() {
+        return;
+    }
+    for (op, chosen) in [
+        ("agent.start", true),
+        ("agent.relaunch", true),
+        ("agent.start", false),
+        ("agent.relaunch", false),
+    ] {
+        let (stopped, removed, renamed, nothing) = tokio::join!(
+            refused_after_a_question(op, chosen, Meanwhile::Stopped),
+            refused_after_a_question(op, chosen, Meanwhile::Removed),
+            refused_after_a_question(op, chosen, Meanwhile::Renamed),
+            refused_after_a_question(op, chosen, Meanwhile::Nothing),
+        );
+        let refusal = if chosen {
+            "account_unusable"
+        } else {
+            "no_account"
+        };
+        assert_eq!(
+            [
+                &stopped["code"],
+                &removed["code"],
+                &renamed["code"],
+                &nothing["code"]
+            ],
+            ["interrupted", "not_found", refusal, refusal],
+            "{op}, an account of their choice {chosen}: the refusal goes out first: {stopped}"
+        );
+        for refused in [&renamed, &nothing] {
+            let offer = &refused["details"]["confirm_full_limit"]["read_at"];
+            assert_eq!(offer.is_string(), chosen, "{op}: the offer: {refused}");
+        }
+    }
+}
+
 /// Event: the agent gets another title while the first account is asked about extra charges, so the
 /// press chooses again. By then the first account is on hold, and the second one stays silent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

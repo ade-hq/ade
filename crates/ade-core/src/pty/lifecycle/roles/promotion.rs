@@ -89,7 +89,8 @@ impl Manager {
                 go_on: None,
             }
         };
-        self.relaunch_role_with(
+        let (mut first, mut seen) = (First::default(), None);
+        let result = self.relaunch_role_with(
             service,
             store,
             receipt,
@@ -99,9 +100,21 @@ impl Manager {
                 caller,
                 task: args.task.as_ref(),
             }),
-            &mut First::default(),
+            &mut first,
+            &mut seen,
             &mut super::super::managed_plan::PressedCharges::default(),
-        )
+        );
+        let admitted = !matches!(
+            receipt.check(&*store.lock().expect("store poisoned")),
+            Ok(None)
+        );
+        result.map_err(|cause| {
+            if admitted {
+                cause
+            } else {
+                self.refused_after_question(store, &mut first, seen, cause)
+            }
+        })
     }
 }
 
