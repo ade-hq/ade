@@ -149,6 +149,27 @@ async function caseRun(executable, binary, mode, row) {
     const [exit] = await once(child, "close");
     const output = Buffer.concat(chunks).toString();
     const result = output.split("\n").find((line) => line.startsWith(`${row} fixed=`));
+    if (mode === "control" && row === "foreign-key") {
+      for (const line of output.split("\n")) {
+        if (/^ADE924 control site=[AB] requests=\d+ messages=\d+ owned=\d+ foreign=\d+$/u.test(line)) {
+          console.log(line);
+        } else if (line.startsWith("ADE924 turn ")) {
+          const answer = JSON.parse(line.slice("ADE924 turn ".length));
+          if (typeof answer !== "string") continue;
+          const safe = answer.replaceAll(key, "[key]").replaceAll(foreign, "[key]")
+            .replaceAll(seed, "[fixture]")
+            .replace(/(?:https?|wss?):\/\/[^\s"<>]+/giu, (address) => {
+              try {
+                return new URL(address).hostname;
+              } catch {
+                return "[address]";
+              }
+            })
+            .replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ");
+          console.log(`ADE924 turn ${safe}`);
+        }
+      }
+    }
     if (result && /^[a-z0-9_/= -]+$/iu.test(result)) console.log(result);
     else {
       for (const line of output.split("\n")) {
@@ -162,6 +183,7 @@ async function caseRun(executable, binary, mode, row) {
           "unadmitted account did not hit card 2 refusal",
           "synthetic enrollment refused",
           "unknown fixture row",
+          "foreign-key alternate did not receive a request",
         ];
         const message = reportable.includes(panic[2]) ? ` ${panic[2]}` : "";
         console.log(`panic at ${panic[1]}${message}`);

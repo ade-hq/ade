@@ -30,6 +30,48 @@ fn wait(mut ready: impl FnMut() -> bool, label: &str) {
     }
 }
 
+fn foreign_key_control(core: &mut Core, terminal: &Value, observed: &Path, seed: &str) {
+    let deadline = Instant::now() + Duration::from_secs(35);
+    while counter(observed, "B", "requests") == 0 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(100));
+    }
+    let counts: Value = fs::read(observed)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    for site in ["A", "B"] {
+        println!(
+            "ADE924 control site={site} requests={} messages={} owned={} foreign={}",
+            counts[site]["requests"].as_u64().unwrap_or_default(),
+            counts[site]["messages"].as_u64().unwrap_or_default(),
+            counts[site]["owned"].as_u64().unwrap_or_default(),
+            counts[site]["foreign"].as_u64().unwrap_or_default(),
+        );
+    }
+    let mut screen = core.screen(terminal);
+    for kind in ["probe", "foreign"] {
+        let key = format!("sk-ant-api03-{kind}-{seed}");
+        for len in (4..=key.len()).rev() {
+            screen = screen.replace(&key[key.len() - len..], "[key]");
+        }
+    }
+    screen = screen
+        .replace(seed, "[fixture]")
+        .replace(core.root.to_str().unwrap(), "[fixture home]");
+    let recent = screen
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>();
+    for line in &recent[recent.len().saturating_sub(25)..] {
+        let line = line.chars().take(250).collect::<String>();
+        println!("ADE924 turn {}", json!(line));
+    }
+    assert!(
+        counts["B"]["requests"].as_u64().unwrap_or_default() > 0,
+        "foreign-key alternate did not receive a request"
+    );
+}
+
 fn start_result(stage: &str, reply: &Value) {
     fn identifier(value: Option<&str>) -> &str {
         value
@@ -221,7 +263,9 @@ fn linked_key_turn_uses_the_real_ade_launch() {
             );
         }
     }
-    if !fixed {
+    if !fixed && row == "foreign-key" {
+        foreign_key_control(&mut core, terminal, &observed, &seed);
+    } else if !fixed {
         wait(
             || counter(&observed, "B", "requests") > 0,
             "alternate control reached B",
