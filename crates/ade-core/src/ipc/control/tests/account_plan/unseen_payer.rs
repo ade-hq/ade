@@ -536,25 +536,55 @@ async fn an_agent_that_has_said_nothing_since_its_return_goes_on_unasked() {
     assert_nobody_is_asked(&mut owner, &project).await;
 }
 
-/// Event: the person closes adehq with a stop of all agents and opens it again, as after an update.
-/// The worker had said nothing yet, so there is no session to go on with, and adehq itself opens a
-/// new one on the same account. No agent asked for that start: it asks nobody and leaves nobody out.
+/// The worker waits for its person, on a client that was too old for adehq when it started.
+fn waits_on_an_old_client(core: &Core, terminal: &Value) {
+    let shared = core.service().store_handle().unwrap();
+    let _store = shared.lock().unwrap();
+    let change = "UPDATE generations SET launch = json_set(launch,
+          '$.adapter.binding.state', 'waiting_input',
+          '$.adapter.binding.notes', json('[\"unsupported_version\"]'))
+        WHERE terminal_id = ?1 AND n = 1";
+    let changed = core.db().execute(change, [terminal["id"].as_str()]);
+    assert_eq!(changed.unwrap(), 1);
+}
+
+/// Event: Antigravity was too old for adehq when a worker started there. The person updates it,
+/// closes adehq with a stop of all agents and opens it again. adehq cannot go on with that session,
+/// so it opens a new one itself on the same account. No agent asked for that start: it asks nobody
+/// and leaves nobody out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_session_that_adehq_opens_after_a_restart_asks_nobody() {
     let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
-    let (project, only, launches, _pm) = a_team(&core, &mut owner, "none", false).await;
+    let project = core.project("team");
+    let (only, _, launches) = agy(&core, &mut owner).await;
     let started = the_person_starts(&mut owner, &project, &launches, (&only, false)).await;
+    waits_on_an_old_client(&core, &started["terminal"]);
     let closed = owner
         .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
         .await;
     assert_eq!(ok(&closed)["failures"], json!([]), "{closed}");
+    assert_eq!(ok(&closed)["stopped"][0]["interrupted"], false, "{closed}");
     core.restart();
     let mut owner = core.owner().await;
+    let status = owner.req("core.status", json!({})).await;
+    let back = &ok(&status)["restore_summary"];
+    println!("after the restart: {back}");
+    assert_eq!(back[0]["state"], "started_new", "{back}");
     launches
         .recv_timeout(BOUND)
         .expect("the worker is left lying");
     assert_eq!(began(&core, &started, 2).0, "new");
+    let account: String = core
+        .db()
+        .query_row(
+            "SELECT json_extract(launch, '$.account_id') FROM generations
+             WHERE terminal_id = ?1 AND n = 2",
+            [started["terminal"]["id"].as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(account, only.id);
     assert_nobody_is_asked(&mut owner, &project).await;
 }
 
