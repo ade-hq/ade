@@ -22,7 +22,7 @@ assert text.count(old) == 1, (text.count(old), old)
 open(name, "w", encoding="utf8").write(text.replace(old, new))
 PY
 }
-told() { grep -aE "^(test |a reading |the token |an open |possible|unknown|none, |Antigravity first|after a restart)" run.log | cut -c1-900; }
+told() { grep -aE "^(test |a reading |the token |an open |possible|unknown|none, |Antigravity first|after a restart|a move|a recovery|the plan)" run.log | cut -c1-900; }
 m=crates/ade-core/src/pty/lifecycle/managed_plan.rs
 NAME=a_token_that_nobody_answered_for_starts_only_by_its_name
 GOES=a_session_goes_on_where_a_token_came_after_its_start
@@ -35,12 +35,16 @@ PRESS=a_person_starts_on_the_only_antigravity_account_whatever_they_said_of_char
 ASKS=an_agent_starts_on_antigravity_only_after_the_person_was_asked
 UNHID=antigravity_without_extra_charges_hides_no_unchecked_account
 SAYS=a_refused_start_says_who_can_start_on_the_account_that_waits_for_its_name
+PLAN=a_plan_that_has_no_room_brings_nobody_to_antigravity
+MOVES=no_move_and_no_recovery_brings_an_agent_to_a_program_that_never_shows_who_pays
 CLI=role_start_says_who_can_start_on_the_account_left_to_a_name
 answered() { change $m "|| unseen && free) && !by_name" ") && !by_name"; }
 taken() { change $m "_ if unseen => false," "_ if unseen && id.is_empty() => false,"; }
 silent() { change $a "&& self.open" "&& self.open && self.new_role && !self.new_role"; }
 nobody() { change $m "if *asker == Asker::Core || self.plan" "if *asker != Asker::Person || self.plan"; }
 asks() { change $m $')?\n                .is_empty()\n' $')?\n                .is_empty() && label.is_empty()\n'; }
+proven() { change crates/ade-core/src/accounts/billing_route.rs "AccountClient::OpenCode2 => Err(NoPlan::Unproven)," "AccountClient::OpenCode2 => Ok(()),"; }
+listed() { change crates/ade-core/src/accounts/model_catalog.rs "_ => Catalogue::local(Err(Why::Unsupported), false)," '_ => Catalogue::local(Ok(Snapshot { rows: vec![model("gemini-4-neon-xhigh".into(), None, None)], source: Source::Documented, fetched_at: None }), false),'; }
 cli() { run --no-fail-fast --test ade_cli -- named_model:: --nocapture; }
 half() {
   echo "=== HALF $1"; git diff -U0 -- crates | grep -a "^[-+@]"; shift
@@ -59,22 +63,21 @@ case $PART in
 compile)
   cargo clippy --locked --workspace --all-targets -- -D warnings && cargo clippy --locked -p ade-core --all-targets $F -- -D warnings && echo "CLIPPY clean" || failed=1 ;;
 cases)
-  run --no-fail-fast --lib -- $PRESS $ASKS $UNHID $SAYS unseen_payer:: antigravity_and_opencode_never_show_who_pays --nocapture; told
-  cli
-  run --no-fail-fast --lib -- $A::all_accounts:: $A::never_numbered:: $A::new_project:: $A::choice:: $A::kept_client:: $A::who_chose:: $A::failed_answers:: ;;
-payers)
-  run --no-fail-fast --lib -- no_move_and_no_recovery_brings_an_agent --nocapture; told
-  run --no-fail-fast --lib -- $A::paid_sign_in:: $A::past_sessions:: $A::unknown_cost:: $A::dispatch_wake:: ;;
-halves-rule)
-  answered; half "answered: an answer makes the account nobody's" $PRESS $ASKS
-  taken; half "taken: Antigravity counts as an account the plan takes" $UNHID
-  silent; half "silent: the agent is not asked who pays" $ASKS
+  run --no-fail-fast --lib -- unseen_payer:: $MOVES $SAYS --nocapture; told
+  cli ;;
+halves-roads)
+  proven; half "proven: Antigravity as a proven plan" $PLAN $MOVES
+  proven; listed; half "proven and listed: and the plan has a model there" $PLAN $MOVES
+  listed; echo "=== CONTROL listed: a model there, and the payer rule whole, has to stay green"
+  git diff -U0 -- crates | grep -a "^[-+@]"
+  run --no-fail-fast --lib -- $PLAN $MOVES --nocapture; told
+  if grep -aqE "^test result: ok. 2 passed" run.log; then echo "CONTROL GREEN"; else echo "CONTROL RED"; broken=1; fi
+  git checkout -q HEAD -- crates
   failed=$broken ;;
 halves-said)
   nobody; echo "=== HALF nobody: an agent hears no way out"; git diff -U0 -- crates | grep -a "^[-+@]"
-  run --no-fail-fast --lib -- $SAYS --nocapture; told; ran; cli; ran; git checkout -q HEAD -- crates
-  asks; half "asks: nobody is told that the person is asked" $SAYS
-  hides; half "hides: a token without extra charges counts as a checked account" $OPEN $WIZARD
+  cli; ran; git checkout -q HEAD -- crates
   failed=$broken ;;
+*) echo "no such part: $PART"; failed=1 ;;
 esac
 exit "$failed"

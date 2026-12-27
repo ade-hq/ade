@@ -6392,21 +6392,20 @@ export const en = {
         token: readonly string[] = [],
         /** The programs that never show who pays, one for each such account. */
         unseen: readonly string[] = [],
+        /** Left out for a reason that only their own rows tell. */
+        others = 0,
       ) => {
-        const unchecked = of - checked - token.length - unseen.length;
-        const which =
-          token.length + unseen.length > 0
-            ? `${unchecked === 1 ? "one" : numbers.format(unchecked)} of them`
-            : unchecked === 1
-              ? "the other one"
-              : "the others";
+        const unchecked = of - checked - token.length - unseen.length - others;
+        const count = unchecked === 1 ? "one" : numbers.format(unchecked);
         return [
           checked === 0
             ? "Agents can start on these accounts, but adehq does not pick them by itself yet."
             : `adehq picks only ${numbers.format(checked)} of ${numbers.format(of)} accounts by itself.`,
           ...(unchecked > 0
             ? [
-                `Nobody has checked whether ${which} can charge extra after the limit.`,
+                checked === 0
+                  ? `Nobody has checked whether ${count} of them can charge extra after the limit.`
+                  : `On ${count} more it is not checked whether extra charges are possible after the limit.`,
               ]
             : []),
           ...(token.length > 0 ? [`${onToken(token)}.`] : []),

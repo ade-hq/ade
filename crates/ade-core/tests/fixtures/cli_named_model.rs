@@ -248,9 +248,12 @@ fn role_start_says_who_can_start_on_the_account_left_to_a_name() {
     let reply = answer(&root, "lead");
     assert_eq!(reply["status"], 1, "{reply}");
     let printed = reply["stderr"].as_str().unwrap();
-    assert!(printed.starts_with("ade: no_account: "), "{printed}");
+    // The operation's id stands on a line of its own before it.
+    let refusal = (printed.lines())
+        .find(|line| line.starts_with("ade: no_account: "))
+        .unwrap_or_else(|| panic!("no refusal in {printed}"));
     assert!(
-        printed.contains(
+        refusal.contains(
             "A person can start an agent on \"Fixture\". If you name this account yourself, \
              adehq asks the person first."
         ),

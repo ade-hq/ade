@@ -7,6 +7,7 @@ import type {
 } from "../ipc/wire.generated";
 import {
   changed,
+  chargesLine,
   choiceOf,
   chosenIds,
   endedLimits,
@@ -286,6 +287,57 @@ test("only accounts that adehq could pick count as unchecked", () => {
   expect(antigravity("possible")).toEqual({ ...unseen, unseen: [], of: 1 });
 });
 
+test("the line over the list counts every subscription but one with a paid key", () => {
+  let id = 0;
+  const some = (count: number, overage: Common_Account["overage"]) =>
+    Array.from({ length: count }, () => account(`${id++}`, { overage }));
+  const by = (method: string) =>
+    account(`by ${method}`, {
+      overage: "unknown",
+      sign_in: { state: "signed_in", method } as Common_Account["sign_in"],
+    });
+  const byKey = by("api_key");
+  const says = (...accounts: Common_Account[]) =>
+    chargesLine(accounts, ru.accounts);
+  const eight = [
+    ...some(3, "none"),
+    ...some(3, "unknown"),
+    ...some(2, "possible"),
+  ];
+  const three =
+    "adehq сам выбирает только 3 из 8 аккаунтов. Ещё на 3 не проверено, возможна ли доплата после лимита.";
+  expect(says(...eight)).toBe(three);
+  expect(says(...eight, byKey, key)).toBe(three);
+  expect(chargesLine(eight, en.accounts)).toBe(
+    "adehq picks only 3 of 8 accounts by itself. On 3 more it is not checked whether extra charges are possible after the limit.",
+  );
+  expect(
+    says(...some(1, "none"), ...some(1, "unknown"), ...some(1, "possible")),
+  ).toBe(
+    "adehq сам выбирает только 1 из 3 аккаунтов. Ещё на одном не проверено, возможна ли доплата после лимита.",
+  );
+
+  // A sign-in that adehq does not know is asked about, so it counts.
+  expect(says(...some(2, "none"), by("new_way"))).toBe(
+    ru.accounts.choice.few(2, 3),
+  );
+
+  // Where it picks none, no count of the picked ones stands before.
+  const google = account("google", { client: "antigravity" });
+  expect(says(google, ...some(1, "unknown"), ...some(1, "possible"))).toBe(
+    `Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает. На одном из них не проверено, возможна ли доплата после лимита. ${ru.accounts.choice.unseen("Antigravity")}`,
+  );
+  expect(says(...some(2, "unknown"), ...some(1, "possible"))).toBe(
+    ru.accounts.choice.noneChecked,
+  );
+
+  // Nothing is left to check.
+  expect(says(google, ...some(1, "none"), ...some(1, "possible"))).toBe(
+    `adehq сам выбирает только 1 из 3 аккаунтов. ${ru.accounts.choice.unseen("Antigravity")}`,
+  );
+  expect(says(...some(1, "none"), ...some(1, "possible"), byKey)).toBeNull();
+});
+
 test("an account on a token takes over no agent of another", () => {
   const sign_in = {
     state: "signed_in",
@@ -333,17 +385,17 @@ test("the lines of the choice follow how many accounts and agents there are", ()
   const [russian, english] = [ru.accounts.choice, en.accounts.choice];
   const token = "подключён по токену, и adehq не видит, чья это подписка.";
   expect(russian.few(2, 3)).toBe(
-    "adehq сам выбирает только 2 из 3 аккаунтов. На оставшемся не проверено, возможна ли доплата после лимита.",
+    "adehq сам выбирает только 2 из 3 аккаунтов. Ещё на одном не проверено, возможна ли доплата после лимита.",
   );
   expect(russian.few(1, 8)).toBe(
-    "adehq сам выбирает только 1 из 8 аккаунтов. На остальных не проверено, возможна ли доплата после лимита.",
+    "adehq сам выбирает только 1 из 8 аккаунтов. Ещё на 7 не проверено, возможна ли доплата после лимита.",
   );
   expect(russian.few(20, 21)).toContain("только 20 из 21 аккаунта. ");
   expect(russian.few(2, 3, ["X"])).toBe(
     `adehq сам выбирает только 2 из 3 аккаунтов. Аккаунт «X» ${token}`,
   );
   expect(russian.few(1, 3, ["X"])).toBe(
-    `adehq сам выбирает только 1 из 3 аккаунтов. На одном из них не проверено, возможна ли доплата после лимита. Аккаунт «X» ${token}`,
+    `adehq сам выбирает только 1 из 3 аккаунтов. Ещё на одном не проверено, возможна ли доплата после лимита. Аккаунт «X» ${token}`,
   );
   const unseen =
     "Аккаунт Antigravity adehq сам не берёт: программа не показывает, кто платит за работу.";
@@ -360,10 +412,10 @@ test("the lines of the choice follow how many accounts and agents there are", ()
     "Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает. На 2 из них не проверено, возможна ли доплата после лимита. Аккаунты «X» и «Y» подключены по токену, и adehq не видит, чьи это подписки.",
   );
   expect(english.few(2, 3)).toBe(
-    "adehq picks only 2 of 3 accounts by itself. Nobody has checked whether the other one can charge extra after the limit.",
+    "adehq picks only 2 of 3 accounts by itself. On one more it is not checked whether extra charges are possible after the limit.",
   );
   expect(english.few(1, 3, ["X"])).toBe(
-    "adehq picks only 1 of 3 accounts by itself. Nobody has checked whether one of them can charge extra after the limit. The account “X” is connected by a token, and adehq cannot tell whose subscription it is.",
+    "adehq picks only 1 of 3 accounts by itself. On one more it is not checked whether extra charges are possible after the limit. The account “X” is connected by a token, and adehq cannot tell whose subscription it is.",
   );
 
   expect(russian.moves(["A"])).toBe(

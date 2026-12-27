@@ -37,7 +37,9 @@ half() {
 }
 unithalf() {
   echo "=== UNIT HALF $1"; git diff -U0 -- ui | grep -a "^[-+@]"; shift
-  bun run test:ui "$@" 2>&1 | sed -E 's/\x1b\[[0-9;]*m//g' | grep -aE "FAIL|AssertionError|Tests |^ +[-+] " | cut -c1-300 | head -60
+  bun run test:ui "$@" 2>&1 | sed -E 's/\x1b\[[0-9;]*m//g' > unit.log
+  grep -aE "FAIL|AssertionError|Tests |^ +[-+] " unit.log | cut -c1-300 | head -60
+  if grep -aqE "^ +Tests +[0-9]+ failed" unit.log; then echo "HALF RED: a case ran and fell"; else echo "HALF PROVES NOTHING: no case fell"; broken=1; fi
   git checkout -q HEAD -- ui
 }
 case $PART in
@@ -56,12 +58,17 @@ halves-wait)
   half "PM, nothing jumps: the ceiling goes with the older answer" --grep="shows no older answer" $C
   ;;
 halves-rest)
-  change $E "!preview.result() && !preview.error();" "!preview.result();"
-  half "ADE-944: a refusal is no answer" --grep="a refused changed draft" ui/e2e/account-plan-retry.spec.ts
-  change $P "        plan && actions?.list()," "        undefined,"
-  half "r15 B4: the accounts of before" --grep="accounts of before" $C
   change $N '...(plan.accounts === "all"' '...(plan.accounts === ("no" as never)'
   half "r15 B5: the overview" --grep="connected later" $C
+  change $E "      if (waits) return;" "      if (waits || !waits) return;"
+  half "the height is let go after the answer" --grep="an edited limit shows" $C
+  ;;
+halves-count)
+  A=ui/src/accounts/account-choice.ts
+  change $A 'kind === "subscription" && reportedKind(sign_in) === "subscription",' 'kind === "subscription" && !!sign_in,'
+  unithalf "a paid key counts too" $U
+  change $A "words.choice.few(checked, all, token, programs, all - of)" "words.choice.few(checked, of, token, programs)"
+  unithalf "possible does not count" $U
   ;;
 narrow)
   sed -i 's/await openCore(page, 1200, {/await openCore(page, 390, {/' ui/e2e/new-project.spec.ts
@@ -69,6 +76,12 @@ narrow)
   sed -i 's/setViewportSize({ width: 1200, height: 900 })/setViewportSize({ width: 390, height: 844 })/' ui/e2e/add-role.spec.ts
   browser --grep="$FRAMES" $C ui/e2e/new-project.spec.ts ui/e2e/add-role.spec.ts || failed=1 ;;
 wide) browser --grep="$FRAMES" $C ui/e2e/new-project.spec.ts ui/e2e/add-role.spec.ts || failed=1 ;;
+unit)
+  bun run test:ui 2>&1 | sed -E 's/\x1b\[[0-9;]*m//g' > unit.log
+  grep -aE "FAIL|AssertionError|Tests |Test Files |^ +[-+] " unit.log | cut -c1-300 | head -80
+  grep -aqE "^ +Tests +[0-9]+ passed" unit.log || failed=1
+  ;;
+*) echo "no such part: $PART"; failed=1 ;;
 esac
 [ "$broken" = 0 ] || failed=1
 exit "$failed"

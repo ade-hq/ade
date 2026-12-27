@@ -7,7 +7,8 @@ import type {
   Common_AccountPlanOverflow as Overflow,
 } from "../ipc/wire.generated";
 import type { WorkingAgent } from "../overview/working-agents";
-import { paidByKey } from "./clients";
+import type { strings } from "../strings";
+import { paidByKey, reportedKind } from "./clients";
 import { askedAccounts, payerUnseen, signedInByToken } from "./extra-charges";
 import { notStopped, unmeasured } from "./unmeasured";
 
@@ -235,6 +236,30 @@ export function uncheckedCharges(accounts: Accounts) {
     unseen,
     of: rest.length + token.length,
   };
+}
+
+/**
+ * The line over the list: how many of its subscriptions adehq picks by itself, and why not the rest.
+ * One that can charge extra counts, and only its own row says why. One signed in with a paid key does
+ * not count: paid keys are no part of «all subscriptions».
+ */
+export function chargesLine(
+  accounts: Accounts,
+  words: typeof strings.accounts,
+): string | null {
+  const { checked, unchecked, token, unseen, of } = uncheckedCharges(accounts);
+  if (checked === of) return null;
+  if (token.length === of) return words.extraCharges.byToken(token);
+  const programs = unseen.map((client) => words.clients[client]);
+  if (programs.length === of)
+    return programs.map(words.choice.unseen).join(" ");
+  if (of === 1) return words.choice.oneUnchecked;
+  if (unchecked === of) return words.choice.noneChecked;
+  const all = accounts.filter(
+    ({ kind, sign_in }) =>
+      kind === "subscription" && reportedKind(sign_in) === "subscription",
+  ).length;
+  return words.choice.few(checked, all, token, programs, all - of);
 }
 
 /** The accounts of the choice: all subscriptions, or the ticked ones. */

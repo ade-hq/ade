@@ -897,7 +897,7 @@ test("@chromium the line over the list tells a token from an account that nobody
   const why =
     "Аккаунт «Claude по токену» подключён по токену, и adehq не видит, чья это подписка.";
   await expect(line.locator("p")).toHaveText(
-    `adehq сам выбирает только 1 из 3 аккаунтов. На одном из них не проверено, возможна ли доплата после лимита. ${why}`,
+    `adehq сам выбирает только 1 из 3 аккаунтов. Ещё на одном не проверено, возможна ли доплата после лимита. ${why}`,
   );
   const row = block.locator(`li[data-account="${token.id}"]`);
   await expect(row).toContainText(words.byToken);
@@ -944,7 +944,7 @@ test("@chromium the choice tells of a program that never shows who pays, and of 
   const why =
     "Аккаунт Antigravity adehq сам не берёт: программа не показывает, кто платит за работу.";
   await expect(line.locator("p")).toHaveText(
-    `adehq сам выбирает только 1 из 3 аккаунтов. На одном из них не проверено, возможна ли доплата после лимита. ${why}`,
+    `adehq сам выбирает только 1 из 3 аккаунтов. Ещё на одном не проверено, возможна ли доплата после лимита. ${why}`,
   );
   await expect(block.locator(`li[data-account="${free.id}"]`)).toContainText(
     "adehq не берёт его сам: Antigravity не показывает, кто платит за работу.",
@@ -1141,6 +1141,19 @@ async function otherWindow(page: Page, size?: Scene["size"]) {
   await spare.getByRole("button", { name: words.setLimit }).click();
   const height = () =>
     spare.evaluate((one) => one.getBoundingClientRect().height);
+  /** The space under the lowest thing in the row. */
+  const under = () =>
+    spare.evaluate((one) =>
+      Math.round(
+        one.getBoundingClientRect().bottom -
+          Math.max(
+            ...[...one.querySelectorAll("*")].map(
+              (part) => part.getBoundingClientRect().bottom,
+            ),
+          ),
+      ),
+    );
+  const space = await under();
   // The account's own ceiling does not change with the draft, and the lines keep their places.
   const ceiling = ru.accounts.gate.ceilingReached(80, later(90));
   // Looked at in every frame from before the press, so a line that is gone for a moment is seen too.
@@ -1185,6 +1198,8 @@ async function otherWindow(page: Page, size?: Scene["size"]) {
     spare,
     height,
     before,
+    under,
+    space,
     places,
     stood,
     answer: [
@@ -1209,16 +1224,17 @@ test("@chromium an edited limit shows no older answer, and its row does not jump
   page,
 }) => {
   // On a phone the older answer takes more lines than what stands there meanwhile.
-  const { spare, height, before, places, stood, answer } = await otherWindow(
-    page,
-    { width: 390, height: 844 },
-  );
+  const { spare, height, before, under, space, places, stood, answer } =
+    await otherWindow(page, { width: 390, height: 844 });
   await expect.poll(async () => (await seen(page)).waiting).toBe(1);
   await expect(spare).not.toContainText("израсходовано больше");
   expect(await height()).toBeGreaterThanOrEqual(before);
   expect(await places()).toEqual(stood);
+  expect(await under()).toBeGreaterThan(space);
   await event(page, "preview-answers", answer);
   await expect(spare).toContainText(overFiveHours);
+  // The height was held for the time of the question only.
+  await expect.poll(under).toBe(space);
 });
 
 test("@chromium an answer about the accounts of before is not shown for those of now", async ({
@@ -1275,10 +1291,14 @@ test("@chromium the overview takes a subscription connected later into a project
   const none = card.getByText(ru.accounts.plan.noProjectAccount);
   await expect(none).toBeVisible();
   await event(page, "connects");
+  await expect(none).toHaveCount(0);
+  // The accounts that nobody works on now are folded.
+  await card
+    .getByRole("button", { name: ru.team.tasks.showAll(2), exact: true })
+    .click();
   const added = card.locator(`li[data-account="${work.id}"]`);
   await expect(added).toBeVisible();
   await expect(added).not.toContainText(ru.overview.limits.outsidePlan);
-  await expect(none).toHaveCount(0);
 });
 
 test("@chromium a save whose connection broke leaves what the core has saved on the page", async ({

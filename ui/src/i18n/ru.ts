@@ -6441,20 +6441,18 @@ export const ru: typeof en = {
         token: readonly string[] = [],
         /** The programs that never show who pays, one for each such account. */
         unseen: readonly string[] = [],
+        /** Left out for a reason that only their own rows tell. */
+        others = 0,
       ) => {
-        const unchecked = of - checked - token.length - unseen.length;
-        const where =
-          token.length + unseen.length > 0
-            ? `${unchecked === 1 ? "одном" : numbers.format(unchecked)} из них`
-            : unchecked === 1
-              ? "оставшемся"
-              : "остальных";
+        const unchecked = of - checked - token.length - unseen.length - others;
+        const count = unchecked === 1 ? "одном" : numbers.format(unchecked);
+        const where = checked === 0 ? `На ${count} из них` : `Ещё на ${count}`;
         return [
           checked === 0
             ? "Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает."
             : `adehq сам выбирает только ${numbers.format(checked)} из ${counted(of, { one: "аккаунта", few: "аккаунтов", many: "аккаунтов", other: "аккаунта" })}.`,
           ...(unchecked > 0
-            ? [`На ${where} не проверено, возможна ли доплата после лимита.`]
+            ? [`${where} не проверено, возможна ли доплата после лимита.`]
             : []),
           ...(token.length > 0 ? [`${onToken(token)}.`] : []),
           ...unseen.map(unseenPayer),
