@@ -2,7 +2,11 @@
 
 use std::{fs, path::PathBuf, sync::Arc};
 
-use ade_platform::fake::{FakeConfig, platform};
+use ade_platform::{
+    HostOs,
+    fake::{FakeConfig, platform},
+    host_os,
+};
 use serde_json::json;
 
 use super::*;
@@ -372,7 +376,7 @@ fn a_codex_owned_key_route_refuses_shell_overrides_left_after_sanitizing() {
     }
 }
 
-fn codex_system_layer(file: &str, content: Option<&str>, host: Option<&str>) {
+fn codex_system_layer(file: &str, expected: bool, content: Option<&str>, host: Option<&str>) {
     let files = Files::new();
     let system_root = files.path("system");
     let cwd = files.path("checkout");
@@ -389,10 +393,10 @@ fn codex_system_layer(file: &str, content: Option<&str>, host: Option<&str>) {
         })
         .collect::<Vec<_>>();
     let path = system_root.join(file);
-    assert!(
-        system.contains(&path),
-        "{path:?} is missing from {system:?}"
-    );
+    assert_eq!(system.contains(&path), expected, "{path:?} in {system:?}");
+    if !expected {
+        return;
+    }
     fs::create_dir_all(path.parent().unwrap()).unwrap();
 
     let check = || owned_key_settings(&files.fs, AccountClient::Codex, &home, &cwd, &env, &system);
@@ -419,74 +423,59 @@ fn codex_system_layer(file: &str, content: Option<&str>, host: Option<&str>) {
 
 const CODEX_SYSTEM_OTHER_HOST: &str = "openai_base_url = 'https://elsewhere.invalid/test'\n";
 
-#[cfg(unix)]
+fn codex_system_config_file() -> &'static str {
+    match host_os() {
+        HostOs::Windows => r"OpenAI\Codex\config.toml",
+        HostOs::Linux | HostOs::Macos => "etc/codex/config.toml",
+    }
+}
+
 #[test]
 fn an_owned_codex_key_refuses_the_system_config() {
     codex_system_layer(
-        "etc/codex/config.toml",
+        codex_system_config_file(),
+        true,
         Some(CODEX_SYSTEM_OTHER_HOST),
         Some("elsewhere.invalid"),
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn an_owned_codex_key_refuses_the_system_managed_config() {
     codex_system_layer(
         "etc/codex/managed_config.toml",
+        host_os() != HostOs::Windows,
         Some(CODEX_SYSTEM_OTHER_HOST),
         Some("elsewhere.invalid"),
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn an_owned_codex_key_refuses_the_system_requirements() {
     codex_system_layer(
-        "etc/codex/requirements.toml",
+        match host_os() {
+            HostOs::Windows => r"OpenAI\Codex\requirements.toml",
+            HostOs::Linux | HostOs::Macos => "etc/codex/requirements.toml",
+        },
+        true,
         Some("allowed_approval_policies = ['never']\n"),
         None,
     );
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn an_owned_codex_key_refuses_the_system_managed_preferences() {
     codex_system_layer(
         "Library/Managed Preferences/com.openai.codex.plist",
+        host_os() == HostOs::Macos,
         Some("<?xml version=\"1.0\"?><plist><dict/></plist>"),
-        None,
-    );
-}
-
-#[cfg(windows)]
-#[test]
-fn an_owned_codex_key_refuses_the_system_config() {
-    codex_system_layer(
-        r"OpenAI\Codex\config.toml",
-        Some(CODEX_SYSTEM_OTHER_HOST),
-        Some("elsewhere.invalid"),
-    );
-}
-
-#[cfg(windows)]
-#[test]
-fn an_owned_codex_key_refuses_the_system_requirements() {
-    codex_system_layer(
-        r"OpenAI\Codex\requirements.toml",
-        Some("allowed_approval_policies = ['never']\n"),
         None,
     );
 }
 
 #[test]
 fn an_owned_codex_key_refuses_an_unreadable_system_config() {
-    let file = if cfg!(windows) {
-        r"OpenAI\Codex\config.toml"
-    } else {
-        "etc/codex/config.toml"
-    };
-    codex_system_layer(file, None, None);
+    codex_system_layer(codex_system_config_file(), true, None, None);
 }
 
 #[test]
