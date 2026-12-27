@@ -22,6 +22,7 @@ export function placeUnder(
     expanded,
     fromStart = false,
     cutRow,
+    viewportTop,
   }: {
     fixedWhileOpen?: boolean;
     expanded?: () => boolean;
@@ -29,6 +30,8 @@ export function placeUnder(
     fromStart?: boolean;
     /** If the panel scrolls, let its lower edge show part of an action. */
     cutRow?: string;
+    /** Keep the menu below navigation that must stay clickable. */
+    viewportTop?: () => number;
   } = {},
 ) {
   createEffect(
@@ -40,6 +43,7 @@ export function placeUnder(
         const box = panel();
         if (!button || !box) return;
         const margin = 8;
+        const topLimit = Math.max(margin, viewportTop?.() ?? margin);
         const at = button.getBoundingClientRect();
         // Its whole height, read without lifting the cap: lifting it would
         // reset the panel's own scroll (review 2, N1).
@@ -58,11 +62,11 @@ export function placeUnder(
           Math.max(margin, fromStart ? at.left : at.right - width),
           window.innerWidth - margin - width,
         );
-        const below = Math.max(margin, at.bottom + 4);
+        const below = Math.max(topLimit, at.bottom + 4);
         const above = Math.min(window.innerHeight - margin, at.top - 4);
         const roomBelow = window.innerHeight - margin - below;
-        const roomAbove = above - margin;
-        const whole = window.innerHeight - 2 * margin;
+        const roomAbove = above - topLimit;
+        const whole = Math.max(0, window.innerHeight - margin - topLimit);
         // A form that fits above can grow into its inner scroll region.
         const [edge, cap, alignBottom]: [number, number, boolean?] =
           height <= roomBelow
@@ -70,7 +74,7 @@ export function placeUnder(
             : height <= roomAbove
               ? [above, inner ? height : roomAbove, true]
               : state.expanded || Math.max(roomBelow, roomAbove) < 120
-                ? [margin, whole]
+                ? [topLimit, whole]
                 : roomBelow >= roomAbove
                   ? [below, roomBelow]
                   : [above, roomAbove, true];
@@ -199,8 +203,8 @@ export function MoreMenu(props: {
   /** The icon in place of «⋯»; `label` still names the button. */
   icon?: JSX.Element;
   toggleRef?: (button: HTMLButtonElement) => void;
-  /** Use the window's height when the menu cannot fit on either side of its button. */
-  fitViewport?: boolean;
+  /** Use the viewport below this pixel when neither side of the button fits. */
+  fitViewport?: () => number;
   children: JSX.Element;
 }) {
   const id = createUniqueId();
@@ -217,7 +221,10 @@ export function MoreMenu(props: {
     open,
     () => toggle,
     () => list,
-    { expanded: () => Boolean(props.fitViewport) },
+    {
+      expanded: () => Boolean(props.fitViewport),
+      viewportTop: () => props.fitViewport?.() ?? 0,
+    },
   );
   return (
     <div

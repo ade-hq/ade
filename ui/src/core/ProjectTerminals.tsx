@@ -1897,7 +1897,11 @@ export function ProjectTerminals(props: {
       </button>
       <MoreMenu
         class={menu.available() ? "terminal-agent-menu" : undefined}
-        fitViewport={menu.available()}
+        fitViewport={
+          menu.available()
+            ? () => section?.getBoundingClientRect().top ?? 0
+            : undefined
+        }
         label={text.withClient}
         icon={<ChevronDown />}
       >
