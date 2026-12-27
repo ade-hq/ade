@@ -1056,7 +1056,6 @@ impl Manager {
                 Some(other) => otherwise.or_overloaded(other),
                 None => otherwise,
             };
-            let passed = passed_over(service, &store.lock().expect("store poisoned"), &exact)?;
             let planned = |id: &str| {
                 plan.as_ref().is_some_and(|plan| {
                     let allowed = plan
@@ -1068,11 +1067,27 @@ impl Manager {
                     allowed.chain(overflow).any(|planned| planned == id)
                 })
             };
-            let first = passed
-                .into_iter()
-                .filter(|(left, _)| left != source && planned(left))
-                .filter_map(|(left, reset)| Some((reset?, left)))
-                .min();
+            // The earliest hour at which an account passed over can take the role again, among
+            // those of the plan that somebody is signed in to. A hold past the reset moves it.
+            let first = {
+                let db = store.lock().expect("store poisoned");
+                let mut first: Option<(i64, String)> = None;
+                for (left, reset) in passed_over(service, &db, &exact)? {
+                    let Some(reset) = reset else {
+                        continue;
+                    };
+                    if left == *source
+                        || !planned(&left)
+                        || duty::signed_out(&db, &left).map_err(store_failure)?
+                    {
+                        continue;
+                    }
+                    let held = Hold::on(&db, &left, now()).map_err(store_failure)?;
+                    let at = held.map_or(reset, |hold| reset.max(hold.until));
+                    first = first.into_iter().chain([(at, left)]).min();
+                }
+                first
+            };
             Ok(match first {
                 Some((reset, left)) => own.or_left(&left, reset, now()),
                 None => own,
