@@ -1,0 +1,76 @@
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
+index 11cfd5bdc..92c31a289 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
+@@ -39,30 +39,18 @@ async fn set_reset_recovery(core: &Core, owner: &mut Client, role: &Value, on: b
+ 
+ /// The recovery has looked for an account and waits for this.
+ async fn waits_for(core: &Core, reason: &str) {
+-    wait("the first look of the recovery", || waits(core, reason)).await;
+-}
+-
+-/// The same where the core looks by itself only every ten minutes. The end of the agent is stored
+-/// before the recovery is told of it, and a look between the two finds nothing.
+-async fn looks_until_it_waits_for(core: &Core, reason: &str) {
+-    let service = core.service();
+     wait("the first look of the recovery", || {
+-        crate::supervisor::duty::tick(&service);
+-        waits(core, reason)
++        let waits = "SELECT count(*) FROM recovery_episodes
++                     WHERE closed_at IS NULL AND wait_reason = ?1";
++        let waits: i64 = core
++            .db()
++            .query_row(waits, [reason], |row| row.get(0))
++            .unwrap();
++        (waits == 1).then_some(())
+     })
+     .await;
+ }
+ 
+-fn waits(core: &Core, reason: &str) -> Option<()> {
+-    let waits = "SELECT count(*) FROM recovery_episodes
+-                 WHERE closed_at IS NULL AND wait_reason = ?1";
+-    let waits: i64 = core
+-        .db()
+-        .query_row(waits, [reason], |row| row.get(0))
+-        .unwrap();
+-    (waits == 1).then_some(())
+-}
+-
+ fn deadline_passes(core: &Core) {
+     let store = store(core);
+     let _held = store.lock().unwrap();
+@@ -606,7 +594,8 @@ async fn wait_at_all_accounts_limit(core: &Core, owner: &mut Client, pair: &Pair
+         .pty
+         .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
+     stopped(core, &worker.started["terminal"]).await;
+-    looks_until_it_waits_for(core, "limit").await;
++    crate::supervisor::duty::tick(&service);
++    waits_for(core, "limit").await;
+     let overage = json!({"account_id": pair.first.id, "overage": "possible"});
+     ok(&owner.req("account.update", overage).await);
+ }
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account/charge_notice.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account/charge_notice.rs
+index 0d663c6de..4e23474a0 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account/charge_notice.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account/charge_notice.rs
+@@ -164,7 +164,8 @@ async fn a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer() {
+     account.reading(&core, 100, reset);
+     check_gates(&core, &pair.project);
+     stopped(&core, terminal).await;
+-    looks_until_it_waits_for(&core, "limit").await;
++    crate::supervisor::duty::tick(&core.service());
++    waits_for(&core, "limit").await;
+ 
+     // With no answer from the person, only the vendor's confirmation allows recovery.
+     let change = json!({"account_id":account.id, "overage":"unknown"});
+@@ -230,7 +231,8 @@ async fn a_reset_recovery_outlives_a_cleared_charge_answer_and_resumes_after_a_c
+     check_gates(&core, &pair.project);
+     stopped(&core, terminal).await;
+     let service = core.service();
+-    looks_until_it_waits_for(&core, "limit").await;
++    crate::supervisor::duty::tick(&service);
++    waits_for(&core, "limit").await;
+ 
+     let episode = || store(&core).lock().unwrap().open_episode(role).unwrap();
+     let original = episode().unwrap();

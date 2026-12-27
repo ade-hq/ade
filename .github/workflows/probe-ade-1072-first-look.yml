@@ -1,0 +1,184 @@
+name: probe ADE-1072 first look
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1072-first-look"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  clippy:
+    name: format, Clippy and the policy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_look.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
+          git apply "$RUNNER_TEMP/p_look.patch"
+          git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 0eabebc13ff3172473f942f9886a8fd8e5632548 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: rustup component add clippy rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked -p ade-core --all-targets -- -D warnings
+      - if: always()
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - if: always()
+        run: node scripts/check-policy.mjs
+  win_b:
+    name: the group, Windows
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_look.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
+          git apply "$RUNNER_TEMP/p_look.patch"
+          git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 0eabebc13ff3172473f942f9886a8fd8e5632548 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The standing agents
+        if: success() || failure()
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
+          red=0
+          for i in $(seq 2); do for group in "ipc::control::tests::account_plan::standing::stopped_work::no_account::"; do
+            echo "##### round $i $group"
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$group" > r.log 2>&1 || red=1
+            { grep -aE '^test .*FAILED$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the ' r.log || true; } | cut -c1-900 | sed -n 1,200p
+            { grep -aA500 '^NO START' r.log || true; } | { grep -av gate_clear || true; } | cut -c1-700 | sed -n 1,900p
+            grep -aqE '^test result: .* [1-9][0-9]* passed' r.log || { echo "THE GROUP HAS NO CASE: $group"; red=1; }
+          done; done
+          [ "$red" = 0 ]
+  half:
+    name: the forced order, Linux
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_look.patch .github/edit_look.py .github/p_look_old.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
+          git apply "$RUNNER_TEMP/p_look.patch"
+          git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 0eabebc13ff3172473f942f9886a8fd8e5632548 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The forced order
+        if: success() || failure()
+        run: |
+          python3 "$RUNNER_TEMP/edit_look.py"
+          git diff --stat
+          [ -z "$(git diff --name-only -- '*tests*')" ]
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
+          bad=0
+          run() {
+            ARM="$1" cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --nocapture "$2" > r.log 2>&1 || true
+            { grep -aE '^test |panicked|^waiting for|^the |^adehq|^tries|^assertion|^ +(left|right):|FORCED ORDER|updated_try|NO START|NEVER|LATE' r.log || true; } | cut -c1-400 | sed -n 1,60p
+          }
+          green() {
+            echo "##### [$1] ${2##*::}, green"; run "$1" "$2"
+            grep -aqE '^test result: ok. 1 passed' r.log || { echo "NOT GREEN: $1"; bad=1; }
+          }
+          red() {
+            echo "##### [$1] ${2##*::}, red at: $3"; run "$1" "$2"
+            grep -aqE '^test result: FAILED. 0 passed; 1 failed' r.log || { echo "NOT RED: $1"; bad=1; }
+            grep -aqF "$3" r.log || { echo "NOT AT ITS WORDS: $1"; bad=1; }
+          }
+          green '' ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::a_reset_recovery_outlives_a_cleared_charge_answer_and_resumes_after_a_clean_read
+          green '' ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer
+          green '' ipc::control::tests::account_plan::standing::stopped_work::no_account::the_limit_tab_follows_a_subscription_becoming_a_key
+          green gap ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::a_reset_recovery_outlives_a_cleared_charge_answer_and_resumes_after_a_clean_read
+          green gap ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer
+          green gap ipc::control::tests::account_plan::standing::stopped_work::no_account::the_limit_tab_follows_a_subscription_becoming_a_key
+          green gap ipc::control::tests::account_plan::standing::stopped_work::no_account::the_limit_tab_follows_recovery_being_turned_off
+          green '' ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::a_reset_recovery_outlives_a_cleared_charge_answer_and_resumes_after_a_clean_read
+          green '' ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer
+          green '' ipc::control::tests::account_plan::standing::stopped_work::no_account::the_limit_tab_follows_a_subscription_becoming_a_key
+          green gap ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::a_reset_recovery_outlives_a_cleared_charge_answer_and_resumes_after_a_clean_read
+          green gap ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer
+          green gap ipc::control::tests::account_plan::standing::stopped_work::no_account::the_limit_tab_follows_a_subscription_becoming_a_key
+          green gap ipc::control::tests::account_plan::standing::stopped_work::no_account::the_limit_tab_follows_recovery_being_turned_off
+          green '' ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::a_reset_recovery_outlives_a_cleared_charge_answer_and_resumes_after_a_clean_read
+          green '' ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer
+          green '' ipc::control::tests::account_plan::standing::stopped_work::no_account::the_limit_tab_follows_a_subscription_becoming_a_key
+          green gap ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::a_reset_recovery_outlives_a_cleared_charge_answer_and_resumes_after_a_clean_read
+          green gap ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer
+          green gap ipc::control::tests::account_plan::standing::stopped_work::no_account::the_limit_tab_follows_a_subscription_becoming_a_key
+          green gap ipc::control::tests::account_plan::standing::stopped_work::no_account::the_limit_tab_follows_recovery_being_turned_off
+          echo "##### the whole group, with the mend"
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- ipc::control::tests::account_plan::standing::stopped_work::no_account:: > r.log 2>&1 || bad=1
+          { grep -aE '^test .*FAILED$|^test result|panicked at|^waiting' r.log || true; } | cut -c1-300
+          echo "##### WITHOUT THE MEND"
+          git apply "$RUNNER_TEMP/p_look_old.patch"
+          git diff --stat
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
+          red gap ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::a_reset_recovery_outlives_a_cleared_charge_answer_and_resumes_after_a_clean_read 'waiting for the first look of the recovery'
+          red gap ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer 'waiting for the first look of the recovery'
+          green gap ipc::control::tests::account_plan::standing::stopped_work::no_account::the_limit_tab_follows_recovery_being_turned_off
+          echo "##### [gap] the third place, only to see"; run gap ipc::control::tests::account_plan::standing::stopped_work::no_account::the_limit_tab_follows_a_subscription_becoming_a_key
+          [ "$bad" = 0 ]
