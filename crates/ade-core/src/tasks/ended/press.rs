@@ -57,7 +57,8 @@ const fn kept(reason: Reason) -> bool {
 
 /// The press has failed. Where the agent is down and nobody goes on with it, its work keeps the
 /// reason and the time of the stop, and whoever gave it out hears once of that stop that it stays. A
-/// press that was refused before it started anybody has changed nothing, and nobody hears of it.
+/// press that was refused before it started anybody puts no earlier stop back and sends no notice;
+/// the ordinary change of a wait still applies.
 pub(crate) fn failed_press(service: &Service, store: &mut Store, terminal: &str, stood: Stood) {
     // What was promised meanwhile follows first.
     account_follows(service, store, terminal);
