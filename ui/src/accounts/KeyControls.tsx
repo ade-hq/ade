@@ -4,7 +4,7 @@ import { ErrorMessage, Progress, createAction } from "../core/parts";
 import type { CoreActions } from "../data/projects-source";
 import { CoreError, prepareOperation } from "../ipc/client";
 import type { Result } from "../ipc/wire";
-import type { Common_Account } from "../ipc/wire.generated";
+import type { Common_Account, Common_AccountKey } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import {
   AddKey,
@@ -28,7 +28,7 @@ export function KeyControls(props: {
   const [replace, setReplace] = createSignal(false);
   const [confirmRemove, setConfirmRemove] = createSignal(false);
   const [removing, setRemoving] = createSignal(false);
-  const [checked, setChecked] = createSignal(false);
+  const [checked, setChecked] = createSignal<Common_AccountKey>();
   const [waitingForUnlock, setWaitingForUnlock] = createSignal(false);
   const retry = () => {
     const error = action.error();
@@ -75,17 +75,30 @@ export function KeyControls(props: {
     if (!connected || action.running()) return;
     setWaitingForUnlock(props.account.key?.state === "locked" || retry());
     setRemoving(false);
-    setChecked(false);
     if (
-      await action.run(() =>
-        connected.request("account.key_check", {
+      await action.run(async () => {
+        const result = await connected.request("account.key_check", {
           account_id: props.account.id,
-        }),
-      )
+        });
+        setChecked(result.key);
+      })
     ) {
-      setChecked(true);
       props.onChanged();
     }
+  }
+
+  function keyStatus(key: Common_AccountKey) {
+    if (key.state !== "stored" || (action.running() && !removing())) {
+      return text.state[key.state];
+    }
+    const last = checked();
+    const at =
+      last?.state === "stored" &&
+      last.added_at === key.added_at &&
+      Date.parse(last.checked_at) > Date.parse(key.checked_at)
+        ? last.checked_at
+        : key.checked_at;
+    return text.checkedAt(at);
   }
 
   async function remove() {
@@ -115,7 +128,7 @@ export function KeyControls(props: {
           aria-label={text.key}
           onKeyDown={dropRepeatedEnter}
         >
-          <p>{text.state[key().state]}</p>
+          <p role="status">{keyStatus(key())}</p>
           <Show when={key().state === "stored"}>
             <KeyFacts
               client={props.client}
@@ -127,7 +140,7 @@ export function KeyControls(props: {
               }
               modelsUnavailable={catalogue()?.catalog?.error === "unsupported"}
             />
-            <p class="muted">{text.spendingOff}</p>
+            <p class="muted account-key-spending-note">{text.spendingOff}</p>
           </Show>
           <Show when={!replace() && !confirmRemove()}>
             <div class="core-form-actions">
@@ -164,9 +177,6 @@ export function KeyControls(props: {
                 </button>
               </Show>
             </div>
-            <Show when={checked() && key().state === "stored"}>
-              <p role="status">{text.working}</p>
-            </Show>
           </Show>
           <Show when={key().cleanup_pending}>
             <KeyCleanupNotice

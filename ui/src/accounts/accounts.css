@@ -340,6 +340,15 @@
   margin: 0;
 }
 
+.account-key-spending-note,
+.account-key-controls > .accounts-note {
+  margin-block-start: var(--space-2);
+}
+
+.account-key-spending-note {
+  font-size: var(--text-sm);
+}
+
 @media (min-width: 40rem) {
   .account-facts > div {
     grid-template-columns: 10rem minmax(0, 1fr);

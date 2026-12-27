@@ -6407,6 +6407,8 @@ export const en = {
       pendingAddCleanup:
         "A key that was not added could not be deleted and is still stored on this computer. adehq will try again.",
       revokeKey: (vendor: string) => `Revoke the key at ${vendor}`,
+      revokePreviousKey: (vendor: string) =>
+        `Revoke the previous key at ${vendor}`,
       retryCleanup: "Try again",
       recovering: "Check whether the key was saved before trying again.",
       saved: "Key saved",
@@ -6422,6 +6424,7 @@ export const en = {
         locked: "The key store is locked.",
         rejected: "The vendor rejected the key.",
       },
+      checkedAt: (time: string) => `Key checked, ${moment(time)}`,
       pasteAgain: "Paste the key again",
       replace: "Replace key",
       replaceHint: (vendor: string) =>

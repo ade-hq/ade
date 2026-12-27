@@ -160,13 +160,20 @@ test("pending replacement survives closing and reloading and stands beside a suc
     cleanup_op_id: cleanupOp,
   } as const;
   const account = { ...fixture, label, key: pendingKey };
+  const checkedAt = new Date(
+    Date.parse(savedKey.checked_at) + 7 * 60 * 1000,
+  ).toISOString();
   await addControlCore(page, {
     available: true,
     approvals: [],
     sessions: [],
     consents: [],
     accounts: [account],
-    keyCheck: { key: pendingKey, payer: "key", models: [] },
+    keyCheck: {
+      key: { ...pendingKey, checked_at: checkedAt },
+      payer: "key",
+      models: [],
+    },
   });
   await page.goto("/?section=settings&settings=accounts");
   const details = page.getByRole("button", {
@@ -189,24 +196,39 @@ test("pending replacement survives closing and reloading and stands beside a suc
     name: language === "ru" ? "Ключ" : "Key",
     exact: true,
   });
+  const checked = controls.getByRole("status").filter({
+    hasText: language === "ru" ? /^Ключ проверен, / : /^Key checked, /,
+  });
+  const checkTime = await page.evaluate(
+    ({ locale, at }) =>
+      new Intl.DateTimeFormat(locale, {
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      }).format(new Date(at)),
+    { locale: language === "ru" ? "ru-RU" : "en-US", at: checkedAt },
+  );
+  await expect(checked).toBeVisible();
+  await expect(checked).not.toContainText(checkTime);
   await controls
     .getByRole("button", {
       name: language === "ru" ? "Проверить" : "Check",
       exact: true,
     })
     .click();
+  await expect(checked).toContainText(checkTime);
   await expect(
     controls.getByText(language === "ru" ? "Ключ работает" : "The key works", {
-      exact: false,
+      exact: true,
     }),
-  ).toBeVisible();
+  ).toHaveCount(0);
   await expect(previous).toBeVisible();
   await expect(
     controls.getByRole("link", {
       name:
         language === "ru"
-          ? "Отозвать ключ у OpenAI"
-          : "Revoke the key at OpenAI",
+          ? "Отозвать прежний ключ у OpenAI"
+          : "Revoke the previous key at OpenAI",
     }),
   ).toHaveAttribute("href", "https://platform.openai.com/api-keys");
   if (frame) {
@@ -243,7 +265,7 @@ test("an interrupted add with an unknown vendor can be removed by its operation 
   );
   await expect(copy).toBeVisible();
   await expect(
-    page.getByRole("link", { name: /^Revoke the key at / }),
+    page.getByRole("link", { name: /^Revoke the (?:previous )?key at / }),
   ).toHaveCount(0);
   await page.getByRole("button", { name: "Try again", exact: true }).click();
   await expect(copy).toHaveCount(0);

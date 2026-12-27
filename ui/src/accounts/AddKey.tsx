@@ -93,7 +93,9 @@ export function KeyCleanupNotice(props: {
         <Show when={vendor()}>
           {(provider) => (
             <a href={provider().keys} target="_blank" rel="noreferrer">
-              {text.revokeKey(provider().name)}
+              {props.adding
+                ? text.revokeKey(provider().name)
+                : text.revokePreviousKey(provider().name)}
             </a>
           )}
         </Show>

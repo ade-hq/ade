@@ -6456,6 +6456,8 @@ export const ru: typeof en = {
       pendingAddCleanup:
         "Недобавленный ключ удалить не удалось, он ещё хранится на этом компьютере. adehq попробует снова.",
       revokeKey: (vendor: string) => `Отозвать ключ у ${vendor}`,
+      revokePreviousKey: (vendor: string) =>
+        `Отозвать прежний ключ у ${vendor}`,
       retryCleanup: "Повторить",
       recovering: "Прежде чем повторить, проверьте, сохранился ли ключ.",
       saved: "Ключ сохранён",
@@ -6471,6 +6473,7 @@ export const ru: typeof en = {
         locked: "Хранилище ключей закрыто.",
         rejected: "Поставщик отклонил ключ.",
       },
+      checkedAt: (time: string) => `Ключ проверен, ${moment(time)}`,
       pasteAgain: "Вставить ключ снова",
       replace: "Заменить ключ",
       replaceHint: (vendor) => `Замените ключ новым из консоли ${vendor}.`,
