@@ -8953,6 +8953,7 @@ test(
         checked_at: new Date().toISOString(),
       },
     };
+    await addLateAnswers(page);
     await open(page, "en", 390, {
       accounts: [active, fresh],
       planOf: [active, fresh],
