@@ -7077,7 +7077,14 @@ for (const width of [390, 1200]) {
     const outcome = noAccount ? "Add account" : "Start";
     test(
       `ADE-887 saved-account row keeps its height through checking, refusal and ${outcome} at ${width}`,
-      { tag: "@webkit" },
+      {
+        tag: "@webkit",
+        annotation: {
+          type: "why-widths",
+          description:
+            "The phone wraps the status beside Retry, while the desktop uses a single line and smaller body text.",
+        },
+      },
       async ({ page }) => {
         const { card, retry, start } = await openSavedAccountCheck(page, {
           language: "ru",
