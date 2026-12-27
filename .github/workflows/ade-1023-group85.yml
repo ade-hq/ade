@@ -1,0 +1,128 @@
+name: ADE-1023 group 85 core and page regressions
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1023-group85-page]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  ADE_1023_PRODUCT: 1838f351c1e9deca2e9552929f585c914676ea77
+
+jobs:
+  clippy:
+    name: Clippy (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults: &bash
+      run:
+        shell: bash
+    steps:
+      - &windows-checkout
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 5
+      - &source
+        name: Check the product commit
+        run: |
+          test "$(git rev-parse HEAD^)" = "$ADE_1023_PRODUCT"
+          git diff --exit-code "$ADE_1023_PRODUCT" -- crates contracts docs ui/src
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &linux-setup
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &windows-setup
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &install
+        run: bun install --frozen-lockfile
+      - &build
+        run: bun run build
+      - &registry-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+
+  linux:
+    name: Linux ${{ matrix.suite }}
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        suite:
+          [library-control, library-standing, loopback-standing, loopback-tasks]
+    defaults: *bash
+    steps:
+      - *checkout
+      - *source
+      - *node
+      - *linux-setup
+      - *install
+      - *build
+      - *registry-cache
+      - run: bash scripts/ci/tests-in-memory.sh
+      - run: node scripts/ci/rust-tests.mjs "${{ matrix.suite }}"
+
+  page:
+    name: Page cases (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ADE_PLAYWRIGHT_CONFIG: playwright.ade-1023.config.ts
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      ADE_BROWSER_NIGHT: "true"
+    steps:
+      - *checkout
+      - *source
+      - *node
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - *install
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - *build
+      - run: >-
+          bun run e2e:browser --project "${{ matrix.engine }}" --reporter=line
+          --grep 'ADE-1023 |ADE-1027 |the stopped row keeps its long name|a stopped roster row shows launch progress|a stopped tab names the charge check|checking sign-in reports no answer from Antigravity|an account just signed in to is asked about extra charges|an unconfirmed Antigravity subscription explains|an Antigravity agent waiting for subscription proof says|the choice tells of a program that never shows who pays'
+      - name: Check both frames exist
+        if: matrix.engine == 'chromium'
+        run: |
+          test -s artifacts/ade-1023-frames/start-form-ru-390.png
+          test -s artifacts/ade-1023-frames/charge-window-ru-390.png
+      - name: Upload the two Russian phone frames
+        if: ${{ matrix.engine == 'chromium' && !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-1023-group85-page-frames
+          path: artifacts/ade-1023-frames/
+          if-no-files-found: error
