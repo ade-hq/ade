@@ -366,6 +366,7 @@ pub(crate) mod tests {
                 &env,
                 crate::accounts::gate::Gates::Skipped,
                 true,
+                None,
             )
             .unwrap()
         });

@@ -33,6 +33,7 @@ import { CoreError } from "../ipc/client";
 import { ExtraChargesDialog } from "../accounts/ExtraCharges";
 import {
   canCheckUnknownCharges,
+  formatMoveQuota,
   moveChargeCheck,
 } from "../accounts/extra-charges";
 import { useChargeNotice } from "../accounts/ChargeNoticeScope";
@@ -331,9 +332,11 @@ export function ManagedLaunchNotice(props: {
           <Show
             when={refusal()}
             fallback={
-              <p class="core-progress" role="status">
-                {composer.preparing}
-              </p>
+              <Show when={!props.controls.checkingCharges()}>
+                <p class="core-progress" role="status">
+                  {composer.preparing}
+                </p>
+              </Show>
             }
           >
             {(failure) => (
@@ -574,7 +577,11 @@ export function RoleTabHeader(props: {
     checksCharges?: () => boolean;
   }>();
   const [confirmedCharge, setConfirmedCharge] = createSignal(false);
-  const chargeProgress = createChargeProgress(() => props.controls.busy());
+  const chargeProgress = createChargeProgress(
+    props.controls.busy,
+    props.controls.trackChargeCheck,
+    props.controls.accounts,
+  );
   createEffect(
     () => confirmedCharge() && !props.controls.busy(),
     (settled) => {
@@ -922,7 +929,11 @@ export function RoleTabHeader(props: {
       ? liveAccount()
       : accounts().find((account) => account.id === currentAccount())
     )?.label ?? null;
-  const moveCheck = () => {
+  const [checkedMove, setCheckedMove] = createSignal<{
+    accountId: string;
+    generation: number;
+  }>();
+  const moveNotice = () => {
     if (props.sandbox || !accountPlan.enabled()) return undefined;
     const current = readingAccount();
     if (!current) return undefined;
@@ -931,17 +942,51 @@ export function RoleTabHeader(props: {
       : accountRemainingPercent(current, agent().model ?? "", clock());
     if (!reachedLimit() && (remaining === undefined || remaining > 10))
       return undefined;
+
     const preview = accountPlan.preview.result();
+    const words = strings.core.launchAccount;
+    const near = words.currentLimitNearlyUsed(current.label);
+    const listed = accountPlan.preview.accounts();
+    if (preview?.next) {
+      const target = checkedMove();
+      const { account_id, transition } = preview.next;
+      const account = listed.find(({ id }) => id === account_id);
+      if (
+        transition === "resume" &&
+        preview.auto_move &&
+        target?.generation === props.terminal.generation &&
+        target.accountId === account_id &&
+        account?.overage === "none"
+      )
+        return { line: words.same(account.label), continues: true };
+      return undefined;
+    }
+
     const block = props.terminal.account_move_blocked;
     const check = moveChargeCheck(
       preview ?? (block?.from_account_id === current.id ? block : undefined),
-      accounts(),
+      listed.length ? listed : accounts(),
     );
-    if (!check) return undefined;
-    const near = strings.core.launchAccount.currentLimitNearlyUsed(
-      current.label,
-    );
-    return { accountId: check.accountId, line: `${near} ${check.line}` };
+    if (check)
+      return { checkAccountId: check.accountId, line: `${near} ${check.line}` };
+
+    for (const { account_id, remaining_percent } of preview?.skipped ?? []) {
+      if (remaining_percent === undefined) continue;
+      const account = listed.find(({ id }) => id === account_id);
+      if (
+        !account ||
+        account.overage !== "possible" ||
+        (!account.extra_charges?.checked_at &&
+          account.extra_charges?.source !== "person")
+      )
+        continue;
+      return {
+        line: `${near} ${words.moveChargesPossible(
+          account.label,
+          formatMoveQuota(remaining_percent),
+        )}`,
+      };
+    }
   };
   const restoreLimitReason = () => {
     const reset = restoreLimit()?.resets_at;
@@ -1361,13 +1406,11 @@ export function RoleTabHeader(props: {
         return;
       }
       const shown = request(target());
-      const checksCharges = () =>
-        Boolean(
-          pressChargeAccount(
-            launchPreviews[session].preview(),
-            props.controls.accounts()?.list(),
-            session === "resume" ? agent().client : undefined,
-          ),
+      const chargeAccount = () =>
+        pressChargeAccount(
+          launchPreviews[session].preview(),
+          props.controls.accounts()?.list(),
+          session === "resume" ? agent().client : undefined,
         );
       const account =
         accountPlan.mode() === "none" && !resolution
@@ -1377,7 +1420,8 @@ export function RoleTabHeader(props: {
         guarded(
           label,
           (at) => {
-            chargeProgress.begin(checksCharges());
+            const checking = chargeAccount();
+            chargeProgress.begin(Boolean(checking), checking);
             props.controls.relaunch(
               { ...shown, ...at },
               props.rosterStart ? true : undefined,
@@ -1387,7 +1431,7 @@ export function RoleTabHeader(props: {
           },
           undefined,
           account,
-          checksCharges,
+          () => Boolean(chargeAccount()),
         ),
       );
     };
@@ -1912,7 +1956,7 @@ export function RoleTabHeader(props: {
   const [checkingCharges, setCheckingCharges] = createSignal<string>();
   const checkChargesAction = () => (
     <>
-      <Show when={!moveCheck() ? checkStartCharges() : undefined}>
+      <Show when={!moveNotice() ? checkStartCharges() : undefined}>
         {(id) => (
           <button
             type="button"
@@ -3343,17 +3387,28 @@ export function RoleTabHeader(props: {
           {text.returnStopPending}
         </p>
       </Show>
-      <Show when={moveCheck()}>
-        {(check) => (
+      <Show when={moveNotice()}>
+        {(notice) => (
           <div class="role-tab-limit">
-            <p role="status">{check().line}</p>
-            <button
-              type="button"
-              class="ov-button"
-              onClick={() => setCheckingCharges(check().accountId)}
-            >
-              {strings.accounts.extraCharges.check}
-            </button>
+            <p role="status">{notice().line}</p>
+            <Show when={notice().checkAccountId}>
+              {(id) => (
+                <button
+                  type="button"
+                  class="ov-button"
+                  aria-haspopup="dialog"
+                  onClick={() => {
+                    setCheckedMove({
+                      accountId: id(),
+                      generation: props.terminal.generation,
+                    });
+                    setCheckingCharges(id());
+                  }}
+                >
+                  {strings.accounts.extraCharges.check}
+                </button>
+              )}
+            </Show>
           </div>
         )}
       </Show>
@@ -3363,8 +3418,8 @@ export function RoleTabHeader(props: {
           role={roleTitle(title())}
           name={accountPlan.name}
           editHref={planHref()}
-          nextSaid={nextSaid()}
-          chargeBlockSaid={Boolean(moveCheck())}
+          nextSaid={nextSaid() || moveNotice()?.continues}
+          chargeBlockSaid={Boolean(moveNotice())}
           showBlocked={
             !noRoomSaid() &&
             ((props.terminal.state !== "running" &&
@@ -3392,7 +3447,7 @@ export function RoleTabHeader(props: {
           </p>
         )}
       </Show>
-      <Show when={props.terminal.account_move_blocked && !moveCheck()}>
+      <Show when={props.terminal.account_move_blocked && !moveNotice()}>
         <div class="role-tab-notice">
           <p>
             {moveNoticeText(

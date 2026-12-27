@@ -306,6 +306,8 @@ pub(super) struct LaunchOptions<'a> {
     /// The admission of a recovery has judged those gates on the account's record as it stands
     /// after an announced reset, which the stored reading cannot show: planning does not ask them.
     pub(super) gates_judged: bool,
+    /// The account already asked within this press. Its gates still use the current stored answer.
+    pub(super) asked_account: Option<&'a str>,
     /// How this start passes the gates when it does (`gated`, `gates_judged`): `Strict` for what
     /// adehq starts by itself.
     pub(super) gates: Gates,
@@ -1981,6 +1983,7 @@ impl Manager {
                     .or_else(|| past.as_ref().map(|s| &s.binding)),
                 gated: true,
                 gates_judged: false,
+                asked_account: account_id.as_deref().filter(|id| pressed_charges.read(id)),
                 gates: (account_pick.as_ref()).map_or(gates, |pick| pick.gates(gates)),
                 codex_rights: None,
             },
@@ -2422,6 +2425,10 @@ impl Manager {
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
+                asked_account: route
+                    .as_ref()
+                    .filter(|route| route.charge_read)
+                    .map(|route| route.account_id.as_str()),
                 gates,
                 codex_rights: None,
             },
@@ -4047,7 +4054,15 @@ fn plan_launch(
         } else {
             Gates::Skipped
         };
-        let account = LaunchAccount::resolve(service, &resolve, cwd, &env, gates, managed)?;
+        let account = LaunchAccount::resolve(
+            service,
+            &resolve,
+            cwd,
+            &env,
+            gates,
+            managed,
+            options.asked_account,
+        )?;
         if role.client == AccountClient::QwenCode {
             service.apply_qwen_runtime(&mut env, &account.account_id)?;
         }

@@ -35,7 +35,7 @@ test("shows the account named by the core alone and clears it when the answer is
   const amber = account("Amber", "unknown");
   const other = account("Cedar", "unknown");
   const proof = {
-    move_charge_check: { account_id: amber.id, remaining_percent: 90 },
+    charge_check: { account_id: amber.id, remaining_percent: 90 },
   };
   expect(
     moveChargeCheck({ skipped: passed(amber.id) }, [amber]),

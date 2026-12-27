@@ -986,11 +986,11 @@ impl Manager {
         } else {
             RecoverySource::Core
         };
-        let checks = |heard: &mut Heard| {
+        let checks = || {
             let mut guard = store.lock().expect("store poisoned");
-            self.recovery_checks(service, &mut guard, episode, writer, heard)
+            self.recovery_checks(service, &mut guard, episode, writer)
         };
-        let mut exact = match checks(heard)? {
+        let mut exact = match checks()? {
             Ok(checked) => checked,
             Err(attempt) => return Ok(attempt),
         };
@@ -1045,7 +1045,7 @@ impl Manager {
             }
             // The lock was let go, so the checks are made again.
             order = Some(operations.lock().expect("role operations poisoned"));
-            exact = match checks(heard)? {
+            exact = match checks()? {
                 Ok(checked) => checked,
                 Err(attempt) => return Ok(attempt),
             };
@@ -1151,6 +1151,21 @@ impl Manager {
         };
         if !exact.resume_supported {
             return replace(Attempt::GiveUp(RecoveryEndReason::NotResumable));
+        }
+        if !heard.limits
+            && matches!(
+                exact.refusal.as_ref(),
+                None | Some(RecoveryEndReason::Metered)
+            )
+        {
+            let db = store.lock().expect("store poisoned");
+            if let Some(account) = db.account(source).map_err(store_failure)?
+                && service.extra_charges_need_reading(&account)
+                && managed_plan::charge_read_gates(service, &db, &account, &project.id)?.is_some()
+            {
+                heard.open = Some(Question::Limits(source.clone()));
+                return Ok(Attempt::busy(source));
+            }
         }
         let Some(account) = exact.account.clone() else {
             return replace(if exact.sign_in_waits {
@@ -1377,6 +1392,7 @@ impl Manager {
                 // look here could ask the client under the project's lock.
                 gated: false,
                 gates_judged: false,
+                asked_account: None,
                 gates: Gates::Strict,
                 codex_rights: None,
             },
@@ -1618,8 +1634,7 @@ impl Manager {
             let proven = by_time.as_deref() == Some(account.account.id.as_str());
             // Asked under no lock, right before the start. The choice itself has just asked Codex.
             // A reading that shows room says nothing of who pays by now.
-            let on_time =
-                proven || spare.is_some() && by_time.is_some() || duty::cannot_be_asked(&account);
+            let on_time = proven || duty::cannot_be_asked(&account);
             let mut asked_at = None;
             if client == AccountClient::ClaudeCode {
                 let key = (route_key(&account), on_time);
@@ -1883,6 +1898,7 @@ impl Manager {
                 resume: Some(&exact.binding),
                 gated: true,
                 gates_judged: admission.by_time,
+                asked_account: None,
                 gates: Gates::Strict,
                 codex_rights: None,
             },
@@ -1979,7 +1995,6 @@ impl Manager {
         store: &mut Store,
         episode: &Episode,
         writer: RecoverySource,
-        heard: &mut Heard,
     ) -> Result<std::result::Result<ExactResume, Attempt>> {
         let stop = |attempt| Ok(Err(attempt));
         let give_up = |reason| Ok(Err(Attempt::GiveUp(reason)));
@@ -2133,27 +2148,11 @@ impl Manager {
                 .map_err(store_failure)?,
             None => false,
         };
-        if !outside
-            && !heard.limits
-            && account.as_ref().is_some_and(|row| {
-                row.account.sign_in.state == SignInState::SignedIn
-                    && service.extra_charges_need_reading(row)
-            })
-        {
-            heard.open = Some(Question::Limits(source.clone()));
-            return stop(Attempt::busy(&source));
-        }
         let refusal = if outside {
             Some(RecoveryEndReason::AccountPolicy)
         } else {
             match &account {
                 None => Some(RecoveryEndReason::AccountRemoved),
-                Some(account) if account.account.has_no_plan() => {
-                    Some(RecoveryEndReason::BillingRoute)
-                }
-                Some(account) if crate::accounts::moves::metered_refusal(account).is_some() => {
-                    Some(RecoveryEndReason::Metered)
-                }
                 Some(account)
                     if matches!(
                         account.account.sign_in.state,
@@ -2161,6 +2160,12 @@ impl Manager {
                     ) =>
                 {
                     Some(RecoveryEndReason::SignIn)
+                }
+                Some(account) if account.account.has_no_plan() => {
+                    Some(RecoveryEndReason::BillingRoute)
+                }
+                Some(account) if crate::accounts::moves::metered_refusal(account).is_some() => {
+                    Some(RecoveryEndReason::Metered)
                 }
                 Some(_) => None,
             }
@@ -2173,11 +2178,13 @@ impl Manager {
                 .try_failed(&episode.role_id, episode.current_generation)
                 .map_err(store_failure)?
                 .is_some();
+        // Let the charge read run before a stored metered refusal ends this try.
         if !sign_in_waits
             && !plan.as_ref().is_some_and(|plan| plan.plan.auto_move)
-            && let Some(reason) = refusal
+            && let Some(reason) = refusal.as_ref()
+            && !matches!(reason, RecoveryEndReason::Metered)
         {
-            return give_up(reason);
+            return give_up(reason.clone());
         }
         let Ok(location) = role_location(service, store, &project.id, &role_cwd(&row)) else {
             return give_up(RecoveryEndReason::Checkout);

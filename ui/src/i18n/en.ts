@@ -1132,6 +1132,8 @@ export const en = {
       checkingCharges: "Checking extra charges…",
       byPlan: (account: string) => `By the project plan: “${account}”`,
       byPlanNone: "By the project plan: no account has room now",
+      byPlanChargeCheck:
+        "By the project plan: extra charges are checked at the start",
       byPlanNoneUntil: (until: string) =>
         `By the project plan: no account has room now.${startable(until)}`,
       byPlanNoAccountOf: (client: string) =>
@@ -1162,8 +1164,8 @@ export const en = {
         `${quota} is left on “${account}”, but adehq will not move there until you confirm that it has no extra charges.`,
       moveChecksProgram: (account: string, quota: string) =>
         `${quota} is left on “${account}”. adehq needs to check extra charges before moving there.`,
-      checksChargesAtStart:
-        "By the project plan: extra charges are checked at the start",
+      moveChargesPossible: (account: string, quota: string) =>
+        `${quota} is left on “${account}”, but extra charges are possible.`,
       currentLimitNearlyUsed: (account: string) =>
         `The limit on “${account}” is nearly used up.`,
       /** In a replacement the person picks the client. */
@@ -6407,7 +6409,8 @@ export const en = {
       startOn: (account: string) => `Start on “${account}”`,
       check: "Check",
       title: "Can it charge extra after the limit?",
-      lead: "Look in the settings of each account.",
+      lead: "It could not be checked, please answer yourself. Look in the settings of each account.",
+      noAutoMove: "adehq will not move here by itself.",
       /** Not for a program that never shows who pays. */
       promise:
         "Where nothing extra can be charged, adehq can start agents by itself. Where it can, or you are not sure, it starts them only when you ask.",
@@ -6427,6 +6430,7 @@ export const en = {
       save: "Save the answers",
       saving: "Saving…",
       later: "Not now",
+      close: "Close",
     },
     /** ADE-946: which accounts a project works on. */
     choice: {

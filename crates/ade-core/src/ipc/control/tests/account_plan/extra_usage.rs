@@ -31,6 +31,7 @@ struct ClaudeProbe {
     reads: AtomicUsize,
     launches: AtomicUsize,
     auth_silent: AtomicBool,
+    auth_method: Mutex<&'static str>,
 }
 
 fn claude_probe(core: &Core, reply: ClaudeReply) -> Arc<ClaudeProbe> {
@@ -39,6 +40,7 @@ fn claude_probe(core: &Core, reply: ClaudeReply) -> Arc<ClaudeProbe> {
         reads: AtomicUsize::new(0),
         launches: AtomicUsize::new(0),
         auth_silent: AtomicBool::new(false),
+        auth_method: Mutex::new("claude.ai"),
     });
     let vendor = probe.clone();
     let registrations = claude_answers::Registrations::default();
@@ -55,7 +57,7 @@ fn claude_probe(core: &Core, reply: ClaudeReply) -> Arc<ClaudeProbe> {
                     }
                     let folder = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
                     let status = json!({
-                        "authMethod":"claude.ai", "subscriptionType":"max",
+                        "authMethod":*vendor.auth_method.lock().unwrap(), "subscriptionType":"max",
                         "configDirectory":folder.map(PathBuf::from),
                     });
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
