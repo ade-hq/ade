@@ -400,8 +400,13 @@ impl Service {
     }
 
     /// The reading of a Claude Code account from its client (accounts.md 4.1).
-    pub(super) fn read_claude_limits(&self, id: &str, beside: bool) -> Result<ReadLimitsResult> {
-        Ok(self.claude_reading(id, beside, false)?.0)
+    pub(super) fn read_claude_limits(
+        &self,
+        id: &str,
+        beside: bool,
+        after: Option<i64>,
+    ) -> Result<ReadLimitsResult> {
+        Ok(self.claude_reading(id, beside, false, after)?.0)
     }
 
     /// The reading, and whether the client was asked. `for_models`: a person or a form waits for
@@ -411,6 +416,7 @@ impl Service {
         id: &str,
         beside: bool,
         for_models: bool,
+        after: Option<i64>,
     ) -> Result<(ReadLimitsResult, bool)> {
         let handle = self.store_handle().ok_or_else(internal)?;
         let before = get(&handle.lock().expect("store poisoned"), id)?;
@@ -457,11 +463,17 @@ impl Service {
                 && read
                     .zip(self.accounts.proofs.given(&row))
                     .is_some_and(|(read, given)| read > given);
-            if repeats
-                || asked.is_some_and(|asked| {
-                    at.saturating_sub(asked) < self.accounts.limits.min_interval_ms
-                })
-            {
+            let recent = if let Some(stop) = after {
+                self.accounts
+                    .limits
+                    .asked_after_stop(&store, id, stop, at)?
+            } else {
+                repeats
+                    || asked.is_some_and(|asked| {
+                        at.saturating_sub(asked) < self.accounts.limits.min_interval_ms
+                    })
+            };
+            if recent {
                 return Ok((self.limit_result(id, row.account.limits, at), false));
             }
             if let Some(why) = unavailable {

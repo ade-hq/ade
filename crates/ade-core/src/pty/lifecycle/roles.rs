@@ -4154,22 +4154,12 @@ fn plan_launch(
         {
             if record.reads_undated_limits() {
                 pressed_at_undated_limit = true;
-                let at = now();
-                let recent = store
-                    .limits_asked_at(&account.account_id)
-                    .map_err(store_failure)?
-                    .is_some_and(|asked| {
-                        asked > stopped.since
-                            && (0..service.accounts.limits.min_interval_ms)
-                                .contains(&at.saturating_sub(asked))
-                    });
-                if !recent {
-                    drop(store);
-                    // Use the start reader's ordinary coalescing, and judge what was actually saved.
-                    let _ = service.read_limits_for_start(&account.account_id);
-                    store = handle.lock().expect("store poisoned");
-                    (limit, released_undated_resume) = previous_limit(&store)?;
-                }
+                let since = stopped.since;
+                drop(store);
+                // The reader coalesces recent questions since the stop. Judge what it saved.
+                let _ = service.read_limits_after_stop(&account.account_id, since);
+                store = handle.lock().expect("store poisoned");
+                (limit, released_undated_resume) = previous_limit(&store)?;
             } else {
                 released_undated_resume = record.keeps_undated_limit();
             }
