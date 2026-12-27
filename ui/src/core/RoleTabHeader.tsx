@@ -81,7 +81,11 @@ import {
   problemText,
 } from "./HookStatusLine";
 import { strings } from "../strings";
-import { payerUnknown, restartObstacle } from "../waiting/agent-wait";
+import {
+  payerUnknown,
+  refusedAgain,
+  restartObstacle,
+} from "../waiting/agent-wait";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import { DeafMark, useDeafFor } from "./DeafMark";
 import { UnreadMail } from "./UnreadMail";
@@ -204,7 +208,10 @@ export function roleStateLabel(
   if (label) return label;
   if (terminal.state === "lost") return text.lost;
   if (!agent) return text.state.unknown;
-  if (terminal.waits?.reason === "limit_reset") return text.limitWasReset;
+  if (terminal.waits?.reason === "limit_reset") {
+    if (refusedAgain(terminal.waits)) return text.limitRefused;
+    return terminal.waits.by_room ? text.limitHasRoom : text.limitWasReset;
+  }
   // It stands with its work open, so it is not free.
   if (terminal.waits?.reason === "resumed_idle")
     return strings.terminal.single.waiting.resumed_idle;
@@ -1091,8 +1098,15 @@ export function RoleTabHeader(props: {
       };
     const reset = resetWait();
     if (reset) {
-      const line = text.limitReset(currentAccountLabel(), canGoOn());
-      const why = restartObstacle(reset, agent().client);
+      // That the limit refused again is the whole line; any other obstacle follows it.
+      const refused = refusedAgain(reset);
+      const line = refused
+        ? text.limitRefusedAgain(canGoOn())
+        : (reset.by_room ? text.limitRoom : text.limitReset)(
+            currentAccountLabel(),
+            canGoOn(),
+          );
+      const why = refused ? undefined : restartObstacle(reset, agent().client);
       const more = payerUnknown(reset) ?? (why && text.notRestarted(why));
       return {
         line: more ? `${line} ${more}` : line,

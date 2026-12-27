@@ -245,6 +245,7 @@ impl Agent {
             since: timestamp(at),
             obstacle: None,
             paid_elsewhere: None,
+            by_room: false,
         };
         self.tell(service, &wait);
     }

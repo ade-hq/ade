@@ -612,6 +612,24 @@ async fn has_room_after(core: &Core, pair: &Pair, role: &Role, reset: i64) {
     .await;
 }
 
+/// The account's own answer, taken after the stop, has room, and the client's minute is over.
+async fn answers_with_room(core: &Core, pair: &Pair) {
+    // The core has read the account at the limit by then, so nothing of its own lands on this
+    // answer.
+    two_looks(core).await;
+    let (proved, stood) = (traced(core, PROVED), traced(core, STANDS));
+    five_hour(core, &pair.first, (60, now() + 300 * MINUTE), now());
+    wait("the proof", || {
+        (traced(core, PROVED) > proved).then_some(())
+    })
+    .await;
+    core.service().pty.age_reset_proofs(MINUTE + 1000);
+    wait("the second look", || {
+        (traced(core, STANDS) > stood).then_some(())
+    })
+    .await;
+}
+
 /// What the history says of the lines to this role: the reason, the reset and the turn.
 fn lines(core: &Core, role: &Role) -> Vec<(String, Option<i64>, Option<String>)> {
     let db = core.db();
@@ -1082,4 +1100,59 @@ async fn a_hold_set_between_the_check_and_the_stop_leaves_the_agent_running() {
     idle(&core, &mut role.peer, &role.terminal, &role.launch).await;
     assert_held(&press.await.unwrap(), &pair.first, &held);
     untouched(&core, &mut owner, &pair, &role, &wait).await;
+}
+
+/// The line for room has no reset. After one that met the limit, adehq writes no second one for
+/// room, until a turn has ended well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dialogue_gets_one_line_for_room_until_a_turn_ends_well() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let mut role = dialogue.limited(&core, &mut owner, &pair).await;
+    allow(&mut owner, &role, "ade", &["reset"], 0).await;
+    answers_with_room(&core, &pair).await;
+    decided(&core, &role, &["sent", "delivered"]).await;
+    for (reason, due_at, _) in lines(&core, &role) {
+        assert_eq!(due_at, None, "{reason}");
+    }
+
+    meets_its_limit(&core, &mut role).await;
+    answers_with_room(&core, &pair).await;
+    decided(&core, &role, &["sent", "delivered", "already_sent"]).await;
+    two_looks(&core).await;
+    assert_eq!(dialogue.told(), 1);
+    let row = waits_for(&mut owner, &pair, &role, "limit_reset").await;
+    assert_eq!(row["by_room"], true, "{row}");
+
+    ends_a_turn_well(&core, &mut role).await;
+    meets_its_limit(&core, &mut role).await;
+    answers_with_room(&core, &pair).await;
+    let both = ["sent", "delivered", "already_sent", "sent", "delivered"];
+    decided(&core, &role, &both).await;
+    assert_eq!(dialogue.told(), 2);
+}
+
+/// A turn of the role's is cut by its limit.
+async fn meets_its_limit(core: &Core, role: &mut Role) {
+    role.reports("UserPromptSubmit", json!({"prompt": "And the tests"}))
+        .await;
+    role.reports("StopFailure", json!({"error": "rate_limit"}))
+        .await;
+    wait("the limit", || {
+        (role.state(core) == "at_limit").then_some(())
+    })
+    .await;
+}
+
+/// A turn of the role's ends by itself.
+async fn ends_a_turn_well(core: &Core, role: &mut Role) {
+    role.reports("UserPromptSubmit", json!({"prompt": "Try once more"}))
+        .await;
+    role.reports("Stop", json!({"background_tasks": []})).await;
+    wait("the end of the turn", || {
+        (role.state(core) == "waiting_input").then_some(())
+    })
+    .await;
 }

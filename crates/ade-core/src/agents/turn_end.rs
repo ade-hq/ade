@@ -148,6 +148,10 @@ pub(crate) struct Turn {
     /// prompt, a tool or a request comes after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) end: Option<TurnEnd>,
+    /// When the last turn of Codex that was done ended. Unlike `end` it outlives the next turn:
+    /// Codex has no `Stop`, and a limit that cuts that turn must not hide it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) done_at: Option<i64>,
     /// What the last report of an end named, and nothing of an earlier one.
     #[serde(default)]
     named: Named,

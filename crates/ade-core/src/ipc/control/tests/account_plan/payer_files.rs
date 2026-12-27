@@ -3,11 +3,7 @@
 use super::{holds::store, *};
 
 /// What stands in the settings in place of a key, a token or an address. It may be seen nowhere else.
-/// Put together here, so that no program holds it whole: on Windows the launchers in the data folder
-/// are copies of the test itself.
-fn value() -> String {
-    ["fixture", "value", "that", "stays", "in", "its", "file"].join("-")
-}
+const VALUE: &str = "fixture-value-that-stays-in-its-file";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Names {
@@ -61,19 +57,18 @@ impl Names {
             Self::ServerKey => "remote-settings.json",
             _ => "settings.json",
         });
-        let value = value();
         let env = |names: &[&str]| {
             let names = names.iter().map(|name| (*name).to_owned());
-            let names: HashMap<_, _> = names.map(|name| (name, value.as_str())).collect();
+            let names: HashMap<_, _> = names.map(|name| (name, VALUE)).collect();
             json!({"env": names}).to_string()
         };
         let text = match self {
             Self::Key | Self::ProjectKey | Self::ServerKey => env(&["ANTHROPIC_API_KEY"]),
-            Self::KeyCommand => json!({"apiKeyHelper": format!("echo {value}")}).to_string(),
+            Self::KeyCommand => json!({"apiKeyHelper": format!("echo {VALUE}")}).to_string(),
             Self::Address => env(&["ANTHROPIC_BASE_URL"]),
             Self::Way => env(&["ANTHROPIC_AUTH_TOKEN"]),
             Self::KeyBesideToken => env(&["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]),
-            Self::Unreadable => format!("{{\"env\": {{\"ANTHROPIC_API_KEY\": \"{value}\""),
+            Self::Unreadable => format!("{{\"env\": {{\"ANTHROPIC_API_KEY\": \"{VALUE}\""),
             Self::Token => env(&["CLAUDE_CODE_OAUTH_TOKEN"]),
         };
         fs::write(&file, text).unwrap();
@@ -111,7 +106,7 @@ impl Names {
 /// wrote, and in no trace.
 #[track_caller]
 pub(super) fn assert_value_stays_in(file: &Path, core: &Core, answers: &[&Value]) {
-    assert_stays_in(&value(), file, core, answers);
+    assert_stays_in(VALUE, file, core, answers);
 }
 
 /// The same for another value.
@@ -136,8 +131,11 @@ pub(super) fn assert_stays_in(value: &str, file: &Path, core: &Core, answers: &[
             if kind.is_dir() {
                 folders.push(path);
             } else if kind.is_file() && path != file {
-                let bytes = fs::read(&path)
-                    .unwrap_or_else(|error| panic!("{} is not searched: {error}", path.display()));
+                // Another process can hold a lock file for itself.
+                let Ok(bytes) = fs::read(&path) else {
+                    println!("not searched: {}", path.display());
+                    continue;
+                };
                 assert!(!holds(&bytes, value), "{} tells it", path.display());
                 stored |= holds(&bytes, "adehq") || holds(&bytes, "SQLite format 3");
             }

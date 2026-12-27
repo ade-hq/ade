@@ -4376,7 +4376,8 @@
         "reason": { "enum": ["permission", "question", "hooks_question", "limit", "move_blocked", "start_unconfirmed", "resumed_idle", "limit_reset", "unread", "try_failed"] },
         "since": { "$ref": "#/$defs/Timestamp" },
         "obstacle": { "$ref": "#/$defs/RestartObstacle" },
-        "paid_elsewhere": { "$ref": "#/$defs/PaidElsewhere" }
+        "paid_elsewhere": { "$ref": "#/$defs/PaidElsewhere" },
+        "by_room": { "description": "With the wait `limit_reset`: no announced reset is over, the account's own answer showed room (recovery.md, a role that stands at its limit). Absent otherwise.", "const": true }
       },
       "additionalProperties": false
     },
@@ -4397,7 +4398,7 @@
     },
     "RestartObstacle": {
       "description": "agents feature: with the wait `limit_reset` in a terminal, why adehq did not restart the role by itself (recovery.md, a role that stands at its limit). Absent in a dialogue.",
-      "enum": ["off", "other_authority", "unsupported", "unverified", "metered", "account_held", "home", "already_restarted", "typed", "unsent", "background", "background_unknown", "limit_again", "no_reading", "gate", "paused", "refused"]
+      "enum": ["off", "other_authority", "unsupported", "unverified", "metered", "account_held", "home", "already_restarted", "limit_refused_again", "typed", "unsent", "background", "background_unknown", "limit_again", "no_reading", "gate", "paused", "refused"]
     },
     "AccountMoveBlocked": {
       "description": "An automatic move that found no target (accounts.md 5.3). No move starts and no target account exists; the session stays as the client left it.",

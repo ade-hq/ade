@@ -479,18 +479,44 @@ impl Store {
     }
 
     /// The reset for which a standing role was last given the line (recovery.md, a role that
-    /// stands at its limit). Its rows belong to no episode.
+    /// stands at its limit). Its rows belong to no episode, and a line for room alone has no
+    /// reset.
     pub(crate) fn told_reset(&self, role: &str) -> Result<Option<Millis>, StoreError> {
         Ok(read_one(
             &self.connection,
             "SELECT due_at FROM recovery_history
              WHERE role_id = ?1 AND episode_id IS NULL
-               AND kind = 'continuation' AND reason = 'sent'
+               AND kind = 'continuation' AND reason = 'sent' AND due_at IS NOT NULL
              ORDER BY seq DESC LIMIT 1",
             params![role],
             |row| Ok(row.get(0)?),
         )?
         .flatten())
+    }
+
+    /// When the core last made this standing role go on because room alone had ended its limit,
+    /// and in which generation.
+    pub(crate) fn went_on_for_room(&self, role: &str) -> Result<Option<(Millis, u64)>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT at, to_generation FROM recovery_history
+             WHERE role_id = ?1 AND episode_id IS NULL
+               AND kind = 'continuation' AND reason = 'sent' AND cause = 'reset'
+               AND source = 'core' AND due_at IS NULL
+             ORDER BY seq DESC LIMIT 1",
+            params![role],
+            |row| Ok((row.get(0)?, unsigned(row.get(1)?)?)),
+        )
+    }
+
+    /// The launches that an episode has made.
+    pub(crate) fn launches_of(&self, episode: &str) -> Result<u32, StoreError> {
+        let count: i64 = self.connection.query_row(
+            "SELECT count(*) FROM recovery_history WHERE episode_id = ?1 AND kind = 'attempt'",
+            [episode],
+            |row| row.get(0),
+        )?;
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
     }
 
     /// Whether the role was already told to go on after the reset at `reset`, by a restart of a

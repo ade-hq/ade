@@ -1849,6 +1849,14 @@ export const ru: typeof en = {
       /** The limit has reset and the agent stands (docs/contracts/recovery.md). */
       limitReset: (account: string | null, restart: boolean) =>
         `Лимит аккаунта${account ? ` «${account}»` : ""} сброшен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
+      /** The same where the account shows room and no announced reset is over (ADE-987). */
+      limitRoom: (account: string | null, restart: boolean) =>
+        `Лимит аккаунта${account ? ` «${account}»` : ""} снова свободен, но агент ещё не продолжил. ${restart ? "Напишите ему или нажмите «Перезапустить и продолжить»." : "Напишите ему."}`,
+      /** adehq went on for such room once, and the limit refused again. */
+      limitRefusedAgain: (restart: boolean) =>
+        `Лимит отказал снова, хотя на аккаунте он показан свободным. ${restart ? "Напишите агенту или нажмите «Перезапустить и продолжить»." : "Напишите агенту."}`,
+      limitHasRoom: "Лимит снова свободен",
+      limitRefused: "Лимит отказал снова",
       notRestarted: (reason: string) =>
         `adehq не перезапустил его сам: ${reason}.`,
       goOn: "Перезапустить и продолжить",
@@ -2220,6 +2228,8 @@ export const ru: typeof en = {
         start_unconfirmed: "Запуск агента не подтверждён",
         resumed_idle: "Сессия возобновлена, напишите агенту",
         limit_reset: "Лимит сброшен, напишите агенту",
+        limit_room: "Лимит снова свободен, напишите агенту",
+        limit_refused: "Лимит отказал снова, напишите агенту",
         try_failed: "попытка после сброса лимита не удалась, запустите агента",
       },
       limits: "Лимиты агента",
@@ -2780,6 +2790,10 @@ export const ru: typeof en = {
     resumedIdle: (role: string) =>
       `${role}: сессия возобновлена, напишите агенту`,
     limitReset: (role: string) => `${role}: лимит сброшен, напишите агенту`,
+    limitRoom: (role: string) =>
+      `${role}: лимит снова свободен, напишите агенту`,
+    limitRefused: (role: string) =>
+      `${role}: лимит отказал снова, напишите агенту`,
     tryFailed: (role: string) =>
       `${role}: попытка не удалась, запустите агента`,
     idleUnread: (role: string, count: number) =>
@@ -2809,6 +2823,8 @@ export const ru: typeof en = {
       account_held: "аккаунт на паузе",
       home: "папка аккаунта недоступна",
       already_restarted: "после этого сброса его уже перезапускали",
+      limit_refused_again:
+        "лимит отказал снова, хотя на аккаунте он показан свободным",
       typed: "после остановки в терминале печатали",
       unsent:
         "в терминале может быть неотправленный текст или сообщение в очереди",
@@ -4861,6 +4877,8 @@ export const ru: typeof en = {
         start_unconfirmed: "запуск не подтверждён",
         resumed_idle: "сессия возобновлена, нужно сообщение",
         limit_reset: "лимит сброшен, нужно сообщение",
+        limit_room: "лимит снова свободен, нужно сообщение",
+        limit_refused: "лимит отказал снова, нужно сообщение",
         try_failed: "попытка не удалась, запустите агента",
         unread: "есть непрочитанные письма",
       },

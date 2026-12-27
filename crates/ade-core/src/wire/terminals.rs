@@ -78,6 +78,7 @@ wire_enum!(RestartObstacle {
     AccountHeld,
     Home,
     AlreadyRestarted,
+    LimitRefusedAgain,
     Typed,
     Unsent,
     Background,
@@ -113,6 +114,9 @@ pub struct Waits {
     /// the agent go on because of it. With `limit_reset` and `unread` only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paid_elsewhere: Option<PaidElsewhere>,
+    /// With `limit_reset`: no announced reset is over, the account's own answer showed room.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_room: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
