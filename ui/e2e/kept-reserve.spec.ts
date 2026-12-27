@@ -55,7 +55,7 @@ const labels = {
     bound: {
       row: "достигнут потолок подписки",
       tab: "",
-      card: "остановлен планом",
+      card: "агент остановлен",
     },
   },
   en: {
@@ -78,7 +78,7 @@ const labels = {
     bound: {
       row: "subscription ceiling reached",
       tab: "",
-      card: "stopped by the plan",
+      card: "agent stopped",
     },
   },
 } as const;

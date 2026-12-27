@@ -350,6 +350,22 @@ fn other_accounts(store: &Store, project: &str, own: &str) -> Vec<AccountRecord>
         .collect()
 }
 
+/// An alternative that recovery can still consider when the source cannot pay.
+pub(crate) fn can_look_for_limit_successor(store: &Store, project: &str, own: &str) -> bool {
+    other_accounts(store, project, own)
+        .iter()
+        .any(limit_successor_eligible)
+}
+
+pub(crate) fn limit_successor_eligible(row: &AccountRecord) -> bool {
+    row.account.client.definition().capabilities.payer_shown
+        && crate::accounts::moves::metered_refusal(row).is_none()
+        && !matches!(
+            row.account.sign_in.state,
+            SignInState::SignedOut | SignInState::Expired
+        )
+}
+
 /// The newest change among those, as an attempt finds them before it picks: only a later one
 /// wakes its wait.
 pub(crate) fn others_changed_at(store: &Store, project: &str, own: &str) -> Option<i64> {
@@ -421,14 +437,7 @@ fn scan(
         }
         // Nor while the core moves it after a stop of its own. The move starts it or fails, and
         // what stands then is looked at by a later pass.
-        if service.pty.gate_moves(terminal)
-            || store
-                .running_move(&role.id)?
-                .is_some_and(|one| one.op_id.is_none())
-            || store
-                .unfinished_handover(&role.id)?
-                .is_some_and(|one| one.op_id == one.id)
-        {
+        if moving_after_stop(service, store, &role.id, terminal)? {
             service.recovery.ended();
             continue;
         }
@@ -439,6 +448,22 @@ fn scan(
         opened.push((role.project_id.clone(), role.id.clone()));
     }
     Ok(opened)
+}
+
+/// An automatic move still owns this stop, even before it has a stored handover.
+pub(crate) fn moving_after_stop(
+    service: &Service,
+    store: &Store,
+    role: &str,
+    terminal: &str,
+) -> Result<bool> {
+    Ok(service.pty.gate_moves(terminal)
+        || store
+            .running_move(role)?
+            .is_some_and(|one| one.op_id.is_none())
+        || store
+            .unfinished_handover(role)?
+            .is_some_and(|one| one.op_id == one.id))
 }
 
 /// Why a new episode opens for the ended generation of a role that has none open, if one does.
@@ -2232,7 +2257,7 @@ fn finish_episode(
         return Ok(());
     }
     match finish {
-        Finish::Recovered => write_recovered(service, store, episode, at),
+        Finish::Recovered => return write_recovered(service, store, episode, at),
         Finish::Failed {
             reason,
             history,
@@ -2241,12 +2266,19 @@ fn finish_episode(
             if restore_stop {
                 failed_try(service, store, episode);
             }
-            write_failed(service, store, episode, reason.code(), history, at)
+            write_failed(service, store, episode, reason.code(), history, at)?;
         }
-        Finish::Cancelled(reason) | Finish::ExplicitStop(reason) => {
-            write_cancelled(service, store, episode, reason.code(), at)
+        Finish::Cancelled(reason) => {
+            write_cancelled(service, store, episode, reason.code(), at)?;
+        }
+        Finish::ExplicitStop(reason) => {
+            return write_cancelled(service, store, episode, reason.code(), at);
         }
     }
+    service
+        .pty
+        .publish_limit_answer_change(service, store, &episode.terminal_id);
+    Ok(())
 }
 
 /// Close the episode as recovered and tell the PM in the same transaction.
@@ -2696,23 +2728,23 @@ pub(crate) fn cancel_on_stop(
     // The stop's intent for the role's newest generation, recorded with its
     // admission and before the process ends: an end that came first, and
     // the scan that has not seen it yet, no longer qualify.
-    if let Some(terminal) = store.role(role)?.and_then(|role| role.terminal_id)
-        && let Some(row) = store.terminal(&terminal)?
-        && store.generation(&terminal, row.generation)?.is_some()
+    let terminal = store.role(role)?.and_then(|role| role.terminal_id);
+    if let Some(terminal) = terminal.as_deref()
+        && let Some(row) = store.terminal(terminal)?
+        && store.generation(terminal, row.generation)?.is_some()
     {
-        store.mark_stop(&terminal, row.generation, reason.code(), at)?;
+        store.mark_stop(terminal, row.generation, reason.code(), at)?;
     }
-    let Some(mut episode) = store.open_episode(role)? else {
-        return Ok(false);
-    };
-    finish_episode(
-        service,
-        store,
-        &mut episode,
-        Finish::ExplicitStop(&reason),
-        at,
-    )?;
-    Ok(true)
+    let mut episode = store.open_episode(role)?;
+    if let Some(episode) = episode.as_mut() {
+        finish_episode(service, store, episode, Finish::ExplicitStop(&reason), at)?;
+    }
+    if let Some(terminal) = terminal {
+        service
+            .pty
+            .publish_limit_answer_change(service, store, &terminal);
+    }
+    Ok(episode.is_some())
 }
 
 /// The durable history of one role's recovery, for the owner and its

@@ -13,6 +13,7 @@ pub(crate) const FILE_OP: &str = "terminal.file";
 pub(crate) const UNREAD_WAIT_FEATURE: &str = "unread_wait";
 pub(crate) const UNREAD_WAIT_ROUTING_FEATURE: &str = "unread_wait_routing";
 pub(crate) const TRY_FAILED_WAIT_FEATURE: &str = "try_failed_wait";
+pub(crate) const LIMIT_GOES_ON_FEATURE: &str = "limit_goes_on";
 
 /// The reasons of `Waits` that came after the first list, and which of them a connection knows. A
 /// reader of an older list can refuse the whole tab, or break on a reason it has no words for.
@@ -21,11 +22,12 @@ pub(crate) struct LateWaits {
     pub unread: bool,
     pub unread_routing: bool,
     pub try_failed: bool,
+    pub limit_goes_on: bool,
 }
 
 impl LateWaits {
     pub fn all(self) -> bool {
-        self.unread && self.try_failed
+        self.unread && self.try_failed && self.limit_goes_on
     }
 
     fn knows(self, reason: WaitReason) -> bool {
@@ -196,9 +198,23 @@ pub struct Terminal {
     /// time at the latest (accounts.md 4.4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_waits_until: Option<Timestamp>,
+    /// Whether the agent stopped at its subscription limit has a way on without the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_goes_on: Option<bool>,
     /// The turn is over, and the agent waits for work of its own and not for the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Background>,
+}
+
+impl Terminal {
+    pub(crate) fn stopped_at_vendor_limit(&self) -> bool {
+        matches!(self.state, State::Exited | State::Lost)
+            && self
+                .agent
+                .as_ref()
+                .and_then(|agent| agent.binding.gate_stop.as_ref())
+                .is_some_and(|stop| stop.gate == super::accounts::LimitGateKind::VendorLimit)
+    }
 }
 
 /// Adapter state paired with the mode of this particular generation.
@@ -245,7 +261,7 @@ pub struct HandSession {
 
 impl Terminal {
     /// What the connection sees by its features `agents`, `accounts`, `window_close` and
-    /// `unread_wait` and `try_failed_wait`.
+    /// `unread_wait`, `try_failed_wait` and `limit_goes_on`.
     pub(crate) fn filter_features(
         &mut self,
         (agents, accounts, window_close, late): (bool, bool, bool, LateWaits),
@@ -275,6 +291,9 @@ impl Terminal {
             self.account_move_blocked = None;
             self.limit_move = None;
             self.gate_waits_until = None;
+        }
+        if !agents || !accounts || !late.limit_goes_on {
+            self.limit_goes_on = None;
         }
     }
 }

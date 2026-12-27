@@ -1884,14 +1884,14 @@ test(
       name: "Agent program",
       exact: true,
     });
-    await expect(client).toHaveText("By the plan");
+    await expect(client).toHaveText("Automatic");
     await client.click();
     await page
       .getByRole("option", { name: "Claude Code", exact: true })
       .click();
     await expect(client).toHaveText("Claude Code");
     await expect(
-      form.getByText("The plan picks the model: Claude Opus 5.5.", {
+      form.getByText("adehq picks the model: Claude Opus 5.5.", {
         exact: true,
       }),
     ).toBeVisible();
