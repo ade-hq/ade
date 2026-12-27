@@ -1,0 +1,94 @@
+name: ADE-1030 stop letters
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1030-letter-r2"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  clippy:
+    name: Linux candidate Clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 6
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &public
+        run: node scripts/check-public.mjs
+      - &linux
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &install
+        run: bun install --frozen-lockfile
+      - &assets
+        run: bun run build
+      - name: Lint the candidate and its cases
+        run: cargo clippy --locked -p ade-core --lib --tests -- -D warnings
+
+  controls:
+    name: Linux baseline assertions
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - *node
+      - *public
+      - *linux
+      - *install
+      - *assets
+      - name: Run the new and adjusted cases on ADE-1024
+        run: bash scripts/ci/ade-1030-stop-letters.sh baseline
+
+  cases:
+    name: ${{ matrix.label }} stop-letter cases
+    if: github.repository == 'ade-hq/ade'
+    needs: controls
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            label: Linux
+          - os: windows-2025
+            label: Windows
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - *checkout
+      - *node
+      - *public
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - *install
+      - *assets
+      - if: runner.os == 'Windows'
+        name: Use a short temporary directory for fixtures
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run each named case on the candidate
+        run: bash scripts/ci/ade-1030-stop-letters.sh candidate
