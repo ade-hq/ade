@@ -1,0 +1,123 @@
+name: ADE-1010 reviewed core mend
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-1010-core-mend"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "1"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  DELIVERY: c3bb52b2417c3182d18739ed85c2276d6a17ae99
+jobs:
+  clippy:
+    name: ADE-1010 Clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: |
+          test "$(git rev-parse HEAD^)" = "$DELIVERY"
+          git diff --exit-code HEAD^ HEAD -- crates ui docs contracts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: |
+          bun install --frozen-lockfile
+          bun run build
+          cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+  core:
+    name: Plan and client cases (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Exact delivery source and fixtures
+        id: setup
+        run: |
+          test "$(git rev-parse HEAD^)" = "$DELIVERY"
+          git diff --exit-code HEAD^ HEAD -- crates ui docs contracts
+          bun install --frozen-lockfile
+          bun run build
+      - name: Exact review and approved regression cases
+        run: |
+          cases=(
+            a_stale_full_codex_reading_is_checked_on_offer_and_on_confirmation
+            a_codex_probe_without_an_answer_reoffers_the_saved_full_reading
+            a_full_handover_target_without_a_plan_is_refused_before_the_stop
+            a_project_without_a_plan_offers_only_its_sole_eligible_full_account
+            two_full_accounts_without_a_choice_still_refuse_the_start
+            an_implicit_move_cannot_use_full_consent_from_a_resume
+            a_named_full_account_outside_the_plan_can_start_without_saving_a_choice
+            a_full_codex_subscription_without_a_plan_reports_possible_or_unknown_credits
+            confirming_a_full_reading_does_not_lift_the_ceiling_share_or_hold
+            a_restored_limit_without_a_plan_offers_confirmation
+            a_full_reading_without_a_reset_blocks_resume_only_while_fresh
+            a_full_codex_offer_does_not_authorize_a_key_that_signed_in_afterward
+            a_full_answer_read_by_this_press_is_distinguished_from_the_saved_reading
+            a_full_antigravity_usage_answer_requires_a_persons_confirmation
+            a_working_agent_runs_on_after_every_refusal_of_its_chosen_account
+            a_stale_full_reading_still_allows_a_confirmed_
+            codex_keeps_its_unread_task_at_its_own_limit_on_resume
+            codex_does_not_keep_mail_unread_for_a_limit_from_an_older_rollout_turn
+            overlapping_duty_requests_start_one_resume_and_cancel_nothing
+          )
+          count=0
+          for case in "${cases[@]}"; do
+            if [[ "$RUNNER_OS" == Windows && "$case" == a_full_answer_read_by_this_press_is_distinguished_from_the_saved_reading ]]; then
+              printf 'Claude limit probe unavailable on Windows: %s\n' "$case"
+              continue
+            fi
+            binary=(--lib)
+            if [[ "$case" == a_full_reading_without_a_reset_blocks_resume_only_while_fresh ]]; then
+              binary=(--test claude_adapter)
+              test -f crates/ade-core/tests/claude_adapter.rs
+            fi
+            cargo test --locked -p ade-core --features test-loopback,sandbox "${binary[@]}" "$case" -- --nocapture | tee "$case.log"
+            passed=$(grep -Ec "test .*::$case.* \.\.\. ok" "$case.log")
+            expected=1
+            if [[ "$case" == a_stale_full_reading_still_allows_a_confirmed_ ]]; then expected=2; fi
+            test "$passed" = "$expected"
+            count=$((count + passed))
+          done
+          printf 'Focused cases passed: %s\n' "$count"
+      - name: Whole account-plan group on Linux
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'Linux' }}
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib account_plan:: -- --list > plan-list.log
+          count=$(grep -c ': test$' plan-list.log)
+          test "$count" -gt 900
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib account_plan:: -- --nocapture | tee plan.log
+          grep -F "test result: ok. $count passed; 0 failed;" plan.log
+      - name: Named negative controls for the core mend
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'Linux' }}
+        run: |
+          bash scripts/ci/probe-ade-1010-core.sh
