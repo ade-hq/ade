@@ -74,11 +74,7 @@
   }
 
   .ov-grid[data-limit-strip-tracks]
-    > .ov-cell:is(
-      [data-block="ci"],
-      [data-block="worktree"],
-      [data-block="load"]
-    )
+    > .ov-cell:is([data-block="worktree"], [data-block="load"])
     > .ov-card:not([data-expanded]) {
     justify-content: var(--ov-share-content, normal);
   }

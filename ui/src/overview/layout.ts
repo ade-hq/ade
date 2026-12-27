@@ -297,13 +297,13 @@ export function besideLimits(
     ),
     rows: tracks(finalRow),
     ...(shareStrip && {
-      // The three intrinsic tracks above Models share the spare height.
-      // Models has an intrinsic minimum and does not share their growth.
+      // The three min-content tracks can grow for the spanning Limits
+      // card. Models has a fixed maximum and keeps its content height.
       sharedLimitRows: placed.rows.map((track, index) =>
         index === finalRow
-          ? "minmax(max-content, 0px)"
+          ? "minmax(min-content, 0px)"
           : index >= limits.row && index < finalRow
-            ? "max-content"
+            ? "min-content"
             : track,
       ),
     }),

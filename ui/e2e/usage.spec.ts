@@ -4292,28 +4292,42 @@ test.describe("ADE-938 limits card", () => {
         });
         await expect(rows(page).locator(".ov-limit-windows")).toHaveCount(3);
         const models = await modelsSize(page);
-        const { added, bottom } = await section(page).evaluate((card) => {
-          const grid = card.closest(".ov-grid")!;
-          const heights = () =>
-            ["ci", "worktree", "load"].map(
-              (block) =>
-                grid
-                  .querySelector(`[data-block="${block}"] > .ov-card`)!
-                  .getBoundingClientRect().height,
-            );
-          const shared = heights();
-          const tracks = "data-limit-strip-tracks";
-          const previous = grid.getAttribute(tracks);
-          grid.removeAttribute(tracks);
-          const natural = heights();
-          if (previous !== null) grid.setAttribute(tracks, previous);
-          return {
-            added: shared.map((height, index) => height - natural[index]!),
-            bottom: card.getBoundingClientRect().bottom,
-          };
-        });
+        const { added, bottom, titleShift } = await section(page).evaluate(
+          (card) => {
+            const grid = card.closest(".ov-grid")!;
+            const heights = () =>
+              ["ci", "worktree", "load"].map(
+                (block) =>
+                  grid
+                    .querySelector(`[data-block="${block}"] > .ov-card`)!
+                    .getBoundingClientRect().height,
+              );
+            const titleOffset = () =>
+              grid
+                .querySelector('[data-block="ci"] .ov-head h3')!
+                .getBoundingClientRect().top -
+              card.querySelector(".ov-head h3")!.getBoundingClientRect().top;
+            const shared = heights();
+            const sharedOffset = titleOffset();
+            const tracks = "data-limit-strip-tracks";
+            const previous = grid.getAttribute(tracks);
+            grid.removeAttribute(tracks);
+            const natural = heights();
+            const naturalOffset = titleOffset();
+            if (previous !== null) grid.setAttribute(tracks, previous);
+            return {
+              added: shared.map((height, index) => height - natural[index]!),
+              titleShift: sharedOffset - naturalOffset,
+              bottom: card.getBoundingClientRect().bottom,
+            };
+          },
+        );
         expect(Math.min(...added)).toBeGreaterThan(1);
         expect(Math.max(...added) - Math.min(...added)).toBeLessThanOrEqual(1);
+        expect(
+          Math.abs(titleShift),
+          "CI and Limits titles keep their alignment when the strip is shared",
+        ).toBeLessThanOrEqual(1);
         expect(Math.abs(models.height - models.natural)).toBeLessThanOrEqual(1);
         expect(Math.abs(models.bottom - bottom)).toBeLessThanOrEqual(1);
       },
