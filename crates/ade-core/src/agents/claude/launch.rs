@@ -539,6 +539,7 @@ impl LaunchPlan {
                 failback_plan: None,
                 removed_from_plan: false,
                 stopped_by_person: false,
+                brought_back: false,
                 compaction_hooks: false,
                 compaction_observed_at: None,
                 compaction_reread: None,

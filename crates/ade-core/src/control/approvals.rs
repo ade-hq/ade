@@ -198,6 +198,11 @@ pub(crate) struct Checked {
 }
 
 impl Checked {
+    /// The person was asked about this request and said yes.
+    pub(crate) fn approved(&self) -> bool {
+        self.id.is_some()
+    }
+
     pub(crate) fn recheck(&self, service: &Service, current: &Terms) -> Result<()> {
         let changed = self.terms.changed(current);
         let Some(id) = &self.id else {
