@@ -359,6 +359,17 @@ pub(in crate::pty) fn has_another_payer(
         .map_or(true, |env| service.has_another_payer(row, cwd, &env))
 }
 
+/// What the settings and the environment name in place of the plan, whatever the client says. As
+/// `paid_elsewhere`, it asks nobody and does not take the store.
+pub(in crate::pty) fn named_in_settings(
+    service: &Service,
+    row: &crate::store::AccountRecord,
+    cwd: &Path,
+) -> Option<PaidElsewhere> {
+    let env = billing_environment(service, row.account.client).ok()?;
+    service.named_in_settings(row, cwd, &env)
+}
+
 /// Whether a move by hand to `target` is known to be paid by its subscription: what the form
 /// shows before the press, and what the admission compares with it.
 fn billing_by_hand(

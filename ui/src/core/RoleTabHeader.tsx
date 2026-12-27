@@ -93,6 +93,8 @@ import {
   hookReportDue,
   problemText,
 } from "./HookStatusLine";
+import { LettersHeldLine } from "./LettersHeldLine";
+import { waitsForDecision } from "./waits-for-decision";
 import { strings } from "../strings";
 import { quotaRemaining } from "../i18n/quota";
 import {
@@ -198,7 +200,7 @@ const WARNING_STANDS_MS = 500;
  * A held Enter is one press: its repeats can meet a warning, or a control, that
  * came after the key went down. Taken on the way in, before any control reads it.
  */
-const dropRepeatedEnter = (event: KeyboardEvent) => {
+export const dropRepeatedEnter = (event: KeyboardEvent) => {
   if (event.key !== "Enter" || !event.repeat) return;
   event.preventDefault();
   event.stopPropagation();
@@ -211,7 +213,8 @@ type RoleTarget = { role_id: string; expect_generation: number };
  * What every place that names a role's state shows (adapters.md 6.1): what
  * adehq does about a stopped agent (recovery.md), a lost tab, a limit that has
  * reset while the agent stands and a resumed session that did not go on
- * (waiting.md), work that goes on in the background, a confirmed idle session
+ * (waiting.md), a decision of the person that it waits for, work that goes on
+ * in the background, a confirmed idle session
  * as «Свободен», otherwise the agent's display state. With `now` a background
  * command has its minutes.
  */
@@ -234,6 +237,7 @@ export function roleStateLabel(
   if (terminal.waits?.reason === "resumed_idle")
     return strings.terminal.single.waiting.resumed_idle;
   if (awaitsFirstMessage(terminal)) return text.firstMessage;
+  if (waitsForDecision(terminal)) return text.waitsForDecision;
   // Claude Code confirms idle beside a running command, too.
   if (terminal.background) return backgroundWords(terminal.background, now);
   if (agent.state === "waiting_input" && agent.idle_confirmed_at)
@@ -2098,19 +2102,19 @@ export function RoleTabHeader(props: {
   };
   const stopLabel = () =>
     props.terminal.return_stop_pending ? text.stopNow : text.stop;
+  const stopAgent = () =>
+    guarded(stopLabel(), (at) =>
+      props.controls.mutateRole("agent.stop", {
+        ...at,
+        ...(props.terminal.return_stop_pending ? { stop_now: true } : {}),
+      }),
+    )();
   const stopAction = () => (
     <RoleAction
       label={stopLabel()}
       reason={stopReason()}
       icon={<StopIcon class="role-action-short-icon" />}
-      run={closeThen(
-        guarded(stopLabel(), (at) =>
-          props.controls.mutateRole("agent.stop", {
-            ...at,
-            ...(props.terminal.return_stop_pending ? { stop_now: true } : {}),
-          }),
-        ),
-      )}
+      run={closeThen(stopAgent)}
       compact
     />
   );
@@ -2120,9 +2124,11 @@ export function RoleTabHeader(props: {
       {(entry) => <RestoreTabNote entry={entry()} />}
     </Show>
   );
-  /** A letter that lies unread is no state that the header names. */
+  /** A letter that lies unread is no state that the header names, and another payer has its line. */
   const ownWait = () =>
-    props.terminal.waits && props.terminal.waits.reason !== "unread";
+    props.terminal.waits &&
+    props.terminal.waits.reason !== "unread" &&
+    props.terminal.waits.reason !== "payer_changed";
   /** A wait of the tab itself comes first (docs/contracts/tasks.md 9.2). */
   const deaf = () => props.terminal.deaf && !ownWait();
   const accountLabel = (id: string) =>
@@ -2495,12 +2501,7 @@ export function RoleTabHeader(props: {
           return asks;
         }
         case "role.stop":
-          guarded(stopLabel(), (at) =>
-            props.controls.mutateRole("agent.stop", {
-              ...at,
-              ...(props.terminal.return_stop_pending ? { stop_now: true } : {}),
-            }),
-          )();
+          stopAgent();
           return asks;
         case "role.resume": {
           // A working agent's «⋯» names this «Перезапустить ту же сессию».
@@ -2582,7 +2583,9 @@ export function RoleTabHeader(props: {
   const stateChip = (compact: boolean) => (
     <span
       class="role-tab-state"
-      data-state={agent().state}
+      data-state={
+        waitsForDecision(props.terminal) ? "waiting_decision" : agent().state
+      }
       data-comes-back={back()?.kind}
       data-blocked={blocked() ? "" : undefined}
       data-resumed={
@@ -3105,6 +3108,16 @@ export function RoleTabHeader(props: {
           </div>
         )}
       </Show>
+      <LettersHeldLine
+        terminal={props.terminal}
+        client={props.controls.client()}
+        busy={busyReason()}
+        stop={{
+          label: stopLabel(),
+          reason: stopReason(),
+          run: closeThen(stopAgent),
+        }}
+      />
       <Show when={props.controls.goOnRefusal(agent().role_id)}>
         {(error) => (
           <div

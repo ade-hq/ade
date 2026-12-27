@@ -15,7 +15,7 @@ use crate::{
         },
         control::ControlSet,
         tasks::{TaskMail, TaskNoticeEvent},
-        terminals::{RestartObstacle, State, WaitReason, Waits},
+        terminals::{LettersHeld, RestartObstacle, State, WaitReason, Waits},
     },
 };
 
@@ -62,6 +62,8 @@ pub(crate) struct Asked {
     pub unwoken: Option<i64>,
     /// What pays there in place of the plan, where that is why the core does not wake it.
     pub letters_kept: Option<PaidElsewhere>,
+    /// Another payer came during the work, so adehq begins no turn there until a person allows it.
+    pub payer_changed: Option<LettersHeld>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,8 +185,27 @@ pub(crate) fn read_with_mail(
     }
     match resumed_idle(store, tab)?.or(wait) {
         Some(wait) => Ok(Some(wait.into())),
-        None => unread(store, tab, adapter),
+        // It says why a letter waits too, so nothing is said twice.
+        None => match payer_changed(tab) {
+            Some(wait) => Ok(Some(wait.into())),
+            None => unread(store, tab, adapter),
+        },
     }
+}
+
+/// The wait belongs to the change and not to a letter: the next letter is no news.
+fn payer_changed(tab: &Tab) -> Option<Waits> {
+    let changed = tab.asked.payer_changed.as_ref();
+    changed
+        .filter(|_| tab.state == State::Running)
+        .map(|changed| Waits {
+            id: changed.id.clone(),
+            reason: WaitReason::PayerChanged,
+            since: changed.since.clone(),
+            obstacle: None,
+            paid_elsewhere: changed.paid_elsewhere.clone(),
+            by_room: false,
+        })
 }
 
 /// Strictness mail alone never calls somebody to a worker or reviewer.
