@@ -1668,8 +1668,10 @@ impl Manager {
             return Ok(None);
         }
         let at = now();
+        let record_drain = record_drain && store.role_id(&row.id).map_err(store_failure)?.is_some();
         let mut captured = None;
         let mut drain_at_limit = false;
+        let mut drained_adapter = None;
         // recovery.md: the generation's own verified limit decides reset
         // recovery; the adapter's end below clears it.
         let mut limited = None;
@@ -1716,9 +1718,11 @@ impl Manager {
             }
             confirm_notices(&mut store, &row.id, &adapter)?;
             adapter.end(at);
-            store
-                .save_claude(&row.id, &adapter)
-                .map_err(store_failure)?;
+            if !record_drain {
+                store
+                    .save_claude(&row.id, &adapter)
+                    .map_err(store_failure)?;
+            }
             // The drained batch moves the project's share (accounts.md 4.4).
             if adapter.profile.current()
                 && let Some(binding) = store
@@ -1726,6 +1730,9 @@ impl Manager {
                     .map_err(store_failure)?
             {
                 self.usage_committed(&binding.account_id);
+            }
+            if record_drain {
+                drained_adapter = Some(adapter);
             }
         }
         let since = store.task_max_event().map_err(store_failure)?;
@@ -1743,8 +1750,11 @@ impl Manager {
             State::Exited
         };
         row.updated_at = at;
-        let record_drain = record_drain && store.role_id(&row.id).map_err(store_failure)?.is_some();
         let mut changes = Vec::new();
+        if let Some(adapter) = &drained_adapter {
+            // Clearing a saved limit must roll back if the drain or generation end fails.
+            changes.push(Change::PutAdapterState(&row.id, adapter));
+        }
         if record_drain {
             // Save the drain and the end together. If either write fails, the next
             // core reconciles the generation that is still recorded as running.

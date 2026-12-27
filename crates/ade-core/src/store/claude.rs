@@ -754,38 +754,15 @@ impl Store {
         } else {
             Vec::new()
         };
-        let adapter = serde_json::to_string(state)?;
-        let generation = sqlite_integer(state.generation)?;
-        let stored: Option<bool> = self
-            .connection
-            .query_row(
-                "SELECT json_extract(launch, '$.adapter') IS json(?3) FROM generations
-                 WHERE terminal_id = ?1 AND n = ?2",
-                params![terminal, generation, adapter],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let role = role_values(&self.connection, terminal, state)?
-            .and_then(|(role, unchanged)| (!unchanged).then_some(role));
-        if stored != Some(false) && role.is_none() && moved.is_empty() && notice.is_none() {
+        let write = AdapterWrite::read(&self.connection, terminal, state)?;
+        if !write.changed() && moved.is_empty() && notice.is_none() {
             return Ok(());
         }
         let tx = self.connection.transaction()?;
         for (key, read) in &moved {
             store_cursor(&tx, key, *read)?;
         }
-        if stored != Some(true) {
-            tx.execute(
-                "UPDATE generations SET launch = json_set(launch, '$.adapter', json(?3)) WHERE terminal_id = ?1 AND n = ?2",
-                params![terminal, generation, adapter],
-            )?;
-            if state.binding.session.verification == AdapterVerification::Verified {
-                super::pick::follow_session(&tx, terminal, state.generation, now())?;
-            }
-        }
-        if let Some(role) = role {
-            role.write(&tx)?;
-        }
+        write.write_to(&tx, terminal, state)?;
         if let Some(notice) = notice {
             super::tasks::put_plain_notice(&tx, notice)?;
         }
@@ -1560,6 +1537,78 @@ fn add_cursor(
         params![terminal, generation, path, sqlite_integer(boundary)?],
     )?;
     Ok(())
+}
+
+/// Save the adapter and its role as part of the caller's transaction.
+pub(super) fn put_adapter_state(
+    connection: &Connection,
+    terminal: &str,
+    state: &Generation,
+) -> Result<(), StoreError> {
+    let write = AdapterWrite::read(connection, terminal, state)?;
+    if write.changed() {
+        write.write_to(connection, terminal, state)?;
+    }
+    Ok(())
+}
+
+struct AdapterWrite {
+    generation: i64,
+    adapter: String,
+    stored: Option<bool>,
+    role: Option<RoleUpdate>,
+}
+
+impl AdapterWrite {
+    fn read(
+        connection: &Connection,
+        terminal: &str,
+        state: &Generation,
+    ) -> Result<Self, StoreError> {
+        let adapter = serde_json::to_string(state)?;
+        let generation = sqlite_integer(state.generation)?;
+        let stored = connection
+            .query_row(
+                "SELECT json_extract(launch, '$.adapter') IS json(?3) FROM generations
+                 WHERE terminal_id = ?1 AND n = ?2",
+                params![terminal, generation, adapter],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let role = role_values(connection, terminal, state)?
+            .and_then(|(role, unchanged)| (!unchanged).then_some(role));
+        Ok(Self {
+            generation,
+            adapter,
+            stored,
+            role,
+        })
+    }
+
+    fn changed(&self) -> bool {
+        self.stored == Some(false) || self.role.is_some()
+    }
+
+    fn write_to(
+        self,
+        connection: &Connection,
+        terminal: &str,
+        state: &Generation,
+    ) -> Result<(), StoreError> {
+        if self.stored != Some(true) {
+            connection.execute(
+                "UPDATE generations SET launch = json_set(launch, '$.adapter', json(?3)) WHERE terminal_id = ?1 AND n = ?2",
+                params![terminal, self.generation, self.adapter],
+            )?;
+            if state.binding.session.verification == AdapterVerification::Verified {
+                super::pick::follow_session(connection, terminal, state.generation, now())?;
+            }
+        }
+        if let Some(role) = self.role {
+            role.write(connection)?;
+        }
+        Ok(())
+    }
 }
 
 /// A change to the role row that follows an adapter save.

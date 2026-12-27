@@ -589,6 +589,9 @@ pub(super) fn apply_changes(
                 )?;
             }
             Change::PutClaudeLaunch(launch) => launch.write(connection)?,
+            Change::PutAdapterState(terminal, state) => {
+                super::claude::put_adapter_state(connection, terminal, state)?;
+            }
             Change::PutHandover(record) => {
                 super::handovers::put_handover(connection, record)?;
                 super::pick::follow_handover(connection, record)?;

@@ -524,6 +524,7 @@ pub enum Change<'a> {
     /// The client that a person chose for the role of this tab, or `None` for the plan's.
     SetChosenClient(&'a str, Option<crate::wire::agents::AccountClient>),
     PutClaudeLaunch(&'a claude::PreparedLaunch),
+    PutAdapterState(&'a str, &'a crate::claude::Generation),
     PutMove(&'a MoveRecord),
     PutDeparture(Departure<'a>),
     PutTaskPolicy(&'a str, &'a crate::wire::tasks::TaskPolicy),
