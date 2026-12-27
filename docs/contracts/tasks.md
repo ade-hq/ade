@@ -581,6 +581,16 @@ The core stores mail before signaling the recipient. `delivery.reach` reports ho
 | `stopped` | The role has no live generation or the session ended. The message waits for the next recipient. |
 | `owner` | The window and phone show the owner's mail. |
 
+`delivery.kept` says why a queued letter waits for a role's agent at rest although adehq would bring it (accounts.md 1.7). It is absent for every other letter.
+
+| `kept` | Meaning |
+| --- | --- |
+| `key` | The agent's work may be billed to an API key. The letter comes once the plan pays again or a person lets the agent go on. |
+| `unknown` | Nobody can say who pays for the agent's work. The letter comes as above, or once the client has named the plan. |
+| `asking` | The client is being asked who pays. The letter goes after that, or `key` or `unknown` takes the place of this value. |
+
+The sender learns the reason and no more: no file, variable or account. An ordinary letter on the plan can have `asking` for a moment too, when the client's last word is older than 65 s. With `key` and `unknown` the `reach` is `on_read`, since an open wait hands nothing over. `mail.updated` comes for each waiting letter when the reason comes, changes or goes. `ade mail send` prints it as a sentence that also says not to send the letter again. Event: a lead writes to a worker whose sign-in has become a key, hears nothing, and writes the same three times more.
+
 A notice carries a mailbox reference or unread count. The reader uses `ade mail inbox` and `ade mail ack` or an ADE MCP tool with the same caller and scope. A turn-bound hook can expose a mailbox instruction as context or a client notice at its own callback. A hook that only runs at a turn boundary offers `on_read`. Never type a notice, payload or pointer into a PTY (control 7.2).
 
 The task brief tells the agent to put each suggested command in a shell-labelled code block and say where to run it. For mail with `owner_source: phone`, the brief and the human-readable inbox and wait commands give this guidance. “The owner may be away from the computer. Include the relevant details here. If a step requires the computer, say what it needs and ask whether the owner can reach it.” The source describes the individual message. Handover excerpts carry the message text, and an authorized inbox read can recover its original source. Handover supplies no device context for the new generation.
@@ -1780,7 +1790,7 @@ Add `TaskQueuedDispatch` to `common.schema.json` for the return-stop and resume 
 
 - `reason` is present only while queued. `assignment_id` is present only when admitted, and `error` only when refused. `superseded_at` is non-null only when superseded. Raw dispatch arguments and launch approval proofs stay off this view.
 - `task_result` gains optional `queued_dispatch: TaskQueuedDispatch`. A queued `task.dispatch` returns `{task, queued_dispatch}` and omits `assignment_id`. An immediate dispatch keeps the existing assignment response. `TaskDetail` gains optional `queued_dispatches: TaskQueuedDispatch[]`, oldest first. `task.recall` accepts `queued_dispatch_id` as an alternative to `assignment_id`, with exactly one of the two plus `why`. Recall of a queued request returns `{task, queued_dispatch}` with the updated record and uses the existing recall authorization for the dispatcher and its chain.
-- `task_result` may include `unread_dispatch: TaskUnreadDispatch` alongside `assignment_id` for a live role whose dispatch letter will remain unread without intervention. It identifies the role by key and title. `resume: true` tells the dispatcher to resume the same conversation. `resume_by_owner: true` tells them to ask the owner. With both false, the response directs them to the agent’s tab for inspection.
+- `task_result` may include `unread_dispatch: TaskUnreadDispatch` alongside `assignment_id` for a live role whose dispatch letter will remain unread without intervention. It identifies the role by key and title. `resume: true` tells the dispatcher to resume the same conversation. `resume_by_owner: true` tells them to ask the owner. With both false, the response directs them to the agent’s tab for inspection. `kept` (`key` or `unknown`, 3.3) says that the agent waits for its payer; the response then gives that reason and offers no restart. While the client is still being asked who pays, the answer has no `unread_dispatch` for that, and the letter of the task has `kept: asking`.
 - `TaskEvent.kind` adds `dispatch_queued` and `dispatch_settled`. Both carry `data.queued_dispatch: TaskQueuedDispatch`. `TaskNotice.event` adds `dispatch_settled` with `queued_dispatch_id: Uuid7` equal to the dispatch `op_id` and `result` equal to the final queue state. It uses `assignment_id` when admitted and null otherwise. Its `receipt_id` is null. For a refusal it carries `error: ErrorV1`. Existing journal and notice fields retain their meanings.
 
 ### 7.7 Conformance examples
