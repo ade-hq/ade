@@ -156,5 +156,9 @@ export function previewLimitLeft(
   model: string,
   now: number,
 ): string {
-  return text.now(account.label, limitLeft(account, model, now, true));
+  const line = limitLeft(account, model, now, true);
+  return text.now(
+    account.label,
+    line.charAt(0).toLocaleLowerCase(strings.locale) + line.slice(1),
+  );
 }

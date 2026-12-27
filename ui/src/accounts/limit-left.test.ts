@@ -205,4 +205,29 @@ describe("remaining quota in account choices", () => {
       "Сейчас: Account B, осталось 90\u00a0% недели",
     );
   });
+
+  test("continues the preview in lowercase while keeping API uppercase", () => {
+    const readings = [
+      account([window("seven_day", 10), window("five_hour", 40)]),
+      account([], { limits: null }),
+      account([window("seven_day", 100)]),
+      account([], { kind: "api_key" }),
+    ];
+    const previews = () =>
+      readings.map((reading) => previewLimitLeft(reading, "", now));
+    setLanguage("en");
+    expect(previews()).toEqual([
+      "Now: Account B, left: week 90%, 5 hours 60%",
+      "Now: Account B, limit unknown",
+      "Now: Account B, limit reached",
+      "Now: Account B, paid by API key",
+    ]);
+    setLanguage("ru");
+    expect(previews()).toEqual([
+      "Сейчас: Account B, осталось: неделя 90\u00a0%, 5 часов 60\u00a0%",
+      "Сейчас: Account B, лимит неизвестен",
+      "Сейчас: Account B, лимит исчерпан",
+      "Сейчас: Account B, оплата по ключу",
+    ]);
+  });
 });
