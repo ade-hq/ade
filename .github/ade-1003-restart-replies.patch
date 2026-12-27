@@ -1,0 +1,49 @@
+diff --git a/ui/src/core/ProjectTerminals.tsx b/ui/src/core/ProjectTerminals.tsx
+index 4d8acdf6c..11ed7c366 100644
+--- a/ui/src/core/ProjectTerminals.tsx
++++ b/ui/src/core/ProjectTerminals.tsx
+@@ -18,0 +19 @@ import type {
++  Common_Account,
+@@ -920 +921 @@ export function createProjectTerminals(
+-  type RespawnPrompt = {
++  const [respawnPrompt, setRespawnPrompt] = createSignal<{
+@@ -925,2 +926 @@ export function createProjectTerminals(
+-  };
+-  const [respawnPrompt, setRespawnPrompt] = createSignal<RespawnPrompt>();
++  }>();
+@@ -938 +938 @@ export function createProjectTerminals(
+-  function respawn(current: Common_Terminal, confirmed?: RespawnPrompt) {
++  function respawn(current: Common_Terminal, confirmed?: TerminalAgentChoice) {
+@@ -945,2 +945,2 @@ export function createProjectTerminals(
+-    const onConsentRoute = confirmed?.onConsentRoute ?? captureConsentRoute();
+-    const intent = confirmed ? respawnIntent : ++respawnIntent;
++    const onConsentRoute = captureConsentRoute();
++    const intent = ++respawnIntent;
+@@ -964 +964 @@ export function createProjectTerminals(
+-        let choice = confirmed?.choice;
++        let choice = confirmed;
+@@ -1017,8 +1017,6 @@ export function createProjectTerminals(
+-      if (confirmed && (intent !== respawnIntent || !onConsentRoute())) return;
+-      // Read focus before closing the question. An event for this restart can
+-      // arrive before its reply and update the tab while the question is open.
+-      const started = movedOn(from)
+-        ? undefined
+-        : { id: current.id, generation: current.generation + 1, from };
+-      if (confirmed) setRespawnPrompt(undefined);
+-      setStartedAgent(started);
++      // The tab is the one it was; a person who left it is not brought back.
++      setStartedAgent(
++        movedOn(from)
++          ? undefined
++          : { id: current.id, generation: current.generation + 1, from },
++      );
+@@ -1235 +1233 @@ export function createProjectTerminals(
+-        ? respawn(pending.terminal, pending)
++        ? respawn(pending.terminal, pending.choice)
+@@ -2325,5 +2323 @@ export function ProjectTerminals(props: {
+-      return pending &&
+-        (!pending.onConsentRoute() ||
+-          (!action.running() && !pending.canConfirm()))
+-        ? pending
+-        : undefined;
++      return pending && !pending.canConfirm() ? pending : undefined;

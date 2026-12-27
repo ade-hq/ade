@@ -639,6 +639,8 @@ export type ControlSetup = {
   terminalAgentLaunch?: boolean;
   /** Wait for the test to release the account read for a stopped tab. */
   holdTerminalRestartTerms?: boolean;
+  /** Refuse the first restart or publish its event before releasing the reply. */
+  terminalRestartReply?: "refuse_once" | "hold";
   unreadWait?: "unread_wait" | "unread_wait_routing";
   branchPicker?: {
     offered?: boolean;
@@ -924,6 +926,7 @@ function controlBridge(setup: BridgeSetup) {
   // While true the window's reconnects fail.
   let offline = false;
   const requests: { op: string; args: unknown }[] = [];
+  let restartRefused = false;
   let holdRoleList = setup.holdRoleList;
   const heldLists: (() => void)[] = [];
   if (holdRoleList)
@@ -1826,6 +1829,13 @@ function controlBridge(setup: BridgeSetup) {
               account_id: account.id,
               terms,
             });
+          if (setup.terminalRestartReply === "refuse_once" && !restartRefused) {
+            restartRefused = true;
+            return refuse(id, "account_unusable", {
+              account_id: account.id,
+              reason: "signed_out",
+            });
+          }
         }
         const restarted: Common_Terminal = {
           ...tab,
@@ -1834,6 +1844,14 @@ function controlBridge(setup: BridgeSetup) {
           state: "running",
         };
         publishTab(restarted);
+        if (setup.terminalRestartReply === "hold") {
+          window.addEventListener(
+            "ade-fixture-restart-reply",
+            () => reply(id, { terminal: restarted }),
+            { once: true },
+          );
+          return;
+        }
         return reply(id, { terminal: restarted });
       }
       case "terminal.attach":
@@ -1842,7 +1860,9 @@ function controlBridge(setup: BridgeSetup) {
           stream: 1,
           mode: "control",
           mode_used: "replay",
-          generation: 1,
+          generation:
+            setup.terminals.find(({ id }) => id === args.terminal_id)
+              ?.generation ?? 1,
           state: "running",
           size: { cols: 80, rows: 24 },
           output_epoch: setup.epoch,
