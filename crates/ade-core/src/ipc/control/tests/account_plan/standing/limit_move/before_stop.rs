@@ -5,6 +5,8 @@ use super::super::super::keep_model::{CLAUDE, OPUS, SOL, policy, window_ends};
 use super::*;
 use crate::{pick::after_choice, pty::tests_hook::Gate};
 
+mod unasked;
+
 /// The fixture's Claude Code. Nobody is signed in on one account, or the client says nothing.
 #[derive(Default)]
 struct Asked {
