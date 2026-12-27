@@ -1,8 +1,8 @@
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
-index 279d8861d..ac62ac42e 100644
+index 279d8861d..51d045bfc 100644
 --- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
 +++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
-@@ -502,6 +502,106 @@ async fn a_try_for_another_account_does_not_ask_the_silent_client_before_its_tim
+@@ -502,6 +502,128 @@ async fn a_try_for_another_account_does_not_ask_the_silent_client_before_its_tim
      assert_eq!(questions() - before, 2, "its own look comes at its time");
  }
  
@@ -25,10 +25,10 @@ index 279d8861d..ac62ac42e 100644
 +/// Event: the one more look at the silent client passes while the agent still waits for the reserve
 +/// of a third account, or adehq is closed for that night. By the end of the reserve another agent has
 +/// used that account up. The try there asks the silent client nothing, and says once that the agent
-+/// stays down.
++/// stays down. Where the person's own check has heard of a key since, it is told by the key alone.
 +#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 +async fn a_reserve_that_ends_after_the_one_look_and_has_no_room_ends_the_wait_with_a_word() {
-+    for closed in [false, true] {
++    for (closed, key) in [(false, false), (true, false), (false, true)] {
 +        let (mut team, role, work) = works().await;
 +        pack_git(&team.core, true);
 +        let claude = AccountClient::ClaudeCode;
@@ -65,8 +65,13 @@ index 279d8861d..ac62ac42e 100644
 +            assert_eq!(traced(&team.core, ASKED_LAST), 0);
 +            assert_eq!(work.told(&team.core).len(), 1);
 +        }
-+        let asks = if closed { 1 } else { 2 };
-+        assert_eq!(questions() - before, asks);
++        assert_eq!(questions() - before, if closed { 1 } else { 2 });
++        if key {
++            client_says(&team.pair.second, "api_key");
++            let check = json!({"account_id": team.pair.second.id});
++            ok(&team.owner.req("account.check_sign_in", check).await);
++        }
++        let asks = questions() - before;
 +        under_lock(&team.core, || {
 +            third.reading(&team.core, 100, now() + 3 * HOUR);
 +        });
@@ -90,18 +95,35 @@ index 279d8861d..ac62ac42e 100644
 +                renames(&team.core.db(), &role.terminal, ends);
 +            });
 +        }
-+        within_the_hour("the end of the wait", || traced(&team.core, ASKED_LAST) > 0).await;
++        within_the_hour("the end of the wait", || {
++            traced(&team.core, ASKED_LAST) > 0 || key && work.told(&team.core).len() > 1
++        })
++        .await;
 +        // Longer than until another look.
 +        tokio::time::sleep(Duration::from_secs(8)).await;
 +        println!(
-+            "closed {closed}: {} questions, {:?}",
++            "closed {closed}, a key {key}: {} questions, {:?}",
 +            questions() - before,
 +            work.told(&team.core)
 +        );
-+        stays_down(&team, &role, &work);
 +        assert_eq!(questions() - before, asks, "no further question");
++        let block = skipped(&team.core, &role.terminal);
++        let named = (block.iter()).filter(|skip| skip["account_id"] == team.pair.second.id);
++        assert_eq!(named.count(), 1, "{block:?}");
++        if key {
++            assert_no_launch(&team.core);
++            assert_eq!(traced(&team.core, ASKED_LAST), 0);
++            let told = work.told(&team.core);
++            assert_eq!(told.len(), 2, "{told:?}");
++            assert!(!told[1].1.contains("did not say"), "{told:?}");
++            let second = second(&team, &role);
++            assert_eq!(second["reason"], "billing_route_unknown", "{second}");
++        } else {
++            stays_down(&team, &role, &work);
++        }
 +        if !closed {
-+            assert_eq!(reads(&team, STAYS), 1);
++            assert_eq!(reads(&team, STAYS), usize::from(!key));
++            assert_eq!(reads(&team, BY_KEY), usize::from(key));
 +        }
 +    }
 +}
@@ -140,7 +162,7 @@ index 90c63a8cc..8d999ba81 100644
              };
              ended.push((row, apart));
 diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs b/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
-index 651f2a82b..8fc5251db 100644
+index 651f2a82b..2fcc46a8a 100644
 --- a/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
 +++ b/crates/ade-core/src/pty/lifecycle/managed_plan/silence.rs
 @@ -45,14 +45,15 @@ fn since(skip: &AccountMoveSkip) -> Option<i64> {
@@ -161,20 +183,45 @@ index 651f2a82b..8fc5251db 100644
      skipped: &mut Vec<AccountMoveSkip>,
  ) -> Result<bool> {
      let ended = store
-@@ -84,6 +85,12 @@ pub(in crate::pty::lifecycle) fn mark(
+@@ -84,7 +85,10 @@ pub(in crate::pty::lifecycle) fn mark(
      let mut over = false;
      for known in standing.iter().flat_map(|block| &block.skipped) {
          let id = &known.account_id;
+-        if known.unanswered.is_some() && known.until.is_some() && keys.contains(id) {
 +        // Its last question passed while another account's time was still to come.
-+        if known.unanswered.is_some() && known.until.is_none() && left_out.contains(id) {
++        let untold = known.unanswered.is_some() && known.until.is_none() && left_out.contains(id);
++        let waits = known.unanswered.is_some() && known.until.is_some();
++        if (waits || untold) && keys.contains(id) {
+             over = true;
+             skipped.retain(|skip| skip.account_id != *id);
+             skipped.push(AccountMoveSkip {
+@@ -97,18 +101,23 @@ pub(in crate::pty::lifecycle) fn mark(
+             });
+             continue;
+         }
++        if untold {
 +            over = true;
 +            skipped.push(known.clone());
 +            continue;
 +        }
-         if known.unanswered.is_some() && known.until.is_some() && keys.contains(id) {
-             over = true;
-             skipped.retain(|skip| skip.account_id != *id);
-@@ -147,7 +154,7 @@ pub(in crate::pty::lifecycle) fn mark(
+         let another_version =
+             |skip: &AccountMoveSkip| skip.account_id == *id && skip.client_version.is_some();
+         if skipped.iter().any(another_version) {
+             continue;
+         }
+         // An account without a reading gets a time too (`move_skips`), which brings no new one here.
+-        let waits = |skip: &AccountMoveSkip| {
++        let of_its_own = |skip: &AccountMoveSkip| {
+             skip.account_id == *id
+                 && skip.until.is_some()
+                 && skip.reason != MoveSkipReason::ReadingUnknown
+         };
+-        if known.unanswered.is_some() && known.until.is_some() && !skipped.iter().any(waits) {
++        if waits && !skipped.iter().any(of_its_own) {
+             let account = store.account(id).map_err(store_failure)?;
+             if account.is_some_and(|account| gets_no_numbers(&account)) {
+                 silent.insert(id.clone(), true);
+@@ -147,7 +156,7 @@ pub(in crate::pty::lifecycle) fn mark(
      Ok(over && !brings_a_try(skipped))
  }
  
