@@ -543,6 +543,16 @@ test(
     // It stays through the next tries, and nothing tells of a problem.
     await page.waitForTimeout(2_500);
     await expect(strip).toBeVisible();
+    // Under the header's whole first row: the search keeps its words.
+    const actions = await page.locator(".topbar-actions").boundingBox();
+    const box = await strip.boundingBox();
+    expect((actions?.y ?? 0) + (actions?.height ?? 0)).toBeLessThanOrEqual(
+      box?.y ?? 0,
+    );
+    const cut = await page
+      .locator(".topbar-search-text")
+      .evaluate((words) => words.scrollWidth - words.clientWidth);
+    expect(cut).toBeLessThanOrEqual(0);
     await frame(page, info, "closing", "ru", 1200);
     await page.evaluate(() => (window.ADE_TEST_START.mode = "ok"));
     await expect(page.locator("[data-core]")).toHaveCount(0);

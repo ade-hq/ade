@@ -120,10 +120,25 @@ button.primary .icon {
 }
 
 /* Why there is no core takes a row of its own below the whole first one, and so
-   does the line that another window has the connection. */
-.topbar-demo:has([data-core="failed"], [data-core="elsewhere"]) {
+   do a core of another build, one that did not restart, and the line that
+   another window has the connection. */
+.topbar-demo:has(
+  [data-core="failed"],
+  [data-core="other-build"],
+  [data-core="restart-failed"],
+  [data-core="elsewhere"]
+) {
   order: 2;
   flex-basis: 100%;
+}
+
+/* The two sentences of a core that still closes do so too, up to the width where
+   they fit in the first row beside the whole search. */
+@media (max-width: 87.99rem) {
+  .topbar-demo:has([data-core="closing"]) {
+    order: 2;
+    flex-basis: 100%;
+  }
 }
 
 .topbar-actions {
