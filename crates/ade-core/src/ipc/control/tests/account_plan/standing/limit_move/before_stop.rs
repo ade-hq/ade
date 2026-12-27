@@ -133,8 +133,12 @@ async fn rests_at_its_limit(core: &Core, pair: &Pair, role: &mut Role) {
     })
     .await;
     wait("the account's own reading of it", || {
-        let windows = stored(core, &pair.first)["windows"].clone();
-        let mut windows = windows.as_array()?.iter();
+        // The client's own answer can take its place within milliseconds, so the one before counts.
+        let reading = stored(core, &pair.first);
+        let before = reading["history"].as_array().into_iter().flatten();
+        let mut windows = (before.chain([&reading]))
+            .filter_map(|reading| reading["windows"].as_array())
+            .flatten();
         windows
             .any(|window| window["used_percent"].as_f64() >= Some(100.0))
             .then_some(())
