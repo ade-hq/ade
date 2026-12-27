@@ -6435,6 +6435,7 @@ export const en = {
       seeBalance: "See it in the console",
       models: "Models",
       showModels: "Show models",
+      modelsUnavailable: "The installed program could not return its models.",
       listedModels: (count: number, vendor: string) =>
         `${count} ${count === 1 ? "model" : "models"}, listed by ${vendor}`,
       spendingOff: "Agent starts on this key require a spending limit.",

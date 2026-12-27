@@ -300,8 +300,7 @@ impl Service {
         if key_in_label(&label, secret) {
             return Err(invalid("/args/label", "key_in_label"));
         }
-        let CheckedModels { payer_ref, models } =
-            self.check_submitted_models(args.client, secret)?;
+        let mut checked = self.check_submitted_models(args.client, secret)?;
 
         let id = Uuid::now_v7().to_string();
         let receipt = scoped(receipt, &id);
@@ -347,13 +346,14 @@ impl Service {
         row.account.home.origin = HomeOrigin::Created;
         row.account.projection = Projection::Ade;
         row.account.key = Some(stored_key(at, slot_id, None));
-        row.account.payer_ref = payer_ref;
+        row.account.payer_ref = checked.payer_ref.take();
         let mut store = handle.lock().expect("store poisoned");
         let saved = (|| {
             let result = object(KeyAdded {
                 account: row.account.clone(),
                 payer: Payer::Key,
-                models: models.clone(),
+                models: checked.models.clone(),
+                models_error: checked.models_error,
             });
             self.finish_account_write(
                 &mut store,
@@ -374,12 +374,21 @@ impl Service {
             }
         };
         self.remember_key_access(&row.account.id, slot_id, AccountKeyState::Stored);
-        self.remember_key_models(&row, models);
+        self.remember_key_models(&row, &checked);
         self.added(&row, None);
         Ok(result)
     }
 
     pub(crate) fn account_key_check(&self, principal: &Principal, id: &str) -> Result<KeyChecked> {
+        self.check_account_key(principal, id, None)
+    }
+
+    pub(super) fn check_account_key(
+        &self,
+        principal: &Principal,
+        id: &str,
+        expected_slot: Option<Uuid>,
+    ) -> Result<KeyChecked> {
         let _mutation = self
             .accounts
             .key_mutation
@@ -390,14 +399,32 @@ impl Service {
             let store = handle.lock().expect("store poisoned");
             get_key_account(&store, id)?
         };
-        let secret = self.read_owned_key(id, key_metadata(&row)?.slot, Interaction::Allowed);
+        let slot = key_metadata(&row)?.slot;
+        if expected_slot.is_some() && expected_slot != slot {
+            return Err(unusable(id, "key_missing"));
+        }
+        let secret = self.read_owned_key(id, slot, Interaction::Allowed);
         let (checked, state) = match secret {
             Ok(Some(secret)) => match self.check_key_models(row.account.client, &secret) {
                 Ok(models) => (Ok(models), AccountKeyState::Stored),
-                Err(failure @ ModelCatalogError::AuthRequired) => {
-                    (Err(vendor_failure(failure)), AccountKeyState::Rejected)
+                Err(failure) if failure.why == ModelCatalogError::AuthRequired => {
+                    (Err(vendor_failure(failure.why)), AccountKeyState::Rejected)
                 }
-                Err(failure) => return Err(vendor_failure(failure)),
+                Err(failure) => {
+                    let error = vendor_failure(failure.why);
+                    let pass = self
+                        .lan
+                        .fence
+                        .pass(principal)
+                        .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
+                    if let Some(slot) = slot {
+                        self.remember_key_access(id, slot, AccountKeyState::Stored);
+                    }
+                    self.record_key_models(&row, Err(failure));
+                    drop(pass);
+                    let _ = self.retire_previous_keys(&handle, id);
+                    return Err(error);
+                }
             },
             Ok(None) => (Err(unusable(id, "key_missing")), AccountKeyState::Missing),
             Err(failure @ KeyStoreError::Locked) => {
@@ -443,7 +470,7 @@ impl Service {
             self.remember_key_access(id, slot, state);
         }
         if let Ok(checked) = &checked {
-            self.remember_key_models(&row, checked.models.clone());
+            self.remember_key_models(&row, checked);
         } else {
             self.forget_key_models(id);
         }
@@ -455,6 +482,7 @@ impl Service {
         checked.map(|checked| KeyChecked {
             payer: Payer::Key,
             models: checked.models,
+            models_error: checked.models_error,
             key,
         })
     }
@@ -515,8 +543,7 @@ impl Service {
                 },
             )
         })?;
-        let CheckedModels { payer_ref, models } =
-            self.check_submitted_models(row.account.client, secret)?;
+        let mut checked = self.check_submitted_models(row.account.client, secret)?;
         // The old entry stays selected until the account row and receipt commit together.
         let previous = key_metadata(&row)?.clone();
         let slot_id = receipt.request.op_id;
@@ -548,12 +575,13 @@ impl Service {
         let mut row = get_key_account(&store, id)?;
         let at = now();
         row.account.key = Some(stored_key(at, slot_id, Some(previous.added_at)));
-        row.account.payer_ref = payer_ref;
+        row.account.payer_ref = checked.payer_ref.take();
         row.touch(at);
         let result = object(KeyAdded {
             account: row.account.clone(),
             payer: Payer::Key,
-            models: models.clone(),
+            models: checked.models.clone(),
+            models_error: checked.models_error,
         });
         let mut retiring = progress.clone();
         retiring.phase = Some(RETIRING_KEY.into());
@@ -575,7 +603,7 @@ impl Service {
             return Err(failure);
         }
         self.remember_key_access(id, slot_id, AccountKeyState::Stored);
-        self.remember_key_models(&row, models);
+        self.remember_key_models(&row, &checked);
         self.publish_account(row, false);
         let pending = store
             .operation_row(receipt.request.op_id)
@@ -717,9 +745,9 @@ impl Service {
     ) -> Result<CheckedModels> {
         key_store::validate(key).map_err(store_failure)?;
         match client {
-            AccountClient::ClaudeCode | AccountClient::Codex => {
-                self.check_key_models(client, key).map_err(vendor_failure)
-            }
+            AccountClient::ClaudeCode | AccountClient::Codex => self
+                .check_key_models(client, key)
+                .map_err(|failure| vendor_failure(failure.why)),
             _ => Err(invalid("/args/client", "not_a_key_account")),
         }
     }

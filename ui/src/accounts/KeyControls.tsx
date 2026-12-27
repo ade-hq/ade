@@ -33,7 +33,7 @@ export function KeyControls(props: {
   };
 
   const [catalogue, setCatalogue] =
-    createSignal<Result<"account.model_options">["models"]>();
+    createSignal<Result<"account.model_options">>();
 
   createEffect(
     () => {
@@ -54,8 +54,7 @@ export function KeyControls(props: {
         })
         .then(
           (result) => {
-            if (!cancelled && result.catalog?.status === "ready")
-              setCatalogue(result.models);
+            if (!cancelled) setCatalogue(result);
           },
           () => {},
         );
@@ -115,7 +114,12 @@ export function KeyControls(props: {
             <KeyFacts
               client={props.client}
               payerRef={props.account.payer_ref}
-              models={catalogue()}
+              models={
+                catalogue()?.catalog?.status === "ready"
+                  ? catalogue()?.models
+                  : undefined
+              }
+              modelsUnavailable={catalogue()?.catalog?.error === "unsupported"}
             />
             <p class="muted">{text.spendingOff}</p>
           </Show>

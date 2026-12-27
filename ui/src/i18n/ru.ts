@@ -6481,6 +6481,8 @@ export const ru: typeof en = {
       seeBalance: "Посмотреть в консоли",
       models: "Модели",
       showModels: "Показать модели",
+      modelsUnavailable:
+        "Не удалось получить список моделей у установленной программы.",
       listedModels: (count, vendor) => {
         const last = count % 10;
         const teens = count % 100 >= 11 && count % 100 <= 14;

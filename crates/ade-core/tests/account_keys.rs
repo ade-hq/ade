@@ -112,14 +112,23 @@ impl Vendor {
                         "200 OK",
                         r#"{"data":[{"type":"model","id":"test-model","display_name":"Test model","lifecycle":"active"}],"has_more":false}"#,
                     ),
+                    (429, _) => (
+                        "429 Too Many Requests",
+                        r#"{"error":{"type":"rate_limit_error"}}"#,
+                    ),
                     _ => (
                         "401 Unauthorized",
                         r#"{"error":{"type":"authentication_error"}}"#,
                     ),
                 };
+                let retry = if status == 429 {
+                    "Retry-After: 60\r\n"
+                } else {
+                    ""
+                };
                 write!(
                     stream,
-                    "HTTP/1.1 {result}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{organization}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {result}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{organization}\r\n{retry}Connection: close\r\n\r\n{body}",
                     body.len()
                 )
                 .unwrap();
@@ -1088,6 +1097,88 @@ fn an_openai_key_shows_its_organization_and_cannot_start_without_a_limit() {
     );
     assert_eq!(refused["error"]["code"], "account_unusable");
     assert_eq!(refused["error"]["details"]["reason"], "key_spending_off");
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn key_model_lists_only_ask_when_refreshed_and_drop_a_revoked_key() {
+    let root = tempfile::tempdir().unwrap();
+    let key = synthetic_key();
+    let vendor = Vendor::start(vec![(&key, 200), (&key, 429), (&key, 401)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let (_, id) = add(&core, &mut *stream, &key);
+    core.stop(&mut *stream);
+    drop(core);
+    machine.lock_secrets(true);
+    let (mut core, machine, mut stream) = serve(machine.another_instance(), machine, &vendor);
+    for (request, operation) in [
+        (3, "account.model_options"),
+        (4, "account.model_options_refresh"),
+    ] {
+        let mut args = json!({"client": "claude_code", "account_id": id});
+        if request == 4 {
+            args["mode"] = json!("if_stale");
+        }
+        let list = core.request(&mut *stream, request, operation, args);
+        assert_eq!(list["result"]["catalog"]["status"], "unavailable");
+        assert_eq!(list["result"]["models"], json!([]));
+    }
+    assert_eq!(machine.prompts_shown(), 0);
+    machine.lock_secrets(false);
+    let args = json!({"client": "claude_code", "account_id": id, "mode": "force"});
+    for request in [5, 6] {
+        let list = core.request(
+            &mut *stream,
+            request,
+            "account.model_options_refresh",
+            args.clone(),
+        );
+        assert_eq!(list["result"]["catalog"]["error"], "rate_limited");
+        assert_eq!(list["result"]["refresh_throttled"], true);
+    }
+    let check = core.request(
+        &mut *stream,
+        7,
+        "account.key_check",
+        json!({"account_id": id}),
+    );
+    assert_eq!(check["error"]["details"]["reason"], "rejected");
+    let list = core.request(
+        &mut *stream,
+        8,
+        "account.model_options",
+        json!({"client": "claude_code", "account_id": id}),
+    );
+    assert_eq!(list["result"]["models"], json!([]));
+    assert_eq!(list["result"]["catalog"]["refreshable"], false);
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn a_valid_openai_key_reports_the_missing_codex_catalogue() {
+    let root = tempfile::tempdir().unwrap();
+    let key = synthetic_key();
+    let vendor = Vendor::openai(vec![(&key, 200)]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+    let added = write(
+        &core,
+        &mut *stream,
+        "account.key_add",
+        Uuid::now_v7(),
+        json!({"client": "codex", "key": key}),
+    );
+    assert_eq!(added["result"]["payer"], "key");
+    assert_eq!(added["result"]["models_error"], "unsupported");
+    let list = core.request(
+        &mut *stream,
+        3,
+        "account.model_options",
+        json!({"client": "codex", "account_id": added["result"]["account"]["id"]}),
+    );
+    assert_eq!(list["result"]["catalog"]["status"], "unavailable");
+    assert_eq!(list["result"]["catalog"]["error"], "unsupported");
     core.stop(&mut *stream);
     vendor.finish();
 }

@@ -427,7 +427,8 @@ impl Binary {
 pub(super) fn bundled_key_models(service: &Service) -> Local<Vec<super::AccountModelOption>> {
     let mut env = crate::pty::terminal_environment(service).map_err(|_| Why::Unsupported)?;
     let binary = Binary::resolve(service, &env)?;
-    billing_route::subscription_environment(CLIENT, &mut env);
+    billing_route::owned_key_environment(CLIENT, &mut env);
+    env.remove(std::ffi::OsStr::new("CODEX_HOME"));
     let (code, bytes) = vendor_output(
         &service.platform,
         &LaunchSpec {

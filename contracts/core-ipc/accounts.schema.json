@@ -1729,7 +1729,8 @@
           "properties": {
             "key": { "$ref": "common.schema.json#/$defs/AccountKey" },
             "payer": { "const": "key" },
-            "models": { "$ref": "#/$defs/key_models" }
+            "models": { "$ref": "#/$defs/key_models" },
+            "models_error": { "const": "unsupported" }
           }
         }
       }
@@ -1757,12 +1758,12 @@
       "properties": {
         "account": { "$ref": "common.schema.json#/$defs/Account" },
         "payer": { "const": "key" },
-        "models": { "$ref": "#/$defs/key_models" }
+        "models": { "$ref": "#/$defs/key_models" },
+        "models_error": { "const": "unsupported" }
       }
     },
     "key_models": {
       "type": "array",
-      "maxItems": 512,
       "items": { "$ref": "common.schema.json#/$defs/AccountModelOption" }
     },
     "update_request": {

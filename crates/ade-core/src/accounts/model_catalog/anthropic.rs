@@ -57,9 +57,9 @@ pub(super) fn account_key(service: &Service, row: &AccountRecord) -> Result<Key,
     Ok(Key(key))
 }
 
-pub(super) struct Failure {
-    pub(super) why: Why,
-    pub(super) retry_after: Option<Duration>,
+pub(in crate::accounts) struct Failure {
+    pub(in crate::accounts) why: Why,
+    pub(in crate::accounts) retry_after: Option<Duration>,
 }
 
 impl From<Why> for Failure {
@@ -88,7 +88,7 @@ pub(super) fn check(
     service: &Service,
     url: reqwest::Url,
     key: &SecretValue,
-) -> Result<CheckedModels, Why> {
+) -> Result<CheckedModels, Failure> {
     let runtime = service.runtime_handle.get().ok_or(Why::SourceFailed)?;
     let mut header = HeaderValue::from_bytes(key.expose()).map_err(|_| Why::AuthRequired)?;
     header.set_sensitive(true);
@@ -96,7 +96,6 @@ pub(super) fn check(
         tokio::time::timeout(DEADLINE, list(url, Key(header), Some(key)))
             .await
             .map_err(|_| Why::Timeout)?
-            .map_err(|failure| failure.why)
     })
 }
 
@@ -129,7 +128,12 @@ async fn list(
     let mut remaining = MAX_BYTES;
     let mut count = 0;
     let mut payer = None;
-    for _ in 0..MAX_PAGES {
+    let mut pages = 0;
+    loop {
+        pages += 1;
+        if submitted.is_none() && pages > MAX_PAGES {
+            return Err(Why::InvalidCatalog.into());
+        }
         let mut url = endpoint.clone();
         {
             let mut query = url.query_pairs_mut();
@@ -146,19 +150,7 @@ async fn list(
             .await
             .map_err(transport)?;
         if response.status() != StatusCode::OK {
-            let why = match response.status() {
-                StatusCode::UNAUTHORIZED => Why::AuthRequired,
-                StatusCode::FORBIDDEN => Why::AccessDenied,
-                StatusCode::TOO_MANY_REQUESTS => Why::RateLimited,
-                StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => Why::Timeout,
-                _ => Why::SourceFailed,
-            };
-            let retry_after = response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(retry_delay);
-            return Err(Failure { why, retry_after });
+            return Err(response_failure(&response));
         }
         if let Some(secret) = submitted {
             let reported = payer_ref(response.headers(), "anthropic-organization-id", secret)?;
@@ -177,10 +169,12 @@ async fn list(
             body.extend(chunk);
         }
         let page: Value = serde_json::from_slice(&body).map_err(|_| Why::InvalidCatalog)?;
-        let (page_rows, next, len) = parse_page(&page)?;
-        count += len;
-        if count > MAX_MODELS {
-            return Err(Why::InvalidCatalog.into());
+        let (page_rows, next, len) = parse_vendor_page(&page, submitted.is_some())?;
+        if submitted.is_none() {
+            count += len;
+            if count > MAX_MODELS {
+                return Err(Why::InvalidCatalog.into());
+            }
         }
         rows.extend(page_rows);
         let Some(next) = next else {
@@ -191,6 +185,7 @@ async fn list(
                 None => Ok(CheckedModels {
                     payer_ref: None,
                     models: rows,
+                    models_error: None,
                 }),
             };
         };
@@ -202,12 +197,19 @@ async fn list(
         }
         cursor = Some(next);
     }
-    Err(Why::InvalidCatalog.into())
 }
 
+#[cfg(test)]
 fn parse_page(page: &Value) -> Result<(Vec<AccountModelOption>, Option<String>, usize), Why> {
+    parse_vendor_page(page, false)
+}
+
+fn parse_vendor_page(
+    page: &Value,
+    owned: bool,
+) -> Result<(Vec<AccountModelOption>, Option<String>, usize), Why> {
     let entries = page["data"].as_array().ok_or(Why::InvalidCatalog)?;
-    let rows = parse_rows(&page["data"], |entry| {
+    let parse = |entry: &Value| {
         if entry["type"] != "model" {
             return Err(Why::InvalidCatalog);
         }
@@ -217,12 +219,21 @@ fn parse_page(page: &Value) -> Result<(Vec<AccountModelOption>, Option<String>, 
             .ok_or(Why::InvalidCatalog)?;
         match entry["lifecycle"].as_str() {
             Some("active") => {}
+            None if owned && entry.get("lifecycle").is_none() => {}
             Some("retired" | "deprecated") => return Ok(None),
             _ => return Err(Why::InvalidCatalog),
         }
         let name = label(&entry["display_name"]).ok_or(Why::InvalidCatalog)?;
         Ok(Some(model(id, Some(name), None)))
-    })?;
+    };
+    let rows = if owned {
+        entries
+            .iter()
+            .filter_map(|entry| parse(entry).ok().flatten())
+            .collect()
+    } else {
+        parse_rows(&page["data"], parse)?
+    };
     let next = if page["has_more"].as_bool().ok_or(Why::InvalidCatalog)? {
         let last = page["last_id"]
             .as_str()
@@ -236,6 +247,22 @@ fn parse_page(page: &Value) -> Result<(Vec<AccountModelOption>, Option<String>, 
         None
     };
     Ok((rows, next, entries.len()))
+}
+
+pub(super) fn response_failure(response: &reqwest::Response) -> Failure {
+    let why = match response.status() {
+        StatusCode::UNAUTHORIZED => Why::AuthRequired,
+        StatusCode::FORBIDDEN => Why::AccessDenied,
+        StatusCode::TOO_MANY_REQUESTS => Why::RateLimited,
+        StatusCode::REQUEST_TIMEOUT | StatusCode::GATEWAY_TIMEOUT => Why::Timeout,
+        _ => Why::SourceFailed,
+    };
+    let retry_after = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(retry_delay);
+    Failure { why, retry_after }
 }
 
 fn retry_delay(value: &str) -> Option<Duration> {
@@ -323,5 +350,18 @@ mod tests {
         let (rows, cursor, _) = parse_page(&json!({"data": [], "has_more": false})).unwrap();
         assert!(rows.is_empty());
         assert!(cursor.is_none());
+    }
+
+    #[test]
+    fn a_large_key_model_page_skips_unknown_rows() {
+        let mut entries: Vec<_> = (0..513)
+            .map(|number| json!({"type": "model", "id": format!("model-{number}"), "display_name": "Model"}))
+            .collect();
+        entries.push(json!({"type": "future_entry", "id": "ignored"}));
+        let (rows, next, count) =
+            parse_vendor_page(&json!({"data": entries, "has_more": false}), true).unwrap();
+        assert_eq!(count, 514);
+        assert_eq!(rows.len(), 513);
+        assert!(next.is_none());
     }
 }

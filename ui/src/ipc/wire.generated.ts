@@ -941,6 +941,7 @@ export type Wire = {
         key: Common_AccountKey;
         payer: "key";
         models: Accounts_key_models;
+        models_error?: "unsupported";
       };
       idempotent: false;
     };
@@ -2940,6 +2941,7 @@ export type Accounts_key_added = {
   account: Common_Account;
   payer: "key";
   models: Accounts_key_models;
+  models_error?: "unsupported";
 };
 
 export type Common_account_remove_args = {

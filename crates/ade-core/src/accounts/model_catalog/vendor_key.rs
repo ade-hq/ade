@@ -8,6 +8,7 @@ use super::{AccountModelOption, Why};
 pub(in crate::accounts) struct CheckedModels {
     pub(crate) payer_ref: Option<String>,
     pub(crate) models: Vec<AccountModelOption>,
+    pub(crate) models_error: Option<Why>,
 }
 
 impl CheckedModels {
@@ -22,7 +23,11 @@ impl CheckedModels {
                 ensure_no_echo(name, key)?;
             }
         }
-        Ok(Self { payer_ref, models })
+        Ok(Self {
+            payer_ref,
+            models,
+            models_error: None,
+        })
     }
 }
 
