@@ -81,13 +81,13 @@ export function LimitRing(
     <div
       class="ov-limit-window"
       role="img"
-      aria-label={label()}
+      title={label()}
       aria-description={risk()?.description}
       data-level={ringLevel(reached(), props.percent)}
       data-reached={reached() ? "" : undefined}
     >
       {/* The window is the box the ring measures itself by (overview.css). */}
-      <div class="ov-limit-ring" aria-hidden="true" title={label()}>
+      <div class="ov-limit-ring" aria-hidden="true">
         <span class="ov-limit-window-caption">
           <span class="ov-limit-window-name">
             {props.name}

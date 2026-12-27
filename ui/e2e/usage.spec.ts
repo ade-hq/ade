@@ -1724,8 +1724,20 @@ for (const viewport of [...sizes, { width: 1980, height: 788 }]) {
       await expect(claude.locator(".ov-limit-window")).toHaveCount(1);
       await expect(claude).toContainText(/Неделя.*исчерпан.*сброс/);
       await expect(codex.locator(".ov-limit-window")).toHaveCount(2);
-      await expect(codex).toContainText(/5 ч.*58\s%.*сброс/);
-      await expect(codex).toContainText(/Неделя.*25\s%.*сброс/);
+      for (const [period, remaining] of [
+        ["5 ч", 58],
+        ["Неделя", 25],
+      ] as const) {
+        const ring = codex.getByRole("img", {
+          name: new RegExp(`^${period}, осталось ${remaining}\\s%, сброс `),
+        });
+        const value = ring.locator(".ov-limit-value");
+        await expect(value).toHaveText(new RegExp(`^${remaining}\\s%$`));
+        await expect(value).toBeVisible();
+        const countdown = ring.locator(".ov-limit-reset");
+        await expect(countdown).toHaveText(/\d/);
+        await expect(countdown).toBeVisible();
+      }
       await expect(card).not.toContainText("такого лимита нет");
 
       await expect(page.locator(".ov-pm")).toContainText("Остановлен");

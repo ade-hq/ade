@@ -26,6 +26,7 @@ import {
   roleGateLine,
   type RoleGate,
 } from "../accounts/gates";
+import { accountLimitPeriod } from "../accounts/limit-left";
 import { unmeasured } from "../accounts/unmeasured";
 import { effortLabel } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
@@ -238,15 +239,25 @@ function usageTotal(terminal: Common_Terminal): number {
 export function accountLimitLabel(
   account: Common_Account | undefined,
   now: number,
+  withPeriod = false,
 ) {
   const current = (account?.limits?.windows ?? []).filter(
     (window) => !window.resets_at || Date.parse(window.resets_at) > now,
   );
   if (current.some((window) => window.reached)) return text.limitReached;
-  const usage = current.flatMap((window) => window.used_percent ?? []);
-  if (usage.length === 0) return undefined;
-  const remaining = quotaRemaining(Math.max(...usage));
-  return remaining > 0 ? strings.quota.left(remaining) : text.limitReached;
+  const highest = current.reduce<(typeof current)[number] | undefined>(
+    (best, window) =>
+      (window.used_percent ?? -Infinity) > (best?.used_percent ?? -Infinity)
+        ? window
+        : best,
+    undefined,
+  );
+  if (highest?.used_percent == null) return undefined;
+  const remaining = quotaRemaining(highest.used_percent);
+  if (remaining === 0) return text.limitReached;
+  const period = withPeriod ? accountLimitPeriod(highest) : undefined;
+  const left = strings.quota.left(remaining);
+  return period ? `${period}: ${left}` : left;
 }
 
 export function TerminalDialogueButton(props: {
@@ -1061,7 +1072,7 @@ export function RoleTabHeader(props: {
     if (reachedLimit())
       return badge() === text.state.at_limit ? undefined : text.limitReached;
     if (limitUnread()) return text.limitUnknown;
-    return accountLimitLabel(readingAccount(), clock());
+    return accountLimitLabel(readingAccount(), clock(), true);
   };
 
   // ADE-73: one action beside «Диалог» and «⋯», the rest in «⋯». ADE-183:

@@ -814,37 +814,23 @@
   }
 
   .usage-summary-windows .usage-window-cell {
-    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-    column-gap: var(--space-2);
-    align-items: center;
     padding-block: var(--space-1);
   }
 
-  .usage-summary-windows .usage-window {
-    display: contents;
-  }
-
-  .usage-summary-windows .usage-window-name {
-    grid-area: 1 / 1;
-  }
-
   .usage-summary-windows .usage-window-value {
-    grid-area: 1 / 2;
     max-inline-size: none;
   }
 
-  .usage-summary-windows .usage-window-text {
-    grid-area: 2 / 1;
+  .usage-summary-windows .usage-percent {
+    white-space: nowrap;
   }
 
   .usage-summary-windows .usage-forecast {
-    grid-area: 2 / 2;
     display: block;
     margin-block-start: 0;
   }
 
-  .usage-summary-windows
-    :is(.usage-window-name, .usage-window-text, .usage-forecast) {
+  .usage-summary-windows :is(.usage-window-name, .usage-forecast) {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

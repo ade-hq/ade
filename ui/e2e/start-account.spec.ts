@@ -8071,15 +8071,30 @@ test.describe("ADE-1055 quota rounding", () => {
 
           await page.goto("/?section=limits");
           const row = page.locator(
-            `.usage-account-summary[data-account="${measured.id}"]`,
+            `:is(.usage-account-summary, .usage-line)[data-account="${measured.id}"]`,
           );
-          const line = row.locator(
-            `[data-window="${week.name}"] .usage-percent`,
+          const line = `[data-window="${week.name}"] .usage-percent`;
+          await expect(row.locator(line)).toHaveText(left);
+          const spentReset = page.locator(
+            `[data-account="${spent.id}"] [data-window="${week.name}"] .usage-window-text`,
           );
-          await expect(line).toHaveText(left);
+          await expect(spentReset).toHaveText(
+            language === "ru"
+              ? "исчерпан, сброс 31 дек., 08:00"
+              : "used up, resets Dec 31, 08:00",
+          );
+          if (width === 390) {
+            const reset = await spentReset.evaluate((element) => ({
+              text: element.scrollWidth,
+              box: element.clientWidth,
+            }));
+            expect(reset.text).toBeLessThanOrEqual(reset.box);
+          }
           await capture("limits");
           await row.locator("[data-usage-row]").click();
-          await expect(line).toHaveText(left);
+          const detail = page.locator(".usage-account-detail");
+          await expect(detail.locator(line)).toHaveText(left);
+          await detail.scrollIntoViewIfNeeded();
           await capture("limits-expanded");
 
           await page.goto(`/?project=${teamProject.id}&tab=agents`);
