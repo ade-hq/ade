@@ -95,7 +95,7 @@ old-base|old-mend)
   done ;;
 dismissed)
   D=crates/ade-core/src/store/window_close.rs
-  echo "=== THE CASES"; run --no-fail-fast --lib -- unpressed::reopened:: window_close::
+  echo "=== THE CASES"; run --no-fail-fast --lib -- unpressed::reopened:: window_close:: notifications::
   ((failed)) && broken=1
   change $D "let (mut summary, _) = self.running_summary()?;" "let (mut summary, _) = self.running_summary()?; if self.restore_summary()?.is_none() { return Ok(false); }"
   half "a dismissed summary hides the silence" a_dismissed_row_comes_back_once_when_its_client_stays_silent
@@ -122,19 +122,29 @@ frames)
     sed -E 's/\x1b\[[0-9;]*m//g' run.log | grep -aE "^ +(✓|✘|x|ok|-) |^ +[0-9]+ (passed|failed|skipped)|Error:|^ +Expected|^ +Received|^ +> +[0-9]+ [|]" | cut -c1-600 | head -80
     return $status
   }
+  # falls <how many cases have to fall>
+  falls() {
+    browser
+    if sed -E 's/\x1b\[[0-9;]*m//g' run.log | grep -aqE "^ +$1 failed"; then echo "HALF RED: $1 fell"; else echo "HALF PROVES NOTHING"; failed=1; fi
+    git checkout -q HEAD -- ui
+  }
+  bun x vitest run --config ui/vite.config.ts src/core src/i18n src/data || failed=1
   echo "=== THE CASE"; browser || failed=1
   change $s 'const views = [{ width: 390, language: "ru" as "ru" | "en" }];' 'const views = [390, 1200].flatMap((width) => (["ru", "en"] as const).map((language) => ({ width, language })));'
-  change $s "of an agent that waits leads to its button, \${state}" "of an agent that waits leads to its button, \${state} \${language} \${String(width)}"
-  change $s "restoreSummary: [line(state)]," 'restoreSummary: [line(state), { ...line(state), title: "Reviewer", role_id: "01a254bc-f780-7003-8003-5eed000000aa", terminal_id: "01a254bc-f780-7002-8002-5eed000000aa" }],'
-  change $s ".filter({ hasText: says });" ".filter({ hasText: says }).first();"
+  change $s '", no session"}`' '", no session"} ${language} ${String(width)}`'
+  # The mixed line: three are back, two are asked about, one stands.
+  change $s 'restoreSummary: [line(state)],' 'restoreSummary: [line(state), ...(["continued", "continued", "continued", "checking_payer", state === "checking_payer" ? "payer_silent" : "checking_payer"] as const).map((one, at) => ({ ...line("payer_silent"), state: one, title: ["Lead", "Reviewer", "Tester", "Designer", "Writer"][at]!, role_id: `01a254bc-f780-7003-8003-5eed000000a${String(at)}`, terminal_id: `01a254bc-f780-7002-8002-5eed000000a${String(at)}` }))],'
+  change $s '.filter({ hasText: says });' '.filter({ hasText: says }).first();'
   echo "=== THE FRAMES"; browser || failed=1
   mkdir -p frames; find artifacts/browser -name 'ade-1004-*.png' -exec cp {} frames/ \;
-  ls frames; [ "$(ls frames | wc -l)" = 16 ] || failed=1
+  ls frames; [ "$(ls frames | wc -l)" = 24 ] || failed=1
   git checkout -q HEAD -- ui
-  change ui/src/core/RoleTabHeader.tsx 'entry.state === "checking_payer" ||' 'false ||'
-  change ui/src/core/RoleTabHeader.tsx 'entry.state === "payer_silent") &&' 'false) &&'
+  change ui/src/core/RoleTabHeader.tsx ': waitsForPayer() && sessionGoesOn()' ': waitsForPayer() && false'
   bun run build > build.log 2>&1 || { tail -30 build.log; exit 1; }
-  echo "=== HALF the tab does not say it"; if browser; then echo "HALF PROVES NOTHING"; failed=1; else echo "HALF RED"; fi ;;
+  echo "=== HALF the button keeps its old word, the two with a session fall"; falls 2
+  change ui/src/core/RoleTabHeader.tsx ': waitsForPayer() && sessionGoesOn()' ': waitsForPayer()'
+  bun run build > build.log 2>&1 || { tail -30 build.log; exit 1; }
+  echo "=== HALF the new word also without a session, the third falls"; falls 1 ;;
 *) echo "no such part: $PART"; failed=1 ;;
 esac
 ((broken)) && failed=1
