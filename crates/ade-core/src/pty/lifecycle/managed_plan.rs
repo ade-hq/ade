@@ -1858,8 +1858,8 @@ fn prepare(
     let mut profiles = Vec::<Profile>::new();
     let mut models = Vec::new();
     let mut billing_verified = BTreeSet::new();
-    let works_on = match scan.asker {
-        Asker::Agent(own) if scan.new_agent && plan.plan.accounts.is_some() => own,
+    let works_on = match &scan.asker {
+        Asker::Agent(own) if scan.new_agent && plan.plan.accounts.is_some() => own.as_ref(),
         _ => None,
     };
     let mut own_token = None;
@@ -1938,7 +1938,7 @@ fn prepare(
             } else {
                 service.move_billing_verified(&row, cwd, billing)
             };
-            let token = works_on.as_ref() == Some(&row.account.id)
+            let token = works_on == Some(&row.account.id)
                 && service.pays_by_token(&row, cwd, billing);
             if token {
                 own_token = Some(row.account.id.clone());
