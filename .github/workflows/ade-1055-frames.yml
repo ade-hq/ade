@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      ADE_PRODUCT_HEAD: 95aba701883fb5230dad0370f7da00ae4995c31f
+      ADE_PRODUCT_HEAD: e7624067574ad8cc8ebb30c13876a7dc7c2f0300
       ADE_CONTAINER_ENGINE: docker
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -28,7 +28,7 @@ jobs:
       - name: Check public content and the product revision
         run: |
           node scripts/check-public.mjs
-          test "$(git rev-parse HEAD^)" = "$ADE_PRODUCT_HEAD"
+          test "$(git rev-parse HEAD^2)" = "$ADE_PRODUCT_HEAD"
           git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- ui/src crates contracts
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
