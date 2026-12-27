@@ -370,6 +370,14 @@ pub struct PaidElsewhere {
 }
 
 impl PaidElsewhere {
+    /// Whether it is known that a key pays. Of the rest nobody can say who does.
+    pub(crate) fn is_key(&self) -> bool {
+        matches!(
+            self.kind,
+            PaidElsewhereKind::Key | PaidElsewhereKind::KeyCommand
+        )
+    }
+
     /// The account's own kind or its client says that a key pays.
     pub(crate) fn by_key() -> Self {
         Self {

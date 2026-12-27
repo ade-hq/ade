@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    accounts::{AccountKind, AccountOverage},
+    accounts::{AccountKind, AccountOverage, PaidElsewhere},
     agents::{
         AccountClient, AdapterAgentMode, AdapterLimit, AdapterRole, AdapterState, StopOutcome,
     },
@@ -51,6 +51,8 @@ wire_enum!(ControlLaunchState {
 wire_enum!(ControlLaunchReason { NoReport, NoSource });
 wire_enum!(ControlApprovalReason {
     ApiAccount,
+    // The settings or the environment name another payer, so nobody can say who pays.
+    PayerUnknown,
     OverageAccount,
     UnmeasuredLimit,
     StandingRole,
@@ -357,6 +359,9 @@ pub struct ControlTerms {
     pub session_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strictness: Option<ControlStrictness>,
+    /// What `payer_unknown` is for: the file or the variable by its name, never a value from there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paid_elsewhere: Option<PaidElsewhere>,
 }
 wire_struct!(ControlIgnoredGroup {
     path: String,
