@@ -1,92 +1,53 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 
-const base = "f8a61ae689dca56b57596cbd9be90ec6fede7034";
+const base = "23229f14d7800b16a2e80a598ff207b72ffbf67a";
 const core = "crates/ade-core/src";
 const suite = "ipc/control/tests/account_plan/standing/stopped_work/refusal_letters";
 const caseFile = `${core}/${suite}.rs`;
 const module = suite.replaceAll("/", "::");
-const paused = [
-  "a_stop_letter_at_turn_end_on_a_paused_project_does_not_claim_no_room",
-  "a_stop_letter_at_the_prompt_on_a_paused_project_does_not_claim_no_room",
+const cases = [
+  "a_mixed_plan_stop_letter_names_the_claude_key_at_turn_end",
+  "a_mixed_plan_stop_letter_names_the_claude_key_at_the_prompt",
+  "a_mixed_plan_stop_letter_has_no_spare_when_only_codex_is_left",
+  "a_mixed_legacy_list_stop_letter_names_the_claude_key",
 ];
-const args = ["test", "--locked", "-p", "ade-core", "--features", "sandbox"];
-let failure = false;
+const unknown = "The reason why no other account took it is not known.";
+const baseline = process.argv[2] === "baseline";
+const line = readFileSync(caseFile, "utf8")
+  .split("\n")
+  .findIndex((text) => text.trim() === "told[0].1.contains(reason),");
+if (line < 1) throw new Error("Missing the letter assertion");
 
-function git(...args) {
-  const result = spawnSync("git", args, { encoding: "utf8" });
-  if (result.status !== 0) throw new Error(result.stderr || "Git did not complete");
-  return result.stdout.trim();
+if (baseline) {
+  for (const args of [
+    ["fetch", "--depth=1", "origin", base],
+    ["restore", `--source=${base}`, "--", `${core}/pty/lifecycle/managed_plan.rs`, `${core}/pty/lifecycle/moves.rs`],
+  ]) {
+    const result = spawnSync("git", args, { stdio: "inherit" });
+    if (result.status !== 0) throw new Error(`Git ${args[0]} failed`);
+  }
 }
 
-function test(target, selector, exact = true) {
-  console.log(selector);
-  const result = spawnSync(
-    "cargo",
-    [...args, ...target, selector, "--", ...(exact ? ["--exact"] : []), "--nocapture"],
-    { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
-  );
+let failure = false;
+for (const name of cases) {
+  console.log(`${baseline ? "Baseline" : "Candidate"}: ${name}`);
+  const args = ["test", "--locked", "-p", "ade-core", "--features", "sandbox",
+    "--lib", `${module}::${name}`, "--", "--exact", "--nocapture"];
+  const result = spawnSync("cargo", args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   process.stdout.write(result.stdout ?? "");
   process.stderr.write(result.stderr ?? "");
   if (result.error || result.signal) throw new Error(String(result.error ?? result.signal));
-  return {
-    status: result.status,
-    out: ((result.stdout ?? "") + "\n" + (result.stderr ?? "")).replaceAll("\r", ""),
-  };
-}
-
-function requirePass(target, selector, count, exact) {
-  const result = test(target, selector, exact);
-  if (
-    result.status !== 0 ||
-    !result.out.includes(`test result: ok. ${count} passed; 0 failed; 0 ignored;`)
-  ) {
-    console.error(`Expected ${count} passing cases for ${selector}`);
+  const out = `${result.stdout}\n${result.stderr}`.replaceAll("\r", "");
+  const ran = baseline
+    ? result.status === 101 &&
+      out.includes("test result: FAILED. 0 passed; 1 failed; 0 ignored;") &&
+      out.includes(`${caseFile}:${line}:`) &&
+      out.includes(unknown)
+    : result.status === 0 && out.includes("test result: ok. 1 passed; 0 failed; 0 ignored;");
+  if (!ran) {
+    console.error(`Missing the expected ${baseline ? "letter assertion failure" : "pass"} for ${name}`);
     failure = true;
   }
-}
-
-if (process.argv[2] === "baseline") {
-  git("fetch", "--depth=1", "origin", base);
-  const product = git("diff", "--name-only", base, "HEAD", "--", core)
-    .split("\n")
-    .filter((path) => path && path !== caseFile);
-  git("restore", `--source=${base}`, "--", ...product);
-  const source = readFileSync(caseFile, "utf8");
-  const shared = '#[tokio::test(flavor = "multi_thread", worker_threads = 2)]\n';
-  const start = source.indexOf(shared + "async fn a_saved_wait_keeps_billing_out_of_its_skipped_list");
-  const end = source.indexOf("async fn reach_limit_at_prompt(", start);
-  if (start < 0 || end < 0) throw new Error("Missing the storage-specific case");
-  const baseline = source.slice(0, start) + source.slice(end);
-  writeFileSync(caseFile, baseline);
-  const line = baseline.split("\n").findIndex((text) => text.trim() === "told[0].1.contains(reason),");
-  if (line < 1) throw new Error("Missing the letter assertion");
-  for (const name of paused) {
-    const { status, out } = test(["--lib"], `${module}::${name}`);
-    if (
-      status === 0 ||
-      !out.includes("test result: FAILED. 0 passed; 1 failed; 0 ignored;") ||
-      !out.includes(`${caseFile}:${line}:`) ||
-      !out.includes("Its limit is used up and no other account has room.")
-    ) {
-      console.error(`The baseline did not fail at the paused project's letter assertion for ${name}`);
-      failure = true;
-    }
-  }
-} else {
-  requirePass(["--lib"], `${module}::`, 11, false);
-  requirePass(
-    ["--lib"],
-    "ipc::control::tests::stop_reasons::a_stop_letter_uses_the_generic_billing_reason_of_an_old_block",
-    1,
-  );
-  if (process.platform === "win32") {
-    console.log("The protected fixture returns early on Windows. The library case checks the stored list there.");
-  }
-  requirePass(
-    ["--test", "claude_adapter"],
-    "role_tabs::move_by_hand::automatic_move_records_every_skipped_claude_target_in_order",
-    1,
-  );
 }
 process.exitCode = failure ? 1 : 0;

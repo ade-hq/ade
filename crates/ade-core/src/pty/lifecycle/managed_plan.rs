@@ -979,13 +979,47 @@ pub(super) fn needing_person(
 
 pub(super) use crate::store::MoveBilling;
 
-/// Only the outcome of ranking options, never a refusal before ranking them.
-pub(super) fn weighed_accounts(error: &super::Failure) -> bool {
-    error
+/// Accounts of the programs the chooser ranked, including accounts it left out on a retry.
+pub(super) fn ranked_spares(
+    plan: &AccountPlan,
+    source: &str,
+    error: &super::Failure,
+) -> Option<Vec<String>> {
+    if error
         .details
         .get("reason")
         .and_then(serde_json::Value::as_str)
-        == Some(pick::NO_ELIGIBLE_OPTION)
+        != Some(pick::NO_ELIGIBLE_OPTION)
+    {
+        return None;
+    }
+    let clients = error
+        .details
+        .get("candidates")?
+        .as_array()?
+        .iter()
+        .map(|row| serde_json::from_value::<AccountClient>(row["client"].clone()).ok())
+        .collect::<Option<BTreeSet<_>>>()?;
+    if clients.is_empty() {
+        return None;
+    }
+    let primary = plan
+        .allowed
+        .iter()
+        .map(|row| (&row.account.account_id, row.account.client));
+    let overflow = plan
+        .overflow
+        .iter()
+        .map(|row| (&row.account_id, row.client));
+    Some(
+        primary
+            .chain(overflow)
+            .filter_map(|(id, client)| {
+                (id != source && client.is_some_and(|client| clients.contains(&client)))
+                    .then_some(id.clone())
+            })
+            .collect(),
+    )
 }
 
 /// `waited`: the accounts whose kept reserve has just ended, which this try is for.

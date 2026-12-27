@@ -1,4 +1,4 @@
-name: ADE-1030 decision and saved skips
+name: ADE-1030 mixed-program stop letters
 
 on:
   push:
@@ -17,7 +17,7 @@ defaults:
 
 jobs:
   cases:
-    name: ${{ matrix.label }} Clippy and move letters
+    name: ${{ matrix.label }} Clippy and mixed-program letters
     if: github.repository == 'ade-hq/ade'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 55
@@ -53,8 +53,7 @@ jobs:
           printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
       - name: Clippy
         run: cargo clippy --locked -p ade-core --features sandbox --lib --tests -- -D warnings
-      - name: Move letters and the protected skip-list case
+      - name: Mixed-program stop letters
         run: node scripts/ci/ade-1030-review-compare.mjs
-      - if: runner.os == 'Linux'
-        name: Paused projects without the decision fix
+      - name: Mixed-program letters on the previous head
         run: node scripts/ci/ade-1030-review-compare.mjs baseline

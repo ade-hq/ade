@@ -65,6 +65,79 @@ async fn a_stop_letter_at_the_prompt_does_not_count_another_projects_account() {
     only_account(true, true).await;
 }
 
+async fn mixed_programs(at_prompt: bool, legacy: bool, with_key: bool) {
+    let core = looks_often("");
+    let codex_launches = fake_codex_with(&core, |_, _| {}, |_, _| {});
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let first =
+        Account::register(&core, &mut owner, "first", AccountClient::ClaudeCode, false).await;
+    let key = if with_key {
+        Some(Account::register(&core, &mut owner, "key", AccountClient::ClaudeCode, true).await)
+    } else {
+        None
+    };
+    let codex = Account::create_codex(&mut owner, "codex").await;
+    codex.catalogue(&["gpt-6.2-sol"]);
+    let reset = now() + 60 * MINUTE;
+    let accounts = [&first].into_iter().chain(key.iter()).chain([&codex]);
+    let primary: Vec<_> = accounts
+        .map(|account| {
+            account.reading(&core, 20, reset);
+            (account, None)
+        })
+        .collect();
+    plan(&core, &project, &primary, &[], true);
+    let (seat, launch) = core
+        .launch(&mut owner, &project, &first.id, "lead", "lead")
+        .await;
+    let mut lead = Lead::of(&core, &project, &seat, &launch).await;
+    let (started, launch) = core
+        .launch(&mut owner, &project, &first.id, "pm", "pm")
+        .await;
+    let work = lead.gives(&started).await;
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &launch, false).await;
+    if legacy {
+        under_lock(&core, || {
+            let sql =
+                "UPDATE project_account_settings SET plan_mode = 'legacy' WHERE project_id = ?1";
+            assert_eq!(core.db().execute(sql, [&project]).unwrap(), 1);
+        });
+    }
+    if at_prompt {
+        reach_limit_at_prompt(&core, &first, terminal, &launch, &mut peer).await;
+    } else {
+        idle(&core, &mut peer, terminal, &launch).await;
+        first.reading(&core, 100, reset);
+        check_gates(&core, &project);
+    }
+    stopped(&core, terminal).await;
+    let record = letter(&core, &work, if with_key { KEY } else { USED_UP }).await;
+    assert_eq!(record["wait"].is_string(), at_prompt, "{record}");
+    assert!(codex_launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mixed_plan_stop_letter_names_the_claude_key_at_turn_end() {
+    mixed_programs(false, false, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mixed_plan_stop_letter_names_the_claude_key_at_the_prompt() {
+    mixed_programs(true, false, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mixed_plan_stop_letter_has_no_spare_when_only_codex_is_left() {
+    mixed_programs(false, false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mixed_legacy_list_stop_letter_names_the_claude_key() {
+    mixed_programs(true, true, true).await;
+}
+
 async fn paused_with_a_spare(at_prompt: bool) {
     let core = looks_often("");
     let mut owner = core.owner().await;
