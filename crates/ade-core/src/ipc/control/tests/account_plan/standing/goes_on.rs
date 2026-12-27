@@ -561,23 +561,37 @@ async fn a_late_client_answer_during_an_orderly_stop_leaves_the_episode_open() {
     client.leaves(&core);
 }
 
-/// The core stops while its client is asked for an agent that goes on. `answers`: the client says that
-/// nobody is signed in, once nobody in the core but the stop itself can wait for it. Without a wait of
-/// the stop the store is closed before that word, so no luck decides.
-async fn closes_beside_a_question(answers: bool) {
+/// The next question to the client of this account: when it has come, and what lets it be answered with
+/// the word that nobody is signed in.
+fn holds_a_question(client: &Stays, account: &Account) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (asked, question) = mpsc::sync_channel(1);
+    let (answer, release) = mpsc::channel();
+    *client.held_answer.lock().unwrap() = Some(HeldAnswer {
+        home: account.home.clone(),
+        asked,
+        release,
+    });
+    (question, answer)
+}
+
+fn stored_sign_in(db: &Connection, account: &Account) -> String {
+    let state = "SELECT json_extract(sign_in, '$.state') FROM accounts WHERE id = ?1";
+    db.query_row(state, [&account.id], |row| row.get(0))
+        .unwrap()
+}
+
+/// The core stops while its client is asked for an agent that goes on. The client says that nobody is
+/// signed in. `in_time`: once nobody in the core but the stop itself can wait for it, and without a wait
+/// of the stop the store is closed before that word, so no luck decides. Otherwise only when the window
+/// has heard that the store is closed. The core has ended then.
+async fn closes_beside_a_question(in_time: bool) -> (Core, Arc<Stays>, Pair) {
     let (mut core, _vendor, mut owner, pair) = fixture().await;
     let reset = now() + 60 * MINUTE;
     let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
     let on = (pair.project.as_str(), &pair.first);
     let _role = idle_role(&core, &mut owner, on, "worker", &["reboot"]).await;
     client.leaves(&core);
-    let (asked, question) = mpsc::sync_channel(1);
-    let (answer, release) = mpsc::channel();
-    *client.held_answer.lock().unwrap() = Some(HeldAnswer {
-        home: pair.first.home.clone(),
-        asked,
-        release,
-    });
+    let (question, answer) = holds_a_question(&client, &pair.first);
     let change = |db: &Connection| figures(db, &pair.first, reset, 3 * MINUTE);
     drop(restarts_after(&mut core, change).await);
     question.recv_timeout(BOUND).expect("the client was asked");
@@ -597,7 +611,7 @@ async fn closes_beside_a_question(answers: bool) {
         (awaited || traced(&core, "store.closed") > closed).then_some(())
     })
     .await;
-    if answers {
+    if in_time {
         answer.send(()).expect("the client is still held");
     }
     let told = wait("the word that the store is closed", || {
@@ -610,23 +624,22 @@ async fn closes_beside_a_question(answers: bool) {
         "the window goes without it"
     );
     assert_eq!(traced(&core, "store.closed"), closed + 1);
-    let stored: String = Connection::open(saved)
-        .unwrap()
-        .query_row(
-            "SELECT json_extract(sign_in, '$.state') FROM accounts WHERE id = ?1",
-            [&pair.first.id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    if answers {
+    let dropped = traced(&core, "account.answer_dropped");
+    let file = Connection::open(saved).unwrap();
+    let stored = stored_sign_in(&file, &pair.first);
+    if in_time {
         assert_eq!(stored, "signed_out", "the answer was lost");
-        assert_eq!(told.held_client, None);
+        assert_eq!((told.held_client, dropped), (None, 0));
     } else {
         assert_eq!(stored, "signed_in", "nothing is known of the client");
         assert_eq!(told.held_client.as_deref(), Some("claude_code"));
+        assert_eq!(dropped, 1, "the trace tells of the question");
         answer.send(()).expect("the client is still held");
     }
     assert!(folders.wait_idle(BOUND), "a client goes on");
+    drop(service);
+    core.thread.take().unwrap().join().unwrap().unwrap();
+    (core, client, pair)
 }
 
 /// Event: the word that nobody is signed in comes after every pass of the stopping core has ended.
@@ -635,6 +648,47 @@ async fn an_answer_after_the_passes_of_a_stop_is_stored_before_the_store_closes(
     if has_a_probe() {
         closes_beside_a_question(true).await;
     }
+}
+
+/// Event: that word comes only when the second of the stop is over. The store has closed whole without
+/// it. The next core asks before it starts anybody, hears the same, and starts nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_too_late_for_a_stop_is_asked_for_again_before_anybody_starts() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, client, pair) = closes_beside_a_question(false).await;
+    assert_eq!(traced(&core, "store.close_failed"), 0);
+    assert_no_launch(&core);
+
+    let (question, answer) = holds_a_question(&client, &pair.first);
+    let bin = core.root.path().canonicalize().unwrap().join("bin");
+    let settings = core.program_files.as_deref();
+    let next = core.machine.another_instance();
+    let (service, thread) = Core::serve(next, &bin, settings, false, None);
+    core.service = service;
+    core.thread = Some(thread);
+    let _owner = core.owner().await;
+    let db = core.db();
+    let whole: String = db
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(whole, "ok");
+    question
+        .recv_timeout(BOUND)
+        .expect("the client is asked again");
+    two_looks(&core).await;
+    assert_no_launch(&core);
+    assert_eq!(stored_sign_in(&db, &pair.first), "signed_in");
+
+    answer.send(()).expect("the client is still held");
+    wait("the word that nobody is signed in", || {
+        (stored_sign_in(&db, &pair.first) == "signed_out").then_some(())
+    })
+    .await;
+    two_looks(&core).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_no_launch(&core);
 }
 
 /// Event: the same question stays without an answer. The store closes in time all the same, and the

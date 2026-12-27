@@ -308,13 +308,13 @@ impl Folders {
     }
 
     /// Waits until each of those has answered or ended, up to `until`. What an ended one said is
-    /// stored then.
-    pub(crate) fn wait_answers(&self, until: Instant) {
+    /// stored then. `false`: one still owes its answer.
+    pub(crate) fn wait_answers(&self, until: Instant) -> bool {
         let state = self.state.lock().expect("folders poisoned");
         let left = until.saturating_duration_since(Instant::now());
         let owed = |state: &mut State| !state.unanswered.is_empty();
         let waited = self.freed.wait_timeout_while(state, left, owed);
-        drop(waited.expect("folders poisoned"));
+        waited.expect("folders poisoned").0.unanswered.is_empty()
     }
 
     /// Waits until every client has ended, up to `bound`.
@@ -838,7 +838,7 @@ mod tests {
         turn.asks(true);
         // Nobody waits for the answer any more, and it is still owed.
         folders.leave_alone(one);
-        folders.wait_answers(soon());
+        assert!(!folders.wait_answers(soon()), "it is thrown away");
         assert!(folders.awaits_answer());
         turn.hold();
         assert!(!folders.awaits_answer(), "it has answered and is held");
@@ -869,7 +869,7 @@ mod tests {
             drop(question);
         });
         let asked = Instant::now();
-        folders.wait_answers(asked + Duration::from_secs(20));
+        assert!(folders.wait_answers(asked + Duration::from_secs(20)));
         assert!(asked.elapsed() < Duration::from_secs(10));
         assert!(!folders.awaits_answer());
         ends.join().unwrap();

@@ -1512,7 +1512,11 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         let folders = service.accounts.folders.clone();
         if folders.awaits_answer() {
             service.trace("account.answer_awaited");
-            let _ = tokio::task::spawn_blocking(move || folders.wait_answers(drained_by)).await;
+            let waited = tokio::task::spawn_blocking(move || folders.wait_answers(drained_by));
+            if !waited.await.unwrap_or(false) {
+                // The next core asks again before it starts anybody by that answer.
+                service.trace("account.answer_dropped");
+            }
         }
         if let Some(endpoint) = remote {
             let _ = tokio::time::timeout(crate::remote::CLOSE_BOUND, endpoint.close()).await;
