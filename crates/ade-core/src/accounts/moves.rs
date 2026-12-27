@@ -676,6 +676,10 @@ impl Service {
         } else {
             self.check_start_gates(id, request.project, Gates::Strict)?;
         }
+        let row = get(&handle.lock().expect("store poisoned"), id)?;
+        if !non_metered(&row) {
+            return Err(metered(&row, request.confirm_spend));
+        }
         Ok(row)
     }
 

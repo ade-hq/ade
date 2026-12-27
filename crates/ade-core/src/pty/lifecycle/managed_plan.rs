@@ -223,9 +223,14 @@ const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
 pub(super) struct PressedCharges {
     until: Option<Instant>,
     seen: BTreeSet<String>,
+    read: BTreeSet<String>,
 }
 
 impl PressedCharges {
+    pub(super) fn read(&self, account: &str) -> bool {
+        self.read.contains(account)
+    }
+
     fn may_ask(&self, account: &str) -> bool {
         !self.seen.contains(account) && self.until.is_none_or(|until| Instant::now() < until)
     }
@@ -251,6 +256,7 @@ impl PressedCharges {
             let until = *self
                 .until
                 .get_or_insert_with(|| Instant::now() + PRESSED_CHARGE_WAIT);
+            self.read.insert(id.clone());
             service.wait_for_pressed_charge_reading(id, until);
         }
         Ok(())
@@ -466,6 +472,8 @@ impl Proven {
 }
 
 pub(super) struct Pick {
+    /// The selected account was asked within the person's launch budget.
+    pub(super) charge_read: bool,
     pub(super) selected: Selection,
     criteria: Criteria,
     policy: pick::Revision,
@@ -1808,6 +1816,9 @@ fn choose_with(
             #[cfg(test)]
             pick::after_choice::run(&criteria.request.project_id, &selected.account_id);
             Ok(Pick {
+                charge_read: pressed
+                    .as_ref()
+                    .is_some_and(|press| press.read(&selected.account_id)),
                 selected: selected.clone(),
                 policy: decision.policy.clone(),
                 criteria,
@@ -2178,6 +2189,10 @@ fn prepare(
                 && !renewed_charges
                 && client.definition().capabilities.limit_probe.is_some()
                 && Instant::now() < refresh_until
+                && {
+                    let store = db.lock().expect("store poisoned");
+                    gate::refuse_held(&store, &row.account.id).is_ok()
+                }
                 && (match request.purpose {
                     pick::Purpose::Start => service.start_verdict(&row),
                     pick::Purpose::Move => service.recovery_verdict(&row),

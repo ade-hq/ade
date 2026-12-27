@@ -161,6 +161,54 @@ async fn claude_on_in_the_full_reply_refuses_a_return_after_restart_and_notifies
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn recovery_renews_an_expired_extra_charge_refusal_before_ending_the_try() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, vendor, mut owner, pair) = with_extra_usage().await;
+    let account = &pair.first;
+    plan(&core, &pair.project, &[(account, None)], &[], false);
+    let (started, launch) = core
+        .launch(&mut owner, &pair.project, &account.id, "worker", "worker")
+        .await;
+    let peer = verified_claude(&core, &started["terminal"], &launch, false).await;
+    reboot_policy(&mut owner, &started).await;
+
+    vendor
+        .extra_usage
+        .lock()
+        .unwrap()
+        .insert(account.home.clone(), true);
+    let service = core.service();
+    let id = account.id.clone();
+    tokio::task::spawn_blocking(move || service.read_limits_for_start(&id).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(notices(&core, account), 1);
+    under_lock(&core, || {
+        let changed = core.db().execute(
+            "UPDATE accounts SET extra_charge_evidence = json_set(
+                extra_charge_evidence, '$.program.at', ?1
+             ) WHERE id = ?2",
+            params![now() - 6 * MINUTE, account.id],
+        );
+        assert_eq!(changed.unwrap(), 1);
+    });
+    vendor
+        .extra_usage
+        .lock()
+        .unwrap()
+        .insert(account.home.clone(), false);
+    let before = vendor.asked_of(account);
+    drop(peer);
+    core.restart();
+
+    assert_resume(&last_launch(&core), account, &launch);
+    assert!(vendor.asked_of(account) > before);
+    assert_eq!(notices(&core, account), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claude_switch_that_turns_on_after_admission_stops_the_spawn() {
     if !has_a_probe() {
         return;
