@@ -597,7 +597,7 @@ pub(crate) fn successor_prompt(
     let client = wire_name(from.client);
     let without_context = matches!(replacement, Some(FreshAfterBilling::WithoutContext));
     let context = if without_context {
-        ""
+        "and "
     } else if has_note {
         "the previous agent's note and "
     } else {

@@ -1238,7 +1238,10 @@ impl Manager {
             let kept = (spare, &mut *timed, billing_refused);
             let other =
                 self.recover_on_successor(service, store, &exact, episode, op_id, duty, kept)?;
-            let nobody = other.is_none();
+            let nobody = matches!(
+                other,
+                None | Some(Attempt::GiveUp(RecoveryEndReason::SuccessorCharges(_)))
+            );
             let own = match other {
                 Some(other) => otherwise.or_overloaded(other),
                 None => otherwise,
