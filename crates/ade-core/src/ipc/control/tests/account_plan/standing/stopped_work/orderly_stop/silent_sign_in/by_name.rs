@@ -459,7 +459,11 @@ async fn the_limits_of_the_first_are_opened(team: &mut Team) {
 
 /// An agent stopped at its limit, with an installed Claude Code that is too old for either account.
 async fn stopped_beside_an_old_client() -> (Team, Role) {
-    let (mut team, role, work) = works().await;
+    let (team, role, work) = works().await;
+    stops_beside_an_old_client(team, role, work).await
+}
+
+async fn stops_beside_an_old_client(mut team: Team, role: Role, work: Work) -> (Team, Role) {
     installs(&team, "2.1.317");
     under_lock(&team.core, || {
         let read = now() - 10 * MINUTE;
@@ -484,6 +488,33 @@ async fn an_update_brings_the_next_try_also_after_a_look_at_the_limits_that_were
         return;
     }
     let (team, role) = stopped_beside_an_old_client().await;
+    installs(&team, "2.1.341");
+    assert_resume(&last_launch(&team.core), &team.pair.second, &role.launch);
+    assert_eq!(reads(&team, TOO_OLD), 1);
+}
+
+/// Event: the same in a project on all accounts, as a new one is, and nobody has checked the agent's
+/// own account for extra charges. The plan does not count a limit there that nobody knows now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_update_brings_the_next_try_also_where_the_plan_does_not_count_the_unknown_limit() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut team, role, work) = works().await;
+    crate::ipc::control::tests::account_plan::all_accounts::works_on_all(
+        &team.core,
+        &team.pair.project,
+    );
+    let unchecked = json!({"account_id": team.pair.first.id, "overage": "unknown"});
+    ok(&team.owner.req("account.update", unchecked).await);
+    let (team, role) = stops_beside_an_old_client(team, role, work).await;
+    let first = {
+        let handle = team.core.service().store_handle().unwrap();
+        let store = handle.lock().unwrap();
+        store.account(&team.pair.first.id).unwrap().unwrap()
+    };
+    let unchecked = crate::wire::accounts::AccountOverage::Unknown;
+    assert_eq!(first.account.overage, unchecked, "somebody has checked it");
     installs(&team, "2.1.341");
     assert_resume(&last_launch(&team.core), &team.pair.second, &role.launch);
     assert_eq!(reads(&team, TOO_OLD), 1);

@@ -153,7 +153,8 @@ pub(super) fn source_blocked(
 /// Whether the limit that stopped this generation still stands on its account, `row`, whatever
 /// became of the numbers since: a client that is too old takes them away. Only room that was asked
 /// for after the stop lifts it. A reading with room from before the stop does not. It ends at the
-/// reset that the stop has named, and with a bound that the person has raised or taken away.
+/// reset that the stop has named, and with a bound that the person has raised or taken away. Nobody
+/// can take away the limit of the vendor: where its check is missing, nobody knows it now.
 fn stop_stands(
     store: &Store,
     (terminal, generation): (&str, u64),
@@ -174,7 +175,7 @@ fn stop_stands(
     let bound =
         (checks.iter()).find(|check| check.kind == stop.gate && check.limit <= stop.limit_percent);
     let Some(bound) = bound else {
-        return Ok(false);
+        return Ok(stop.gate == gate::GateKind::VendorLimit);
     };
     if bound.gate.state != LimitGateState::Under {
         return Ok(true);
