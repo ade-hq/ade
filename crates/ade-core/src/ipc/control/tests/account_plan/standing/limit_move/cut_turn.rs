@@ -5,6 +5,7 @@ use super::super::super::{
     keep_model::{policy, window_ends},
 };
 use super::*;
+use std::io::Write as _;
 
 const MODEL: &str = "gpt-6.2-sol";
 
@@ -331,7 +332,7 @@ async fn pack_and_return(observed: Option<&str>, restart: bool) {
     let ended = json!({"type":"event_msg", "timestamp":timestamp(now().max(began_at + 1)),
         "payload":{"type":"task_complete","turn_id":"cut-turn"}});
     rows.push_str(&format!("{ended}\n"));
-    fs::write(rollout, rows).unwrap();
+    fs::write(&rollout, rows).unwrap();
     let quiet = codex_notify(&mut owner, &terminal, &launched.session).await;
     assert!(
         quiet["met"]
@@ -402,6 +403,8 @@ async fn pack_and_return(observed: Option<&str>, restart: bool) {
             resumed.env.get(OsStr::new("CODEX_HOME")),
             Some(target.home.as_os_str())
         );
+        let line = restart_line(&core);
+        assert_eq!(first_message(&resumed), Some(line.as_str()));
         let terminal = json!({"id":terminal["id"],"generation":3});
         wait("the resumed Codex generation", || {
             terminal_generation(&core, &terminal, 3)
@@ -422,6 +425,38 @@ async fn pack_and_return(observed: Option<&str>, restart: bool) {
         })
         .await;
         assert_no_launch(&core);
+        {
+            let mut rows = fs::OpenOptions::new().append(true).open(&rollout).unwrap();
+            let began_at = now();
+            let turn = "restart-turn";
+            let began = json!({"type":"event_msg", "timestamp":timestamp(began_at),
+                "payload":{"type":"task_started","turn_id":turn}});
+            writeln!(rows, "{began}").unwrap();
+            for (role, kind, words) in [
+                ("user", "input_text", line.as_str()),
+                (
+                    "assistant",
+                    "output_text",
+                    "I checked the work after the restart.",
+                ),
+            ] {
+                let entry = json!({"type":"response_item","timestamp":timestamp(now()),
+                    "payload":{"type":"message","role":role,"content":[{"type":kind,"text":words}]}});
+                writeln!(rows, "{entry}").unwrap();
+            }
+            let ended = json!({"type":"event_msg", "timestamp":timestamp(now().max(began_at + 1)),
+                "payload":{"type":"task_complete","turn_id":turn}});
+            writeln!(rows, "{ended}").unwrap();
+        }
+        let quiet = codex_notify(&mut owner, &terminal, &resumed.session).await;
+        assert!(
+            quiet["met"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|met| met["condition"] == "turn_ended"),
+            "{quiet}"
+        );
         4
     } else {
         3
