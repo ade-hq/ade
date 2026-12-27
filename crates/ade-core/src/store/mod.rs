@@ -5,8 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ade_platform::{
-    BootId, CanonicalPath, ExitStatus, FileId, InstanceGuard, PlatformError, ProcessIdentity,
-    RecordedTree,
+    BootId, CanonicalPath, ExitStatus, FileId, PlatformError, ProcessIdentity, RecordedTree,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -19,6 +18,7 @@ mod arguments;
 mod census;
 mod claude;
 mod cleanup;
+pub(crate) mod closing;
 pub(crate) mod control;
 mod creations;
 pub mod daily;
@@ -595,7 +595,7 @@ pub struct Retention {
 /// The core's SQLite connection (§6.2). It shares the supervisor's instance
 /// guard, so the lock outlives the connection whoever drops the store last.
 pub struct Store {
-    connection: rusqlite::Connection,
+    connection: closing::Database,
     installation_id: Uuid,
     path: PathBuf,
     unconfirmed_backups: Vec<PathBuf>,
@@ -606,18 +606,11 @@ pub struct Store {
     profile_paths: Option<Arc<dyn ade_platform::Paths>>,
     /// Hears of each commit of usage buckets (usage.md 5.6).
     usage_sink: Option<UsageSink>,
-    /// Fields drop in order: the instance lock goes only after `connection` has closed.
-    _instance: Option<Arc<InstanceGuard>>,
 }
 
 impl Store {
-    pub(crate) fn hold_instance(&mut self, guard: Arc<InstanceGuard>) {
-        self._instance = Some(guard);
-    }
-
-    pub(crate) fn close_for_shutdown(self) -> Result<(), StoreError> {
-        self.connection
-            .close()
-            .map_err(|(_, error)| StoreError::Sqlite(error))
+    /// The core's own store: its end is a part of the core's.
+    pub(crate) fn closes_with(&mut self, closing: Arc<closing::Closing>) {
+        self.connection.closes_with(closing);
     }
 }

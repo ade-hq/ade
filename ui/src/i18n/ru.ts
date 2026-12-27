@@ -483,7 +483,11 @@ export const ru: typeof en = {
       },
     },
     connecting: "Подключаемся к ядру adehq…",
-    waitingForPreviousCore: "Ждём, пока закроется прежний adehq…",
+    /** adehq was opened again while its last run still closes. */
+    waitingForPreviousCore: [
+      "adehq ещё закрывается после прошлого запуска.",
+      "Это займёт до минуты, потом он откроется сам.",
+    ],
     /** One browser holds one connection: another window has it (ADE-748). */
     elsewhere: {
       line: "adehq открыт в другом окне. Здесь данные не обновляются.",

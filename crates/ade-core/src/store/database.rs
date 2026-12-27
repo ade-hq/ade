@@ -67,7 +67,7 @@ impl Store {
         #[cfg(feature = "write-census")]
         let connection = super::census::install(connection);
         Ok(Self {
-            connection,
+            connection: super::closing::Database::new(connection),
             installation_id,
             path,
             unconfirmed_backups,
@@ -75,7 +75,6 @@ impl Store {
             pending_cursors: Default::default(),
             profile_paths: None,
             usage_sink: None,
-            _instance: None,
         })
     }
 

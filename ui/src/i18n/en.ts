@@ -468,7 +468,11 @@ export const en = {
       },
     },
     connecting: "Connecting to the adehq core…",
-    waitingForPreviousCore: "Waiting for the previous adehq to close…",
+    /** adehq was opened again while its last run still closes. */
+    waitingForPreviousCore: [
+      "adehq is still closing from the last time.",
+      "This takes up to a minute, then it opens by itself.",
+    ],
     /** One browser holds one connection: another window has it (ADE-748). */
     elsewhere: {
       line: "adehq is open in another window. This one is not being updated.",

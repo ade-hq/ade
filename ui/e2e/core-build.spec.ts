@@ -1133,7 +1133,9 @@ test("ADE-971 startup explains the previous adehq wait @webkit", async ({
   });
   await page.setViewportSize({ width: 800, height: 600 });
   await page.goto("./");
-  const waiting = page.getByText("Ждём, пока закроется прежний adehq…");
+  const waiting = page.getByText(
+    "adehq ещё закрывается после прошлого запуска.",
+  );
   await expect(waiting).toBeVisible();
   await expectWaitBelowHeaderControls(waiting, false);
   await capture(page, info, "ade-971-waiting-start-ru-800");
@@ -1146,6 +1148,31 @@ test("ADE-971 startup explains the previous adehq wait @webkit", async ({
   });
   await expect(waiting).toBeHidden();
   await expect(page.locator('[data-core="other-build"]')).toBeVisible();
+});
+
+test("the wait for the last adehq stands as one text of two sentences", async ({
+  page,
+}) => {
+  await page.addInitScript(fakeDesktop, {
+    own,
+    old,
+    running: 0,
+    folders,
+    holdOpen: true,
+  });
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto("./");
+  const strip = page.locator('[data-core="waiting-for-previous"]');
+  await expect(strip).toHaveText(
+    "adehq ещё закрывается после прошлого запуска.Это займёт до минуты, потом он откроется сам.",
+  );
+  const [first, second] = await strip.locator("p").all();
+  const before = await first?.boundingBox();
+  const after = await second?.boundingBox();
+  if (!before || !after) throw new Error("Missing sentences");
+  expect(after.y).toBe(before.y);
+  // The gap of --space-4 between them, and none that grows with the window.
+  expect(after.x - before.x - before.width).toBeCloseTo(16, 0);
 });
 
 test.describe("ADE-971 update", () => {

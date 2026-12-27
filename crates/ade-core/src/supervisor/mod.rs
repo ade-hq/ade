@@ -39,7 +39,7 @@ use crate::{
     git::{self, GitContext, GitRunner, RepositoryQueue},
     ipc::{self, Authentication, Decoder, Local, connection},
     pty::Manager,
-    store::{Store, StoreError, UnitKind, daily},
+    store::{Store, StoreError, UnitKind, closing::Closing, daily},
     wire::{
         agents::RolePermission,
         common::{CoreInfo, CoreState, EnvInfo, EnvironmentSource, GitInfo, StoreInfo, StoreState},
@@ -221,6 +221,8 @@ pub(crate) struct Service {
     // until every such task has dropped the service and, as the store shares
     // this guard, until the store's connection has closed.
     guard: Arc<InstanceGuard>,
+    /// Gives the window its word once the stop has stored everything and the store is closed.
+    closing: Arc<Closing>,
 }
 
 impl Service {
@@ -326,6 +328,9 @@ impl Service {
             },
         );
         let local_models = crate::local_models::Registry::new(&platform);
+        let accounts = crate::accounts::Registry::default();
+        let guard = Arc::new(guard);
+        let closing = Arc::new(closing(&platform, &guard, &accounts.folders));
         Ok(Self {
             control_availability,
             approvals: Default::default(),
@@ -361,7 +366,7 @@ impl Service {
             remote,
             notifications,
             meetings,
-            accounts: crate::accounts::Registry::default(),
+            accounts,
             usage: crate::usage::Usage::load(),
             local_models,
             handover_confirm_default: Default::default(),
@@ -385,7 +390,8 @@ impl Service {
             environment_reload: Mutex::new(()),
             state: Mutex::new(state),
             state_changed: Condvar::new(),
-            guard: Arc::new(guard),
+            guard,
+            closing,
         })
     }
 
@@ -665,7 +671,7 @@ impl Service {
             opened = self.wait_for_store()?;
         }
         let opened = opened.and_then(|mut store| {
-            store.hold_instance(self.guard.clone());
+            store.closes_with(self.closing.clone());
             store.set_profile_paths(self.platform.paths.clone());
             store.fence_admissions(self.lan.fence.clone());
             store.set_usage_sink(self.usage_sink());
@@ -1509,35 +1515,11 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         let prepared = prepared && notified.is_ok() && result.is_ok();
         tokio::task::spawn_blocking(move || {
             drop(io);
+            closing.closing.stopped(prepared);
             let store = closing.store.write().expect("store slot poisoned").take();
-            let closed = match store {
-                None => true,
-                Some(store) => Arc::try_unwrap(store).is_ok_and(|store| {
-                    store
-                        .into_inner()
-                        .expect("store poisoned")
-                        .close_for_shutdown()
-                        .is_ok()
-                }),
-            };
-            if closed {
-                closing.trace("store.closed");
-                if prepared {
-                    let held_client = closing.accounts.folders.still_running().and_then(|client| {
-                        match serde_json::to_value(client).ok()? {
-                            Value::String(id) => Some(id),
-                            _ => None,
-                        }
-                    });
-                    if closing
-                        .guard
-                        .set_shutdown_ready(ShutdownReady { held_client })
-                        .is_err()
-                    {
-                        closing.trace("core.shutdown_ready_failed");
-                    }
-                }
-            } else {
+            // A task that still holds the store closes it later, and the window hears of it then.
+            drop(store);
+            if !closing.closing.is_over() {
                 closing.trace("store.close_unconfirmed");
             }
             closing.platform.trace.flush(Duration::from_secs(2));
@@ -1553,8 +1535,9 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     let ended = tokio::task::spawn_blocking(move || folders.wait_idle(left)).await;
     if !ended.unwrap_or(false) {
         service.trace("account.client_stop_timeout");
-        service.platform.trace.flush(Duration::from_secs(1));
     }
+    // The last holder of the store can have closed it since.
+    service.platform.trace.flush(Duration::from_secs(1));
     match stopped {
         Ok(outcome) => result.and(outcome),
         Err(_) => {
@@ -1562,6 +1545,33 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             Err(StartError::stop_timeout())
         }
     }
+}
+
+/// The word for the window: the agents have stopped, everything is stored and the store is closed. It
+/// names the client that the core still waits for at that moment (core-ipc 1.5).
+fn closing(
+    platform: &Arc<Platform>,
+    guard: &Arc<InstanceGuard>,
+    folders: &Arc<crate::accounts::whole_run::Folders>,
+) -> Closing {
+    let trace = {
+        let platform = platform.clone();
+        move |step| platform.trace.emit("ade-core", None, Stage::Core(step))
+    };
+    let (guard, folders, failed) = (guard.clone(), folders.clone(), trace.clone());
+    let word = move || {
+        let held_client =
+            (folders.still_running()).and_then(|client| {
+                match serde_json::to_value(client).ok()? {
+                    Value::String(id) => Some(id),
+                    _ => None,
+                }
+            });
+        if (guard.set_shutdown_ready(ShutdownReady { held_client })).is_err() {
+            failed("core.shutdown_ready_failed");
+        }
+    };
+    Closing::new(word, trace)
 }
 
 #[cfg(feature = "test-loopback")]

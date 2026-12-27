@@ -179,6 +179,57 @@ async fn a_core_that_stops_within_the_one_look_asks_no_third_time() {
     stays_down(&team, &role, &work);
 }
 
+/// Event: adehq is closed while the core looks for an account by itself and the client does not say who
+/// is signed in. That client is not cut off, and the store does not wait for it: it closes with all
+/// that is stored, and the window hears so while the client still runs. The same where somebody in the
+/// core holds the store for longer than the stop does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_close_beside_a_silent_client_is_told_while_that_client_still_runs() {
+    for held in [false, true] {
+        let (mut team, role, work) = stopped_beside_a_silent_client(false).await;
+        client_says(&team.pair.second, "open");
+        within_the_hour("the one look", || asked(&team) > 1).await;
+        let service = team.core.service();
+        let saved = team.core.db().path().unwrap().to_owned();
+        let last = held.then(|| service.store_handle().unwrap());
+        let ready = |team: &Team| team.core.lifetime.running().unwrap()?.shutdown_ready;
+        let asked_to_stop = team.core.lifetime.stop_in_order(Duration::ZERO);
+        assert!(asked_to_stop.is_err(), "the client still runs");
+        if let Some(last) = last {
+            wait("the end of the stop but for the store", || {
+                (traced(&team.core, "store.close_unconfirmed") > 0).then_some(())
+            })
+            .await;
+            assert_eq!(ready(&team), None, "the store is still open");
+            assert_eq!(traced(&team.core, "store.closed"), 0);
+            drop(last);
+        }
+        let told = wait("the word that the store is closed", || ready(&team)).await;
+        assert_eq!(told.held_client.as_deref(), Some("claude_code"));
+        assert_eq!(traced(&team.core, "store.closed"), 1);
+        assert!(service.accounts.folders.still_running().is_some());
+        drop(service);
+
+        // Everything is there already.
+        let file = Connection::open(&saved).unwrap();
+        let ended = "SELECT ended_at IS NOT NULL FROM generations WHERE terminal_id = ?1";
+        let ended: bool = file
+            .query_row(ended, [role.terminal["id"].as_str()], |row| row.get(0))
+            .unwrap();
+        assert!(ended, "the agent's end is stored");
+        drop(file);
+
+        client_says(&team.pair.second, "claude.ai");
+        team.restarts().await;
+        within_the_hour("the end of the wait, or a third question", || {
+            traced(&team.core, ASKED_LAST) > 0 || asked(&team) > 2
+        })
+        .await;
+        assert_eq!(asked(&team), 2, "questions to the client, held {held}");
+        stays_down(&team, &role, &work);
+    }
+}
+
 /// Event: by the time of the look the reading is too old for a move, as one that was 4.5 minutes old
 /// at the stop. Nobody can ask for a new one there, so the look asks nothing and ends the wait,
 /// whoever is signed in.

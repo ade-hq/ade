@@ -226,6 +226,45 @@ describe("why there is no core", () => {
     }
   });
 
+  it("tells of the wait for the last adehq only once it has lasted a second", async () => {
+    vi.useFakeTimers();
+    const core = new CoreHarness();
+    serve(core);
+    const opened = deferred<void>();
+    let waits: ((waiting: boolean) => void) | undefined;
+    const source = createCoreSource({
+      connect: async (_early, onPreviousCore) => {
+        waits = onPreviousCore;
+        await opened.promise;
+        return core.connect();
+      },
+      listRepositories: async () => [],
+    });
+    const shows = async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+      flush();
+      return source.core.waitingForPreviousCore();
+    };
+    source.start();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      waits?.(true);
+      expect(await shows(900)).toBe(false);
+      waits?.(false);
+      expect(await shows(5_000)).toBe(false);
+
+      waits?.(true);
+      expect(await shows(900)).toBe(false);
+      expect(await shows(200)).toBe(true);
+      expect(await shows(50_000)).toBe(true);
+      opened.resolve();
+      expect(await shows(10)).toBe(false);
+      expect(source.core.connection()).toEqual({ state: "live" });
+    } finally {
+      source.stop();
+    }
+  });
+
   it("waits out a long migration while the core answers, up to ten minutes", async () => {
     vi.useFakeTimers();
     const core = new CoreHarness();

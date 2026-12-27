@@ -13,7 +13,9 @@
   color: var(--text-muted);
 }
 
-/* Calm: nothing is wrong, the connection is in another window. */
+/* Calm: nothing is wrong. adehq still closes from the last time, or the
+   connection is in another window. */
+.core-status[data-core="waiting-for-previous"],
 .core-status[data-core="elsewhere"] {
   flex: 1 1 100%;
   justify-content: space-between;
@@ -23,9 +25,19 @@
   background: var(--surface);
 }
 
+.core-status[data-core="waiting-for-previous"] p,
 .core-status[data-core="elsewhere"] p {
   flex: 1 1 14rem;
   margin: 0;
+}
+
+/* The two sentences read as one text, and each stays on one line while both have the room. */
+.core-status[data-core="waiting-for-previous"] {
+  justify-content: flex-start;
+}
+
+.core-status[data-core="waiting-for-previous"] p {
+  flex: 0 1 auto;
 }
 
 .core-status[data-core="failed"] {

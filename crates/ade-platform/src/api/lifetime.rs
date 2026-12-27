@@ -22,8 +22,8 @@ pub const DEFAULT_STOP_BUDGET: Duration = Duration::from_secs(45);
 /// How long `start()` waits for a core that holds the lock but has not yet bound its endpoint, or
 /// for Windows to release a dead core's lock (3.2).
 pub const START_BOUND: Duration = Duration::from_secs(10);
-/// Desktop startup lets an ordered stop finish, with the same margin as the stop caller.
-pub const PREVIOUS_CORE_BOUND: Duration = DEFAULT_STOP_BUDGET;
+/// Desktop startup lets an ordered stop finish: longer than the stop caller waits before it forces.
+pub const PREVIOUS_CORE_BOUND: Duration = Duration::from_secs(60);
 /// `stop(budget)` blocks at most `budget` plus this (3.1).
 pub const STOP_EXTRA: Duration = Duration::from_secs(3);
 /// The size in bytes past which a start shortens `core.log`, to half of this at most

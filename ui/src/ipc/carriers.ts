@@ -226,11 +226,11 @@ export async function restartDesktopCore(
 /**
  * `core_open` starts the core and connects to it, and each of its steps has a
  * limit: at most 10 s each to look for the core's task and to register it,
- * 10 s for the start, 10 s for the endpoint and up to 45 s for a previous
+ * 10 s for the start, 10 s for the endpoint and up to 60 s for a previous
  * core to end (platform.md 3.2, core-ipc.md 2.2). This watchdog outlasts
  * those native bounds so the native cause can reach the window.
  */
-const OPEN_BOUND_MS = 90_000;
+const OPEN_BOUND_MS = 105_000;
 
 /** The desktop window's carrier to the core. */
 export function desktopCarrier(

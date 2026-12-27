@@ -222,6 +222,8 @@ const READY_BOUND_MS = 600_000;
  * while its store migrates too, so a longer silence is no slow start.
  */
 const STATUS_BOUND_MS = 30_000;
+/** A wait for the previous core that is shorter than this is not told. */
+const PREVIOUS_CORE_UNSEEN_MS = 1_000;
 /** How often a window looks whether the core has opened a store that was held. */
 const HELD_STORE_PAUSE_MS = 2_000;
 /** The same for the first snapshot, which is larger and may cross a phone's link. */
@@ -566,6 +568,17 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     options.recordReason?.(reason);
   }
 
+  let unseenWait: ReturnType<typeof setTimeout> | undefined;
+  function waitsForPreviousCore(waiting: boolean) {
+    clearTimeout(unseenWait);
+    if (waiting)
+      unseenWait = setTimeout(
+        () => setPreviousCoreWait(true),
+        PREVIOUS_CORE_UNSEEN_MS,
+      );
+    else setPreviousCoreWait(false);
+  }
+
   async function run() {
     for (let attempt = 0; !stopped; attempt++) {
       setConnection({ state: "connecting", last });
@@ -575,10 +588,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       let opening = true;
       try {
         connected = await options.connect(early(), (waiting) => {
-          if (opening && !stopped) setPreviousCoreWait(waiting);
+          if (opening && !stopped) waitsForPreviousCore(waiting);
         });
         opening = false;
-        setPreviousCoreWait(false);
+        waitsForPreviousCore(false);
         if (stopped) {
           connected.close();
           return;
@@ -660,7 +673,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         throw await lost;
       } catch (problem) {
         opening = false;
-        setPreviousCoreWait(false);
+        waitsForPreviousCore(false);
         // What ended the connection says more than what then found it closed.
         const error =
           ended &&
@@ -1470,6 +1483,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     stop() {
       stopped = true;
       clearTimeout(held);
+      clearTimeout(unseenWait);
       store.disconnect();
       client?.close();
       wake.resolve();

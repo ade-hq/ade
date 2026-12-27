@@ -92,13 +92,14 @@ export function CoreStatus() {
             )}
           </Match>
           <Match when={actions().waitingForPreviousCore()}>
-            <p
+            <div
               class="core-status"
               role="status"
               data-core="waiting-for-previous"
             >
-              {text.waitingForPreviousCore}
-            </p>
+              <p>{text.waitingForPreviousCore[0]}</p>
+              <p>{text.waitingForPreviousCore[1]}</p>
+            </div>
           </Match>
           <Match
             when={
