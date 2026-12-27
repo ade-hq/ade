@@ -1,0 +1,90 @@
+name: Optional page side run
+
+on:
+  push:
+    branches: ["real/page-side/**"]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  route:
+    name: Select the page side runner
+    if: >-
+      github.repository == 'ade-hq/ade' &&
+      github.event_name == 'push' &&
+      github.event.repository.full_name == 'ade-hq/ade' &&
+      github.event.repository.fork == false &&
+      github.ref_type == 'branch' &&
+      github.event.deleted == false &&
+      github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    outputs:
+      route: ${{ steps.route.outputs.route }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check the routing rejection cases
+        run: python3 scripts/ci/page-side-route.fixture.py
+      - name: Select the route within the assignment window
+        id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGE_SIDE_OWNED_ENABLED: ${{ vars.PAGE_SIDE_OWNED_ENABLED == 'true' }}
+          PAGE_OWNED_WORKFLOW_SHA: "de57127fd610b8a89713ca61545213909143dc48"
+        run: python3 scripts/ci/page-side-route.py
+      - name: Publish the single route decision
+        continue-on-error: ${{ steps.route.outputs.route == 'hosted' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.route.outputs.artifact }}
+          path: page-route.json
+          if-no-files-found: error
+          retention-days: 2
+  hosted:
+    name: Page side suite on GitHub
+    needs: route
+    if: >-
+      github.repository == 'ade-hq/ade' &&
+      needs.route.outputs.route == 'hosted'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Prepare the page suite
+        run: bash scripts/ci/page-side-suite.sh prepare
+      - name: Run page suite
+        run: bash scripts/ci/page-side-suite.sh test
+      - name: Upload page screenshots and timings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: page-side-hosted-attempt-${{ github.run_attempt }}
+          path: artifacts/
+          if-no-files-found: ignore
+          retention-days: 7

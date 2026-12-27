@@ -1,0 +1,23 @@
+name: Optional page side companion
+
+on:
+  push:
+    branches: ["real/page-side/**"]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  page:
+    name: Page side companion
+    if: >-
+      github.repository == 'ade-hq/ade' &&
+      github.event_name == 'push' &&
+      github.event.repository.full_name == 'ade-hq/ade' &&
+      github.event.repository.fork == false &&
+      github.ref_type == 'branch' &&
+      github.event.deleted == false &&
+      github.run_attempt == 1 &&
+      vars.PAGE_SIDE_OWNED_ENABLED == 'true'
+    uses: ade-hq/ade/.github/workflows/page-side-owned.yml@de57127fd610b8a89713ca61545213909143dc48
