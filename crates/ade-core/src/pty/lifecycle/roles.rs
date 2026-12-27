@@ -1745,21 +1745,29 @@ impl Manager {
             let mut unanswered = None;
             let by_person = super::managed_plan::is_person(&receipt.request.principal);
             let mut walk = super::managed_plan::Walk::begins(service, !by_person);
+            let mut token = super::managed_plan::TokenQuestion::default();
             let pick = loop {
+                token.within(&walk);
                 let choice = (
                     asker.clone(),
                     excluded.clone(),
                     asked.clone(),
                     &mut pressed_charges,
+                    &mut token,
                 );
                 let (plan, request, offered) = (plan.clone(), request.clone(), offered.clone());
                 let pick = match super::managed_plan::choose_asked(
                     service, store, plan, request, offered, cwd, choice,
                 ) {
                     Ok(pick) => pick,
+                    // The refusal is the reason to ask the client once more.
+                    Err(_) if token.is_open() => {
+                        token.ask(service, cwd)?;
+                        continue;
+                    }
                     Err(cause) => return Err(unanswered.unwrap_or(cause)),
                 };
-                if by_person {
+                if by_person || pick.on_named_plan() {
                     break pick;
                 }
                 let id = pick.selected.account_id.clone();
@@ -3140,6 +3148,15 @@ impl Manager {
         let unless_banned;
         // A relaunch, a move and a handover have kept their choice where they were admitted.
         let admits = !admitted && handover.is_none();
+        // The copy of a long conversation takes its time, and nobody waits for the store meanwhile.
+        // What went wrong with it is told in its turn, after the checks.
+        let staged = (past.as_ref())
+            .filter(|selection| selection.carries_file())
+            .map(|selection| selection.stage_history(&plan.generation.home));
+        #[cfg(test)]
+        if let Some(selection) = &past {
+            selection.pass_copied(service);
+        }
         {
             let mut store = store.lock().expect("store poisoned");
             if service.window_close_pending() {
@@ -3265,8 +3282,8 @@ impl Manager {
                     .map_err(store_failure)?
                     .map(|(episode, row)| (episode, vec![row])),
             };
-            if let Some(selection) = past.as_ref().filter(|s| s.carries_file()) {
-                selection.copy_history(&plan.generation.home)?;
+            if let Some(staged) = staged {
+                past::place(staged?)?;
             }
             let checked = if let Some(approval) = &approval {
                 if admitted {

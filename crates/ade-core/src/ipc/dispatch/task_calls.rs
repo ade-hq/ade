@@ -80,6 +80,9 @@ impl Service {
     ) -> Result<JsonObject, TaskFault> {
         let mut effects = ReplyEffects::default();
         let result = self.dispatch_task(caller, principal, call, request, &mut effects)?;
+        if let Some(read) = effects.closing_ci_read.take() {
+            read.wait();
+        }
         if let Some(commit) = effects.written {
             commit();
         }
@@ -145,6 +148,9 @@ impl Service {
         {
             return Err(tasks::denied(caller, op, "owner_only"));
         }
+        if let Some(rows) = self.dispatch_rows(caller, op, request, effects) {
+            return rows;
+        }
         if let Request::TaskDiff(call) = request {
             return task_diff::read(self, &store, caller, &call.args).map(object);
         }
@@ -166,13 +172,7 @@ impl Service {
                     )
                 })
                 .transpose()?;
-            return self.dispatch_merge(
-                caller,
-                principal,
-                request,
-                receipt,
-                &mut effects.closed_tasks,
-            );
+            return self.dispatch_merge(caller, principal, request, receipt, effects);
         }
         if let Request::ReviewResolve(call) = request {
             return self.dispatch_review_resolve(&store, caller, principal, op, &call.args);
@@ -201,10 +201,7 @@ impl Service {
         }
         if matches!(
             request,
-            Request::MailSend(_)
-                | Request::MailInbox(_)
-                | Request::MailAck(_)
-                | Request::MailList(_)
+            Request::MailSend(_) | Request::MailInbox(_) | Request::MailAck(_)
         ) {
             return self.dispatch_mail(caller, principal, call, request, &mut effects.written);
         }
@@ -293,9 +290,6 @@ impl Service {
             | Request::TaskGet(_)
             | Request::TaskNotDoneSeen(_)
             | Request::StrictnessSet(_)
-            | Request::SprintList(_)
-            | Request::SprintGet(_)
-            | Request::TaskEvents(_)
             | Request::TaskReport(_) => None,
             _ => return Err(tasks::unsupported()),
         };
@@ -340,9 +334,7 @@ impl Service {
             return Ok(result);
         }
         match request {
-            Request::SprintList(_)
-            | Request::SprintGet(_)
-            | Request::SprintCreate(_)
+            Request::SprintCreate(_)
             | Request::SprintUpdate(_)
             | Request::SprintStart(_)
             | Request::SprintPreview(_)
@@ -418,20 +410,6 @@ impl Service {
                 detail.verifications = journal.verifications;
                 detail.same_maker = journal.same_maker;
                 Ok(object(TaskGetResult { task: detail }))
-            }
-            Request::TaskEvents(request) => {
-                record::find(
-                    &store,
-                    caller,
-                    op,
-                    &TaskRef::Id {
-                        task_id: request.args.task_id.clone(),
-                    },
-                )?;
-                store
-                    .task_events(&request.args)
-                    .map(object)
-                    .map_err(|_| internal())
             }
             Request::TaskReport(request) => {
                 let id = &request.args.report_id;
@@ -623,6 +601,38 @@ impl Service {
         }
     }
 
+    /// What only shows stored rows, read beside the store's lock (core-ipc.md 7.2). `None`: another
+    /// operation.
+    fn dispatch_rows(
+        &self,
+        caller: &Caller,
+        op: &str,
+        request: &Request,
+        effects: &mut ReplyEffects,
+    ) -> Option<Result<JsonObject, TaskFault>> {
+        let at = &mut effects.read_at;
+        Some(match request {
+            Request::SprintList(call) => self.read_rows(at, |store| {
+                sprint_calls::list(store, caller, op, &call.args)
+            }),
+            Request::SprintGet(call) => {
+                self.read_rows(at, |store| sprint_calls::get(store, caller, op, &call.args))
+            }
+            Request::TaskEvents(call) => self.read_rows(at, |store| {
+                let task_id = call.args.task_id.clone();
+                record::find(store, caller, op, &TaskRef::Id { task_id })?;
+                store
+                    .task_events(&call.args)
+                    .map(object)
+                    .map_err(|_| internal())
+            }),
+            Request::MailList(call) => self.read_rows(at, |store| {
+                mail::list(self, store, caller, &call.args).map(object)
+            }),
+            _ => return None,
+        })
+    }
+
     fn dispatch_mail(
         self: &Arc<Self>,
         caller: &Caller,
@@ -633,9 +643,6 @@ impl Service {
     ) -> Result<JsonObject, TaskFault> {
         let shared = self.store_handle().ok_or_else(internal)?;
         let mut store = shared.lock().expect("store poisoned");
-        if let Request::MailList(request) = request {
-            return mail::list(self, &store, caller, &request.args).map(object);
-        }
         let pass = self
             .lan
             .fence
@@ -839,6 +846,7 @@ impl Service {
         for _ in 0..3 {
             let mut store = shared.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
+                effects.closing_ci_read = self.closing_ci_read(request, &result);
                 return Ok(result);
             }
             let (task_id, override_tree) = match request {
@@ -1284,6 +1292,7 @@ impl Service {
             let mut result = record::result(&task, assignment);
             result.unread_dispatch = unread_dispatch;
             let result = self.complete_task(&mut store, receipt, &result, changes)?;
+            effects.closing_ci_read = self.closing_ci_read(request, &result);
             if let Some(allowed) = &allowed {
                 self.approvals.consume(self, allowed);
             }
@@ -1293,6 +1302,22 @@ impl Service {
             return Ok(result);
         }
         Err(chain::conflict("changed"))
+    }
+
+    pub(super) fn closing_ci_read(
+        &self,
+        request: &Request,
+        result: &JsonObject,
+    ) -> Option<tasks::ci_receipts::ClosingRead> {
+        match request {
+            Request::TaskClose(_) => self
+                .ci_receipts
+                .closing_read(result.get("task").into_iter()),
+            Request::MergeRecord(_) => self
+                .ci_receipts
+                .closing_read(result.get("tasks")?.as_array()?.iter()),
+            _ => None,
+        }
     }
 
     pub(super) fn spawn_closed_task_reap(

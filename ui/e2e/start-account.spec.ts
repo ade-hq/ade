@@ -173,11 +173,20 @@ type Setup = FixtureBuild & {
   control?: true;
   /** The model lists, by account id. Without them the core cannot give any. */
   models?: Record<string, Result<"account.model_options">>;
+  automaticPlan?: Preview;
+  usageLimits?: Result<"usage.limits">;
 };
 
 function bridge(setup: Setup) {
   localStorage.setItem("ade.ui.language.v1", setup.language);
   const at = new Date().toISOString();
+  const usagePeriod = {
+    as_of: at,
+    from: new Date(Date.parse(at) - 7 * 24 * 3_600_000).toISOString(),
+    to: at,
+    coverage: { model_filter_ignored: false, clients: [] },
+    rates: [],
+  };
   const epoch = "01a254bc-f780-7008-8006-5eed00000485";
   const core = {
     build: setup.build,
@@ -215,6 +224,7 @@ function bridge(setup: Setup) {
   const refusals = [...(setup.refusals ?? [])];
   /** Every request that changes a role or anything else, in order. */
   const changes: { op: string; args: unknown }[] = [];
+  const chargeReads: unknown[] = [];
   const previewed: unknown[] = [];
   const held: (() => void)[] = [];
   const callbacks = new Map<number, (message: unknown) => void>();
@@ -239,6 +249,7 @@ function bridge(setup: Setup) {
     // A change carries its operation id; a role's saved settings go without one.
     if (frame.op_id || /^role\.(set|recovery\.set)/.test(op))
       changes.push({ op, args });
+    if (op === "account.read_limits") chargeReads.push(args);
     if (op === "account.plan.preview") previewed.push(args);
     const result = (value: object) =>
       send({ t: "res", id, ev: 1, ok: true, result: value });
@@ -263,6 +274,52 @@ function bridge(setup: Setup) {
         return result({ root: "/projects", projects: [setup.project] });
       case "account.list":
         return result({ accounts: setup.accounts });
+      case "usage.limits":
+        return result(
+          setup.usageLimits ?? {
+            as_of: at,
+            fresh_ms: 600_000,
+            next_change_at: null,
+            accounts: [],
+          },
+        );
+      case "usage.spend": {
+        const { by, period } = args as Args<"usage.spend">;
+        return result({
+          ...usagePeriod,
+          by,
+          period,
+          total: {
+            tokens: {
+              input_tokens: 0,
+              cache_write_tokens: 0,
+              cache_read_tokens: 0,
+              output_tokens: 0,
+              reasoning_tokens: 0,
+            },
+            counted_tokens: 0,
+            sessions: 0,
+            equivalent: {
+              state: "none",
+              amount_micros: 0,
+              currency: "USD",
+              unpriced_tokens: 0,
+              lower_bound: false,
+            },
+          },
+          rows: [],
+          unallocated: [],
+        } satisfies Result<"usage.spend">);
+      }
+      case "usage.models": {
+        const { period } = args as Args<"usage.models">;
+        return result({
+          ...usagePeriod,
+          period,
+          models: [],
+          outcomes: { state: "unavailable", reason: "no_task_journal" },
+        } satisfies Result<"usage.models">);
+      }
       case "terminal.list": {
         const { past_sessions } = args as Args<"terminal.list">;
         const sessions = past_sessions && setup.past?.[past_sessions.client];
@@ -316,7 +373,12 @@ function bridge(setup: Setup) {
           limits: [],
         });
       case "account.plan.preview": {
-        const { session } = args as { session?: "new" | "resume" };
+        const { session, target } = args as {
+          session?: "new" | "resume";
+          target?: string;
+        };
+        if (target === "automatic_accounts" && setup.automaticPlan)
+          return result(setup.automaticPlan);
         const name = () => result(previews[session ?? "new"]);
         const { role_id } = args as { role_id?: string };
         const ofRole = setup.byRole?.[role_id ?? ""];
@@ -484,6 +546,7 @@ function bridge(setup: Setup) {
   Object.assign(window, {
     isTauri: true,
     ADE_CHANGES: () => changes,
+    ADE_CHARGE_READS: () => chargeReads,
     ADE_PREVIEWED: () => previewed,
     ADE_REFUSE_PLAN: (refused: boolean) => {
       planRefused = refused;
@@ -530,6 +593,7 @@ function bridge(setup: Setup) {
                   "accounts",
                   "account_plan",
                   "agents",
+                  ...(setup.usageLimits ? ["usage"] : []),
                   ...(setup.control ? ["control"] : []),
                   ...(setup.models ? ["account_model_catalog"] : []),
                 ],
@@ -556,7 +620,17 @@ async function open(
     Pick<Setup, "byRole" | "named" | "models" | "secondPlanRead" | "resolves"> &
     Pick<Setup, "byClient" | "past" | "unplanned" | "control" | "planOf"> &
     Pick<Setup, "planStays" | "unusable"> &
-    Partial<Pick<Setup, "project" | "accounts" | "roles" | "terminal">>,
+    Partial<
+      Pick<
+        Setup,
+        | "project"
+        | "accounts"
+        | "roles"
+        | "terminal"
+        | "automaticPlan"
+        | "usageLimits"
+      >
+    >,
   /** A tab of the project, or the common «Агенты». */
   tab: "terminals" | "agents" | "common list" = "terminals",
   running = true,
@@ -6438,6 +6512,71 @@ function resolvedLaunch(
   };
 }
 
+test(
+  "ADE-1021 the launch-order account shows its saved quota in the single-agent form",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const next: Common_Account = {
+      ...claude,
+      kind: "subscription",
+      sign_in: { ...claude.sign_in, method: "claude.ai", state: "signed_in" },
+      limits: {
+        source: "claude_usage_control",
+        verdict: "room",
+        read_at: new Date().toISOString(),
+        windows: [
+          {
+            name: "seven_day",
+            used_percent: 10,
+            resets_at: null,
+            window_minutes: 10_080,
+            reached: false,
+          },
+        ],
+      },
+    };
+    await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: byPlan,
+        unplanned: true,
+        resolves: true,
+        control: true,
+        project: { ...teamProject, agent_mode: "single" },
+        accounts: [next],
+        roles: [],
+        terminal: terminals[1]!,
+      },
+      "agents",
+    );
+    await page.goto(`/?project=${teamProject.id}`);
+    const text = ru.terminal.single;
+    await page.getByRole("button", { name: text.open, exact: true }).click();
+    const form = page.locator(".single-agent-start");
+    const client = form.getByRole("combobox", {
+      name: text.client,
+      exact: true,
+    });
+    await client.click();
+    await page
+      .getByRole("option", { name: "Claude Code", exact: true })
+      .click();
+    const field = form.getByRole("combobox", {
+      name: text.account,
+      exact: true,
+    });
+    const label = text.launchOrderAccount(next.label);
+    const quota = `Сейчас: ${next.label}, осталось 90 % недели`;
+    await expect(field).toHaveText(label);
+    await expect(field).toHaveAccessibleDescription(quota);
+    await field.click();
+    const option = page.getByRole("option", { name: label, exact: true });
+    await expect(option).toHaveAccessibleDescription(quota);
+  },
+);
+
 const legacyKey: Common_Account = {
   ...planned,
   kind: "api_key",
@@ -6479,6 +6618,158 @@ function savedLegacyRole(terminal: Common_Terminal) {
     title: terminal.title,
   } satisfies Common_AdapterRole;
 }
+
+test(
+  "ADE-1021 opens a project terminal without a surcharge notice",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const view = await open(page, "en", 800, {
+      previews: byPlan,
+      accounts: [legacyIncluded, { ...planned, overage: "none" }],
+    });
+    const header = page.locator(".role-tab-header");
+    await expect(
+      header.getByRole("button", { name: view.role.more, exact: true }),
+    ).toBeVisible();
+    await expect(
+      header.getByRole("button", {
+        name: en.accounts.extraCharges.check,
+        exact: true,
+      }),
+    ).toHaveCount(0);
+    await expect(header.locator(".role-launch-cost")).toHaveCount(0);
+  },
+);
+
+test(
+  "ADE-1021 Check reads the named account before asking the person",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "Both engines must render the Start warning after the native charges dialog closes.",
+    },
+  },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const terminal = legacyStopped(false);
+    const unchecked: Common_Account = {
+      ...legacyIncluded,
+      overage: "unknown",
+    };
+    const other: Common_Account = {
+      ...unchecked,
+      id: planned.id,
+      label: planned.label,
+    };
+    const view = await open(
+      page,
+      "en",
+      390,
+      {
+        previews: byPlan,
+        unplanned: true,
+        terminal,
+        accounts: [unchecked, other],
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(unchecked, "client_default"),
+    );
+    await releaseAnswers(page);
+    await expect(
+      page.getByText(
+        `Not checked: whether “${unchecked.label}” charges extra once the plan's limit is used up.`,
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await holdAnswers(page, "account.read_limits");
+    await page.getByRole("button", { name: "Check", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await answerIsLate(page);
+    await expect(
+      dialog.getByRole("group", { name: unchecked.label, exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      dialog.getByText(en.core.launchAccount.checkingCharges),
+    ).toBeVisible();
+    await answerWith(page, "account.read_limits", {
+      account_id: unchecked.id,
+      reading: null,
+    } satisfies Result<"account.read_limits">);
+    await releaseAnswers(page);
+    await expect(
+      dialog.getByRole("group", { name: unchecked.label, exact: true }),
+    ).toBeVisible();
+    await expect(
+      dialog.getByRole("group", { name: other.label, exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      dialog.getByRole("radio", {
+        name: en.accounts.extraCharges.answers.unknown,
+      }),
+    ).toBeChecked();
+    const chargeReads = () =>
+      page.evaluate(() =>
+        (
+          window as unknown as { ADE_CHARGE_READS: () => unknown[] }
+        ).ADE_CHARGE_READS(),
+      );
+    expect(await chargeReads()).toEqual([{ account_id: unchecked.id }]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await holdAnswers(page, "account.read_limits");
+    await page.getByRole("button", { name: "Check", exact: true }).click();
+    await answerIsLate(page);
+    const checkedAt = new Date().toISOString();
+    const checked: Common_Account = {
+      ...unchecked,
+      overage: "possible",
+      extra_charges: {
+        source: "codex_credits",
+        checked_at: checkedAt,
+        last_known: {
+          checked_at: checkedAt,
+          source: "codex_credits",
+          overage: "possible",
+        },
+      },
+    };
+    await publishEvent(page, "account.updated", 10, { account: checked });
+    await releaseAnswers(page);
+    await expect(
+      dialog.getByText(en.accounts.extraCharges.creditsMayBeSpent(checkedAt)),
+    ).toBeVisible();
+    await expect(dialog.getByRole("radio")).toHaveCount(0);
+    expect(await chargeReads()).toEqual([
+      { account_id: unchecked.id },
+      { account_id: unchecked.id },
+    ]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    const header = page.locator(".role-tab-header");
+    const cost = header.locator(".role-launch-cost");
+    await expect(cost).toHaveText(view.words.overagePossible(unchecked.label));
+    await expect(header).toBeFocused();
+
+    for (const [sequence, extra_charges] of [
+      [11, { ask_codex_top_up: true }],
+      [12, { codex_top_up: "dont_know" }],
+    ] as const) {
+      await publishEvent(page, "account.updated", sequence, {
+        account: { ...unchecked, extra_charges } satisfies Common_Account,
+      });
+      await expect(cost).toHaveText(view.words.overageUnknown(unchecked.label));
+    }
+    expect(await view.changes()).toEqual([]);
+  },
+);
 
 test(
   "ADE-913 resolves a legacy saved role before first Start and sends the shown account",
@@ -7327,7 +7618,7 @@ test(
     } satisfies Common_Account;
     await publishEvent(page, "account.updated", 800, { account: renamed });
     await expect(start).toHaveAccessibleDescription(
-      `${view.words.startsOn(renamed.label, view.words.defaultAccount)} ${view.words.overageStart}`,
+      `${view.words.startsOn(renamed.label, view.words.defaultAccount)} ${view.words.overagePossible(renamed.label)}`,
     );
     await start.click();
     await expect
@@ -7848,3 +8139,945 @@ test.describe("ADE-1019 account quota", () => {
     await shot(page, { path: info.outputPath("ade-1019-handover-en-800.png") });
   });
 });
+
+test.describe("ADE-1055 quota rounding", () => {
+  test.use({ timezoneId: "UTC" });
+
+  const readAt = "2026-12-27T14:07:00.000Z";
+  const resetsAt = "2026-12-31T08:00:00.000Z";
+  const week = {
+    name: "seven_day",
+    used_percent: 42.5,
+    reached: false,
+    resets_at: resetsAt,
+    window_minutes: 10_080,
+  };
+  const measured: Common_Account = {
+    ...own,
+    label: "Cedar",
+    kind: "subscription",
+    limits: {
+      source: "codex_app_server",
+      verdict: "room",
+      read_at: readAt,
+      windows: [week],
+    },
+  };
+  const spent: Common_Account = {
+    ...planned,
+    label: "Juniper",
+    kind: "subscription",
+    limits: {
+      source: "codex_app_server",
+      verdict: "full",
+      read_at: readAt,
+      windows: [{ ...week, used_percent: 100, reached: true }],
+    },
+  };
+  const unknown: Common_Account = {
+    ...chosen,
+    label: "Willow",
+    kind: "subscription",
+    limits: null,
+  };
+  const options = [measured, spent, unknown];
+  const usageFor = (
+    accounts: readonly Common_Account[],
+  ): Result<"usage.limits"> => ({
+    as_of: readAt,
+    fresh_ms: 600_000,
+    next_change_at: null,
+    accounts: accounts.map(({ id, client, label, kind, limits }) => ({
+      account_id: id,
+      client,
+      label,
+      kind,
+      is_default: id === measured.id,
+      sign_in: "configured",
+      place: id === measured.id ? "bound" : "allowed",
+      reading: limits
+        ? {
+            state: "fresh",
+            source: limits.source,
+            read_at: readAt,
+            completeness: "complete",
+            headline: week.name,
+            windows: limits.windows.map((window) => ({
+              ...window,
+              class: "week",
+              state: "current",
+              ends_at: resetsAt,
+              ends_by: "reset",
+            })),
+          }
+        : { state: "none", why: "no_reading" },
+      projects: [
+        {
+          project_id: teamProject.id,
+          name: teamProject.name,
+          relations:
+            id === measured.id ? ["allowed", "bound", "used"] : ["allowed"],
+          ...(id === measured.id
+            ? {
+                share: {
+                  limit_percent: null,
+                  gate: {
+                    state: "none",
+                    percent: null,
+                    window: week.name,
+                    resets_at: resetsAt,
+                  },
+                  basis: "observed",
+                  inferred_end: false,
+                  attributed_percent: 17,
+                },
+              }
+            : {}),
+        },
+      ],
+    })),
+  });
+  const activePreview = (
+    account: Common_Account,
+    window: typeof week,
+    transition: "start" | "resume",
+  ): Preview => ({
+    ...preview(account, transition),
+    active: { account_id: account.id, client: account.client },
+    limits: [
+      {
+        account_id: account.id,
+        gates: [
+          {
+            kind: "project_share",
+            limit_percent: 30,
+            gate: {
+              state: "under",
+              percent: 24,
+              window: window.name,
+              resets_at: window.resets_at,
+            },
+            vendor_percent: Math.floor(window.used_percent),
+          },
+        ],
+      },
+    ],
+  });
+  const scene = {
+    accounts: options,
+    planOf: options,
+    usageLimits: usageFor(options),
+    previews: {
+      new: activePreview(measured, week, "start"),
+      resume: activePreview(measured, week, "resume"),
+    },
+  };
+
+  const frames = process.env.ADE_1055_FRAMES === "1";
+  const languages = frames ? (["ru", "en"] as const) : (["en"] as const);
+  const widths = frames ? [390, 1200] : [390];
+  for (const language of languages)
+    for (const width of widths)
+      test(
+        `one reading of 42.5% used shows 57% left in the ring, Limits, account list and plan (${language}, ${width})`,
+        {
+          tag: "@webkit",
+          annotation: [
+            {
+              type: "why-widths",
+              description:
+                "The hosted frame capture shows both phone and desktop layouts. The regular suite runs one width.",
+            },
+            {
+              type: "why-languages",
+              description:
+                "The hosted frame capture shows the two approved translations. The regular suite runs one language.",
+            },
+          ],
+        },
+        async ({ page }, info) => {
+          await page.clock.setFixedTime(new Date(readAt));
+          await open(page, language, width, scene, "agents");
+          const words = catalogs[language];
+          const amount = language === "ru" ? "57 %" : "57%";
+          const left = language === "ru" ? "осталось 57 %" : "57% left";
+          const listHint =
+            language === "ru" ? "Осталось: неделя 57 %" : "Left: week 57%";
+          const ringName =
+            language === "ru"
+              ? "Неделя, осталось 57 %, сброс 31 дек., 08:00"
+              : "Week, 57% left, resets Dec 31, 08:00";
+          const capture = async (view: string) => {
+            if (frames)
+              await shot(page, {
+                path: info.outputPath(
+                  `ade-1055-${view}-${language}-${width}.png`,
+                ),
+                animations: "disabled",
+              });
+          };
+
+          await page.goto(`/?project=${teamProject.id}`);
+          const ring = page
+            .getByRole("region", { name: words.overview.limits.title })
+            .locator(`[data-account="${measured.id}"]`)
+            .getByRole("img", { name: ringName, exact: true });
+          await expect(ring).toHaveCount(1);
+          await expect(ring.locator(".ov-limit-value")).toHaveText(amount);
+          await expect(ring.locator(".ov-limit-fill")).toHaveAttribute(
+            "stroke-dasharray",
+            "57.5 100",
+          );
+          await ring.scrollIntoViewIfNeeded();
+          await capture("project-overview");
+
+          await page.goto("/?section=limits");
+          const row = page.locator(
+            `:is(.usage-account-summary, .usage-line)[data-account="${measured.id}"]`,
+          );
+          const line = `[data-window="${week.name}"] .usage-percent`;
+          await expect(row.locator(line)).toHaveText(left);
+          const spentReset = page.locator(
+            `[data-account="${spent.id}"] [data-window="${week.name}"] .usage-window-text`,
+          );
+          await expect(spentReset).toHaveText(
+            language === "ru"
+              ? "исчерпан, сброс 31 дек., 08:00"
+              : "used up, resets Dec 31, 08:00",
+          );
+          if (width === 390) {
+            const reset = await spentReset.evaluate((element) => ({
+              text: element.scrollWidth,
+              box: element.clientWidth,
+            }));
+            expect(reset.text).toBeLessThanOrEqual(reset.box);
+          }
+          await capture("limits");
+          await row.locator("[data-usage-row]").click();
+          const detail = page.locator(".usage-account-detail");
+          await expect(detail.locator(line)).toHaveText(left);
+          await detail.scrollIntoViewIfNeeded();
+          await capture("limits-expanded");
+
+          await page.goto(`/?project=${teamProject.id}&tab=agents`);
+          await page
+            .getByRole("button", { name: words.team.roster.add, exact: true })
+            .click();
+          const form = page.getByRole("form", {
+            name: words.team.roleForm.title,
+          });
+          await form
+            .getByRole("radio", {
+              name: words.team.roleForm.areas.design,
+              exact: true,
+            })
+            .check();
+          await form
+            .getByRole("combobox", {
+              name: words.terminal.single.account,
+              exact: true,
+            })
+            .click();
+          const option = page
+            .getByRole("listbox", { name: words.terminal.single.account })
+            .getByRole("option", { name: measured.label, exact: true });
+          await expect(option.locator(".dropdown-option-hint")).toHaveText(
+            listHint,
+          );
+          await expect(option).toHaveAccessibleDescription(listHint);
+          await capture("account-list");
+
+          await page.goto(
+            `/?project=${teamProject.id}&tab=terminals&terminal=${workerTerminal}`,
+          );
+          await expect(
+            page
+              .locator(".account-plan-usage")
+              .getByText(
+                language === "ru"
+                  ? "У аккаунта осталось 57 % (неделя)"
+                  : "Account has 57% left (week)",
+                { exact: true },
+              ),
+          ).toBeVisible();
+        },
+      );
+
+  test(
+    "ADE-1055 the role and plan show the Sonnet window below 1% even when Opus is spent",
+    {
+      annotation: {
+        type: "why-engines",
+        description:
+          "The compact role details and plan text must remain readable in desktop Chromium and on phones in WebKit.",
+      },
+    },
+    async ({ page }, info) => {
+      const sonnet = {
+        ...week,
+        name: "seven_day_sonnet",
+        model: "Sonnet",
+        window_minutes: 10_080,
+        used_percent: 99.6,
+      };
+      const scopedAccount: Common_Account = {
+        ...claude,
+        label: "Aspen",
+        kind: "subscription",
+        limits: {
+          source: "claude_usage_command",
+          read_at: readAt,
+          verdict: "room",
+          windows: [
+            { ...week, used_percent: 42.5 },
+            sonnet,
+            {
+              ...week,
+              name: "seven_day_opus",
+              model: "Opus",
+              used_percent: 100,
+              reached: true,
+            },
+          ],
+        },
+      };
+      const source = terminals[0]!;
+      const agent = source.agent!;
+      const model = "claude-sonnet-4-6";
+      const scopedPreview = (transition: "start" | "resume") => {
+        const answer = activePreview(scopedAccount, sonnet, transition);
+        return { ...answer, next: { ...answer.next!, model } };
+      };
+      const saved = roles.find((role) => role.id === agent.role_id)!;
+      await page.clock.setFixedTime(new Date(readAt));
+      await open(page, "ru", 390, {
+        accounts: [scopedAccount],
+        planOf: [scopedAccount],
+        roles: [{ ...saved, model }],
+        previews: {
+          new: scopedPreview("start"),
+          resume: scopedPreview("resume"),
+        },
+        terminal: {
+          ...source,
+          state: "running",
+          accounts: [
+            {
+              client: scopedAccount.client,
+              account_id: scopedAccount.id,
+              resolved_by: "explicit",
+            },
+          ],
+          agent: {
+            ...agent,
+            client: scopedAccount.client,
+            model,
+            state: "waiting_input",
+            limit: null,
+            notes: [],
+          },
+        },
+      });
+      const plan = page.locator(".account-plan-usage");
+      const left = plan.getByText(
+        "У аккаунта осталось меньше 1 % (неделя, Sonnet)",
+        {
+          exact: true,
+        },
+      );
+      await expect(left).toBeVisible();
+      await expect(
+        plan.getByText(
+          "Израсходовано 24 % при пределе проекта 30 % (неделя, Sonnet)",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      if (process.env.ADE_1055_REVIEW_FRAMES === "1") {
+        await left.scrollIntoViewIfNeeded();
+        await shot(page, {
+          path: info.outputPath("ade-1055-plan-scoped-ru-390.png"),
+          animations: "disabled",
+        });
+      }
+      await expect(
+        page
+          .locator(".role-tab-facts")
+          .getByText("неделя (Sonnet): осталось меньше 1 %", { exact: true }),
+      ).toBeVisible();
+      if (process.env.ADE_1055_REVIEW_FRAMES === "1") {
+        await shot(page, {
+          path: info.outputPath("ade-1055-role-header-scoped-ru-390.png"),
+          animations: "disabled",
+        });
+      }
+    },
+  );
+
+  const toneAccounts = [
+    { account: measured, left: 12, tone: "warn" },
+    { account: unknown, left: 4, tone: "danger" },
+    { account: spent, left: 0, tone: "danger" },
+  ] as const;
+  const accounts = toneAccounts.map(({ account, left }): Common_Account => ({
+    ...account,
+    limits: {
+      source: "codex_app_server",
+      verdict: left === 0 ? "full" : "room",
+      read_at: readAt,
+      windows: [{ ...week, used_percent: 100 - left, reached: left === 0 }],
+    },
+  }));
+  const toneScene = {
+    ...scene,
+    accounts,
+    planOf: accounts,
+    usageLimits: usageFor(accounts),
+  };
+
+  async function expectTone(
+    target: Locator,
+    property: "color" | "background-color" | "stroke",
+    value: string,
+  ) {
+    const color = await target.evaluate((element, value) => {
+      const probe = document.createElement("span");
+      probe.hidden = true;
+      probe.style.color = value;
+      element.ownerDocument.body.append(probe);
+      const color = getComputedStyle(probe).color;
+      probe.remove();
+      return color;
+    }, value);
+    await expect(target).toHaveCSS(property, color);
+  }
+
+  test(
+    "ADE-1055 Limits shows a visible danger bar at one percent left",
+    {
+      annotation: {
+        type: "why-engines",
+        description:
+          "Both engines must render the minimum visible fill on a phone.",
+      },
+    },
+    async ({ page }) => {
+      const low: Common_Account = {
+        ...measured,
+        limits: {
+          source: "codex_app_server",
+          verdict: "room",
+          read_at: readAt,
+          windows: [{ ...week, used_percent: 99 }],
+        },
+      };
+      const accounts = [low, spent];
+      await page.clock.setFixedTime(new Date(readAt));
+      await open(
+        page,
+        "ru",
+        390,
+        {
+          ...scene,
+          accounts,
+          planOf: accounts,
+          usageLimits: usageFor(accounts),
+        },
+        "agents",
+      );
+      await page.goto("/?section=limits");
+      const row = (id: string) =>
+        page.locator(`.usage-account-summary[data-account="${id}"]`);
+      const remaining = row(low.id);
+      await expect(remaining.locator(".usage-percent")).toHaveText(
+        "осталось 1 %",
+      );
+      const fill = remaining.locator(".ov-bar-fill");
+      await expectTone(fill, "background-color", "var(--danger)");
+      const width = await fill.evaluate(
+        (element) => element.getBoundingClientRect().width,
+      );
+      expect(width, "the 1% fill is at least 4px wide").toBeGreaterThanOrEqual(
+        4,
+      );
+      await expect(row(spent.id).locator(".ov-bar-fill")).toHaveCSS(
+        "width",
+        "0px",
+      );
+    },
+  );
+
+  test("ADE-1055 Limits has an empty danger bar and consistent warning colours @webkit", async ({
+    page,
+  }, info) => {
+    await page.clock.setFixedTime(new Date(readAt));
+    await open(page, "ru", 390, toneScene, "agents");
+    await page.goto("/?section=limits");
+    const row = (id: string) =>
+      page.locator(`.usage-account-summary[data-account="${id}"]`);
+    const exhausted = row(spent.id);
+    const bar = exhausted.locator(".ov-bar");
+    await expect(bar.locator(".ov-bar-fill")).toHaveCSS("width", "0px");
+    await expectTone(
+      bar,
+      "background-color",
+      "color-mix(in srgb, var(--danger) 40%, transparent)",
+    );
+    const note = exhausted.getByText("исчерпан", { exact: true });
+    await expect(note).toBeVisible();
+    await expectTone(note, "color", "var(--danger)");
+    await expect(exhausted.locator(".usage-window-text")).toHaveText(
+      "исчерпан, сброс 31 дек., 08:00",
+    );
+    for (const { account, left, tone } of toneAccounts.slice(0, 2)) {
+      const limit = row(account.id);
+      await expect(limit.locator(".usage-percent")).toHaveText(
+        `осталось ${left} %`,
+      );
+      await expectTone(
+        limit.locator(".ov-bar-fill"),
+        "background-color",
+        `var(--${tone})`,
+      );
+    }
+    await shot(page, {
+      path: info.outputPath("ade-1055-quota-tones-limits-ru-390.png"),
+      animations: "disabled",
+    });
+    await row(measured.id).locator("[data-usage-row]").click();
+    await expect(page.locator(".usage-account-detail")).toContainText(
+      /расход за 30\u00a0д/u,
+    );
+  });
+
+  test("ADE-1055 the account plan has an empty danger ring and consistent warning colours @webkit", async ({
+    page,
+  }, info) => {
+    await page.clock.setFixedTime(new Date(readAt));
+    await open(page, "ru", 390, toneScene, "agents");
+    await page.goto(
+      `/?project=${teamProject.id}&tab=settings#project-account-plan`,
+    );
+    const plan = page.locator("#project-account-plan");
+    const ring = (id: string) =>
+      plan.locator(`[data-account="${id}"] .ov-limit-window`);
+    const exhausted = ring(spent.id);
+    await expect(exhausted).toHaveAccessibleName(
+      "Неделя, исчерпан, сброс 31 дек., 08:00",
+    );
+    const fill = exhausted.locator(".ov-limit-fill");
+    await expect(fill).toHaveAttribute("stroke-dasharray", "0 100");
+    await expect(fill).toHaveCSS("visibility", "hidden");
+    const track = exhausted.locator(".ov-limit-track");
+    await expect(track).toHaveCSS("stroke-opacity", "0.4");
+    await expectTone(track, "stroke", "var(--danger)");
+    await expectTone(
+      exhausted.getByText(/^исчерпан$/),
+      "color",
+      "var(--danger)",
+    );
+    for (const { account, left, tone } of toneAccounts.slice(0, 2)) {
+      const limit = ring(account.id);
+      await expect(limit.locator(".ov-limit-value")).toHaveText(`${left} %`);
+      await expectTone(
+        limit.locator(".ov-limit-fill"),
+        "stroke",
+        `var(--${tone})`,
+      );
+    }
+    await ring(measured.id).scrollIntoViewIfNeeded();
+    await shot(page, {
+      path: info.outputPath("ade-1055-quota-tones-plan-ru-390.png"),
+      animations: "disabled",
+      fullPage: true,
+    });
+
+    await page.goto(`/?project=${teamProject.id}`);
+    const overview = page.getByRole("region", {
+      name: ru.overview.limits.title,
+    });
+    await overview
+      .getByRole("button", {
+        name: ru.team.tasks.showAll(accounts.length),
+        exact: true,
+      })
+      .click();
+    const spentWord = overview
+      .locator(`[data-account="${spent.id}"] .ov-limit-window`)
+      .getByText("исчерпан", { exact: true });
+    await expect(spentWord).toBeVisible();
+    await expectTone(spentWord, "color", "var(--danger)");
+  });
+});
+
+test("ADE-1021 the plan has one Check when its automatic and move previews name the same account @webkit", async ({
+  page,
+}) => {
+  await addLateAnswers(page);
+  const now = Date.now();
+  const readAt = new Date(now).toISOString();
+  const resetsAt = new Date(now + 60 * 60 * 1000).toISOString();
+  const active = { ...own, kind: "subscription", overage: "none" } as const;
+  const spare = {
+    ...planned,
+    label: "Willow",
+    kind: "subscription",
+    overage: "unknown",
+    extra_charges: undefined,
+  } as const;
+  const blocked: Preview = {
+    ...preview(null, "resume"),
+    active: { account_id: active.id, client: active.client },
+    charge_check: { account_id: spare.id, remaining_percent: 90 },
+    reason: "metered",
+  };
+  await open(page, "en", 390, {
+    accounts: [active, spare],
+    planOf: [active, spare],
+    previews: { new: blocked, resume: blocked },
+    automaticPlan: {
+      ...preview(null, "start"),
+      automatic_accounts: [
+        { account_id: active.id, reason: null, charge_note: null },
+        { account_id: spare.id, reason: "metered", charge_note: "unchecked" },
+      ],
+    },
+    usageLimits: {
+      as_of: readAt,
+      fresh_ms: 600_000,
+      next_change_at: null,
+      accounts: [
+        {
+          account_id: active.id,
+          client: active.client,
+          label: active.label,
+          kind: active.kind,
+          is_default: true,
+          sign_in: "configured",
+          place: "bound",
+          projects: [
+            {
+              project_id: teamProject.id,
+              name: teamProject.name,
+              relations: ["bound", "allowed"],
+            },
+          ],
+          reading: {
+            state: "fresh",
+            source: "codex_app_server",
+            read_at: readAt,
+            completeness: "complete",
+            headline: "seven_day",
+            windows: [
+              {
+                name: "seven_day",
+                class: "week",
+                state: "current",
+                used_percent: 95,
+                reached: false,
+                resets_at: resetsAt,
+                window_minutes: 10_080,
+                ends_at: resetsAt,
+                ends_by: "reset",
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+  await page.goto(
+    `/?project=${teamProject.id}&tab=settings#project-account-plan`,
+  );
+  const plan = page.locator("#project-account-plan");
+  await expect(
+    plan.getByText(
+      "90% is left on “Willow”. adehq needs to check extra charges before moving there.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  const check = plan.getByRole("button", {
+    name: en.accounts.extraCharges.check,
+    exact: true,
+  });
+  await expect(check).toHaveCount(1);
+  await holdAnswers(page, "account.read_limits");
+  await check.click();
+  await answerIsLate(page);
+  await answerWith(page, "account.read_limits", {
+    account_id: spare.id,
+    reading: null,
+  } satisfies Result<"account.read_limits">);
+  await releaseAnswers(page);
+  await expect(
+    page
+      .getByRole("dialog")
+      .getByRole("group", { name: spare.label, exact: true }),
+  ).toBeVisible();
+  const reads = await page.evaluate(() =>
+    (
+      window as unknown as { ADE_CHARGE_READS: () => unknown[] }
+    ).ADE_CHARGE_READS(),
+  );
+  expect(reads).toEqual([{ account_id: spare.id }]);
+});
+
+// ADE-1021: one 390 px frame in each language for each answer to the same named check.
+for (const overage of ["possible", "none"] as const) {
+  for (const language of ["ru", "en"] as const) {
+    test(`ADE-1021 move notice after ${overage} ${language}`, async ({
+      page,
+    }, info) => {
+      await addLateAnswers(page);
+      const words = catalogs[language];
+      const checkedAt = new Date().toISOString();
+      const active: Common_Account = {
+        ...own,
+        label: "Juniper",
+        overage: "none",
+        limits: {
+          source: "codex_app_server",
+          verdict: "room",
+          read_at: checkedAt,
+          windows: [
+            {
+              name: "seven_day",
+              used_percent: 99,
+              resets_at: until,
+              window_minutes: 10_080,
+              reached: false,
+            },
+          ],
+        },
+      };
+      const spare: Common_Account = {
+        ...planned,
+        label: "Willow",
+        overage: "unknown",
+        extra_charges: undefined,
+      };
+      const binding = { account_id: active.id, client: active.client };
+      const blocked: Preview = {
+        ...preview(null, "resume"),
+        active: binding,
+        reason: "metered",
+        skipped: [{ account_id: spare.id, reason: "metered" }],
+        charge_check: { account_id: spare.id, remaining_percent: 90 },
+      };
+      const view = await open(page, language, 390, {
+        accounts: [active, spare],
+        planOf: [active, spare],
+        previews: { new: blocked, resume: blocked },
+      });
+      const notices = page.locator(".role-tab-limit");
+      const check = notices.getByRole("button", {
+        name: words.accounts.extraCharges.check,
+        exact: true,
+      });
+      await holdAnswers(page, "account.read_limits");
+      await check.click();
+      await answerIsLate(page);
+      await answerWith(page, "account.read_limits", {
+        account_id: spare.id,
+        reading: null,
+      } satisfies Result<"account.read_limits">);
+      await answerWith(page, "account.plan.preview", {
+        ...preview(overage === "none" ? spare : null, "resume"),
+        active: binding,
+        reason: overage === "possible" ? "metered" : null,
+        skipped:
+          overage === "possible"
+            ? [
+                {
+                  account_id: spare.id,
+                  reason: "metered",
+                  remaining_percent: 90,
+                },
+              ]
+            : [],
+      } satisfies Preview);
+      await publishEvent(page, "account.updated", 10, {
+        account: {
+          ...spare,
+          overage,
+          extra_charges: {
+            source: "codex_credits",
+            checked_at: checkedAt,
+            last_known: {
+              checked_at: checkedAt,
+              source: "codex_credits",
+              overage,
+            },
+          },
+        } satisfies Common_Account,
+      });
+      await releaseAnswers(page);
+      const dialog = page.getByRole("dialog");
+      await expect(
+        dialog.getByText(
+          overage === "possible"
+            ? words.accounts.extraCharges.creditsMayBeSpent(checkedAt)
+            : words.accounts.extraCharges.checked(checkedAt),
+        ),
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+
+      const line =
+        overage === "none"
+          ? language === "ru"
+            ? "Продолжится на «Willow»"
+            : "Continues on “Willow”"
+          : language === "ru"
+            ? "Лимит «Juniper» почти кончился. На «Willow» осталось 90 %, но возможна доплата."
+            : "The limit on “Juniper” is nearly used up. 90% is left on “Willow”, but extra charges are possible.";
+      const notice = notices.getByText(line, { exact: true });
+      await expect(notice).toBeInViewport({ ratio: 1 });
+      await expect(check).toHaveCount(0);
+      expect(await view.changes()).toEqual([]);
+      await shot(page, {
+        path: info.outputPath(`ade-1021-${language}-390-move-${overage}.png`),
+      });
+    });
+  }
+}
+
+function moveCheckReviewScene() {
+  const active: Common_Account = {
+    ...own,
+    label: "Juniper",
+    overage: "none",
+    limits: {
+      source: "codex_app_server",
+      verdict: "room",
+      read_at: new Date().toISOString(),
+      windows: [
+        {
+          name: "seven_day",
+          used_percent: 99,
+          resets_at: until,
+          window_minutes: 10_080,
+          reached: false,
+        },
+      ],
+    },
+  };
+  const spare: Common_Account = {
+    ...planned,
+    label: "Willow",
+    overage: "unknown",
+    extra_charges: undefined,
+  };
+  const blocked: Preview = {
+    ...preview(null, "resume"),
+    active: { account_id: active.id, client: active.client },
+    reason: "metered",
+    skipped: [{ account_id: spare.id, reason: "metered" }],
+    charge_check: { account_id: spare.id, remaining_percent: 90 },
+  };
+  return { active, spare, blocked };
+}
+
+test(
+  "ADE-1021 an expired program warning offers Check again for its measured spare",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The move notice and its Check button must return on desktop and phone.",
+    },
+  },
+  async ({ page }) => {
+    const { active, spare, blocked } = moveCheckReviewScene();
+    const checkedAt = new Date(Date.now() - 6 * 60_000).toISOString();
+    const stale: Common_Account = {
+      ...spare,
+      overage: "possible",
+      extra_charges: {
+        source: "codex_credits",
+        last_known: {
+          source: "codex_credits",
+          checked_at: checkedAt,
+          overage: "possible",
+        },
+      },
+    };
+    const fresh = {
+      ...stale,
+      extra_charges: {
+        ...stale.extra_charges,
+        checked_at: new Date().toISOString(),
+      },
+    };
+    await addLateAnswers(page);
+    await open(page, "en", 390, {
+      accounts: [active, fresh],
+      planOf: [active, fresh],
+      previews: { new: blocked, resume: blocked },
+    });
+    const notice = page.locator(".role-tab-limit");
+    const check = notice.getByRole("button", {
+      name: en.accounts.extraCharges.check,
+      exact: true,
+    });
+    await expect(page.locator(".role-tab-header")).toBeVisible();
+    await expect(check).toHaveCount(0);
+    await publishEvent(page, "account.updated", 10, { account: stale });
+    await expect(
+      notice.getByText(
+        `${en.core.launchAccount.currentLimitNearlyUsed(active.label)} ${en.core.launchAccount.moveChecksProgram(spare.label, "90%")}`,
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(check).toHaveCount(1);
+  },
+);
+
+test(
+  "ADE-1021 the move notice uses the running role's observed model",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The same model window determines the desktop and phone tab notice.",
+    },
+  },
+  async ({ page }) => {
+    const { active, spare, blocked } = moveCheckReviewScene();
+    const model = "gpt-5.6";
+    const source = terminals[0]!;
+    const agent = source.agent!;
+    const scoped: Common_Account = {
+      ...active,
+      limits: {
+        ...active.limits!,
+        windows: [{ ...active.limits!.windows[0]!, model }],
+      },
+    };
+    await open(page, "en", 390, {
+      accounts: [scoped, spare],
+      planOf: [scoped, spare],
+      previews: { new: blocked, resume: blocked },
+      terminal: {
+        ...source,
+        state: "running",
+        accounts: [resolvedLaunch(scoped, "explicit").binding],
+        agent: {
+          ...agent,
+          client: "codex",
+          state: "waiting_input",
+          model: null,
+          observed_model: model,
+          limit: null,
+        },
+      },
+    });
+    await expect(
+      page
+        .locator(".role-tab-limit")
+        .getByText(
+          `${en.core.launchAccount.currentLimitNearlyUsed(active.label)} ${en.core.launchAccount.moveChecksProgram(spare.label, "90%")}`,
+          { exact: true },
+        ),
+    ).toBeVisible();
+  },
+);

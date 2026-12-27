@@ -11,6 +11,7 @@ use crate::{
     wire::agents::RecoveryCause,
 };
 
+mod asked_before_the_line;
 mod claude_reading_time;
 mod in_settings;
 mod reading_time;
@@ -309,6 +310,13 @@ impl Parked {
     fn attempt(core: &Core, role: &Role) -> Self {
         let role = role.id.as_str().unwrap();
         Self(core.service().pty.park_attempt_of(role))
+    }
+
+    /// The next look that would write the line to the role's dialogue, held once the client has said
+    /// who pays.
+    fn line(core: &Core, role: &Role) -> Self {
+        let terminal = role.terminal["id"].as_str().unwrap();
+        Self(core.service().pty.park_line_of(terminal))
     }
 
     fn arrives(&self) {

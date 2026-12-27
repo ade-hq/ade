@@ -262,7 +262,7 @@ for (const { width, height } of [
       );
       const cost = form.getByRole("region", { name: "Цена до вашего «Да»" });
       await expect(cost).toContainText(
-        /claude-2: неделя занята на 12\s%, с ролью около 26\s%/,
+        /claude-2: осталось 88\s% недели, с этой ролью останется около 74\s%/,
       );
       await expect(cost).toContainText(/Около 41\s\$ за 7 дней/);
       await capture(page, info, "form", title);
@@ -703,7 +703,7 @@ for (const { width, height } of [
         await expect(
           form.getByRole("region", { name: "Цена до вашего «Да»" }),
         ).toContainText(
-          /claude-2: неделя занята на 40\s%, с ролью около 54\s%/,
+          /claude-2: осталось 60\s% недели, с этой ролью останется около 46\s%/,
         );
         await expect(
           page.getByRole("button", { name: "Далее", exact: true }),

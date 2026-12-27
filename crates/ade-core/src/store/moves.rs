@@ -1,5 +1,7 @@
 //! Account moves and their departures (accounts.md 5.3, 5.4, section 7).
 
+use std::collections::BTreeMap;
+
 use rusqlite::{Connection, Row, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -123,6 +125,41 @@ fn read_skips(row: &Row<'_>) -> Result<Vec<AccountMoveSkip>, StoreError> {
     Ok(read.collect())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MoveSkipBilling {
+    Key(AccountClient),
+    PossibleOverage,
+    UncheckedOverage,
+}
+
+pub(crate) type MoveBilling = BTreeMap<String, MoveSkipBilling>;
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MoveCoverage {
+    NoSpare,
+    Weighed,
+    Unknown,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct MoveLetter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) coverage: Option<MoveCoverage>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) billing: MoveBilling,
+}
+
+// Persist the letter's facts beside the evidence. The skip list and IPC keep their own shapes.
+#[derive(Serialize)]
+struct WrittenEvidence<'a> {
+    #[serde(flatten)]
+    evidence: &'a AccountMoveEvidence,
+    #[serde(flatten)]
+    letter: &'a MoveLetter,
+}
+
 fn move_block(row: &Row<'_>) -> Result<AccountMoveBlocked, StoreError> {
     Ok(AccountMoveBlocked {
         block_id: row.get("block_id")?,
@@ -137,11 +174,22 @@ fn move_block(row: &Row<'_>) -> Result<AccountMoveBlocked, StoreError> {
 }
 
 impl Store {
+    #[cfg(test)]
     pub(crate) fn record_move_block(
         &self,
         block: &AccountMoveBlocked,
         role_key: &str,
         at: Millis,
+    ) -> Result<(), StoreError> {
+        self.record_move_block_with_letter(block, role_key, at, &MoveLetter::default())
+    }
+
+    pub(crate) fn record_move_block_with_letter(
+        &self,
+        block: &AccountMoveBlocked,
+        role_key: &str,
+        at: Millis,
+        letter: &MoveLetter,
     ) -> Result<(), StoreError> {
         self.connection.execute(
             "INSERT INTO account_move_blocks
@@ -149,7 +197,9 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 block.block_id, block.terminal_id, role_key, enum_text(block.client)?,
-                block.from_account_id, to_json(&block.evidence)?, stored_skips(&block.skipped)?, at
+                block.from_account_id,
+                to_json(&WrittenEvidence { evidence: &block.evidence, letter })?,
+                stored_skips(&block.skipped)?, at
             ],
         )?;
         Ok(())
@@ -174,6 +224,19 @@ impl Store {
              ORDER BY created_at DESC, block_id DESC LIMIT 1",
             [terminal],
             move_block,
+        )
+    }
+
+    /// The decision the letter refers to, even if it is no longer the active wait.
+    pub(crate) fn move_block_for_letter(
+        &self,
+        id: &str,
+    ) -> Result<Option<(AccountMoveBlocked, MoveLetter)>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT * FROM account_move_blocks WHERE block_id = ?1",
+            [id],
+            |row| Ok((move_block(row)?, from_json(row, "evidence")?)),
         )
     }
 
@@ -236,6 +299,25 @@ impl Store {
         self.connection.execute(
             "UPDATE account_move_blocks SET skipped = ?2 WHERE block_id = ?1",
             params![block.block_id, stored_skips(&block.skipped)?],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn update_move_block_with_letter(
+        &self,
+        block: &AccountMoveBlocked,
+        letter: &MoveLetter,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE account_move_blocks SET skipped = ?2, evidence = ?3 WHERE block_id = ?1",
+            params![
+                block.block_id,
+                stored_skips(&block.skipped)?,
+                to_json(&WrittenEvidence {
+                    evidence: &block.evidence,
+                    letter
+                })?,
+            ],
         )?;
         Ok(())
     }

@@ -26,7 +26,6 @@ function WindowRing(props: {
       note={ring().note}
       end={ring().end}
       forecast={props.window.forecast}
-      remaining
     />
   );
 }
@@ -82,9 +81,11 @@ export function ProjectLimitRow(props: {
       ({ name }) => name === share.gate.window,
     );
     return window
-      ? text.projectUsed(
-          strings.percentOf(share.attributed_percent),
+      ? strings.quota.projectUsed(
+          share.attributed_percent,
+          share.limit_percent,
           windowName(window, current.windows),
+          window.class === "week",
         )
       : null;
   };

@@ -41,12 +41,14 @@ pub(crate) use commits::worktree_commits;
 pub use create::create_worktree;
 pub(crate) use create::create_worktree_with_approval;
 pub use holders::project_holders;
-pub(crate) use merge::{MergeRead, fetched_ref};
+pub(crate) use merge::{MergeRead, fetched_ref, has_workflow, resolve};
 pub(crate) use operation::CREATE_PROJECT_OPERATION;
 pub use porcelain::read_git_worktrees;
 pub use queue::{RepositoryQueue, RepositoryTurn};
 pub use recovery::{recover_worktrees_at_startup, settle_git_step};
-pub(crate) use registry::{follow_main_folders, is_recorded_repository, listed_path};
+pub(crate) use registry::{
+    follow_main_folders, is_recorded_repository, listed_path, verify_identity_with,
+};
 pub use registry::{
     list_worktrees, probe_registration, read_worktrees, reconcile_project, verify_identity,
 };
@@ -118,7 +120,9 @@ impl GitContext<'_> {
     }
 }
 
-fn git(runner: &GitRunner, cwd: &Path, args: &[&str]) -> Result<GitOutput, Error> {
+pub(crate) type ReadGit<'a> = dyn Fn(&Path, &[&str]) -> Result<GitOutput, Error> + 'a;
+
+pub(crate) fn git(runner: &GitRunner, cwd: &Path, args: &[&str]) -> Result<GitOutput, Error> {
     let args = args
         .iter()
         .map(std::ffi::OsString::from)
