@@ -2120,7 +2120,10 @@ async fn an_early_reset_gives_the_idle_failback_on_room_to_spare_a_quarter_of_an
     stays("room with nothing to spare");
     pair.first.reading(&core, 20, reset);
     check_gates(&core, &pair.project);
-    let resumed = last_launch(&core);
+    let resumed = core
+        .launches
+        .recv_timeout(BOUND)
+        .expect("the idle failback started on the early reset");
     assert_resume(&resumed, &pair.first, &second);
     let terminal = json!({"id":first["terminal"]["id"], "generation":3});
     let _proof = verified_claude(&core, &terminal, &resumed, true).await;
