@@ -15,12 +15,13 @@ pub(super) fn recovery_repo(core: &Core) {
 }
 
 fn recovery_repo_in(core: &Core, project: &str) {
-    let root = core.root.path().canonicalize().unwrap();
+    let root = core.root.path();
+    let project_dir = root.join(project);
     let config = root.join("recovery-gitconfig");
     fs::write(&config, "").unwrap();
     let git = |args: &[&str]| {
         let output = std::process::Command::new("git")
-            .current_dir(root.join(project))
+            .current_dir(&project_dir)
             .env("GIT_CONFIG_GLOBAL", &config)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .args(args)
@@ -28,7 +29,9 @@ fn recovery_repo_in(core: &Core, project: &str) {
             .unwrap();
         assert!(
             output.status.success(),
-            "{args:?}: {}",
+            "git {args:?} in {project_dir:?} exited with {}\nstdout: {}\nstderr: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
     };
