@@ -455,6 +455,13 @@
   width: 100%;
 }
 
+@media (width < 44rem) {
+  .saved-role-start[data-legacy-account-check] {
+    /* Two answer lines, the button, the gap and both card paddings. */
+    min-block-size: calc(2lh + var(--touch-target) + 3 * var(--space-2));
+  }
+}
+
 .saved-role-account-check {
   display: flex;
   align-items: center;
