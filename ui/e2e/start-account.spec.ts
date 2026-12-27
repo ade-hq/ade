@@ -2349,9 +2349,7 @@ for (const kind of ["new role", "project agent"] as const) {
 
       // Still no account: the press is not silent, it says why where it was made.
       const none = view.words.byPlanNone;
-      const note = form.note(
-        noRoom ? none : ru.terminal.single.limitsUnavailable,
-      );
+      const note = form.note(noRoom ? none : ru.terminal.single.limitsNoAnswer);
       await expect(note).toHaveCount(0);
       await start.click();
       await expect(note).toBeInViewport();
@@ -2400,7 +2398,7 @@ test(
       naming: "refuse",
     });
     const { start, view } = form;
-    const note = form.note(ru.terminal.single.limitsUnavailable);
+    const note = form.note(ru.terminal.single.limitsNoAnswer);
     await form.chooseFullAccess();
     await expect(form.model).toBeDisabled();
     await expect(form.lines).toHaveCount(0);
@@ -2502,7 +2500,7 @@ for (const unseen of ["no room", "a failed answer"] as const)
     });
     const none = view.words.byPlanNone;
     const note = page.getByRole("status").filter({
-      hasText: noRoom ? none : ru.terminal.single.limitsUnavailable,
+      hasText: noRoom ? none : ru.terminal.single.limitsNoAnswer,
     });
     await expect(field).toContainText(noRoom ? none : ru.accounts.plan.title);
     if (noRoom) {
@@ -2975,7 +2973,7 @@ for (const unseen of ["no room", "a failed answer"] as const)
       );
       const { row, item, model, start } = waitingRow(page, "ru", upperRole);
       const why = failed
-        ? catalogs.ru.terminal.single.limitsUnavailable
+        ? catalogs.ru.terminal.single.limitsNoAnswer
         : view.words.byPlanNone;
       await expect(row).toContainText(why);
       await expect(model).toHaveText(

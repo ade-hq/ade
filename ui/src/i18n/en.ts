@@ -2255,6 +2255,8 @@ export const en = {
       limitsNoAccount: (client: string) => `No account for ${client}.`,
       limitsUnknownAccount: "The agent's account could not be identified.",
       limitsUnavailable: "The start account is unavailable.",
+      limitsNoAnswer:
+        "Could not find out which account adehq would pick. Try again.",
       limitsSignedOut: "This account is signed out.",
       limitsNoReading: "No limit reading yet.",
       limitsSettings: "Account settings",
@@ -6627,7 +6629,7 @@ export const en = {
       cancel: "Cancel",
       close: "Close",
       accounts: "Accounts",
-      pins: "Project pins",
+      pins: "Project account lists",
       roles: "Standing roles",
       skip: "Skip this row",
       choose: "Choose",
@@ -6660,7 +6662,7 @@ export const en = {
       pinPolicy:
         "Applying this order makes it the project's list of accounts. adehq starts roles by itself only on accounts in this list. A ceiling can stop a running generation. The import skips overflow rules, credit rules and timed holds.",
       adoptPlan: "Applying this order sets the project's list of accounts",
-      keepPlan: "The project keeps using its list of accounts",
+      keepPlan: "Applying this order replaces the project's list of accounts",
       proposedPlan: "Proposed list of accounts",
       oldShare: (share: string) =>
         `The old project limit (${share}) also covered other periods. Check the separate 5-hour limit.`,
