@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Probe for who pays when a closed window is opened again (ADE-1004), on its own branch only.
+set -uo pipefail
+failed=0
+broken=0
+F="--features test-loopback,sandbox"
+run() {
+  echo "=== $*"
+  cargo test --locked -p ade-core $F "$@" > run.log 2>&1; local status=$?
+  echo "exit $status"
+  grep -aA14 -E '^error(\[|: could not compile)' run.log | head -150
+  grep -aE "^test result|^test .*(ok|FAILED)$|^     Running" run.log
+  if ((status)); then echo "--- panics"; grep -aA8 "panicked at" run.log | cut -c1-900 | head -160; failed=1; fi
+}
+# tell <file> <the arm that throws the reason away>
+tell() {
+  python3 - "$1" "$2" <<'PY' || exit 1
+import sys
+name, old = sys.argv[1:]
+text = open(name, encoding="utf8").read()
+assert text.count(old) == 1, (text.count(old), old)
+new = old.replace("Err(_) => ", "Err(cause) => { eprintln!(\"REFUSED {} {cause:?}\", entry.title); ").rstrip(",") + " }"
+open(name, "w", encoding="utf8").write(text.replace(old, new))
+PY
+}
+change() {
+  python3 - "$1" "$2" "$3" <<'PY' || exit 1
+import sys
+name, old, new = sys.argv[1:]
+text = open(name, encoding="utf8").read()
+assert text.count(old) == 1, (text.count(old), old)
+open(name, "w", encoding="utf8").write(text.replace(old, new))
+PY
+}
+w=crates/ade-core/src/supervisor/window_close.rs
+# Says in the log where the mend's own road ran.
+marks() {
+  tell $w "Err(_) => RestoreOutcome::Unavailable { reason: None },"
+  change $w "Ok(Returned::Waits) => return Ok(Line::Waits)," "Ok(Returned::Waits) => { eprintln!(\"ROAD {} waits for its client\", entry.title); return Ok(Line::Waits) }"
+  change $w "let told = self.pty.ask_who_pays(self, store, first);" "let told = self.pty.ask_who_pays(self, store, first); eprintln!(\"ROAD asked once for {} agents, silent {}, refused {}\", waiting.len(), told.as_ref().is_err_and(no_answer), told.is_err());"
+}
+# half <what> <the cases that have to fall, and no other>
+half() {
+  echo "=== HALF $1"; git diff -U0 -- crates | grep -a "^[-+@]"; shift
+  run --no-fail-fast --lib -- $only --nocapture; told
+  local fell; fell=$(sed -n "/^failures:$/,\$p" run.log | grep -aE "^    [a-z_:]+$" | sed "s/.*:://" | sort -u)
+  local due; due=$(printf "%s\n" "$@" | sort -u)
+  if [ -n "$fell" ] && [ "$fell" = "$due" ]; then echo "HALF RED: exactly the named cases fell"; failed=0
+  else echo "HALF PROVES NOTHING, fell:"; echo "$fell"; echo "due:"; echo "$due"; failed=1; broken=1; fi
+  git checkout -q HEAD -- crates
+}
+told() { grep -aE "REFUSED" run.log | cut -c1-900; grep -aE "^(ClaudeCode|Codex|the person's press)" run.log | cut -c1-900; }
+case $PART in
+compile)
+  cargo clippy --locked --workspace --all-targets -- -D warnings && cargo clippy --locked -p ade-core --all-targets $F -- -D warnings && echo "CLIPPY clean" || failed=1 ;;
+reopened)
+  echo "=== THE CASES"; run --no-fail-fast --lib -- unpressed::reopened:: window_close:: notifications:: whole_run:: --nocapture; told
+  grep -aE "closed and open again|the store is closed|the core has ended|open after" run.log ;;
+signal)
+  C=crates/ade-core/src/store/closing.rs
+  M=crates/ade-core/src/supervisor/mod.rs
+  silent=a_close_beside_a_silent_client_is_told_while_that_client_still_runs
+  orders=the_later_of_the_stop_and_the_last_holder_gives_the_word_once
+  none=a_failed_close_and_a_stop_without_its_proof_give_no_word
+  echo "=== THE CASES"; run --no-fail-fast --lib -- store::closing:: silent_sign_in:: unpressed::reopened:: --nocapture; told
+  ((failed)) && broken=1
+  only="store::closing:: $silent"
+  # As without the change: only the stop itself publishes, and only when it closes the store itself.
+  change $C "            closing.changes(|state| {
+                state.open = false;
+                state.failed |= failed;
+            });" "            let mut state = closing.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.open = false;
+            state.failed |= failed;"
+  change $M "            drop(store);
+            if !closing" "            drop(store);
+            closing.closing.stopped(prepared);
+            if !closing"
+  half "the last holder gives no word" $silent $orders $none
+  grep -aqE "waiting for the word that the store is closed" run.log && echo "FELL ON THE SIGNAL" || { echo "NOT ON THE SIGNAL"; broken=1; }
+  change $C "self.changes(|state| state.stopped = Some(stored));" "self.state.lock().unwrap_or_else(PoisonError::into_inner).stopped = Some(stored);"
+  half "the stop gives no word when it comes second" $orders $none
+  change $C "                state.failed |= failed;" "                state.failed |= failed && false;"
+  half "a failed close gives the word" $none
+  change $C "        if stored {" "        if stored || true {"
+  half "a stop without its proof gives the word" $none
+  R=crates/ade-core/src/accounts/whole_run.rs
+  nothing=a_close_beside_a_silent_client_with_nothing_to_renew_names_nobody
+  only="$silent $nothing"
+  change $R "Instant::now(), heeds.cut);" "Instant::now(), heeds.cut || true);"
+  half "a stop cuts off every client" $silent
+  change $R "Instant::now(), heeds.cut);" "Instant::now(), heeds.cut && false);"
+  half "a stop cuts off no client" $nothing
+  u=ui/src/data/core-source.ts
+  change $u "const PREVIOUS_CORE_UNSEEN_MS = 1_000;" "const PREVIOUS_CORE_UNSEEN_MS = 0;"
+  echo "=== HALF the wait is told at once"
+  bun x vitest run --config ui/vite.config.ts src/data/start-reason.test.ts > run.log 2>&1
+  sed -E 's/\x1b\[[0-9;]*m//g' run.log | grep -aE "Tests |^ *(×|FAIL)" | cut -c1-300
+  if sed -E 's/\x1b\[[0-9;]*m//g' run.log | grep -aqE "Tests +1 failed" && grep -aqE "FAIL.*only once it has lasted a second" <(sed -E 's/\x1b\[[0-9;]*m//g' run.log); then echo "HALF RED: exactly the named case fell"; else echo "HALF PROVES NOTHING"; broken=1; fi
+  git checkout -q HEAD -- ui
+  echo "=== THE PAGE"; bun x vitest run --config ui/vite.config.ts src/data src/ipc src/core src/i18n > run.log 2>&1 || failed=1
+  sed -E 's/\x1b\[[0-9;]*m//g' run.log | grep -aE "Tests |Test Files |^ *(×|FAIL)" | cut -c1-300 ;;
+older-plan)
+  run --no-fail-fast --lib -- account_plan:: ;;
+older-rest)
+  run --no-fail-fast --lib -- accounts:: window_close supervisor:: notifications:: recovery duty
+  run --no-fail-fast --test conformance -- accounts_registry:: ;;
+window-older)
+  echo "=== THE WHOLE APP"; cargo test --locked -p ade-desktop > run.log 2>&1 || failed=1
+  grep -aE "^error|^test result|^test .*FAILED$" run.log
+  run --no-fail-fast --lib -- store:: supervisor:: installer desktop_daily pty::
+  run --no-fail-fast --test service --test daily_backup
+  cargo test --locked -p ade-platform --no-fail-fast > run.log 2>&1 || failed=1
+  grep -aE "^error|^test result|^test .*FAILED$|^     Running" run.log ;;
+*) echo "no such part: $PART"; failed=1 ;;
+esac
+((broken)) && failed=1
+exit "$failed"
