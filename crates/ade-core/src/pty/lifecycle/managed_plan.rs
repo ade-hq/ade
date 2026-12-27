@@ -1554,22 +1554,6 @@ fn ended_waits(
         }
     }
     for mut block in blocks {
-        if silence::recovers(store, &block)? {
-            block.skipped.retain(|skip| skip.unanswered.is_none());
-            if block.skipped.is_empty() {
-                store
-                    .clear_move_block(&block.terminal_id, at)
-                    .map_err(store_failure)?;
-            } else {
-                store
-                    .update_move_block_skips(&block)
-                    .map_err(store_failure)?;
-            }
-            crate::tasks::ended::account_follows(service, store, &block.terminal_id);
-            let row = super::terminal(store, &block.terminal_id)?;
-            service.pty.publish_updated(service, store, row)?;
-            continue;
-        }
         let mut changed = false;
         let mut waited = BTreeSet::new();
         // While a time is still to come, nobody is told that the questions are over.

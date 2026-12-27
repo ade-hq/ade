@@ -228,30 +228,6 @@ pub(super) fn left(store: &Store, block: &AccountMoveBlocked) -> Result<bool> {
     }
 }
 
-/// Whether the recovery has taken the agent over since. It asks by itself who is signed in, and
-/// says itself what it waits for: nothing of these questions, nor of their end, stands beside it.
-pub(super) fn recovers(store: &Store, block: &AccountMoveBlocked) -> Result<bool> {
-    if !block.skipped.iter().any(|skip| skip.unanswered.is_some()) {
-        return Ok(false);
-    }
-    let Some(role) = &block.role_id else {
-        return Ok(false);
-    };
-    let row = super::super::terminal(store, &block.terminal_id)?;
-    let mark = store
-        .recovery_mark(&row.id, row.generation)
-        .map_err(store_failure)?;
-    let ended = store
-        .generation(&row.id, row.generation)
-        .map_err(store_failure)?;
-    match ended {
-        Some(ended) if mark.stop.is_none() => {
-            duty::brings_back(store, role, &ended).map_err(store_failure)
-        }
-        _ => Ok(false),
-    }
-}
-
 /// Whether an account is asked only once more after its first silence.
 fn asked_once(store: &Store, account: &str) -> Result<bool> {
     let row = store.account(account).map_err(store_failure)?;

@@ -258,71 +258,113 @@ async fn a_try_for_another_account_leaves_the_repeat_its_time() {
     assert_eq!(work.told(&team.core).len(), 1);
 }
 
-/// Event: the client says neither who is signed in nor whether there are extra charges, and the
-/// recovery is on: from the start, or since the end of the questions was told. Without an answer
-/// about the charges nobody is asked who is signed in, so there they become unknown after that end.
-/// The recovery says itself what it waits for.
+/// What the tab, the work and the recovery of the role hold.
+fn scene(team: &Team, role: &Role, work: &Work) -> String {
+    let tab = json!(skipped(&team.core, &role.terminal));
+    let (ended, recovery) = (work.ended(&team.core), recovery(team));
+    format!("the tab {tab}, the work {ended}, the recovery {recovery:?}")
+}
+
+/// The state and the reason of the wait of each recovery, with its account.
+fn recovery(team: &Team) -> Vec<(String, Option<String>, Option<String>)> {
+    let db = team.core.db();
+    let all = "SELECT state, wait_reason, account_id FROM recovery_episodes ORDER BY opened_at";
+    let mut all = db.prepare(all).unwrap();
+    let rows = all.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)));
+    rows.unwrap().map(Result::unwrap).collect()
+}
+
+/// Waits, and says at a red what stood there.
+async fn comes(what: &str, at: (&Team, &Role, &Work), state: impl Fn() -> bool) {
+    let until = Instant::now() + LONG;
+    while !state() {
+        let (team, role, work) = at;
+        assert!(
+            Instant::now() < until,
+            "waiting for {what}: {}",
+            scene(team, role, work)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Event: the client says neither who is signed in nor whether there are extra charges. A recovery
+/// that was on at the stop asks by itself, and no question of this wait stands beside it. One that is
+/// switched on after the end was told does not take this agent, so the end stays. Without an answer
+/// about the charges nobody is asked who is signed in, so they become unknown before the stop or
+/// after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_recovery_that_waits_has_no_end_of_these_questions_beside_it() {
-    for told_first in [true, false] {
+async fn only_a_recovery_that_was_on_at_the_stop_stands_in_for_these_questions() {
+    const TRIED_AT_THE_STOP: &str = "account.managed_successor_failed";
+    for (on, charges_known) in [(false, true), (true, false), (true, true)] {
         let mut team = Team::of("recovery_tick_ms = 50\nmove_confirm_ms = 5000\n").await;
         let (role, work) = team.works("worker").await;
         let unknown = json!({"account_id": team.pair.second.id, "overage": "unknown"});
         client_says(&team.pair.second, "silent");
         team.core.service().accounts.proofs.age(MINUTE);
-        let recovery = json!({"role_id": role.id, "on_reboot": false, "on_reset": true,
+        let switch = json!({"role_id": role.id, "on_reboot": false, "on_reset": true,
             "on_crash": false, "authority": "ade", "expect_revision": 0});
-        let silent = |core: &Core| {
-            let known = skipped(core, &role.terminal);
-            known.iter().any(|skip| skip["unanswered"].is_object())
-        };
-        if !told_first {
+        if on {
+            ok(&team.owner.req("role.recovery.set", switch.clone()).await);
+        }
+        if !charges_known {
             ok(&team.owner.req("account.update", unknown.clone()).await);
-            ok(&team.owner.req("role.recovery.set", recovery.clone()).await);
         }
         under_lock(&team.core, || {
             team.pair.first.reading(&team.core, 100, now() + 3 * HOUR);
         });
         check_gates(&team.core, &team.pair.project);
-        if told_first {
-            within_the_hour("the end of the questions", || {
+        comes("the try at the stop", (&team, &role, &work), || {
+            traced(&team.core, TRIED_AT_THE_STOP) > 0
+        })
+        .await;
+        let questions = || {
+            let known = skipped(&team.core, &role.terminal);
+            known.iter().any(|skip| skip["unanswered"].is_object())
+        };
+        if on {
+            let scene = scene(&team, &role, &work);
+            assert!(!questions(), "a question beside the recovery: {scene}");
+        } else {
+            comes("the end of the questions", (&team, &role, &work), || {
                 traced(&team.core, ASKED_LAST) > 0
             })
             .await;
-            assert!(silent(&team.core), "the tab names the end");
-            ok(&team.owner.req("account.update", unknown).await);
-            ok(&team.owner.req("role.recovery.set", recovery).await);
-            wait("the end to leave the tab", || {
-                (!silent(&team.core)).then_some(())
-            })
-            .await;
         }
-        within_the_hour("the word that adehq goes on", || {
-            work.ended(&team.core)["goes_on"] == true
-        })
-        .await;
-        wait("the questions to leave the tab", || {
-            (!silent(&team.core)).then_some(())
+        if charges_known {
+            assert!(asked(&team) > 0, "nobody asked who is signed in");
+            ok(&team.owner.req("account.update", unknown).await);
+        }
+        if !on {
+            ok(&team.owner.req("role.recovery.set", switch).await);
+        }
+
+        // The agent's own account is at its limit, which comes before any question about charges.
+        let own = Some(team.pair.first.id.clone());
+        let waits = ("waiting".to_owned(), Some("limit".to_owned()), own);
+        let expected = if on { vec![waits] } else { Vec::new() };
+        comes("the recovery", (&team, &role, &work), || {
+            recovery(&team) == expected
         })
         .await;
         two_looks(&team.core).await;
+        let (goes_on, unanswered) = if on {
+            (json!(true), Value::Null)
+        } else {
+            (Value::Null, json!("claude_code"))
+        };
         for _ in 0..40 {
-            assert!(
-                !silent(&team.core),
-                "the end beside the recovery, told {told_first}"
-            );
+            let scene = scene(&team, &role, &work);
+            assert_eq!(questions(), !on, "on {on}: {scene}");
             let ended = work.ended(&team.core);
-            assert_eq!(ended["goes_on"], true, "told {told_first}: {ended}");
-            assert_eq!(ended["unanswered"], Value::Null, "{ended}");
+            assert_eq!(ended["goes_on"], goes_on, "on {on}: {scene}");
+            assert_eq!(ended["unanswered"], unanswered, "on {on}: {scene}");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        let waits = "SELECT group_concat(state || ' ' || coalesce(wait_reason, '-'))
-                     FROM recovery_episodes";
-        let waits: Option<String> = (team.core.db())
-            .query_row(waits, [], |row| row.get(0))
-            .unwrap();
-        println!("told {told_first}: the recovery {waits:?}");
+        let scene = scene(&team, &role, &work);
+        println!("on {on}, charges known {charges_known}: {scene}");
+        assert_eq!(recovery(&team), expected, "on {on}: {scene}");
         assert_no_launch(&team.core);
-        assert_eq!(traced(&team.core, ASKED_LAST), usize::from(told_first));
+        assert_eq!(traced(&team.core, ASKED_LAST), usize::from(!on), "{scene}");
     }
 }
