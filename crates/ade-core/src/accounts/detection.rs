@@ -12,7 +12,6 @@ use ade_platform::{Environment, LaunchSpec, Platform, is_runnable_file};
 
 use super::{generator as ownership, scan, versions::OpenCodeVersion};
 use crate::{
-    claude::LaunchAccount,
     clients::start,
     homes::detect::Sign,
     store::AccountRecord,
@@ -35,13 +34,13 @@ pub(super) fn program(
     env: &Environment,
 ) -> Option<PathBuf> {
     if client == AccountClient::OpenCode2 && client.definition().launch_available {
-        let mut scoped = env.clone();
-        scoped.set("OPENCODE_DISABLE_AUTOUPDATE", "1");
-        return LaunchAccount::qualified_opencode(platform, platform.paths.home(), &scoped)
-            .ok()
-            .map(|(path, _)| path);
+        return start::opencode_candidates(platform, env).find(|path| named_opencode(path));
     }
     find(platform, client, env).ok()
+}
+
+fn named_opencode(path: &Path) -> bool {
+    path.file_name() == Some(OsStr::new(AccountClient::OpenCode2.program()))
 }
 
 /// No file of the program is in any place where it is looked for. One that is there and cannot
@@ -72,18 +71,16 @@ fn find(
 fn detect_opencode(
     platform: &Platform,
     env: &Environment,
-    read: Option<&impl Fn(&Path) -> OpenCodeVersion>,
+    read: &impl Fn(&Path) -> OpenCodeVersion,
 ) -> (
     Result<PathBuf, Option<PathBuf>>,
     Option<String>,
     Option<LaunchVersionStatus>,
 ) {
-    let mut paths = start::opencode_candidates(platform, env);
-    let Some(read) = read else {
-        return (paths.next().ok_or(None), None, None);
-    };
+    let mut named = false;
     let mut first = None;
-    for path in paths {
+    for path in start::opencode_candidates(platform, env) {
+        named |= named_opencode(&path);
         let (version, status, rank) = match read(&path) {
             OpenCodeVersion::Named(version) if crate::agents::opencode::pinned(&version) => {
                 return (
@@ -92,8 +89,8 @@ fn detect_opencode(
                     Some(LaunchVersionStatus::Supported),
                 );
             }
-            OpenCodeVersion::Named(version) => (Some(version), LaunchVersionStatus::Unsupported, 0),
-            OpenCodeVersion::Checking => (None, LaunchVersionStatus::Checking, 1),
+            OpenCodeVersion::Named(version) => (Some(version), LaunchVersionStatus::Unsupported, 1),
+            OpenCodeVersion::Checking => (None, LaunchVersionStatus::Checking, 0),
             OpenCodeVersion::Unknown => (None, LaunchVersionStatus::Unknown, 2),
         };
         if first.as_ref().is_none_or(|(_, _, _, best)| rank < *best) {
@@ -101,7 +98,11 @@ fn detect_opencode(
         }
     }
     match first {
-        Some((path, version, status, _)) => (Ok(path), version, Some(status)),
+        Some((path, version, status, _)) => (
+            if named { Ok(path) } else { Err(Some(path)) },
+            version,
+            Some(status),
+        ),
         None => (Err(None), None, None),
     }
 }
@@ -111,7 +112,7 @@ pub(super) fn detect(
     env: &Environment,
     accounts: &[AccountRecord],
     read_version: impl Fn(AccountClient, &Path) -> Option<String>,
-    read_opencode: Option<impl Fn(&Path) -> OpenCodeVersion>,
+    read_opencode: impl Fn(&Path) -> OpenCodeVersion,
     walk: impl FnOnce() -> scan::Scan,
 ) -> DetectResult {
     let checked_at = timestamp(now());
@@ -179,7 +180,7 @@ pub(super) fn detect(
                 }
             }
             let (found, version, launch_version_status) = if client == AccountClient::OpenCode2 {
-                detect_opencode(platform, env, read_opencode.as_ref())
+                detect_opencode(platform, env, &read_opencode)
             } else {
                 let found = find(platform, client, env);
                 let version = found
@@ -483,7 +484,9 @@ pub(super) fn opencode_version(
     program: &Path,
     timeout: Duration,
 ) -> Option<String> {
-    let answer = version_answer(platform, env, program, timeout)?;
+    let mut env = env.clone();
+    env.set("OPENCODE_DISABLE_AUTOUPDATE", "1");
+    let answer = version_answer(platform, &env, program, timeout)?;
     let version = crate::agents::opencode::version_in(&answer);
     is_version(version).then(|| version.to_owned())
 }

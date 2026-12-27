@@ -143,18 +143,20 @@ async fn claude_and_codex_subscription_roles_and_tabs_remove_the_shell_key() {
     );
     let mut owner = owner(&core).await;
     let project = core.project("team");
-    for (client, version, variable, key) in [
+    for (client, version, variable, key, method) in [
         (
             AccountClient::ClaudeCode,
             "2.1.341 (Claude Code)\n",
             "ANTHROPIC_API_KEY",
             "claude",
+            "claude.ai",
         ),
         (
             AccountClient::Codex,
             "codex-cli 0.177.0\n",
             "CODEX_API_KEY",
             "codex",
+            "chatgpt",
         ),
     ] {
         let launches = stand_in(
@@ -163,12 +165,19 @@ async fn claude_and_codex_subscription_roles_and_tabs_remove_the_shell_key() {
             version,
         );
         let account = Account::register(&core, &mut owner, key, client, false).await;
+        assert_eq!(
+            core.db().execute(
+                "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_in', '$.method', ?1, '$.checked_at', ?2) WHERE id = ?3",
+                params![method, timestamp(now()), account.id],
+            ).unwrap(),
+            1
+        );
         account.reading(&core, 20, now() + FIVE_HOURS);
         let preview = terms(&mut owner, &project, client, &account.id)
             .await
             .unwrap();
         assert!(preview["route"].is_null(), "{preview}");
-        assert_ne!(preview["payer"], "key", "{preview}");
+        assert_eq!(preview["payer"], "subscription", "{preview}");
         own_tab(
             &start(&mut owner, &project, client, &account.id, None).await,
             &account,
@@ -270,11 +279,11 @@ async fn antigravity_subscription_roles_and_tabs_override_the_owner_payer() {
         }),
     );
     account.reading(&core, 20, now() + FIVE_HOURS);
-    owner.req("account.detect", json!({})).await;
-    wait("Antigravity's detected version", || {
-        core.service().observed_client_version(account.client)
-    })
-    .await;
+    assert!(
+        core.service()
+            .observed_client_version(account.client)
+            .is_none()
+    );
     let preview = terms(&mut owner, &project, account.client, &account.id)
         .await
         .unwrap();
@@ -703,9 +712,11 @@ async fn opencode_one_on_path_is_unavailable_and_the_vendor_install_takes_preced
     let path_program = core.root.path().join("bin/opencode");
     let old = stand_in(&core, path_program.clone(), "1.4.0\n");
     let ordinary = opencode_info(&owner.req("account.detect", json!({})).await);
-    assert_eq!(ordinary["installed"], true, "{ordinary}");
-    assert!(ordinary["launch_version_status"].is_null(), "{ordinary}");
+    assert_eq!(ordinary["installed"], false, "{ordinary}");
+    assert_eq!(ordinary["program"], json!(path_program), "{ordinary}");
+    assert_eq!(ordinary["launch_version_status"], "checking", "{ordinary}");
     let found = opencode_detection(&mut owner, "unsupported").await;
+    assert_eq!(found["installed"], false, "{found}");
     assert_eq!(found["program"], json!(path_program), "{found}");
     assert_eq!(found["version"], "1.4.0", "{found}");
     let refused = start(&mut owner, &project, client, &selected.id, Some(MODEL)).await;
@@ -729,6 +740,8 @@ async fn opencode_one_on_path_is_unavailable_and_the_vendor_install_takes_preced
         .status()
         .unwrap();
     assert!(chmod.success(), "could not make the stand-in executable");
+    let found = opencode_detection(&mut owner, "supported").await;
+    assert_eq!(found["program"], json!(vendor), "{found}");
     let competing = stand_in(&core, path_program, "opencode v2.4.1\n");
     let found = opencode_detection(&mut owner, "supported").await;
     assert_eq!(found["installed"], true, "{found}");
@@ -756,7 +769,6 @@ async fn opencode_detection(owner: &mut Client, version_status: &str) -> Value {
             .req("account.detect", json!({"launch_versions":true}))
             .await;
         let found = opencode_info(&response);
-        assert_eq!(found["installed"], true, "{found}");
         if found["launch_version_status"] == version_status {
             return found;
         }
@@ -785,6 +797,7 @@ async fn a_replacement_opencode_with_no_version_reply_is_installed_but_unverifie
     let _replacement = stand_in(&core, program.clone(), "");
     fs::write(&program, "replacement").unwrap();
     let found = opencode_detection(&mut owner, "unknown").await;
+    assert_eq!(found["installed"], true, "{found}");
     assert_eq!(found["program"], json!(program), "{found}");
     assert!(found["version"].is_null(), "{found}");
 }

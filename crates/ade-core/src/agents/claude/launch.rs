@@ -81,7 +81,42 @@ impl LaunchAccount {
         gates: Gates,
         managed: bool,
     ) -> Result<Self, Error<ErrorCode>> {
+        Self::resolve_for(
+            service,
+            args,
+            cwd,
+            env,
+            gates,
+            LaunchResolution::Role { managed },
+        )
+    }
+
+    pub(crate) fn resolve_tab(
+        service: &Service,
+        args: &ResolveArgs,
+        cwd: &Path,
+        env: &Environment,
+    ) -> Result<Self, Error<ErrorCode>> {
+        Self::resolve_for(
+            service,
+            args,
+            cwd,
+            env,
+            Gates::Pressed,
+            LaunchResolution::Tab,
+        )
+    }
+
+    fn resolve_for(
+        service: &Service,
+        args: &ResolveArgs,
+        cwd: &Path,
+        env: &Environment,
+        gates: Gates,
+        mode: LaunchResolution,
+    ) -> Result<Self, Error<ErrorCode>> {
         let client = args.client.definition();
+        let managed = matches!(mode, LaunchResolution::Role { managed: true });
         let resolution = service
             .resolve_account_gated(args, gates, managed)
             .map_err(|failure| {
@@ -107,7 +142,11 @@ impl LaunchAccount {
             let (program, version) = Self::qualified_opencode(platform, cwd, &scoped)?;
             (program, Some(version))
         } else {
-            Self::program(service, args.client, cwd, env, client.launch_version_probe)?
+            let probe = match mode {
+                LaunchResolution::Role { .. } => client.launch_version_probe,
+                LaunchResolution::Tab => args.client == AccountClient::Antigravity,
+            };
+            Self::program(service, args.client, cwd, env, probe)?
         };
         Ok(Self {
             account_id: resolution.binding.account_id,
@@ -168,14 +207,21 @@ impl LaunchAccount {
         cwd: &Path,
         scoped: &Environment,
     ) -> Result<(PathBuf, String), Error<ErrorCode>> {
-        crate::clients::start::opencode_candidates(platform, scoped)
+        let mut scoped = scoped.clone();
+        scoped.set("OPENCODE_DISABLE_AUTOUPDATE", "1");
+        crate::clients::start::opencode_candidates(platform, &scoped)
             .find_map(|program| {
-                let version = detect_version(platform, &program, cwd, scoped)?;
+                let version = detect_version(platform, &program, cwd, &scoped)?;
                 let version = crate::agents::opencode::version_in(&version);
                 crate::agents::opencode::pinned(version).then(|| (program, version.to_owned()))
             })
             .ok_or_else(|| client_not_installed(AccountClient::OpenCode2))
     }
+}
+
+enum LaunchResolution {
+    Role { managed: bool },
+    Tab,
 }
 
 fn client_not_installed(client: AccountClient) -> Error<ErrorCode> {

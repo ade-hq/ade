@@ -140,9 +140,8 @@ pub(super) fn read(
     let (cached, probe) = service.accounts.versions.reserve(&key, &identity, force);
     if probe {
         let service = service.clone();
-        let mut env = env.clone();
+        let env = env.clone();
         let timeout = if client == AccountClient::OpenCode2 {
-            env.set("OPENCODE_DISABLE_AUTOUPDATE", "1");
             Duration::from_secs(2)
         } else {
             service.accounts.vendor_timeout
@@ -172,13 +171,16 @@ pub(super) fn read_opencode(
     service: &Arc<Service>,
     program: &Path,
     env: &Environment,
+    probe: bool,
     force: bool,
 ) -> OpenCodeVersion {
     let client = AccountClient::OpenCode2;
+    if probe {
+        read(service, client, program, env, force);
+    }
     let Some(identity) = Identity::read(service.platform.paths.as_ref(), program) else {
         return OpenCodeVersion::Unknown;
     };
-    read(service, client, program, env, force);
     let key = (client.program(), program.to_owned());
     let entries = service
         .accounts
@@ -193,6 +195,29 @@ pub(super) fn read_opencode(
             .map_or(OpenCodeVersion::Unknown, OpenCodeVersion::Named),
         _ => OpenCodeVersion::Checking,
     }
+}
+
+/// A locked caller only checks the executable identities already qualified.
+pub(super) fn opencode_program(
+    service: &Service,
+    env: &Environment,
+    budget: Option<Duration>,
+) -> Option<(PathBuf, String)> {
+    let client = AccountClient::OpenCode2;
+    if !client.definition().launch_available {
+        return None;
+    }
+    crate::clients::start::opencode_candidates(&service.platform, env).find_map(|path| {
+        let version = if let Some(budget) = budget {
+            verified_program(service, client, path.clone(), env, budget)
+        } else {
+            service
+                .accounts
+                .versions
+                .observed(service.platform.paths.as_ref(), client, &path)
+        }?;
+        crate::agents::opencode::pinned(&version).then_some((path, version))
+    })
 }
 
 /// Called by a blocking catalogue request which already holds the active-request guard.

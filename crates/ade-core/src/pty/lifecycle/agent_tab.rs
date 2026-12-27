@@ -7,7 +7,7 @@ use ade_platform::{Environment, LaunchSpec};
 use serde_json::json;
 
 use crate::{
-    accounts::{self, gate::Gates},
+    accounts,
     agents::{antigravity, opencode, refused::Refused},
     claude::{LaunchAccount, launch_home},
     clients::{LaunchBilling, LaunchMode},
@@ -61,7 +61,11 @@ pub(crate) fn preview_terms(
 ) -> Result<AgentLaunchTerms> {
     let client = binding.client;
     let version = (client == AccountClient::Antigravity)
-        .then(|| service.observed_client_version(client))
+        .then(|| {
+            service
+                .observed_client_version(client)
+                .or_else(|| service.installed_client_version(client))
+        })
         .flatten();
     let mut env = terminal_environment(service)?;
     let store = service.store_handle().ok_or_else(internal)?;
@@ -150,14 +154,8 @@ pub(super) fn prepare(
     };
     let environment = terminal_environment(service)?;
     service.refresh_role_account(&resolve);
-    let account = LaunchAccount::resolve(
-        service,
-        &resolve,
-        location.cwd.as_path(),
-        &environment,
-        Gates::Pressed,
-        false,
-    )?;
+    let account =
+        LaunchAccount::resolve_tab(service, &resolve, location.cwd.as_path(), &environment)?;
     Ok(Prepared {
         requested: requested.clone(),
         location,

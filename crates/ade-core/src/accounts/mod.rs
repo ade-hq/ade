@@ -169,6 +169,9 @@ struct Home {
 impl Service {
     pub(crate) fn observed_client_version(&self, client: AccountClient) -> Option<String> {
         let env = self.platform.shells.base_environment(false).ok()?;
+        if client == AccountClient::OpenCode2 {
+            return versions::opencode_program(self, &env.env, None).map(|(_, version)| version);
+        }
         let program = detection::program(&self.platform, client, &env.env)?;
         self.accounts
             .versions
@@ -179,11 +182,15 @@ impl Service {
     /// with no account.
     pub(crate) fn installed_client_version(&self, client: AccountClient) -> Option<String> {
         let env = self.platform.shells.base_environment(false).ok()?.env;
+        let budget = model_catalog::CODEX_VERSION_BUDGET;
+        if client == AccountClient::OpenCode2 {
+            return versions::opencode_program(self, &env, Some(budget))
+                .map(|(_, version)| version);
+        }
         let program = (client == AccountClient::Codex)
             .then(|| self.preferred_codex_launcher())
             .flatten()
             .or_else(|| detection::program(&self.platform, client, &env))?;
-        let budget = model_catalog::CODEX_VERSION_BUDGET;
         versions::verified_program(self, client, program, &env, budget)
     }
 
@@ -230,9 +237,15 @@ impl Service {
             &env.env,
             &accounts,
             |client, program| versions::read(self, client, program, &env.env, rescan),
-            (rescan || args.launch_versions == Some(true)).then_some(|program: &Path| {
-                versions::read_opencode(self, program, &env.env, rescan)
-            }),
+            |program| {
+                versions::read_opencode(
+                    self,
+                    program,
+                    &env.env,
+                    rescan || args.launch_versions == Some(true),
+                    rescan,
+                )
+            },
             walk,
         ))
     }

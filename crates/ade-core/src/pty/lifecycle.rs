@@ -593,6 +593,14 @@ impl Manager {
             publish_receipt(service, &store, &receipt)?;
         }
         drop(turn);
+        let account_lock = match &start.accounts {
+            Accounts::Agent(launch) => Some(service.before_launch(&launch.account_id)),
+            _ => None,
+        };
+        let _account_held = account_lock.as_ref().map(|lock| {
+            lock.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
 
         self.spawn(
             service,

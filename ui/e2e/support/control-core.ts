@@ -637,6 +637,8 @@ type TeamProbe = (change: TeamChange) => void;
 export type ControlSetup = {
   /** The core accepts an account-bound agent in terminal.create. */
   terminalAgentLaunch?: boolean;
+  /** Wait for the test to release the account read for a stopped tab. */
+  holdTerminalRestartTerms?: boolean;
   unreadWait?: "unread_wait" | "unread_wait_routing";
   branchPicker?: {
     offered?: boolean;
@@ -993,18 +995,43 @@ function controlBridge(setup: BridgeSetup) {
   const reply = (id: number, result: object) =>
     send({ t: "res", id, ev, ok: true, result });
   const terminalTerms = (account: Common_Account): Common_AgentLaunchTerms => {
+    const subscriptionMethod =
+      account.client === "claude_code"
+        ? "claude.ai"
+        : account.client === "codex"
+          ? "chatgpt"
+          : undefined;
+    const method =
+      account.sign_in.state === "signed_out" ? "none" : account.sign_in.method;
     if (
-      account.kind === "api_key" ||
-      account.sign_in.method === "apiKey" ||
+      account.kind !== "subscription" ||
+      (subscriptionMethod &&
+        method &&
+        method !== "none" &&
+        method !== subscriptionMethod &&
+        !(account.client === "claude_code" && method === "oauth_token")) ||
       (account.client === "codex" && "ADE_TERMINAL_AGENT_TERMS_KEY" in window)
     )
-      return { payer: "key", overage: "none" };
+      return { payer: "key", overage: "none", route: { kind: "key" } };
     const payer =
-      account.sign_in.method || account.client === "qwen_code"
-        ? "subscription"
-        : "unknown";
+      account.client === "antigravity" ||
+      account.client === "open_code2" ||
+      (subscriptionMethod &&
+        (!method ||
+          (account.client === "claude_code" && method === "oauth_token")))
+        ? "unknown"
+        : "subscription";
     return { payer, overage: account.overage };
   };
+  const matchTerms = (
+    sent: Common_AgentLaunchTerms | undefined,
+    current: Common_AgentLaunchTerms,
+  ) =>
+    sent?.payer === current.payer &&
+    sent.overage === current.overage &&
+    sent.route?.kind === current.route?.kind &&
+    sent.route?.path === current.route?.path &&
+    sent.route?.variable === current.route?.variable;
   const refuse = (
     id: number,
     code: string,
@@ -1727,10 +1754,7 @@ function controlBridge(setup: BridgeSetup) {
         );
         if (account) {
           const terms = terminalTerms(account);
-          if (
-            create.agent?.terms?.payer !== terms.payer ||
-            create.agent.terms.overage !== terms.overage
-          )
+          if (!matchTerms(create.agent?.terms, terms))
             return refuse(id, "conflict", {
               reason: "agent_launch_terms_changed",
               account_id: account.id,
@@ -1775,21 +1799,8 @@ function controlBridge(setup: BridgeSetup) {
               ]
             : [],
         };
-        const finish = () => {
-          if ("ADE_TERMINAL_AGENT_REFUSED" in window)
-            return refuse(id, "account_unusable", {
-              account_id: create.agent?.account_id,
-              reason: "vendor_limit_reached",
-            });
-          changeTeam({ terminal: tab });
-          return reply(id, { terminal: tab });
-        };
-        if ("ADE_TERMINAL_AGENT_HOLD" in window)
-          window.addEventListener("ade-fixture-terminal-release", finish, {
-            once: true,
-          });
-        else finish();
-        return;
+        changeTeam({ terminal: tab });
+        return reply(id, { terminal: tab });
       }
       case "terminal.respawn": {
         if (!setup.terminalAgentLaunch) break;
@@ -1798,6 +1809,24 @@ function controlBridge(setup: BridgeSetup) {
         if (!tab) return refuse(id, "not_found");
         if (tab.generation !== args.expect_generation)
           return refuse(id, "generation_mismatch");
+        if (tab.agent_tab) {
+          const account = setup.accounts.find(
+            (account) => account.id === tab.accounts?.[0]?.account_id,
+          );
+          if (!account) return refuse(id, "no_account");
+          const terms = terminalTerms(account);
+          if (
+            !matchTerms(
+              args.agent_terms as Common_AgentLaunchTerms | undefined,
+              terms,
+            )
+          )
+            return refuse(id, "conflict", {
+              reason: "agent_launch_terms_changed",
+              account_id: account.id,
+              terms,
+            });
+        }
         const restarted: Common_Terminal = {
           ...tab,
           generation: tab.generation + 1,
@@ -1837,22 +1866,43 @@ function controlBridge(setup: BridgeSetup) {
               : account.is_default),
         );
         if (!selected) return refuse(id, "no_account");
+        if (
+          args.client !== "open_code2" &&
+          setup.clients?.some(
+            ({ client, installed }) => client === args.client && !installed,
+          )
+        )
+          return refuse(id, "account_unusable", {
+            account_id: selected.id,
+            reason: "client_not_installed",
+          });
         if (selected.sign_in.state === "signed_out")
           return refuse(id, "account_unusable", {
             account_id: selected.id,
             reason: "signed_out",
           });
-        return reply(id, {
-          account: selected,
-          ...(args.terminal_cwd
-            ? { terminal_terms: terminalTerms(selected) }
-            : {}),
-          binding: {
-            account_id: selected.id,
-            client: selected.client,
-            resolved_by: "client_default",
-          },
-        });
+        const resolve = () =>
+          reply(id, {
+            account: selected,
+            ...(args.terminal_cwd
+              ? { terminal_terms: terminalTerms(selected) }
+              : {}),
+            binding: {
+              account_id: selected.id,
+              client: selected.client,
+              resolved_by: "client_default",
+            },
+          });
+        const cwd =
+          args.terminal_cwd as Args<"account.resolve">["terminal_cwd"];
+        if (setup.holdTerminalRestartTerms && cwd?.kind === "path") {
+          requests.push({ op, args });
+          window.addEventListener("ade-fixture-restart-terms", resolve, {
+            once: true,
+          });
+          return;
+        }
+        return resolve();
       }
       case "account.move.preview":
         if (!setup.accountMove) break;

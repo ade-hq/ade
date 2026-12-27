@@ -2267,7 +2267,6 @@ export const en = {
     launchQwen: "Start Qwen Code",
     launchAntigravity: "Start Antigravity",
     launchOpenCode: "Start OpenCode 2",
-    noAgentAccount: "No account in adehq",
     addAgentAccount: "No account in adehq. Add one",
     checkingAgentPrograms: "Checking installed programs…",
     agentProgramsFailed: "Could not check installed programs.",

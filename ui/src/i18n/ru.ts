@@ -2268,7 +2268,6 @@ export const ru: typeof en = {
     launchQwen: "Запустить Qwen Code",
     launchAntigravity: "Запустить Antigravity",
     launchOpenCode: "Запустить OpenCode 2",
-    noAgentAccount: "Нет аккаунта в adehq",
     addAgentAccount: "Нет аккаунта в adehq. Добавить",
     checkingAgentPrograms: "Проверяем установленные программы…",
     agentProgramsFailed: "Не удалось проверить установленные программы.",

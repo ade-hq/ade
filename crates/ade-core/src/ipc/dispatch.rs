@@ -877,17 +877,27 @@ impl Service {
                 json!({"pointer": "/args/accounts"}),
             ));
         }
+        let launch_field = match request {
+            Request::TerminalCreate(call) if call.args.agent.is_some() => Some("/args/agent"),
+            Request::TerminalRespawn(call) if call.args.agent_terms.is_some() => {
+                Some("/args/agent_terms")
+            }
+            Request::AccountResolve(call) if call.args.terminal_cwd.is_some() => {
+                Some("/args/terminal_cwd")
+            }
+            Request::AccountDetect(call) if call.args.launch_versions.is_some() => {
+                Some("/args/launch_versions")
+            }
+            _ => None,
+        };
         if !call.features.terminal_agent_launch
-            && (matches!(request, Request::TerminalCreate(call) if call.args.agent.is_some())
-                || matches!(request, Request::TerminalRespawn(call) if call.args.agent_terms.is_some())
-                || matches!(request, Request::AccountResolve(call) if call.args.terminal_cwd.is_some())
-                || matches!(request, Request::AccountDetect(call) if call.args.launch_versions == Some(true)))
+            && let Some(pointer) = launch_field
         {
             return Err(error(
                 ErrorCode::InvalidArgument,
                 "Negotiate terminal_agent_launch before starting a client with an account",
                 false,
-                json!({"pointer": "/args/agent"}),
+                json!({"pointer": pointer}),
             ));
         }
         if !call.features.worktree_cleanup

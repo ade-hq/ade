@@ -167,6 +167,16 @@ impl Service {
         bindings: &[AccountBinding],
         principal: &Principal,
     ) -> Result<()> {
+        if bindings
+            .iter()
+            .any(|binding| binding.client == AccountClient::OpenCode2)
+        {
+            super::versions::opencode_program(
+                self,
+                env,
+                Some(super::model_catalog::CODEX_VERSION_BUDGET),
+            );
+        }
         let rows = {
             let store = store.lock().expect("store poisoned");
             bindings
@@ -443,7 +453,12 @@ impl Service {
         if row.account.client != binding.client {
             return Err(invalid("/args/accounts", "client_mismatch"));
         }
-        if detection::program(&self.platform, binding.client, env).is_none() {
+        let installed = if binding.client == AccountClient::OpenCode2 {
+            super::versions::opencode_program(self, env, None).is_some()
+        } else {
+            detection::program(&self.platform, binding.client, env).is_some()
+        };
+        if !installed {
             return Err(unusable(&binding.account_id, "client_not_installed"));
         }
         self.require_account_home(&row)?;
