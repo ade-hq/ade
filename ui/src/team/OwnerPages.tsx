@@ -408,7 +408,7 @@ function PageStatus(props: {
     refresh(more?: boolean): Promise<void>;
   };
   empty: string;
-  emptyHint?: string;
+  emptyHint?: JSX.Element;
 }) {
   return (
     <>
@@ -431,9 +431,7 @@ function PageStatus(props: {
       </Show>
       <Show when={props.page.empty()}>
         <p class="muted">{props.empty}</p>
-        <Show when={props.emptyHint}>
-          <p class="muted">{props.emptyHint}</p>
-        </Show>
+        {props.emptyHint}
       </Show>
       <Show when={props.page.cursor()}>
         <button
@@ -560,7 +558,14 @@ function DecisionLog(props: {
               : text.emptyCurrentDecisions
         }
         emptyHint={
-          props.canImport && !history() ? text.importEmptyHint : undefined
+          <>
+            <Show when={!history() && !withdrawn()}>
+              <p class="muted">{text.emptyDecisionRecording}</p>
+            </Show>
+            <Show when={props.canImport && !history()}>
+              <p class="muted">{text.importEmptyHint}</p>
+            </Show>
+          </>
         }
       />
     </div>

@@ -13,6 +13,8 @@ const copy = {
       "When a choice is yours, the team asks here: the options and buttons to answer. No questions yet.",
     decisionsEmpty:
       "What you decided is kept here in your own words. Agents read it, so they do not ask twice or forget. They write it down themselves. Nothing yet.",
+    decisionRecording:
+      "Decisions that the PM records from your talks appear here. If one is missing, ask the PM to record it.",
     withdrawnEmpty: "No withdrawn decisions.",
     importHint:
       "Bring in proposals and decisions your team kept in files before adehq.",
@@ -27,6 +29,8 @@ const copy = {
       "Здесь команда спрашивает вас, когда выбрать должны вы: варианты и кнопки ответа. Пока вопросов нет.",
     decisionsEmpty:
       "Здесь записано, что вы решили, вашими словами. Агенты читают это, чтобы не спрашивать дважды и не забыть. Записывают они сами. Пока записей нет.",
+    decisionRecording:
+      "Здесь появятся решения, которые PM запишет из разговора с вами. Если какого-то нет, попросите PM его записать.",
     withdrawnEmpty: "Отозванных решений нет.",
     importHint:
       "Перенесите предложения и решения, которые команда вела в файлах до adehq.",
@@ -89,6 +93,7 @@ for (const locale of locales) {
 
       await ownerPages.getByRole("link", { name: text.decisions }).click();
       await visible(text.decisionsEmpty);
+      await visible(text.decisionRecording);
       await visible(text.importHint);
       await save("decisions-empty");
 
@@ -96,6 +101,9 @@ for (const locale of locales) {
       await visible(text.withdrawnEmpty);
       await expect(
         ownerPages.getByText(text.decisionsEmpty, { exact: true }),
+      ).toHaveCount(0);
+      await expect(
+        ownerPages.getByText(text.decisionRecording, { exact: true }),
       ).toHaveCount(0);
       await save("withdrawn-empty");
 
