@@ -1,0 +1,444 @@
+import { expect, test } from "@playwright/test";
+import type { Result } from "../src/ipc/wire";
+import type {
+  Common_AdapterRole,
+  Common_Project,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
+import {
+  epoch,
+  leadRole,
+  project,
+  roles,
+  teamId,
+  terminals,
+  workerTerminal,
+} from "./support/control-core";
+import { addCoreBridge, type FixtureBuild } from "./support/core-build";
+
+const pmTerminal = "01a254bc-f780-7002-8002-5eed00000018";
+const workspace = project(teamId, "request-room", "Request Room", "team");
+const worker = terminals.find(({ id }) => id === workerTerminal)!;
+const pm = roles.find(({ id }) => id === leadRole)!;
+
+type Setup = FixtureBuild & {
+  project: Common_Project;
+  terminals: Common_Terminal[];
+  roles: Common_AdapterRole[];
+  epoch: string;
+  slowRunReads: boolean;
+};
+
+type Pending = { operation: string; ageMs: number };
+type Refusal = { operation: string; pending: number; occupants: Pending[] };
+
+declare global {
+  interface Window {
+    adeRequestRoom: {
+      publish: () => Promise<void>;
+      read: () => {
+        pending: Pending[];
+        limits: Refusal[];
+        runReads: number;
+      };
+    };
+  }
+}
+
+function bridge(setup: Setup) {
+  const { project, terminals, roles, epoch } = setup;
+  localStorage.setItem("ade.ui.language.v1", "en");
+  const core = {
+    version: setup.build,
+    build: setup.build,
+    instance_id: epoch,
+    boot: "fixture",
+    state: "ready",
+    started_at: project.added_at,
+  };
+  const limits = {
+    max_frame_bytes: 4194304,
+    max_inflight: 64,
+    max_input_bytes: 65536,
+    input_queue_bytes: 1048576,
+    max_snapshot_bytes: 2097152,
+    max_outbound_bytes: 16777216,
+    journal_events: 10000,
+    journal_ms: 600000,
+    max_sub_pending: 2000,
+    hello_timeout_ms: 5000,
+  };
+  const status = {
+    core,
+    limits,
+    store: { state: "ok", schema_version: 24, path: "/state/ade.sqlite3" },
+    environment: { source: "inherited", read_at: project.added_at },
+    git: { available: true, version: null },
+    projects_root: "/home/user/project",
+  };
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const callbacks = new Map<number, (message: unknown) => void>();
+  const subscriptions = new Set<number>();
+  const pending = new Map<number, { operation: string; since: number }>();
+  const refusals = new Map<string, Refusal>();
+  const held: (() => void)[] = [];
+  let runReads = 0;
+  let holding = false;
+  let nextCallback = 0;
+  let channel: ((message: unknown) => void) | undefined;
+  let index = 0;
+  let ev = 1;
+  let stream = 0;
+
+  function send(frame: object) {
+    const bytes = encoder.encode(JSON.stringify(frame));
+    const message = new Uint8Array(bytes.length + 1);
+    message.set(bytes, 1);
+    channel?.({ message, index: index++ });
+  }
+
+  function occupants(): Pending[] {
+    const now = performance.now();
+    return Array.from(pending.values(), ({ operation, since }) => ({
+      operation,
+      ageMs: Math.round(now - since),
+    }));
+  }
+
+  function paint(text: string) {
+    const bytes = encoder.encode(text);
+    const message = new Uint8Array(17 + bytes.length);
+    message[0] = 1;
+    const header = new DataView(message.buffer, 1);
+    header.setUint8(0, 2);
+    header.setUint8(1, 1);
+    header.setUint32(4, stream);
+    message.set(bytes, 17);
+    channel?.({ message, index: index++ });
+  }
+
+  window.adeRequestRoom = {
+    async publish() {
+      holding = setup.slowRunReads;
+      for (let tick = 0; tick < 68; tick += 1) {
+        const terminal = terminals[tick % terminals.length]!;
+        ++ev;
+        for (const sub of subscriptions)
+          send({
+            t: "evt",
+            sub,
+            ev,
+            name: "terminal.updated",
+            data: { terminal },
+          });
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => resolve()),
+        );
+      }
+      // Free the answer so the test also exercises recovery after a slow read.
+      window.setTimeout(() => {
+        holding = false;
+        for (const reply of held.splice(0)) reply();
+      }, 3500);
+    },
+    read: () => ({
+      pending: occupants(),
+      limits: [...refusals.values()],
+      runReads,
+    }),
+  };
+
+  Object.assign(window, {
+    isTauri: true,
+    ADE_RENDERER: "dom",
+    __TAURI_INTERNALS__: {
+      transformCallback(callback: (message: unknown) => void) {
+        const id = ++nextCallback;
+        callbacks.set(id, callback);
+        return id;
+      },
+      unregisterCallback(id: number) {
+        callbacks.delete(id);
+      },
+      async invoke(command: string, args: unknown) {
+        switch (command) {
+          case "core_open":
+            channel = callbacks.get(
+              (args as { channel: { id: number } }).channel.id,
+            );
+            index = 0;
+            return { conn: 1 };
+          case "desktop_build":
+            return setup.desktop;
+          case "core_request_problem": {
+            const problem = args as {
+              operation: string;
+              pending: number;
+              kind: string;
+            };
+            if (
+              problem.kind === "request_limit" &&
+              !refusals.has(problem.operation)
+            )
+              refusals.set(problem.operation, {
+                operation: problem.operation,
+                pending: problem.pending,
+                occupants: occupants(),
+              });
+            return null;
+          }
+          case "core_send":
+            break;
+          default:
+            return null;
+        }
+        const data = JSON.parse(
+          decoder.decode((args as Uint8Array).subarray(1)),
+        ) as {
+          t: string;
+          op: string;
+          id: number;
+          args: Record<string, unknown>;
+        };
+        if (data.t === "hello") {
+          send({
+            t: "welcome",
+            protocol: 1,
+            core,
+            features: ["agents", "project_run"],
+            limits,
+            principal: { kind: "owner", via: "peer" },
+            grants: [{ ops: ["*"], scope: { kind: "all" } }],
+          });
+          return null;
+        }
+        if (data.t !== "req") return null;
+        pending.set(data.id, { operation: data.op, since: performance.now() });
+        function reply(result: object) {
+          pending.delete(data.id);
+          send({ t: "res", id: data.id, ev, ok: true, result });
+        }
+        switch (data.op) {
+          case "core.status":
+            reply(status);
+            break;
+          case "events.subscribe": {
+            subscriptions.add(data.id);
+            reply({
+              sub: data.id,
+              cursor: { epoch, ev },
+              snapshot: {
+                core: status,
+                projects: [project],
+                terminals,
+                operations: [],
+                worktrees: [],
+              },
+            });
+            break;
+          }
+          case "events.unsubscribe":
+            subscriptions.delete(Number(data.args.sub));
+            reply({});
+            break;
+          case "project.list":
+            reply({ projects: [project] });
+            break;
+          case "role.list":
+            reply({ roles });
+            break;
+          case "terminal.list":
+            reply({ terminals });
+            break;
+          case "worktree.list":
+            reply({ worktrees: [] });
+            break;
+          case "settings.get":
+            reply({ id: data.args.id, value: null, configured: false });
+            break;
+          case "project.run.show": {
+            runReads += 1;
+            const show = () => reply({ binding: null, run: null });
+            if (holding) held.push(show);
+            else show();
+            break;
+          }
+          case "terminal.attach": {
+            const terminal = terminals.find(
+              ({ id }) => id === data.args.terminal_id,
+            )!;
+            const marker = `${terminal.title} terminal ready`;
+            reply({
+              stream: ++stream,
+              mode: data.args.mode ?? "control",
+              mode_used: "snapshot",
+              generation: terminal.generation,
+              state: terminal.state,
+              size: terminal.size,
+              output_epoch: epoch,
+              seq_head: 0,
+            });
+            send({
+              t: "evt",
+              stream,
+              name: "stream.snapshot",
+              data: {
+                snap: 1,
+                seq: 0,
+                generation: terminal.generation,
+                ...terminal.size,
+                encoding: "vt-replay-1",
+                bytes: encoder.encode(marker).length,
+              },
+            });
+            paint(marker);
+            break;
+          }
+          case "terminal.resize":
+            reply({ size: { cols: data.args.cols, rows: data.args.rows } });
+            break;
+          case "terminal.detach":
+            reply({});
+            break;
+          case "dialogue.read": {
+            const terminal = terminals.find(
+              ({ id }) => id === data.args.terminal_id,
+            )!;
+            reply({
+              state: "available",
+              client: terminal.agent!.client,
+              session_id: terminal.agent!.session!.id ?? undefined,
+              generation: terminal.generation,
+              items:
+                data.args.after === undefined
+                  ? [
+                      {
+                        kind: "message",
+                        offset: 0,
+                        n: 0,
+                        at: project.added_at,
+                        role: "assistant",
+                        text: `${terminal.title} dialogue ready`,
+                        truncated: false,
+                      },
+                    ]
+                  : [],
+              start: 0,
+              end: 128,
+              size: 128,
+              older: false,
+              more: false,
+            } satisfies Result<"dialogue.read">);
+            break;
+          }
+          default:
+            pending.delete(data.id);
+            send({
+              t: "res",
+              id: data.id,
+              ev,
+              ok: false,
+              error: {
+                code: "unsupported",
+                message: data.op,
+                retryable: false,
+                admitted: false,
+                details: {},
+              },
+            });
+        }
+        return null;
+      },
+    },
+  });
+}
+
+for (const slowRunReads of [false, true]) {
+  test(`a burst of terminal updates leaves room for the PM tab with ${slowRunReads ? "slow" : "immediate"} project run replies`, async ({
+    page,
+  }, info) => {
+    const workerTab = {
+      ...worker,
+      title: "Worker",
+      title_user: "Worker",
+      cwd: workspace.path,
+      agent: { ...worker.agent!, state: "running" as const },
+    };
+    await addCoreBridge<Setup>(page, bridge, {
+      project: workspace,
+      epoch,
+      slowRunReads,
+      terminals: [
+        workerTab,
+        {
+          ...workerTab,
+          id: pmTerminal,
+          title: "PM",
+          title_user: "PM",
+          position: 1,
+          agent: {
+            ...workerTab.agent,
+            role_id: leadRole,
+            session: { ...workerTab.agent.session!, id: pmTerminal },
+          },
+        },
+      ],
+      roles: [
+        {
+          ...pm,
+          title: "PM",
+          terminal_id: pmTerminal,
+          state: "running",
+          control: { ...pm.control!, set: "pm" },
+        },
+        {
+          ...roles.find(({ id }) => id === worker.agent!.role_id)!,
+          title: "Worker",
+          state: "running",
+        },
+      ],
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(
+      `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+    );
+    const screen = page.locator(".project-terminals .terminal-screen");
+    const output = screen.locator(".xterm-rows > div");
+    await expect(screen).toHaveAttribute("data-attachment", "attached");
+    await expect(
+      output.filter({ hasText: "Worker terminal ready" }),
+    ).toBeVisible();
+    await expect(
+      page.getByText("Worker dialogue ready", { exact: true }),
+    ).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => window.adeRequestRoom.read().runReads))
+      .toBeGreaterThan(0);
+    await page.evaluate(() => window.adeRequestRoom.publish());
+    const afterBurst = await page.evaluate(() => window.adeRequestRoom.read());
+    try {
+      const tab = page.locator(`.terminal-tab[data-terminal="${pmTerminal}"]`);
+      await tab.click();
+      await expect(tab).toHaveAttribute("aria-selected", "true");
+      const results = await Promise.allSettled([
+        expect(output.filter({ hasText: "PM terminal ready" })).toBeVisible(),
+        expect(
+          page.getByText("PM dialogue ready", { exact: true }),
+        ).toBeVisible(),
+      ]);
+      for (const result of results)
+        if (result.status === "rejected") throw result.reason;
+    } finally {
+      const afterSwitch = await page.evaluate(() =>
+        window.adeRequestRoom.read(),
+      );
+      const evidence = { afterBurst, afterSwitch };
+      console.log(`ADE-1025 request room: ${JSON.stringify(evidence)}`);
+      await info.attach("request-room", {
+        body: JSON.stringify(evidence, null, 2),
+        contentType: "application/json",
+      });
+    }
+  });
+}
