@@ -8,10 +8,11 @@ import {
   onCleanup,
 } from "solid-js";
 import type { CoreActions } from "../data/projects-source";
-import { CoreError, RequestLost, newOpId } from "../ipc/client";
+import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import { strings } from "../strings";
 import { keyErrorText } from "./errors";
+import { createKeySubmission } from "./key-submission";
 
 const text = strings.accounts.keys;
 export const keyVendorInfo = {
@@ -101,8 +102,8 @@ export function AddKey(props: {
   const [answer, setAnswer] = createSignal<Answer>();
   const [pending, setPending] = createSignal(false);
   const [settled, setSettled] = createSignal(false);
+  const submission = createKeySubmission();
   let input: HTMLInputElement | undefined;
-  let opId: string | undefined;
   let closed = false;
 
   onCleanup(() => {
@@ -130,38 +131,32 @@ export function AddKey(props: {
     }
     setChecking(true);
     setFailure(undefined);
-    opId ??= newOpId();
     try {
-      const result = props.accountId
-        ? await connected.submitAccountKey(
-            "account.key_replace",
-            { account_id: props.accountId, key: input.value },
-            opId,
-          )
-        : await connected.submitAccountKey(
-            "account.key_add",
-            { client: props.client, key: input.value },
-            opId,
-          );
+      const result = await submission.send(
+        connected,
+        props.accountId
+          ? { account_id: props.accountId }
+          : { client: props.client },
+        input.value,
+      );
       if (input) input.value = "";
       if (closed) return;
-      setAnswer(result);
-      props.onChanged();
+      setReady(false);
+      if (result.state === "pending") {
+        setPending(true);
+        setLastStoreLocked(result.reason === "store_locked");
+        if (typeof result.reason === "string") setFailure(result.reason);
+      } else {
+        setAnswer(result.answer);
+        props.onChanged();
+      }
     } catch (cause) {
       if (closed) return;
-      if (cause instanceof CoreError && cause.code === "op_in_progress") {
-        if (input) input.value = "";
-        setReady(false);
-        setPending(true);
-        setLastStoreLocked(cause.payload.details.reason === "store_locked");
-        if (lastStoreLocked()) setFailure("store_locked");
-      } else if (cause instanceof CoreError) {
-        opId = undefined;
+      if (cause instanceof CoreError) {
         const reason = cause.payload.details.reason;
         setLastStoreLocked(reason === "store_locked");
         setFailure(typeof reason === "string" ? reason : "interrupted");
       } else {
-        if (!(cause instanceof RequestLost)) opId = undefined;
         setFailure("interrupted");
       }
     } finally {
@@ -171,32 +166,30 @@ export function AddKey(props: {
 
   async function checkReceipt() {
     const connected = props.core.terminalClient();
-    if (!connected || !opId || checking()) return;
+    if (!connected || checking()) return;
     setChecking(true);
     setFailure(undefined);
     try {
-      let { operation } = await connected.request("operation.get", {
-        op_id: opId,
-      });
+      let operation = await submission.receipt(connected);
       if (closed) return;
-      if (operation.state === "running" && props.accountId) {
+      if (operation?.state === "running" && props.accountId) {
         // Retry the retirement through Check without sending the replacement key again.
         await connected.request("account.key_check", {
           account_id: props.accountId,
         });
         if (closed) return;
-        ({ operation } = await connected.request("operation.get", {
-          op_id: opId,
-        }));
+        operation = await submission.receipt(connected);
         if (closed) return;
       }
-      if (operation.state === "succeeded") {
+      if (!operation) {
+        setPending(false);
+        setFailure("interrupted");
+      } else if (operation.state === "succeeded") {
         setPending(false);
         setSettled(true);
         props.onChanged();
       } else if (operation.state === "failed") {
         const reason = operation.error?.details.reason;
-        opId = undefined;
         setPending(false);
         setLastStoreLocked(reason === "store_locked");
         setFailure(typeof reason === "string" ? reason : "interrupted");
@@ -312,7 +305,6 @@ export function AddKey(props: {
               pattern="[!-~]+"
               readonly={checking()}
               onInput={(event) => {
-                opId = undefined;
                 setFailure(undefined);
                 setReady(event.currentTarget.value.length > 0);
               }}
