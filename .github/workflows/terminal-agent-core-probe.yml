@@ -21,4 +21,5 @@ jobs:
         with:
           persist-credentials: false
       - name: Run the separate client cases through core IPC
-        run: cargo test --locked -p ade-core --lib ipc::control::tests::account_plan::terminal_agent:: -- --nocapture
+        run: |
+          cargo test --locked -p ade-core --lib ipc::control::tests::account_plan::terminal_agent:: -- --nocapture
