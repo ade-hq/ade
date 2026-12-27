@@ -1096,7 +1096,11 @@ async fn is_pressed_before_the_answer(method: &str, pressed: Pressed) {
             let started = agent.is_pressed(&case, &case.own).await;
             case.come_back(&[&agent]).await;
             agent.waits_no_more(&mut owner).await;
+            // The agent is off the list, and adehq still goes through this answer to its end.
+            let held = service.hold_outcome();
             answers();
+            is_held(&held).await;
+            is_let_go(&held).await;
             ok(&started.await.unwrap());
         }
     }
