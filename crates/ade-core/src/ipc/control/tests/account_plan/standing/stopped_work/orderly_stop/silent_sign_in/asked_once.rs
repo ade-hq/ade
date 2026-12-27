@@ -4,6 +4,8 @@
 //! here. The stored sign-in starts nobody in between.
 use super::*;
 
+mod cut_off;
+
 const ASKS_AGAIN: &str = "Claude Code did not say who is signed in. adehq will ask again at ";
 /// Longer than until the one look, and than until a try after it.
 const PAST_THE_LOOK: Duration = Duration::from_secs(8);
@@ -150,9 +152,10 @@ async fn a_client_that_answers_at_the_one_look_takes_the_agent() {
 }
 
 /// Event: adehq is closed while the client is asked for the second time and has not answered. It
-/// starts again within the hour, when the client would name the plan. The one more look is used up.
+/// starts again within the hour, when the client would name the plan. It asks once more at the time
+/// that the tab names.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_core_that_stops_within_the_one_look_asks_no_third_time() {
+async fn a_core_that_stops_within_the_one_look_asks_once_more_at_the_named_time() {
     let (mut team, role, work) = stopped_beside_a_silent_client(false).await;
     client_says(&team.pair.second, "open");
     within_the_hour("the one look", || asked(&team) > 1).await;
@@ -178,10 +181,16 @@ async fn a_core_that_stops_within_the_one_look_asks_no_third_time() {
         traced(&team.core, ASKED_LAST) > 0 || asked(&team) > 2
     })
     .await;
+    let launch = last_launch(&team.core);
+    assert_resume(&launch, &team.pair.second, &role.launch);
+    let next = json!({"id": role.terminal["id"], "generation": 2});
+    let _proof = verified_claude(&team.core, &next, &launch, true).await;
     tokio::time::sleep(PAST_THE_LOOK).await;
     println!("{} questions, {:?}", asked(&team), work.told(&team.core));
-    assert_eq!(asked(&team), 2, "questions to the client");
-    stays_down(&team, &role, &work);
+    assert_no_launch(&team.core);
+    assert_eq!(asked(&team), 3, "questions to the client");
+    assert_eq!(work.told(&team.core).len(), 1);
+    assert_eq!(traced(&team.core, ASKED_LAST), 0);
 }
 
 /// Event: by the time of the look the reading is too old for a move, as one that was 4.5 minutes old

@@ -1420,6 +1420,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     };
 
     let asked_to_stop = Instant::now();
+    // First, so that whoever hears of the stop below as a client without an answer finds it here.
+    service.pty.begin_stop();
     // No client starts in an account's folder any more. One that runs there ends by itself.
     service.accounts.folders.begin_stop();
     stop_daily.store(true, Ordering::Relaxed);
@@ -1437,7 +1439,6 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     service.set_state(CoreState::Stopping, None, None);
     service.lan.shutdown();
     let remote = service.remote.shutdown();
-    service.pty.begin_stop();
     service.meetings.stop();
     // A running installer is stopped, and its staged script removed, before the process ends.
     service.accounts.installs.begin_stop();

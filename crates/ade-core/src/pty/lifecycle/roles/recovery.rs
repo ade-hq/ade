@@ -1042,6 +1042,10 @@ impl Manager {
                 });
             };
             heard.answer(service, question);
+            // The stop of the core cut the question off: the next core puts it again.
+            if self.check_stopping().is_err() {
+                return Ok(Attempt::Later);
+            }
         }
     }
 

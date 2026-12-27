@@ -1648,6 +1648,7 @@ fn ended_waits(
     store: &mut Store,
     at: i64,
 ) -> Result<Vec<(TerminalRecord, Apart)>> {
+    let core = service.status_data().core.instance_id;
     let mut ended = Vec::new();
     let mut blocks = Vec::<AccountMoveBlocked>::new();
     for reason in [
@@ -1697,7 +1698,7 @@ fn ended_waits(
         let updated = kept_off::updated(service, store, &block, at)?;
         changed |= !updated.is_empty();
         waited.extend(updated);
-        match silence::due(store, &mut block, changed, at)? {
+        match silence::due(store, &core, &mut block, changed, at)? {
             silence::Due::Nothing => {}
             silence::Due::Asks(accounts) => {
                 waited.extend(accounts);

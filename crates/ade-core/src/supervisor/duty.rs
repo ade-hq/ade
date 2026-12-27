@@ -1032,9 +1032,10 @@ fn advance(
     else {
         return Ok(result);
     };
+    // A core that is closing writes no end and no wait of a recovery: the next one works it out anew.
     if matches!(
         result,
-        Attempt::GiveUp(_) | Attempt::Cancel(_) | Attempt::Failed(_)
+        Attempt::GiveUp(_) | Attempt::Cancel(_) | Attempt::Failed(_) | Attempt::Wait { .. }
     ) && service.pty.check_stopping().is_err()
     {
         return Ok(Attempt::Later);

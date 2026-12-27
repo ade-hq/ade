@@ -822,7 +822,8 @@ impl Service {
 
     /// The client did not answer in time. The last reading stays, with its own time.
     fn no_claude_answer(&self, row: &AccountRecord, ask: Ask) -> Result<()> {
-        if ask != Ask::Idle {
+        // A question that the stop of the core cut off had no time to be answered.
+        if ask != Ask::Idle || self.pty.check_stopping().is_err() {
             return Ok(());
         }
         let handle = self.store_handle().ok_or_else(internal)?;

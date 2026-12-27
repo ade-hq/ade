@@ -20,7 +20,7 @@ use crate::{
         accounts::{
             AccountBinding, AccountClient, AccountLimitMove, AccountMove, AccountMoveBlocked,
             AccountMoveEvidence, AccountMoveSkip, MoveLoss, MoveOutcome, MoveSkipReason, MoveState,
-            MoveTrigger, ResolvedBy,
+            MoveTrigger, ResolvedBy, SignInQuestion,
         },
         common::Error,
     },
@@ -97,6 +97,34 @@ pub struct Departure<'a> {
 const MOVES: &str = "SELECT m.*, EXISTS (SELECT 1 FROM roles r WHERE r.id = m.role_key) AS has_role
                      FROM account_moves m";
 
+/// A skip as the store keeps it, with what nobody else is told.
+#[derive(Serialize, Deserialize)]
+struct StoredSkip {
+    #[serde(flatten)]
+    skip: AccountMoveSkip,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asking: Option<SignInQuestion>,
+}
+
+fn stored_skips(skipped: &[AccountMoveSkip]) -> Result<String, StoreError> {
+    let stored = skipped.iter().map(|skip| StoredSkip {
+        asking: (skip.unanswered.as_ref()).and_then(|unanswered| unanswered.asking.clone()),
+        skip: skip.clone(),
+    });
+    to_json(&stored.collect::<Vec<_>>())
+}
+
+fn read_skips(row: &Row<'_>) -> Result<Vec<AccountMoveSkip>, StoreError> {
+    let stored: Vec<StoredSkip> = from_json(row, "skipped")?;
+    let read = stored.into_iter().map(|StoredSkip { mut skip, asking }| {
+        if let Some(unanswered) = &mut skip.unanswered {
+            unanswered.asking = asking;
+        }
+        skip
+    });
+    Ok(read.collect())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum MoveSkipBilling {
@@ -140,7 +168,7 @@ fn move_block(row: &Row<'_>) -> Result<AccountMoveBlocked, StoreError> {
         client: from_text(row, "client")?,
         from_account_id: row.get("from_account_id")?,
         evidence: from_json(row, "evidence")?,
-        skipped: from_json(row, "skipped")?,
+        skipped: read_skips(row)?,
         created_at: timestamp(row.get("created_at")?),
     })
 }
@@ -171,7 +199,7 @@ impl Store {
                 block.block_id, block.terminal_id, role_key, enum_text(block.client)?,
                 block.from_account_id,
                 to_json(&WrittenEvidence { evidence: &block.evidence, letter })?,
-                to_json(&block.skipped)?, at
+                stored_skips(&block.skipped)?, at
             ],
         )?;
         Ok(())
@@ -270,7 +298,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.connection.execute(
             "UPDATE account_move_blocks SET skipped = ?2 WHERE block_id = ?1",
-            params![block.block_id, to_json(&block.skipped)?],
+            params![block.block_id, stored_skips(&block.skipped)?],
         )?;
         Ok(())
     }
@@ -284,7 +312,7 @@ impl Store {
             "UPDATE account_move_blocks SET skipped = ?2, evidence = ?3 WHERE block_id = ?1",
             params![
                 block.block_id,
-                to_json(&block.skipped)?,
+                stored_skips(&block.skipped)?,
                 to_json(&WrittenEvidence {
                     evidence: &block.evidence,
                     letter

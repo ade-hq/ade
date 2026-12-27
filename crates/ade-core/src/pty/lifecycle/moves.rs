@@ -856,6 +856,9 @@ impl Manager {
                     }
                     return Ok(false);
                 }
+                // The stop of the core cut this try off, so what a client did not say by now is no
+                // silence. The record keeps who asked and when, and the next core asks once more.
+                Err(cause) if at_limit && self.check_stopping().is_err() => return Err(cause),
                 Err(cause) => {
                     let mut skipped = Vec::new();
                     managed_plan::move_skips(&cause, &excluded, &waited, &mut skipped);
@@ -887,6 +890,7 @@ impl Manager {
                         let tab = (terminal_id, generation);
                         managed_plan::kept_off::tell(service, &db, &role, tab, &keys, &skipped)?;
                     }
+                    let core = service.status_data().core.instance_id;
                     let over = at_limit
                         && managed_plan::silence::mark(
                             &db,
@@ -894,7 +898,7 @@ impl Manager {
                             (terminal_id, generation),
                             silent,
                             &keys,
-                            (&left_out, end_told),
+                            (&left_out, end_told, core.as_str()),
                             &mut skipped,
                         )?;
                     if over {
