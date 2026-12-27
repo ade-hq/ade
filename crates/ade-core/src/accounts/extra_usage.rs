@@ -85,6 +85,8 @@ impl Observation {
 pub(crate) struct SignInScope {
     method: Option<String>,
     identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan: Option<String>,
 }
 
 impl SignInScope {
@@ -92,6 +94,7 @@ impl SignInScope {
         (sign_in.state == SignInState::SignedIn).then(|| Self {
             method: sign_in.method.clone(),
             identity: sign_in.identity.clone(),
+            plan: None,
         })
     }
 }
@@ -132,6 +135,7 @@ impl Answers {
         replaced: bool,
     ) {
         let claude = account.client == AccountClient::ClaudeCode;
+        let codex = account.client == AccountClient::Codex;
         if !matches!(
             account.client,
             AccountClient::ClaudeCode | AccountClient::Codex
@@ -156,27 +160,37 @@ impl Answers {
             self.evidence.sign_in = previous;
             return;
         }
-        if !replaced
-            && account.client == AccountClient::Codex
-            && observed.state == SignInState::Expired
-        {
+        if !replaced && codex && observed.state == SignInState::Expired {
             // A later unnamed sign-in cannot establish that the subscription is the same.
             self.evidence.sign_in = Some(previous.unwrap_or_default());
             self.evidence.program = self.evidence.program.map(Observation::without_confirmation);
             return;
         }
-        let current =
+        let mut current =
             SignInScope::of(observed).or_else(|| (claude && replaced).then(SignInScope::default));
-        let unidentified_sign_in = account.client == AccountClient::Codex
-            && current.is_some()
-            && (observed.method.as_deref() == Some("chatgpt") && observed.identity.is_none()
-                || account.sign_in.state != SignInState::SignedIn
-                    && previous
-                        .as_ref()
-                        .is_some_and(|scope| scope.identity.is_none()));
+        let unidentified_return = codex
+            && account.sign_in.state != SignInState::SignedIn
+            && previous
+                .as_ref()
+                .is_some_and(|scope| scope.identity.is_none())
+            && current.is_some();
+        let previous_plan = previous
+            .as_ref()
+            .and_then(|scope| scope.plan.as_ref())
+            .or(account.sign_in.plan.as_ref());
+        let changed_plan = codex
+            && previous_plan
+                .zip(observed.plan.as_ref())
+                .is_some_and(|(previous, current)| previous != current);
+        let changed_identity = previous.as_ref().is_some_and(|previous| {
+            current.as_ref().is_none_or(|current| {
+                previous.method != current.method || previous.identity != current.identity
+            })
+        });
         let changed = replaced
-            || unidentified_sign_in
-            || previous.is_some() && previous != current
+            || unidentified_return
+            || changed_plan
+            || changed_identity
             || matches!(
                 observed.state,
                 SignInState::SignedOut | SignInState::Expired
@@ -189,6 +203,12 @@ impl Answers {
                     .as_ref()
                     .is_some_and(|scope| scope.method.as_deref() == Some("claude.ai"));
             self.reset_sign_in(account, resets_person);
+        }
+        if codex && let Some(scope) = &mut current {
+            scope.plan = observed.plan.clone();
+            if !changed && scope.plan.is_none() {
+                scope.plan = previous_plan.cloned();
+            }
         }
         self.evidence.sign_in = current;
     }

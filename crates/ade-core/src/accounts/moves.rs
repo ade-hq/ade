@@ -250,6 +250,7 @@ fn same_sign_in_fields(previous: &AccountSignIn, live: &AccountSignIn) -> bool {
     previous.state == live.state
         && previous.method == live.method
         && previous.identity == live.identity
+        && previous.plan == live.plan
 }
 
 /// The owner's word on the account, and the client's: ADE does not know the cost of one that the
@@ -1111,16 +1112,15 @@ impl Service {
         (refusal, !full)
     }
 
-    /// What Codex names now. A different or unnamed ChatGPT sign-in must replace the old charge
-    /// scope before a move or a payer check can go by it. A key is remembered as one of Claude Code is.
+    /// Store changes in the ChatGPT sign-in before the caller judges its charge answer.
     fn live_codex_sign_in(&self, row: &AccountRecord, cwd: &Path) -> Result<Option<AccountSignIn>> {
         let timeout = self.accounts.vendor_timeout;
         let Some(live) = super::codex::sign_in_at(&self.platform, row, cwd, timeout, now()) else {
             return Ok(None);
         };
-        if live.state == SignInState::SignedIn
-            && live.method.as_deref() == Some("chatgpt")
-            && (live.identity.is_none() || !same_sign_in_fields(&row.account.sign_in, &live))
+        if (live.state == SignInState::SignedOut
+            || live.state == SignInState::SignedIn && live.method.as_deref() == Some("chatgpt"))
+            && !same_sign_in_fields(&row.account.sign_in, &live)
         {
             self.store_live_sign_in(row, live.clone())?;
         }
