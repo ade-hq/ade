@@ -1,0 +1,112 @@
+name: ADE-1072 charge-wait notice
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1072-charge-notice"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  RECOVERY: ipc::control::tests::account_plan::standing::charge_recovery
+  FORCED: ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice::a_reset_recovery_outlives_a_cleared_charge_answer_and_resumes_after_a_clean_read
+  ONE: a_charge_wait_notice_names_its_only_agent_and_opens_that_tab
+  MANY: one_charge_wait_notice_counts_three_agents_and_opens_the_first
+  CLAUDE: silent_charge_read_retries_once_for_two_recoveries_after_a_restart
+  CODEX: a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait
+jobs:
+  recovery:
+    name: Recovery (${{ matrix.check }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [product, silence-closes, old-notice]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Clippy
+        if: matrix.check == 'product'
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - name: Exact recovery and notice cases
+        if: matrix.check == 'product'
+        shell: bash
+        run: |
+          failed=0
+          for test in \
+            "$RECOVERY::$CLAUDE" "$RECOVERY::$CODEX" "$FORCED" \
+            "$RECOVERY::$ONE" "$RECOVERY::$MANY" \
+            "$RECOVERY::switching_off_the_waiting_recovery_prevents_its_charge_notice" \
+            "$RECOVERY::stopping_or_removing_the_last_waiter_resets_the_charge_retry_interval" \
+            ipc::control::tests::account_plan::paid_sign_in::unpressed::by_task::unknown_charges::unknown_charges_keep_recovery_from_starting_after_a_reboot \
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::an_agent_that_would_cost_money_after_a_restart_is_told_with_that_word \
+            ipc::control::tests::account_plan::standing::stopped_work::own_stops::command::nothing_waits_for_a_command_where_one_more_turn_can_cost_money; do
+            log=$(mktemp)
+            if ! cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$test" -- --exact --nocapture 2>&1 | tee "$log" ||
+               ! grep -qF "test $test ... ok" "$log"; then
+              echo "::error::The case did not pass: $test"
+              failed=1
+            fi
+          done
+          exit "$failed"
+      - name: Desktop activation dispatch
+        if: matrix.check == 'product'
+        shell: bash
+        run: |
+          test=desktop::notices::tests::each_press_opens_its_own_row_with_its_token
+          log=$(mktemp)
+          cargo test --locked -p ade-platform --lib "$test" -- --exact 2>&1 | tee "$log"
+          grep -qF "test $test ... ok" "$log"
+      - name: Remove one rule and require the named failures
+        if: matrix.check != 'product'
+        shell: bash
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          if [[ "$CHECK" == 'silence-closes' ]]; then
+            node --input-type=module <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const file = 'crates/ade-core/src/pty/lifecycle/roles/recovery.rs';
+          const from = 'return replace(wait(EXTRA_CHARGES_UNANSWERED, reset, false));';
+          const to = 'return replace(Attempt::GiveUp(RecoveryEndReason::Metered));';
+          const text = readFileSync(file, 'utf8');
+          if (text.split(from).length !== 2) throw Error('The recovery decision did not match once');
+          writeFileSync(file, text.replace(from, to));
+          NODE
+            tests=("$RECOVERY::$CLAUDE" "$RECOVERY::$CODEX" "$FORCED")
+            markers=('silence keeps the recovery open' 'a missing credits block keeps recovery open' 'clearing the answer keeps the same recovery open')
+          else
+            baseline=d411380c955c174df3e0c7e9167e3d5abc1d2538
+            git fetch --depth=1 origin "$baseline"
+            git restore --source "$baseline" -- crates/ade-core/src/notifications/not_recovered.rs crates/ade-core/src/supervisor/duty.rs
+            tests=("$RECOVERY::$ONE" "$RECOVERY::$MANY")
+            markers=('charge notice title' 'charge notice title')
+          fi
+          mismatch=0
+          for index in "${!tests[@]}"; do
+            test=${tests[index]}
+            marker=${markers[index]}
+            log=$(mktemp)
+            if cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$test" -- --exact --nocapture 2>&1 | tee "$log"; then
+              echo "::error::Expected $test to fail."
+              mismatch=1
+            elif grep -qF "test $test ... FAILED" "$log" && grep -qF "$marker" "$log"; then
+              echo "Observed the named assertion failure for $test: $marker."
+            else
+              echo "::error::Expected $test to fail on $marker."
+              mismatch=1
+            fi
+          done
+          if (( mismatch )); then exit 2; fi
+          exit 1
