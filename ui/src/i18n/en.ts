@@ -6444,7 +6444,12 @@ export const en = {
           : `${role}, ${project} is working on this key. Stop it and try again.`,
       inUseTerminal: (tab: string, others: number) =>
         others
-          ? `The key is open in the ${tab} tab and in ${numbers.format(others)} more sessions. Stop the agents or close the terminals and try again.`
+          ? `The key is open in the ${tab} tab and in ${counted(others, {
+              one: "more session",
+              few: "more sessions",
+              many: "more sessions",
+              other: "more sessions",
+            })}. Stop the agents or close the terminals and try again.`
           : `The key is open in the ${tab} tab. Close the terminal and try again.`,
       unavailable: "The key store is unavailable. Enable it and try again.",
       insecure:
