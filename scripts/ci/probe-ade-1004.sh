@@ -93,6 +93,14 @@ old-base|old-mend)
   for n in 1 2 3 4 5; do
     run --no-fail-fast --lib -- the_restore_of_the_window_looks_as_strictly_as_before an_agent_that_the_close_finds a_second_close_while --nocapture; grep -aE "ROAD|REFUSED" run.log | cut -c1-300
   done ;;
+dismissed)
+  D=crates/ade-core/src/store/window_close.rs
+  echo "=== THE CASES"; run --no-fail-fast --lib -- unpressed::reopened:: window_close::
+  ((failed)) && broken=1
+  change $D "let (mut summary, _) = self.running_summary()?;" "let (mut summary, _) = self.running_summary()?; if self.restore_summary()?.is_none() { return Ok(false); }"
+  half "a dismissed summary hides the silence" a_dismissed_row_comes_back_once_when_its_client_stays_silent
+  change $D "let (mut summary, dismissed) = self.running_summary()?;" "let (mut summary, dismissed) = self.running_summary()?; if dismissed { summary.clear(); }"
+  half "an outcome after a dismissal drops who waits" an_outcome_after_a_dismissal_loses_no_agent_that_still_waits ;;
 halves)
   R=crates/ade-core/src/pty/lifecycle/roles/window_close.rs
   long="a_client_that_is_silent_for_long_is_named_and_asked_on_claude a_client_that_is_silent_for_long_is_named_and_asked_on_codex"
