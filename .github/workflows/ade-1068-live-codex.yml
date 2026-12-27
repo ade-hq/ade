@@ -1,8 +1,8 @@
-name: ADE-1068 live Codex charge scope
+name: ADE-1068 five unpressed diagnostics
 
 on:
   push:
-    branches: [DXVSI/probe-ade-1068-live-codex-green]
+    branches: [DXVSI/probe-ade-1068-unpressed-diagnostics]
 
 permissions:
   contents: read
@@ -13,91 +13,42 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
 
-defaults:
-  run:
-    shell: bash
-
 jobs:
-  core:
-    name: ${{ matrix.os }} Clippy, Codex charge cases and unpressed cases
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 50
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-2025]
+  diagnostics:
+    name: Full failure output from the five unpressed cases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
     steps:
-      - name: Keep checkout line endings
-        if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 2
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
+          fetch-depth: 0
       - name: Check public content and the exact product head
         run: |
           node scripts/check-public.mjs
-          test "$(git rev-parse HEAD^2)" = "$ADE_PRODUCT_HEAD"
+          git merge-base --is-ancestor "$ADE_PRODUCT_HEAD" HEAD
           git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . \
             ':!.github/workflows/ade-1068-live-codex.yml' ':!.github/workflows/quick.yml'
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os == 'Windows'
-        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - run: bun install --frozen-lockfile
       - run: bun run build
-      - name: Keep Windows fixture paths short
-        if: runner.os == 'Windows'
+      - name: Print every failure and no-start record
+        shell: bash
         run: |
-          test -d 'D:/'
-          mkdir -p /d/t
-          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Core Clippy
-        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
-      - name: Charge scope and the whole unpressed module
-        id: cases
-        run: |
-          prefix=ipc::control::tests::account_plan
+          prefix=ipc::control::tests::account_plan::paid_sign_in::unpressed
+          cases=(
+            a_codex_agent_that_goes_nowhere_says_whether_a_key_or_extra_charges_are_in_the_way
+            a_codex_start_of_an_agent_on_an_account_that_nobody_named_asks_who_pays_there_now
+            a_codex_start_on_an_account_that_an_agent_names_asks_who_pays_there_now
+            a_codex_start_of_an_agent_on_the_persons_choice_asks_who_pays_there_now
+            remembered::a_key_that_codex_named_is_told_by_the_name_of_the_account
+          )
           failed=0
-          run_cases() {
-            local filter="$1" log="$2"
+          for case in "${cases[@]}"; do
+            name="$prefix::$case"
+            echo "::group::$name"
             cargo test --locked -p ade-core --features test-loopback,sandbox \
-              --lib "$filter" -- --nocapture > "$log" 2>&1 || failed=1
-            grep '^test .* \.\.\. ' "$log" || failed=1
-            tail -n 35 "$log"
-          }
-          run_cases "$prefix::extra_usage::live_codex_scope::" scope.log
-          grep -Fq 'test result: ok. 9 passed; 0 failed' scope.log || failed=1
-          run_cases "$prefix::paid_sign_in::unpressed::" unpressed.log
-          grep -Fxq "test $prefix::paid_sign_in::unpressed::each_answer_of_codex_about_another_account_has_its_own_refusal ... ok" \
-            unpressed.log || failed=1
-          exit "$failed"
-      - name: Require the silence and signed-out cases to catch the removed behavior
-        if: ${{ !cancelled() && steps.cases.outcome != 'skipped' }}
-        run: |
-          prefix=ipc::control::tests::account_plan::extra_usage::live_codex_scope
-          moves=crates/ade-core/src/accounts/moves.rs
-          failed=0
-          run_red() {
-            local name="$prefix::$1" message="$2" log="$1.log" status=0
-            cargo test --locked -p ade-core --features test-loopback,sandbox \
-              --lib "$name" -- --exact --nocapture > "$log" 2>&1 || status=$?
-            tail -n 35 "$log"
-            if [ "$status" -ne 101 ] || ! grep -Fxq "test $name ... FAILED" "$log" ||
-              ! grep -Fq "$message" "$log"; then
-              echo "::error::$name failed to prove the expected regression"
-              failed=1
-            fi
-            git restore -- "$moves"
-          }
-          sed -i '/fn live_codex_sign_in(/,/fn live_sign_in(/ s/return Ok(None);/self.store_live_codex_sign_in(row, AccountSignIn::default())?; return Ok(None);/' "$moves"
-          run_red codex_silence_keeps_the_charge_answer 'silence must keep the charge answer'
-          sed -i 's/if !non_metered(\&row) \&\& !codex_sign_in_first {/if !non_metered(\&row) {/' "$moves"
-          run_red codex_move_asks_who_is_signed_in_before_an_unknown_charge_answer \
-            'a key followed by signed-out must report sign-in before asking about charges'
-          git diff --exit-code
+              --lib "$name" -- --exact --nocapture || failed=1
+            echo '::endgroup::'
+          done
           exit "$failed"
