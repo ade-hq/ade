@@ -42,14 +42,15 @@ pub(super) async fn client_names(
 pub(super) async fn waits(core: &Core, role: &Role, wait_ms: u64) -> Client {
     let service = core.service();
     let tab = role.terminal["id"].as_str().unwrap();
-    let before = service.mail.waits.calls(tab, 1);
+    let generation = role.terminal["generation"].as_u64().unwrap();
+    let before = service.mail.waits.calls(tab, generation);
     let (mut client, _) = core.capability(&role.launch).await;
     let args = json!({"for": [{"kind": "mail"}], "wait_ms": wait_ms});
     let request = json!({"t": "req", "id": 1, "op": "event.wait", "args": args});
     client.send(&request).await;
     if wait_ms > 1_000 {
         wait("the open wait", || {
-            let open = service.mail.waits.calls(tab, 1);
+            let open = service.mail.waits.calls(tab, generation);
             open.iter().any(|call| !before.contains(call)).then_some(())
         })
         .await;
@@ -70,7 +71,9 @@ async fn last_slice(core: &Core, role: &Role, wait_ms: u64, ends_in_ms: u64) -> 
 
 pub(super) fn still_open(core: &Core, role: &Role) -> bool {
     let tab = role.terminal["id"].as_str().unwrap();
-    !core.service().mail.waits.calls(tab, 1).is_empty()
+    let generation = role.terminal["generation"].as_u64().unwrap();
+    let waits = &core.service().mail.waits;
+    !waits.calls(tab, generation).is_empty()
 }
 
 /// What this connection gets next. A case that waits in vain says for what, so it is waited for a
