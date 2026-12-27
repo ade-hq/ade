@@ -576,14 +576,17 @@ impl Hub {
 
     /// Publish after the corresponding store transaction commits. Project
     /// identity is supplied for terminal exit/removal events that only carry an id.
+    #[cfg_attr(test, track_caller)]
     pub(crate) fn publish(&self, data: SubscriptionData, project: Option<String>) {
         self.publish_event(data, project, false);
     }
 
+    #[cfg_attr(test, track_caller)]
     pub(crate) fn publish_if_limit_changed(&self, terminal: Terminal) -> bool {
         self.publish_event(SubscriptionData::TerminalUpdated { terminal }, None, true)
     }
 
+    #[cfg_attr(test, track_caller)]
     fn publish_event(
         &self,
         data: SubscriptionData,
@@ -744,6 +747,25 @@ impl Hub {
         }
         if let (Some(id), Some(next)) = (id, next) {
             state.stopped_limits.insert(id.into(), next);
+        }
+        #[cfg(test)]
+        if let TerminalUpdated { terminal } = &entry.data
+            && std::env::var_os("ADE_1071_TRACE").is_some()
+        {
+            let caller = std::panic::Location::caller();
+            eprintln!(
+                "ADE1071 publish {}",
+                serde_json::json!({
+                    "at": crate::supervisor::now(),
+                    "thread": format!("{:?}", std::thread::current().id()),
+                    "ev": entry.ev,
+                    "tab": terminal.id,
+                    "caller": format!("{}:{}", caller.file(), caller.line()),
+                    "only_limit_change": only_limit_change,
+                    "limit_goes_on": terminal.limit_goes_on,
+                    "shown_skips": terminal.account_move_blocked.as_ref().map(|block| &block.skipped),
+                })
+            );
         }
         state.head = entry.ev;
         state.journal.push_back(entry);

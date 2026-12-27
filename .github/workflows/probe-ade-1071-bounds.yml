@@ -1,12 +1,12 @@
-name: ADE-1071 bounded stopped-tab updates
+name: ADE-1071 third stopped-tab update trace
 on:
   push:
-    branches: ["DXVSI/probe-ade-1071-stopped-updates"]
+    branches: ["DXVSI/probe-ade-1071-third-update"]
 permissions:
   contents: read
 jobs:
   trace:
-    name: Both event orders and the assertion controls
+    name: Stopped-tab publishes with and without replay
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -40,23 +40,11 @@ jobs:
           binary=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "ade_core" and .profile.test and .executable != null) | .executable' cargo-artifacts.jsonl)
           test -x "$binary"
           echo "ADE_1071_BINARY=$binary" >> "$GITHUB_ENV"
-      - name: The distinct events pass in either order
-        run: bash scripts/ci/probe-ade-1071-bounds.sh orders
-      - name: A duplicate payload fails the distinctness assertion
+      - name: Trace the natural subscription
+        run: bash scripts/ci/probe-ade-1071-bounds.sh natural
+      - name: Trace the subscription with the first update replayed
         if: ${{ !cancelled() && env.ADE_1071_BINARY != '' }}
-        run: bash scripts/ci/probe-ade-1071-bounds.sh duplicate
-      - name: The last update must name the successor
-        if: ${{ !cancelled() && env.ADE_1071_BINARY != '' }}
-        run: bash scripts/ci/probe-ade-1071-bounds.sh no-successor
-      - name: A third update fails the count bound
-        if: ${{ !cancelled() && env.ADE_1071_BINARY != '' }}
-        run: bash scripts/ci/probe-ade-1071-bounds.sh third-update
-      - name: A dropped final update fails at the deadline
-        if: ${{ !cancelled() && env.ADE_1071_BINARY != '' }}
-        run: bash scripts/ci/probe-ade-1071-bounds.sh drop-final
-      - name: A third update after the final event also fails the count bound
-        if: ${{ !cancelled() && env.ADE_1071_BINARY != '' }}
-        run: bash scripts/ci/probe-ade-1071-bounds.sh late-third
+        run: bash scripts/ci/probe-ade-1071-bounds.sh replay
       - name: Preserve raw case logs
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

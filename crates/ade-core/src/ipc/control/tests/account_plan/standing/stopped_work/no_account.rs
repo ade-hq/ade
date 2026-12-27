@@ -889,17 +889,24 @@ async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
     );
     let mut events = limit_tab_events(&core).await;
 
+    let terminal = &worker.started["terminal"];
+    eprintln!(
+        "ADE1071 plan save begins at {} for {}",
+        now(),
+        terminal["id"]
+    );
     plan(&core, &pair.project, &accounts, &[], true);
+    eprintln!("ADE1071 plan save returned at {}", now());
     let service = core.service();
     service
         .pty
         .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
-    let terminal = &worker.started["terminal"];
+    eprintln!("ADE1071 project check returned at {}", now());
     let mut updates = Vec::new();
     let final_update = tokio::time::timeout(BOUND, async {
         loop {
             updates.extend(limit_updates_for(&mut events, terminal).await);
-            if updates.last().is_some_and(|tab| {
+            if updates.iter().any(|tab| {
                 tab["account_move_blocked"]["skipped"]
                     .as_array()
                     .is_some_and(|skips| {
@@ -917,13 +924,15 @@ async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
     })
     .await;
     if final_update.is_ok() {
-        // Watch for another update across three recovery ticks, then drain the outbox.
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        eprintln!("ADE1071 observed the no-date update at {}", now());
+        tokio::time::sleep(Duration::from_secs(1)).await;
         updates.extend(limit_updates_for(&mut events, terminal).await);
     }
-    if std::env::var_os("ADE_1071_ORDER").is_some() {
-        eprintln!("ADE1071 observed {} stopped-tab updates", updates.len());
-    }
+    eprintln!(
+        "ADE1071 trace ended at {} with {} updates",
+        now(),
+        updates.len()
+    );
     assert!(
         updates.len() <= 2,
         "expected at most two stopped-tab updates: {updates:?}"

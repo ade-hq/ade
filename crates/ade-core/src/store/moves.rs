@@ -247,6 +247,18 @@ impl Store {
         &self,
         mut block: AccountMoveBlocked,
     ) -> Result<AccountMoveBlocked, StoreError> {
+        #[cfg(test)]
+        if std::env::var_os("ADE_1071_TRACE").is_some() {
+            eprintln!(
+                "ADE1071 stored {}",
+                serde_json::json!({
+                    "at": crate::supervisor::now(),
+                    "thread": format!("{:?}", std::thread::current().id()),
+                    "tab": block.terminal_id,
+                    "skips": block.skipped,
+                })
+            );
+        }
         let tried_again = |skip: &AccountMoveSkip| {
             skip.keeps_reserve() && skip.until.is_some()
                 || skip.client_version.is_some()
