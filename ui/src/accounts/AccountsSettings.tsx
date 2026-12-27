@@ -557,10 +557,9 @@ function AccountItem(props: {
     if (check.settings)
       return text.settingsInTheWay[check.settings.reason](check.settings.path);
     const client = text.clients[account().client];
-    if (check.missing) return text.checkClientMissing(client);
-    if (antigravitySubscription())
-      return strings.core.unusable.antigravity_subscription_unverified;
-    return text.noNewAnswer(client);
+    return check.missing
+      ? text.checkClientMissing(client)
+      : text.noNewAnswer(client);
   };
   const answer = createAnswerView(
     () => action.error() ?? noNewAnswer(),
@@ -729,6 +728,11 @@ function AccountItem(props: {
   // ADE-946: asked once the account is connected. Any other press here passes it by.
   const [checkingCharges, setCheckingCharges] = createSignal(false);
   const canCheckCharges = () => askedAccounts([account()]).length > 0;
+  const showChargeDetails = () =>
+    details() &&
+    canCheckCharges() &&
+    programChecksCharges(account()) &&
+    !refused();
   const chargesUnknown = () =>
     account().overage === "unknown" &&
     account().extra_charges?.codex_top_up !== "dont_know" &&
@@ -1127,7 +1131,9 @@ function AccountItem(props: {
             )}
           </Show>
         </p>
-        <Show when={signInConfirmed() && chargesUnknown()}>
+        <Show
+          when={signInConfirmed() && chargesUnknown() && !showChargeDetails()}
+        >
           <p>{text.extraCharges.unchecked}</p>
           <button
             type="button"
@@ -1320,11 +1326,7 @@ function AccountItem(props: {
             <dd>{text.projection[account().projection]}</dd>
           </div>
         </dl>
-        <Show
-          when={
-            canCheckCharges() && programChecksCharges(account()) && !refused()
-          }
-        >
+        <Show when={showChargeDetails()}>
           <div class="accounts-note">
             <Show
               when={
