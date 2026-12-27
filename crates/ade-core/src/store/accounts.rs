@@ -333,7 +333,7 @@ impl Store {
         )
     }
 
-    fn limits_asked_at(&self, id: &str) -> Result<Option<Millis>, StoreError> {
+    pub(crate) fn limits_asked_at(&self, id: &str) -> Result<Option<Millis>, StoreError> {
         Ok(read_one(
             &self.connection,
             "SELECT json_extract(reading, '$.asked_at') FROM account_readings WHERE account_id = ?1",
