@@ -1,4 +1,4 @@
-name: ADE-1003 compare dispatch wake on two trees
+name: ADE-1003 compare dispatch wake on three trees
 
 on:
   push:
@@ -13,13 +13,14 @@ jobs:
     name: Dispatch wake comparison on one Linux runner
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 55
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       RUST_BACKTRACE: "1"
       ADE_1003_HEAD: 3b738c66f9429c7a184beb1d3f6f4910cc502ed9
-      ADE_1003_BASE: 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
+      ADE_1003_BASE: 69fb46a0cfbf97cd6100f611ba43335455eecd04
+      ADE_1003_GROUP_80: 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -33,22 +34,36 @@ jobs:
         run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - name: Keep runtime test files in memory as in the quick job
         run: bash scripts/ci/tests-in-memory.sh
-      - name: Build the two unmodified trees
+      - name: Build the quick core-control test binary for each tree
         shell: bash
         run: |
           logs="$RUNNER_TEMP/ade-1003-dispatch-wake"
           mkdir -p "$logs"
           export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-1003-build"
-          for tree in head base; do
-            sha="$ADE_1003_HEAD"
-            if [[ "$tree" == base ]]; then sha="$ADE_1003_BASE"; fi
+          for tree in base head group80; do
+            case "$tree" in
+              base) sha="$ADE_1003_BASE" ;;
+              head) sha="$ADE_1003_HEAD" ;;
+              group80) sha="$ADE_1003_GROUP_80" ;;
+            esac
             checkout="$RUNNER_TEMP/ade-1003-$tree"
             git worktree add --detach "$checkout" "$sha"
             (
               cd "$checkout"
               bun install --frozen-lockfile
               bun run build
-              if ! cargo test --locked -p ade-core --features ade-core/sandbox --lib --no-run --message-format=json > "$logs/$tree-build.json"; then
+              cargo metadata --locked --no-deps --format-version=1 > "$logs/$tree-metadata.json"
+              node --input-type=module - "$logs/$tree-metadata.json" <<'ARGS' > "$logs/$tree-cargo-args.txt"
+          import assert from "node:assert/strict";
+          import fs from "node:fs";
+          import { rustTestCommands } from "./scripts/ci/rust-tests.mjs";
+          const [args] = rustTestCommands(JSON.parse(fs.readFileSync(process.argv[2], "utf8")))["library-control"];
+          const separator = args.indexOf("--");
+          assert.deepEqual(args.slice(separator + 1), ["ipc::control"]);
+          console.log(args.slice(0, separator).join("\n"));
+          ARGS
+              mapfile -t cargo_args < "$logs/$tree-cargo-args.txt"
+              if ! cargo test --locked "${cargo_args[@]}" --no-run --message-format=json > "$logs/$tree-build.json"; then
                 jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' "$logs/$tree-build.json"
                 exit 1
               fi
@@ -60,7 +75,8 @@ jobs:
           done
           case_path=crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs
           cmp "$RUNNER_TEMP/ade-1003-head/$case_path" "$RUNNER_TEMP/ade-1003-base/$case_path"
-      - name: Run 30 isolated and five group repetitions on each tree, alternating
+          cmp "$RUNNER_TEMP/ade-1003-head/$case_path" "$RUNNER_TEMP/ade-1003-group80/$case_path"
+      - name: Run 30 isolated, five dispatch wake and one quick core-control pass per tree
         shell: bash
         run: |
           logs="$RUNNER_TEMP/ade-1003-dispatch-wake"
@@ -68,36 +84,40 @@ jobs:
           group=ipc::control::tests::account_plan::dispatch_wake::
           case_name="${group}codex_keeps_its_unread_task_at_its_own_limit_on_resume"
           failures=0
-          for scope in alone group; do
-            for tree in head base; do
+          for scope in alone group core-control; do
+            case "$scope" in
+              alone) filters=("$case_name" --exact); repetitions=30 ;;
+              group) filters=("$group"); repetitions=5 ;;
+              core-control) filters=(ipc::control); repetitions=1 ;;
+            esac
+            for tree in base head group80; do
               binary="$binaries/ade-core-$tree-probe"
-              if [[ "$scope" == alone ]]; then
-                filters=("$case_name" --exact)
-                repetitions=30
-              else
-                filters=("$group")
-                repetitions=5
-              fi
               "$binary" "${filters[@]}" --list > "$logs/$tree-$scope-list.log"
               count=$(grep -c ': test$' "$logs/$tree-$scope-list.log")
               grep -Fx "$case_name: test" "$logs/$tree-$scope-list.log"
-              if [[ "$scope" == alone ]]; then test "$count" -eq 1; else test "$count" -gt 1; fi
+              case "$scope" in
+                alone) test "$count" -eq 1 ;;
+                group) test "$count" -gt 1 ;;
+                core-control) test "$count" -gt 1000 ;;
+              esac
+              printf '%s %s lists %d cases\n' "$tree" "$scope" "$count"
             done
             for ((attempt = 1; attempt <= repetitions; attempt++)); do
-              for tree in head base; do
+              for tree in base head group80; do
                 binary="$binaries/ade-core-$tree-probe"
                 workdir="$RUNNER_TEMP/ade-1003-$tree/crates/ade-core"
                 log="$logs/$tree-$scope-$attempt.log"
                 count=$(grep -c ': test$' "$logs/$tree-$scope-list.log")
                 status=0
                 (cd "$workdir" && "$binary" "${filters[@]}" --color never) > "$log" 2>&1 || status=$?
-                if ! grep -Eq "^running $count tests?$" "$log" ||
-                   ! grep -Eq "^test $case_name [.][.][.] (ok|FAILED)$" "$log"; then
+                named=$(grep -E "^test $case_name [.][.][.] (ok|FAILED)$" "$log" || true)
+                if ! grep -Eq "^running $count tests?$" "$log" || [[ -z "$named" ]]; then
                   printf 'Incomplete result for %s %s %s\n' "$tree" "$scope" "$attempt"
                   status=1
                 fi
                 printf '%s %s %02d exit=%s ' "$tree" "$scope" "$attempt" "$status"
                 grep '^test result:' "$log" || printf '\n'
+                printf '%s\n' "$named"
                 if ((status != 0)); then
                   cat "$log"
                   failures=$((failures + 1))
@@ -105,7 +125,7 @@ jobs:
               done
             done
           done
-          printf 'Completed 30 isolated and five group repetitions of each tree; failing invocations: %s\n' "$failures"
+          printf 'Completed 30 isolated, five dispatch wake and one quick core-control pass of each tree; failing invocations: %s\n' "$failures"
           test "$failures" -eq 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ always() }}
