@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  ADE_PRODUCT_HEAD: 0103fc5e9953c6de8a24866402ba2847d02465c2
+  ADE_PRODUCT_HEAD: 1e292b30e5e9ee9f6d4e34761776f66fe5316045
   ADE_REVIEW_BASE: 91372734771cf41482f890b69a8a76a124a0b4f2
   ADE_BEFORE_CARRY_FIX: 9474854c38d32a308bb337862edf7ce7fe571637
   ADE_PLAYWRIGHT_CONTAINER: "1"
@@ -135,6 +135,20 @@ jobs:
           git restore --source="$ADE_BEFORE_CARRY_FIX" -- \
             crates/ade-core/src/pty/lifecycle/managed_plan.rs \
             crates/ade-core/src/pty/lifecycle/managed_plan/charge_check.rs
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const path = 'crates/ade-core/src/pty/lifecycle/managed_plan/charge_check.rs';
+          const body = readFileSync(path, 'utf8');
+          const before = ') -> bool {\n    !service.codex_needs_person(target)';
+          if (body.split(before).length !== 2) throw new Error('Carry trace target changed');
+          const trace = [
+            ') -> bool {',
+            '    eprintln!("charge preview candidate.session={:?} session.resumable={:?}",',
+            '        candidate.session, source.map(|(_, adapter)| adapter.binding.session.resumable));',
+            '    !service.codex_needs_person(target)',
+          ].join('\n');
+          writeFileSync(path, body.replace(before, trace));
+          JS
           prove_red ade_1021_a_conflicting_transcript_blocks_the_charge_only_move_notice \
             'charge offer has another blocker'
 

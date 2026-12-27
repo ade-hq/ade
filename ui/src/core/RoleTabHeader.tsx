@@ -1986,8 +1986,10 @@ export function RoleTabHeader(props: {
         {(id) => (
           <button
             type="button"
-            class="ov-button"
-            classList={{ "roster-charge-check": Boolean(props.rosterStart) }}
+            class={[
+              "ov-button",
+              { "roster-charge-check": Boolean(props.rosterStart) },
+            ]}
             aria-haspopup="dialog"
             onClick={({ currentTarget }) => openCharges(currentTarget, id())}
           >

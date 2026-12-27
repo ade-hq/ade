@@ -67,12 +67,6 @@ pub(super) fn can_move(
     if needs_person.contains(&target.account.id) {
         return false;
     }
-    #[cfg(test)]
-    eprintln!(
-        "charge preview candidate.session={:?} session.resumable={:?}",
-        candidate.session,
-        source.map(|(_, adapter)| adapter.binding.session.resumable),
-    );
     // A same-client move tries the live session before considering a fresh
     // start, even if the picker's candidate does not say Move.
     let Some((from, adapter)) = source else {
