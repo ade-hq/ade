@@ -577,3 +577,327 @@ async fn an_account_whose_model_is_overloaded_too_is_tried_after_the_later_end()
         assert_no_launch(&core);
     }
 }
+
+const UNKNOWN: &str = "notifications.limits_unknown";
+const SILENT: &str = "notifications.sign_in_unanswered";
+
+/// The core first found the accounts unread `since` minutes ago, and its next look at them was due
+/// `due` minutes after that. `change` is written with it.
+fn later(core: &Core, terminal: &Value, (since, due): (i64, i64), change: impl FnOnce()) {
+    let store = store(core);
+    let _held = store.lock().unwrap();
+    change();
+    let first = now() - since * MINUTE;
+    let mut skipped = kept(core, terminal);
+    let mut unread = 0;
+    for skip in &mut skipped {
+        if skip["unread_since"].is_string() {
+            assert!(skip["until"].is_string(), "the core still looks: {skip}");
+            skip["unread_since"] = json!(timestamp(first));
+            skip["until"] = json!(timestamp(first + due * MINUTE));
+            unread += 1;
+        }
+    }
+    assert!(unread > 0, "{skipped:?}");
+    let changed = core
+        .db()
+        .execute(
+            "UPDATE account_move_blocks SET skipped = ?2
+             WHERE terminal_id = ?1 AND cleared_at IS NULL",
+            params![terminal["id"].as_str(), json!(skipped).to_string()],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}
+
+/// What the standing block says of this account, once it is like this.
+async fn says(
+    core: &Core,
+    terminal: &Value,
+    account: &Account,
+    what: &str,
+    wanted: impl Fn(&Value) -> bool,
+) -> Value {
+    // The hour of a silent client takes twelve seconds here.
+    let bound = Instant::now() + Duration::from_secs(60);
+    loop {
+        let skipped: Option<String> = core
+            .db()
+            .query_row(
+                "SELECT skipped FROM account_move_blocks
+                 WHERE terminal_id = ?1 AND cleared_at IS NULL",
+                [terminal["id"].as_str()],
+                |row| row.get(0),
+            )
+            .ok();
+        let skipped: Vec<Value> =
+            skipped.map_or_else(Vec::new, |skipped| serde_json::from_str(&skipped).unwrap());
+        let one = (skipped.iter()).find(|skip| skip["account_id"] == account.id);
+        if let Some(one) = one.filter(|skip| wanted(skip)) {
+            return one.clone();
+        }
+        assert!(Instant::now() < bound, "waiting for {what}: {skipped:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The core looks no more, and the block still has the account.
+fn given_up(skip: &Value) -> bool {
+    skip["reason"] == "reading_unknown"
+        && skip["until"].is_null()
+        && skip["unread_since"].is_string()
+}
+
+impl Agent {
+    /// The hour is over: the person has one notice of it, the tab names no time, and no other try
+    /// is made.
+    async fn stays_down(&self, core: &Core, owner: &mut Client) {
+        wait("the notice of the end", || {
+            (traced(core, &[UNKNOWN]) > 0).then_some(())
+        })
+        .await;
+        let second = &self.pair.second.id;
+        let tab = shows(owner, &self.pair.project, self.terminal(), |skip| {
+            skip["account_id"] == *second && given_up(skip)
+        })
+        .await;
+        assert_eq!(
+            tab["account_move_blocked"]["evidence"]["detail"],
+            "The limits of the account that could take this agent are unknown",
+        );
+        looks(core).await;
+        let tries = traced(core, &[TRIED]);
+        looks(core).await;
+        assert_eq!(traced(core, &[TRIED]), tries);
+        assert_eq!(traced(core, &[UNKNOWN]), 1);
+        assert_eq!(traced(core, &[SILENT]), 0);
+        assert_no_launch(core);
+    }
+}
+
+/// Event: the reserve is over, and the service gives no numbers for the plan of that account, so
+/// the core would look every quarter of an hour for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_unread_for_an_hour_after_its_reserve_ends_the_wait_with_one_notice() {
+    let core = core();
+    let mut owner = core.owner().await;
+    let agent = Agent::idle(&core, &mut owner).await;
+    agent.waits(&core, &mut owner, now() + 2 * HOUR).await;
+    paid_sign_in::on_a_plan_without_numbers(&core, &agent.pair.second, false);
+
+    let mut from = now();
+    ends(&core, agent.terminal(), || {});
+    for (tries, minutes) in [(1, 15), (2, 30), (3, 45)] {
+        agent.tried(&mut owner, "reading_unknown", from).await;
+        failed_tries(&core, tries).await;
+        assert_eq!(traced(&core, &[UNKNOWN]), 0, "after {tries}");
+        from = now();
+        later(&core, agent.terminal(), (minutes, minutes), || {});
+    }
+    agent.tried(&mut owner, "reading_unknown", from).await;
+    later(&core, agent.terminal(), (60, 60), || {});
+    agent.stays_down(&core, &mut owner).await;
+}
+
+/// Event: the client of the account is asked at every look and answers, and the service gives it no
+/// numbers. On Windows the core does not ask Claude Code (usage.md 2.2).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_that_is_asked_and_gives_no_usable_numbers_ends_the_wait_the_same_way() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        return;
+    }
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "reading_min_interval_ms = 1\nrecovery_confirm_ms = 5000\nrecovery_tick_ms = 50\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    pack_git(&core, true);
+    core.service().pty.test_queue_turn_gates();
+    let mut owner = core.owner().await;
+    let agent = Agent::idle(&core, &mut owner).await;
+    let second = &agent.pair.second;
+    let asked = |from: i64| {
+        let asked = core.asked.lock().unwrap();
+        (asked.iter())
+            .any(|(at, what)| *at >= from && what.contains("its limits") && what.contains("second"))
+    };
+    agent.waits(&core, &mut owner, now() + 2 * HOUR).await;
+
+    let from = now();
+    ends(&core, agent.terminal(), || unread(&core, second));
+    agent.tried(&mut owner, "reading_unknown", from).await;
+    assert!(asked(from), "the first look asks");
+    let from = now();
+    later(&core, agent.terminal(), (60, 60), || {});
+    agent.stays_down(&core, &mut owner).await;
+    assert!(asked(from), "the last look asks");
+    let row = store(&core).lock().unwrap().account(&second.id).unwrap();
+    let row = row.unwrap();
+    assert!(!crate::accounts::claude_usage::gets_no_numbers(&row));
+}
+
+/// Event: the account has had a turn since, so its limits are known again before the hour is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn new_numbers_within_the_hour_start_the_agent_there() {
+    let core = core();
+    let mut owner = core.owner().await;
+    let agent = Agent::idle(&core, &mut owner).await;
+    let second = &agent.pair.second;
+    agent.waits(&core, &mut owner, now() + 2 * HOUR).await;
+    let from = now();
+    ends(&core, agent.terminal(), || unread(&core, second));
+    agent.tried(&mut owner, "reading_unknown", from).await;
+
+    later(&core, agent.terminal(), (45, 45), || {
+        second.reading(&core, 20, now() + HOUR);
+    });
+    agent.goes_on(&core).await;
+    assert_eq!(traced(&core, &[UNKNOWN]), 0);
+}
+
+/// Event: the computer starts again within the hour, or is off when it ends, or the core stops in
+/// its last try. That one is not made again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_neither_begins_the_hour_again_nor_tells_of_its_end_twice() {
+    for (times, tries) in [((90, 45), 2), ((66, 64), 1)] {
+        let mut core = core();
+        let mut owner = core.owner().await;
+        let agent = Agent::idle(&core, &mut owner).await;
+        agent.waits(&core, &mut owner, now() + 2 * HOUR).await;
+        let from = now();
+        ends(&core, agent.terminal(), || {
+            unread(&core, &agent.pair.second)
+        });
+        agent.tried(&mut owner, "reading_unknown", from).await;
+        failed_tries(&core, 1).await;
+        let before = kept(&core, agent.terminal());
+        assert!(before[0]["unread_since"].is_string(), "{before:?}");
+
+        drop(owner);
+        core.restart();
+        looks(&core).await;
+        assert_eq!(kept(&core, agent.terminal()), before);
+        assert_eq!(traced(&core, &[TRIED]), 1);
+
+        later(&core, agent.terminal(), times, || {});
+        let mut owner = core.owner().await;
+        agent.stays_down(&core, &mut owner).await;
+        assert_eq!(traced(&core, &[TRIED]), tries);
+        let end = kept(&core, agent.terminal());
+
+        drop(owner);
+        core.restart();
+        looks(&core).await;
+        assert_eq!(kept(&core, agent.terminal()), end);
+        assert_eq!(traced(&core, &[UNKNOWN]), 1);
+        assert_eq!(traced(&core, &[TRIED]), tries);
+        assert_no_launch(&core);
+    }
+}
+
+/// Event: a third account has room, and its client does not say who is signed in, to the end of an
+/// hour of its own. The person hears of it when nothing else is to come.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn beside_a_silent_client_the_end_of_the_hour_is_told_once() {
+    let core = core();
+    let mut owner = core.owner().await;
+    let agent = Agent::idle(&core, &mut owner).await;
+    let (first, second) = (&agent.pair.first, &agent.pair.second);
+    let third =
+        Account::register(&core, &mut owner, "third", AccountClient::ClaudeCode, false).await;
+    third.reading(&core, 20, now() + 3 * HOUR);
+    fs::write(third.home.join("auth-method"), "silent").unwrap();
+    core.service().accounts.proofs.age(MINUTE);
+    nearly_used(&core, second, 94, now() + 2 * HOUR);
+    agent.plan(&core, &[first, second, &third], true);
+    agent.at_its_limit(&core);
+    let terminal = agent.terminal();
+    says(&core, terminal, second, "the kept reserve", |skip| {
+        skip["reason"] == "slowed" && skip["until"].is_string()
+    })
+    .await;
+    says(&core, terminal, &third, "the silent client", |skip| {
+        skip["unanswered"].is_object()
+    })
+    .await;
+
+    ends(&core, terminal, || unread(&core, second));
+    says(&core, terminal, second, "the unread account", |skip| {
+        skip["unread_since"].is_string()
+    })
+    .await;
+    says(&core, terminal, &third, "its last question", |skip| {
+        skip["unanswered"].is_object() && skip["until"].is_null()
+    })
+    .await;
+    looks(&core).await;
+    assert_eq!(traced(&core, &[UNKNOWN, SILENT]), 0);
+
+    later(&core, terminal, (60, 60), || {});
+    says(&core, terminal, second, "the end of the hour", given_up).await;
+    wait("the notice of the end", || {
+        (traced(&core, &[UNKNOWN, SILENT]) > 0).then_some(())
+    })
+    .await;
+    looks(&core).await;
+    assert_eq!(traced(&core, &[SILENT]), 1);
+    assert_eq!(traced(&core, &[UNKNOWN]), 0);
+    assert_no_launch(&core);
+}
+
+/// Event: the agent stopped at the limit by itself, and Claude Code waits there for the reset. Nobody
+/// has to start it, so its tab only stops naming a time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_agent_loses_the_time_at_the_end_of_the_hour_without_a_notice() {
+    let core = core();
+    let mut owner = core.owner().await;
+    let mut agent = Agent::idle(&core, &mut owner).await;
+    nearly_used(&core, &agent.pair.second, 94, now() + 2 * HOUR);
+    let terminal = agent.terminal().clone();
+    let session = agent.launch.session.clone();
+    let told = |event: &str, more: Value| {
+        let mut payload =
+            json!({"hook_event_name":event, "session_id":session, "prompt_id":"turn"});
+        let payload_fields = payload.as_object_mut().unwrap();
+        payload_fields.extend(more.as_object().unwrap().clone());
+        payload
+    };
+    let begins = told("UserPromptSubmit", json!({"prompt":"Go on"}));
+    hook(&mut agent._peer, &terminal, "UserPromptSubmit", begins).await;
+    let stops = told("StopFailure", json!({"error":"rate_limit"}));
+    hook(&mut agent._peer, &terminal, "StopFailure", stops).await;
+    wait("the stop at the limit", || {
+        (adapter(&core, &terminal)?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
+    let window = json!({"used_percentage":100, "resets_at":(now() + 3 * HOUR) / 1000});
+    let payload = json!({"session_id":session, "prompt_id":"turn",
+        "rate_limits":{"five_hour":window}});
+    let line = json!({"t":"ntf","op":"adapter.report","args":{
+        "terminal_id":terminal["id"], "generation":terminal["generation"],
+        "source":"claude_statusline", "event":null, "payload":payload,
+        "truncated":false, "payload_bytes":payload.to_string().len(),
+    }});
+    agent._peer.send(&line).await;
+    let second = &agent.pair.second;
+    says(&core, &terminal, second, "the kept reserve", |skip| {
+        skip["reason"] == "slowed" && skip["until"].is_string()
+    })
+    .await;
+
+    ends(&core, &terminal, || unread(&core, second));
+    says(&core, &terminal, second, "the unread account", |skip| {
+        skip["unread_since"].is_string() && skip["until"].is_string()
+    })
+    .await;
+    later(&core, &terminal, (60, 60), || {});
+    says(&core, &terminal, second, "the end of the hour", given_up).await;
+    looks(&core).await;
+    let tab = tab(&mut owner, &agent.pair.project, &terminal).await;
+    assert_eq!(tab["state"], "running", "{tab}");
+    let skipped = tab["account_move_blocked"]["skipped"].as_array().unwrap();
+    assert!(skipped.iter().any(given_up), "{tab}");
+    assert_eq!(traced(&core, &[UNKNOWN, SILENT]), 0);
+    assert!(move_states(&core, &terminal).is_empty());
+    assert_no_launch(&core);
+}

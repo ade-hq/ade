@@ -279,3 +279,66 @@ test("on another day the time has its day", () => {
   expect(inRu.moveTriesAgain("R", next)).toMatch(/после 25 дек\., 04:30$/);
   expect(inEn.moveTriesAgain("R", next)).toMatch(/after Dec 25, 04:30$/);
 });
+
+describe("an agent whose account stayed unread for an hour after its reserve", () => {
+  /** The core has looked at `b` since the end of its reserve. */
+  const unread = (gate: string | null, until?: string, ...others: Skip[]) => {
+    const tab = waiting(gate, ["b", "reading_unknown", until], ...others);
+    tab.account_move_blocked!.skipped[0]!.unread_since = local(24, 0, 0);
+    return tab;
+  };
+  const start = role.moveLimitsUnknown(label("b"));
+
+  test("its tab says that adehq does not go on, and names the account once", () => {
+    const limit = unread("vendor_limit");
+    expect(notice(limit)).toBe(start);
+    expect(noticeSkips(limit)).toEqual([]);
+    expect(notice(unread("ceiling"))).toBe(start);
+    // The line above has gone, so the reason stands here.
+    expect(notice(withoutItsLine(unread("ceiling")))).toBe(
+      `${role.sentence(stop.ceiling)} ${start}`,
+    );
+    const beside = unread("vendor_limit", undefined, ["c", "signed_out"]);
+    expect(notice(beside)).toBe(start);
+    expect(noticeSkips(beside).map((skip) => skip.account_id)).toEqual(["c"]);
+    // A row outside the tab keeps its words.
+    expect(moveBlockedText(limit)).toBe(role.moveBlocked("Worker"));
+  });
+
+  test("its tab names the next try while there is one, also for another account", () => {
+    const next = role.sentence(stop.noAccountGoesOn(strings.team.at(late)));
+    const looks = unread("vendor_limit", late);
+    expect(notice(looks)).toBe(next);
+    expect(noticeSkips(looks)).toHaveLength(1);
+    const other = unread("vendor_limit", undefined, ["c", "slowed", late]);
+    expect(notice(other)).toBe(role.moveKeepsReserve(label("c"), late));
+    expect(noticeSkips(other).map((skip) => skip.account_id)).toEqual(["b"]);
+  });
+
+  test("beside a silent client its tab has that one's words", () => {
+    const both = unread("vendor_limit", undefined, ["c", "reading_unknown"]);
+    both.account_move_blocked!.skipped[1]!.unanswered = {
+      client: "claude_code",
+      since: early,
+    };
+    expect(notice(both)).toBe(
+      role.moveUnanswered(strings.accounts.clients.claude_code),
+    );
+    expect(noticeSkips(both).map((skip) => skip.account_id)).toEqual(["b"]);
+  });
+
+  test("while the agent runs its tab only stops naming a time", () => {
+    const runs = { ...unread(null), state: "running" } as Common_Terminal;
+    expect(notice(runs)).not.toContain(start);
+    expect(noticeSkips(runs)).toHaveLength(1);
+  });
+
+  test("the words are the ones that were agreed", () => {
+    expect(ru.terminal.role.moveLimitsUnknown("B")).toBe(
+      "adehq не продолжит сам: лимиты аккаунта «B» неизвестны. Запустите агента сами.",
+    );
+    expect(en.terminal.role.moveLimitsUnknown("B")).toBe(
+      "adehq will not go on by itself: the limits of “B” are unknown. Start the agent yourself.",
+    );
+  });
+});

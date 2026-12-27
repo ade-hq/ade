@@ -40,6 +40,7 @@ mod other_model;
 pub(super) mod route;
 pub(super) mod silence;
 mod successor;
+pub(super) mod unread;
 
 pub(super) use bans::Launching;
 use history::{Asked, Made};
@@ -1012,6 +1013,7 @@ pub(super) fn move_skips(
                 unanswered: None,
                 asked: None,
                 client_version: None,
+                unread_since: None,
             });
             continue;
         }
@@ -1027,6 +1029,7 @@ pub(super) fn move_skips(
                 unanswered: None,
                 asked: None,
                 client_version: None,
+                unread_since: None,
             });
             continue;
         }
@@ -1040,6 +1043,7 @@ pub(super) fn move_skips(
                 unanswered: None,
                 asked: None,
                 client_version: None,
+                unread_since: None,
             });
             continue;
         }
@@ -1075,6 +1079,7 @@ pub(super) fn move_skips(
             unanswered: None,
             asked: None,
             client_version: None,
+            unread_since: None,
         });
     }
 }
@@ -1142,6 +1147,7 @@ pub(super) fn held_skip(store: &Store, account: &str) -> Result<Option<AccountMo
         unanswered: None,
         asked: None,
         client_version: None,
+        unread_since: None,
     }))
 }
 
@@ -1297,6 +1303,7 @@ fn look_again(
             let until = skip.until.as_deref().and_then(parse_limit_timestamp);
             if skip.keeps_reserve()
                 && skip.unanswered.is_none()
+                && skip.unread_since.is_none()
                 && until.is_some_and(|until| until < earliest)
             {
                 skip.until = Some(crate::supervisor::timestamp(earliest));
@@ -1356,6 +1363,9 @@ pub(crate) fn follow_ends(service: &std::sync::Arc<Service>) {
             continue;
         }
         let mut store = shared.lock().expect("store poisoned");
+        if unread::give_up(service, &mut store, &row).is_err() {
+            service.trace("account.end_follow_failed");
+        }
         crate::tasks::ended::account_follows(service, &mut store, &row.id);
     }
 }
@@ -1386,6 +1396,9 @@ fn ended_waits(
         let mut waited = BTreeSet::new();
         // While a time is still to come, nobody is told that the questions are over.
         let end_told = !silence::brings_a_try(&block.skipped);
+        let (unread, ends) = unread::due(store, &mut block, at)?;
+        changed |= !unread.is_empty();
+        waited.extend(unread);
         for skip in &mut block.skipped {
             let until = skip.until.as_deref().and_then(parse_limit_timestamp);
             // No overload lasts longer: this end was written by a clock that has been set back.
@@ -1393,7 +1406,7 @@ fn ended_waits(
                 MoveSkipReason::ModelOverloaded => at.saturating_add(pick::CAPACITY_BLOCK_MS),
                 _ => i64::MAX,
             };
-            if skip.unanswered.is_some() {
+            if skip.unanswered.is_some() || skip.unread_since.is_some() {
                 continue;
             }
             if gives_a_try(skip) && until.is_some_and(|until| until <= at || until > latest) {
@@ -1429,6 +1442,22 @@ fn ended_waits(
                 silence::end_block(service, store, block)?;
                 continue;
             }
+        }
+        if ends && !changed {
+            if silence::left(store, &block)? {
+                // A person has stopped the agent within that try, or its recovery is on by now.
+                for skip in &mut block.skipped {
+                    skip.unread_since = None;
+                }
+            } else if !silence::brings_a_try(&block.skipped) {
+                silence::end_block(service, store, block)?;
+                continue;
+            }
+            store
+                .update_move_block_skips(&block)
+                .map_err(store_failure)?;
+            let row = super::terminal(store, &block.terminal_id)?;
+            service.pty.publish_updated(service, store, row)?;
         }
         if changed {
             store
@@ -1473,10 +1502,9 @@ fn publish_waits(service: &Service, store: &Store, project: &str) -> Result<()> 
             if row.project_id.as_deref() != Some(project) || published.contains(&row.id) {
                 continue;
             }
-            let timed = block
-                .skipped
-                .iter()
-                .any(|skip| skip.reason == reason && skip.until.is_some());
+            let timed = (block.skipped.iter()).any(|skip| {
+                skip.reason == reason && (skip.until.is_some() || skip.unread_since.is_some())
+            });
             if timed {
                 published.insert(row.id.clone());
                 service.pty.publish_updated(service, store, row)?;
