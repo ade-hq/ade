@@ -2167,6 +2167,7 @@ export const en = {
         ended: roleState.ended,
         unknown: "State unknown",
       },
+      stoppedAt: (iso: string) => `Stopped at ${clock.format(new Date(iso))}`,
     },
     past: {
       session: "Session",

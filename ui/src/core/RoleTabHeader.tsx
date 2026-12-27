@@ -40,6 +40,7 @@ import type {
   Common_RoleRecovery,
   Common_Terminal,
 } from "../ipc/wire.generated";
+import { heldBack } from "../data/held-back";
 import { createPageRead } from "../data/page-read";
 import { awaitsFirstMessage } from "../data/projects-source";
 import { Dropdown } from "../shell/Dropdown";
@@ -1079,8 +1080,16 @@ export function RoleTabHeader(props: {
   const stateClock = createMinuteClock(() =>
     Boolean(props.terminal.background),
   );
-  const badge = () =>
-    blocked() ?? roleStateLabel(props.terminal, recovery(), stateClock());
+  /** ADE-1004: the reason took the place of the line that told the time of the stop. */
+  const heldSince = () =>
+    heldBack(props.controls.restoredRoles(), props.terminal) &&
+    props.terminal.exit?.at;
+  const badge = () => {
+    const label =
+      blocked() ?? roleStateLabel(props.terminal, recovery(), stateClock());
+    const since = heldSince();
+    return since && label === text.state.ended ? text.stoppedAt(since) : label;
+  };
   const limit = () => {
     // The badge of the state says it already.
     if (reachedLimit())
@@ -1955,8 +1964,14 @@ export function RoleTabHeader(props: {
     />
   );
 
+  /** The reason stands with the button: both go to the stopped agent's panel where that is shown. */
+  const headNote = () =>
+    props.stoppedStartMount &&
+    heldBack(props.controls.restoredRoles(), props.terminal)
+      ? undefined
+      : restored();
   const restoreNote = () => (
-    <Show when={restored()}>
+    <Show when={headNote()}>
       {(entry) => <RestoreTabNote entry={entry()} />}
     </Show>
   );

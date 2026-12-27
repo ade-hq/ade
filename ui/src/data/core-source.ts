@@ -45,6 +45,7 @@ import {
   type RestartState,
   type Worktree,
 } from "./projects-source";
+import { holdsBack } from "./held-back";
 import { CoreNotReady, startReason } from "./start-reason";
 import {
   ownerStandingMail,
@@ -346,12 +347,6 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   >([]);
   const [worktreeSandbox, setWorktreeSandbox] =
     createSignal<NonNullable<Session_status_result["sandbox"]>["worktree"]>();
-  /** adehq waits with this agent or does not start it, and says why. */
-  const holdsBack = (entry: Session_RestoreEntry) =>
-    entry.state === "checking_payer" ||
-    entry.state === "payer_silent" ||
-    entry.state === "payer_hidden" ||
-    Boolean(entry.reason);
   function updateCloseStatus(status: Session_status_result) {
     setWorktreeSandbox(status.sandbox?.worktree);
     setCloseBehavior(status.close_behavior);

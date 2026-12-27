@@ -19,6 +19,7 @@ import type {
   Common_AdapterHandover,
   Common_AdapterRole,
   Common_Terminal,
+  Session_RestoreEntry,
 } from "../ipc/wire.generated";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import { Dropdown } from "../shell/Dropdown";
@@ -26,6 +27,7 @@ import { MoreMenu } from "../shell/MoreMenu";
 import { ChevronDown, PlusIcon, StopIcon } from "../shell/icons";
 import { createReplaceDraft } from "./start-draft";
 import { submittedAt } from "../terminal/submitted";
+import { heldBack } from "../data/held-back";
 import { awaitsFirstMessage, takesOver } from "../data/projects-source";
 import { strings } from "../strings";
 import {
@@ -81,6 +83,7 @@ import { createResolutionRetry, type ShownResolution } from "./legacy-launch";
 import { startInPlace, type GivesPlace } from "./sent-role";
 import { StartError } from "./StartError";
 import { endedUnreported } from "./ended-unreported";
+import { RestoreTabNote } from "./RestoreSummary";
 import { focusQuietly, noteMove, revealQuietly } from "../actions/arrival";
 import { terminalsHosts, whenTrue, type TerminalsHost } from "../actions/hosts";
 import { isRendered } from "../format";
@@ -111,6 +114,8 @@ function stoppedRoleLabel(terminal: Common_Terminal) {
 
 function StoppedCard(props: {
   terminal: Common_Terminal;
+  /** Why adehq does not start the agent. The words about a plain stop give it their place. */
+  held: Session_RestoreEntry | undefined;
   transcript: string | undefined;
   expanded: boolean;
   disabled: boolean;
@@ -118,16 +123,21 @@ function StoppedCard(props: {
   buttonRef: (element: HTMLButtonElement) => void;
   startRef: (element: HTMLDivElement) => void;
 }) {
+  const plain = () => {
+    const at = props.terminal.exit?.at;
+    return !at || stoppedRoleLabel(props.terminal) === text.stoppedRole.at(at);
+  };
   return (
     <div class="stopped-role">
-      <p role="status">{stoppedRoleLabel(props.terminal)}</p>
+      <Show when={props.held}>
+        {(entry) => <RestoreTabNote entry={entry()} />}
+      </Show>
+      <Show when={!props.held || !plain()}>
+        <p role="status">{stoppedRoleLabel(props.terminal)}</p>
+      </Show>
       <Show when={props.terminal.exit?.at}>
         {(at) => (
-          <Show
-            when={
-              stoppedRoleLabel(props.terminal) !== text.stoppedRole.at(at())
-            }
-          >
+          <Show when={!plain()}>
             <time datetime={at()}>{text.stoppedRole.at(at())}</time>
           </Show>
         )}
@@ -1567,6 +1577,7 @@ export function ProjectTerminals(props: {
       {(current) => (
         <StoppedCard
           terminal={current()}
+          held={heldBack(props.controls.restoredRoles(), current())}
           transcript={transcriptShown() ? transcriptId : undefined}
           expanded={transcriptOpen()}
           disabled={!client()}

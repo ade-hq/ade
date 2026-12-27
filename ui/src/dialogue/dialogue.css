@@ -64,9 +64,22 @@
   font-weight: 600;
 }
 
-/* ADE-585: the line has a row of its own between the state and the buttons. */
-.stopped-role:has(> .ended-unreported) {
+/* ADE-585: the line has a row of its own between the state and the buttons. ADE-1004: so has the
+   reason why adehq does not start the agent. A path in it wraps anywhere and is never cut. */
+.stopped-role:has(> :is(.ended-unreported, .restore-tab-note)) {
   max-inline-size: 36rem;
+}
+
+.stopped-role > .restore-tab-note {
+  flex: 1 0 100%;
+  min-inline-size: 0;
+  padding-inline: 0;
+  overflow-wrap: anywhere;
+}
+
+.stopped-role > .restore-tab-note p {
+  color: var(--text);
+  font-weight: 400;
 }
 
 .stopped-role > .ended-unreported {

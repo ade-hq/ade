@@ -235,6 +235,13 @@ test(
     );
     await expect(words).toHaveText([ru.waiting.payer.unknown(named)]);
     await expect(anyway).toBeInViewport({ ratio: 1 });
+    // The press is consent to these words, so all of them are in sight with the button.
+    await expect(words).toBeInViewport({ ratio: 1 });
+    await expect(
+      page.getByText(ru.terminal.role.stoppedAt(stopped.exit!.at), {
+        exact: true,
+      }),
+    ).toBeInViewport({ ratio: 1 });
     await shot(page, {
       path: info.outputPath("ade-1004-payer_hidden-tab-ru-390.png"),
       animations: "disabled",

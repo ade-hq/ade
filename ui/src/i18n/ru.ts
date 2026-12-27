@@ -2174,6 +2174,7 @@ export const ru: typeof en = {
         ended: "Остановлен",
         unknown: "Состояние неизвестно",
       },
+      stoppedAt: (iso: string) => `Остановлен в ${clock.format(new Date(iso))}`,
     },
     past: {
       session: "Сессия",
