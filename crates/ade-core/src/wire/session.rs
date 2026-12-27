@@ -296,6 +296,8 @@ pub struct SetCloseBehaviorArgs {
 pub enum UnavailableReason {
     /// The client or the settings name a key that pays in place of the plan.
     Key,
+    /// Nothing says whether the account has room.
+    LimitsUnknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

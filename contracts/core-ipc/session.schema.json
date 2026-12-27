@@ -162,7 +162,7 @@
             "payer_silent"
           ]
         },
-        "reason": { "enum": ["key"] },
+        "reason": { "enum": ["key", "limits_unknown"] },
         "resets_at": {
           "anyOf": [
             {

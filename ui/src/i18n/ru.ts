@@ -359,6 +359,10 @@ export const ru: typeof en = {
     unavailable: "Не удалось восстановить сессию",
     checkingPayer: "Проверяем, кто платит: подписка или ключ",
     keyPays: "Не запущен: на этом аккаунте платит ключ API",
+    limitsUnknown: (account: string | null) =>
+      account
+        ? `Не запущен: лимиты аккаунта «${account}» неизвестны`
+        : "Не запущен: лимиты аккаунта неизвестны",
     payerSilent: (client: string) =>
       `Не запущен: ${client} не ответил, кто платит`,
     dismissSummary: "Скрыть сводку",

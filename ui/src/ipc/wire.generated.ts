@@ -4335,7 +4335,7 @@ export type Session_RestoreEntry = {
     | "unavailable"
     | "checking_payer"
     | "payer_silent";
-  reason?: "key";
+  reason?: "key" | "limits_unknown";
   resets_at?: Common_Timestamp | null;
 };
 

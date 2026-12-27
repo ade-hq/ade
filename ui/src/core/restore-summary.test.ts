@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { en } from "../i18n/en";
 import { ru } from "../i18n/ru";
-import { countRestores } from "./RestoreSummary";
+import { countRestores, stands } from "./RestoreSummary";
 
 const empty = {
   continued: 0,
@@ -71,6 +71,28 @@ test("an agent whose client has not said who pays is counted apart", () => {
   );
   expect(en.windowClose.summaryCount(counts)).toBe(
     "Restored 1 agent: 1 resumed, 2 being checked, 1 not started",
+  );
+});
+
+test("unknown limits are named with their account and are no lost session", () => {
+  const unknown = {
+    role_id: "01a254bc-f780-7001-8001-000000000003",
+    project_id: "01a254bc-f780-7001-8001-000000000001",
+    terminal_id: "01a254bc-f780-7001-8001-000000000004",
+    generation: 1,
+    title: "Worker",
+    client: "claude_code" as const,
+    account_label: "Personal",
+    state: "unavailable" as const,
+    reason: "limits_unknown" as const,
+  };
+  expect(stands(unknown)).toBe(true);
+  expect(countRestores([unknown])).toMatchObject({ silent: 1, skipped: 0 });
+  expect(ru.windowClose.limitsUnknown("Personal")).toBe(
+    "Не запущен: лимиты аккаунта «Personal» неизвестны",
+  );
+  expect(en.windowClose.limitsUnknown("Personal")).toBe(
+    "Not started: the limits of “Personal” are unknown",
   );
 });
 

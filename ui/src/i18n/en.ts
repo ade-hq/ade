@@ -343,6 +343,10 @@ export const en = {
     unavailable: "Could not restore the session",
     checkingPayer: "Checking who pays: the plan or a key",
     keyPays: "Not started: an API key pays on this account",
+    limitsUnknown: (account: string | null) =>
+      account
+        ? `Not started: the limits of “${account}” are unknown`
+        : "Not started: the account's limits are unknown",
     payerSilent: (client: string) =>
       `Not started: ${client} did not say who pays`,
     dismissSummary: "Dismiss summary",

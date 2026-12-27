@@ -97,6 +97,22 @@ fn state(entry: &RestoreEntry, language: Language) -> (usize, String) {
             "not started: an API key pays on this account".into(),
             "не запущен: на этом аккаунте платит ключ API".into(),
         ),
+        RestoreOutcome::Unavailable {
+            reason: Some(UnavailableReason::LimitsUnknown),
+        } => {
+            let name = entry.account_label.as_deref();
+            (
+                6,
+                name.map_or_else(
+                    || "not started: the account's limits are unknown".into(),
+                    |name| format!("not started: the limits of “{name}” are unknown"),
+                ),
+                name.map_or_else(
+                    || "не запущен: лимиты аккаунта неизвестны".into(),
+                    |name| format!("не запущен: лимиты аккаунта «{name}» неизвестны"),
+                ),
+            )
+        }
         RestoreOutcome::Unavailable { reason: None } => (
             4,
             "could not restore the session".into(),

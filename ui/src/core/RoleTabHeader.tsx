@@ -86,11 +86,7 @@ import {
   refusedAgain,
   restartObstacle,
 } from "../waiting/agent-wait";
-import {
-  RestoreTabNote,
-  restoreResetTime,
-  stoppedByKey,
-} from "./RestoreSummary";
+import { RestoreTabNote, restoreResetTime, stands } from "./RestoreSummary";
 import { DeafMark, useDeafFor } from "./DeafMark";
 import { UnreadMail } from "./UnreadMail";
 import {
@@ -541,7 +537,7 @@ export function RoleTabHeader(props: {
           (((entry.state === "interrupted" ||
             entry.state === "checking_payer" ||
             entry.state === "payer_silent" ||
-            stoppedByKey(entry)) &&
+            stands(entry)) &&
             entry.generation === props.terminal.generation) ||
             ((entry.state === "continued" ||
               entry.state === "interrupted" ||

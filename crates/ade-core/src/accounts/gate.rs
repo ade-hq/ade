@@ -56,6 +56,16 @@ pub(crate) enum Gates {
     Pressed,
 }
 
+/// Whether a start was refused because nothing says how much of the account's limits is left.
+pub(crate) fn limits_are_unknown(refusal: &Error<ErrorCode>) -> bool {
+    let reason = refusal.details.get("reason").and_then(|why| why.as_str());
+    refusal.code == ErrorCode::AccountUnusable
+        && matches!(
+            reason,
+            Some(VENDOR_UNKNOWN | "ceiling_unknown" | "share_unknown")
+        )
+}
+
 impl Gates {
     /// By whoever asks. What adehq starts by itself passes strictly.
     pub(crate) fn of(principal: &Principal) -> Self {

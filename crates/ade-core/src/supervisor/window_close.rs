@@ -9,7 +9,7 @@ use serde_json::json;
 use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
 
 use crate::{
-    accounts::moves::no_answer,
+    accounts::{gate::limits_are_unknown, moves::no_answer},
     events::ConnectionId,
     ipc::{Receipt, error, internal, object},
     pty::window_close::{Payer, Returned, active_limit, capture},
@@ -22,8 +22,8 @@ use crate::{
         common::{CoreState, Error, ErrorCode, Principal},
         events::SubscriptionData,
         session::{
-            CloseBehavior, RestoreEntry, RestoreOutcome, WindowCloseFailure, WindowCloseResult,
-            WindowCloseRole,
+            CloseBehavior, RestoreEntry, RestoreOutcome, UnavailableReason, WindowCloseFailure,
+            WindowCloseResult, WindowCloseRole,
         },
     },
 };
@@ -788,7 +788,10 @@ impl Service {
                 Ok(Returned::Told(outcome)) => outcome,
                 Ok(Returned::Untouched) => return Ok(Line::None),
                 Ok(Returned::Waits) => return Ok(Line::Waits),
-                Err(_) => RestoreOutcome::Unavailable { reason: None },
+                Err(refusal) => RestoreOutcome::Unavailable {
+                    reason: limits_are_unknown(&refusal)
+                        .then_some(UnavailableReason::LimitsUnknown),
+                },
             }
         };
         self.restore_line(store, entry, outcome).map(Line::Told)

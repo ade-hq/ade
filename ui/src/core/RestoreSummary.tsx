@@ -12,13 +12,13 @@ export type RestoreCounts = Record<
 > & {
   /** Their client is asked who pays. */
   checking?: number;
-  /** Their client did not say who pays, or named a key, so they stand. */
+  /** Their client did not say who pays, or adehq has another reason not to start them. */
   silent?: number;
 };
 
-/** adehq did not start the agent, since a key pays there in place of the plan. */
-export const stoppedByKey = (entry: Session_RestoreEntry) =>
-  entry.state === "unavailable" && entry.reason === "key";
+/** adehq did not start the agent, although its session is whole, and says why. */
+export const stands = (entry: Session_RestoreEntry) =>
+  entry.state === "unavailable" && Boolean(entry.reason);
 
 export function countRestores(
   entries: readonly Session_RestoreEntry[],
@@ -36,7 +36,7 @@ export function countRestores(
     const { state } = entry;
     if (state === "checking_payer")
       counts.checking = (counts.checking ?? 0) + 1;
-    else if (state === "payer_silent" || stoppedByKey(entry))
+    else if (state === "payer_silent" || stands(entry))
       counts.silent = (counts.silent ?? 0) + 1;
     else
       counts[
@@ -56,6 +56,17 @@ export function restoreResetTime(at: string | null | undefined): string | null {
     : null;
 }
 
+function unavailable(entry: Session_RestoreEntry): string {
+  switch (entry.reason) {
+    case "key":
+      return text.keyPays;
+    case "limits_unknown":
+      return text.limitsUnknown(entry.account_label);
+    default:
+      return text.unavailable;
+  }
+}
+
 function outcome(entry: Session_RestoreEntry): string {
   switch (entry.state) {
     case "continued":
@@ -72,7 +83,7 @@ function outcome(entry: Session_RestoreEntry): string {
     case "removed":
       return text.removed;
     case "unavailable":
-      return stoppedByKey(entry) ? text.keyPays : text.unavailable;
+      return unavailable(entry);
     case "checking_payer":
       return text.checkingPayer;
     case "payer_silent":

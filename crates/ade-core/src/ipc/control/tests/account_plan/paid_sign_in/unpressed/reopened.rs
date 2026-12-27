@@ -385,6 +385,55 @@ async fn a_second_close_while_the_agents_wait_loses_none_of_them_codex() {
     are_closed_again_while_they_wait(AccountClient::Codex).await;
 }
 
+/// Event: adehq is opened again. The plan pays on both accounts, and nothing says how much of the first
+/// one's limits is left. The session of the agent on the other one is gone. Both stay down, each with
+/// its own reason, and the person can start the first one.
+async fn stand_for_their_own_reasons(client: AccountClient) {
+    let mut case = Case::of_a_window(client).await;
+    let whole = Resting::new(&case, "whole", &case.own).await;
+    let gone = Resting::new(&case, "gone", &case.other).await;
+    let _window = case.closes().await;
+    case.since_the_reading(&case.own, Now::Plan);
+    case.since_the_reading(&case.other, Now::Plan);
+    let unread = "DELETE FROM account_readings WHERE account_id = ?1";
+    let deleted = case.core.db().execute(unread, [&case.own.id]).unwrap();
+    assert_eq!(deleted, 1);
+    let sessions = match client {
+        AccountClient::Codex => "sessions",
+        _ => "projects",
+    };
+    fs::remove_dir_all(case.other.home.join(sessions)).unwrap();
+    case.core.restart();
+
+    let mut owner = case.core.owner().await;
+    let mut reasons = Vec::new();
+    for agent in [&whole, &gone] {
+        assert_eq!(agent.line(&case.core).await, "unavailable", "{client:?}");
+        let row = agent.row(&mut owner).await.expect("its row");
+        reasons.push(row["reason"].clone());
+    }
+    assert_eq!(
+        reasons,
+        [json!("limits_unknown"), Value::Null],
+        "{client:?}"
+    );
+    case.nobody_launched();
+
+    let pressed = whole.is_pressed(&case, &case.own).await;
+    case.come_back(&[&whole]).await;
+    ok(&pressed.await.unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_limits_and_a_lost_session_have_their_own_rows_claude() {
+    stand_for_their_own_reasons(AccountClient::ClaudeCode).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_limits_and_a_lost_session_have_their_own_rows_codex() {
+    stand_for_their_own_reasons(AccountClient::Codex).await;
+}
+
 async fn dismissed(owner: &mut Client) {
     let answer = owner.req("core.dismiss_restore_summary", json!({})).await;
     ok(&answer);
