@@ -6422,7 +6422,8 @@ export const en = {
       startOn: (account: string) => `Start on “${account}”`,
       check: "Check",
       title: "Can it charge extra after the limit?",
-      lead: "Look in the settings of each account.",
+      lead: "It could not be checked, please answer yourself. Look in the settings of each account.",
+      noAutoMove: "adehq will not move here by itself.",
       /** Not for a program that never shows who pays. */
       promise:
         "Where nothing extra can be charged, adehq can start agents by itself. Where it can, or you are not sure, it starts them only when you ask.",
@@ -6442,6 +6443,7 @@ export const en = {
       save: "Save the answers",
       saving: "Saving…",
       later: "Not now",
+      close: "Close",
     },
     /** ADE-946: which accounts a project works on. */
     choice: {

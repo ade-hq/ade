@@ -22,6 +22,7 @@ import {
   roles,
   teamId,
   terminals,
+  updateAccount,
   type ControlSetup,
 } from "./support/control-core";
 import {
@@ -1830,17 +1831,13 @@ test("@chromium @nightly-webkit a stopped roster row shows launch progress when 
       },
     },
   });
-  await publishEvent(page, "account.updated", 80, {
-    account: confirmed(other),
-  });
+  await updateAccount(page, confirmed(other));
   await page.clock.runFor(100);
   await expect(button).toContainText(ru.core.launchAccount.checkingCharges);
   await expect(progress).toHaveCount(0);
 
   await answerWith(page, "account.plan.preview", planned);
-  await publishEvent(page, "account.updated", 81, {
-    account: confirmed(account),
-  });
+  await updateAccount(page, confirmed(account));
   await page.clock.runFor(100);
   await expect(
     progress,
