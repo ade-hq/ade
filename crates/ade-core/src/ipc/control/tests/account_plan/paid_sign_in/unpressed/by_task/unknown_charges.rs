@@ -37,8 +37,63 @@ async fn still_unknown(case: &Case, owner: &mut Client) {
     assert_eq!(account["overage"], "unknown", "{account}");
 }
 
+/// The approval must be about charges on the same subscription.
+async fn overage_approval(case: &mut Case, op: &str, id: Option<&str>) -> Value {
+    let list = case.owner.req("control.approval.list", json!({})).await;
+    let cards: Vec<_> = ok(&list)["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|card| card["op"] == op && id.is_none_or(|id| card["id"] == id))
+        .collect();
+    assert_eq!(cards.len(), 1, "{list}");
+    let card = cards[0];
+    assert_eq!(card["reasons"], json!(["overage_account"]), "{card}");
+    let terms = &card["subject"]["terms"];
+    assert_eq!(terms["account_id"], case.own.id, "{card}");
+    assert_eq!(terms["overage"], "unknown", "{card}");
+    card.clone()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unknown_charges_when_claude_cannot_be_asked_block_unpressed_starts() {
+async fn unknown_charges_keep_the_lead_from_starting_by_the_plan() {
+    let mut case = Case::new(AccountClient::ClaudeCode).await;
+    let mut lead = case.lead().await;
+    plan(&case.core, &case.project, &[(&case.own, None)], &[], false);
+
+    cannot_be_asked(&case);
+    let answer = start(&mut lead, &case.project, "another").await;
+    println!("Unpressed plan answer: {answer}");
+    let error = &answer["error"];
+    match error["code"].as_str() {
+        Some("no_account") => {
+            let candidates = error["details"]["candidates"].as_array().unwrap();
+            assert!(
+                candidates.iter().any(|candidate| {
+                    candidate["account_id"] == case.own.id
+                        && candidate["reasons"] == json!(["metered"])
+                }),
+                "the plan refused for something other than extra charges: {answer}"
+            );
+        }
+        Some("approval_required") => {
+            assert_eq!(
+                error["details"]["reasons"],
+                json!(["overage_account"]),
+                "{answer}"
+            );
+            let id = error["details"]["approval_id"].as_str().unwrap();
+            let card = overage_approval(&mut case, "agent.start", Some(id)).await;
+            println!("Unpressed plan approval: {card}");
+        }
+        _ => panic!("the plan start lost its extra-charge refusal: {answer}"),
+    }
+    case.nobody_launched();
+    still_unknown(&case, &mut case.core.owner().await).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_charges_keep_the_queued_task_from_starting_its_worker() {
     let mut case = Case::new(AccountClient::ClaudeCode).await;
     let mut lead = case.lead().await;
     plan(&case.core, &case.project, &[(&case.own, None)], &[], false);
@@ -71,10 +126,6 @@ async fn unknown_charges_when_claude_cannot_be_asked_block_unpressed_starts() {
     );
 
     cannot_be_asked(&case);
-    let answer = start(&mut lead, &case.project, "another").await;
-    assert_eq!(answer["ok"], false, "the unpressed plan start: {answer}");
-    assert!(answer["result"]["terminal"].is_null(), "{answer}");
-
     let stop = json!({"hook_event_name":"Stop", "session_id":launch.session});
     hook(&mut peer, terminal, "Stop", stop).await;
     report_idle(&mut peer, terminal, &launch).await;
@@ -84,15 +135,25 @@ async fn unknown_charges_when_claude_cannot_be_asked_block_unpressed_starts() {
             .then_some((state, reason, error))
     })
     .await;
-    assert!(
-        state == "refused" || reason.as_deref() == Some("approval_pending"),
-        "the unpressed queue was admitted: {state}, {reason:?}, {error}"
-    );
+    println!("Queued task decision: {state}, {reason:?}, {error}");
+    match (state.as_str(), reason.as_deref(), error["code"].as_str()) {
+        ("queued", Some("approval_pending"), None) => {
+            let card = overage_approval(&mut case, "task.dispatch", None).await;
+            println!("Queued task approval: {card}");
+        }
+        ("refused", _, Some("metered_target")) => {
+            assert_eq!(error["details"]["account_id"], case.own.id, "{error}");
+            assert!(error["details"]["no_plan"].is_null(), "{error}");
+        }
+        _ => panic!("the queued task lost its extra-charge refusal: {state}, {reason:?}, {error}"),
+    }
     case.nobody_launched();
     assert!(terminal_generation(&case.core, terminal, 2).is_none());
     still_unknown(&case, &mut case.core.owner().await).await;
+}
 
-    // A separate generation is eligible for return after a restart while its account is free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_charges_keep_recovery_from_starting_after_a_reboot() {
     let mut case = Case::new(AccountClient::ClaudeCode).await;
     let Working { started, peer, .. } = case.working().await;
     reboot_policy(&mut case.owner, &started).await;
@@ -100,8 +161,34 @@ async fn unknown_charges_when_claude_cannot_be_asked_block_unpressed_starts() {
     drop(peer);
     case.core.restart();
     let mut owner = case.core.owner().await;
-    let refused = wait_recovery(&mut owner, &case.project, &started, "failed").await;
-    assert_eq!(refused["reason"], "metered", "{refused}");
+    let began = Instant::now();
+    let decided = loop {
+        let response = owner
+            .req("role.list", json!({"project_id":case.project}))
+            .await;
+        let role = ok(&response)["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|role| role["id"] == started["role"]["id"])
+            .unwrap();
+        let last = &role["recovery"]["last"];
+        if last["outcome"] == "failed" || role["control"]["launch"]["generation"] == 2 {
+            break role.clone();
+        }
+        assert!(
+            began.elapsed() < BOUND,
+            "the reboot gave no decision: {role}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let last = &decided["recovery"]["last"];
+    println!("Reboot decision: {decided}");
+    assert_eq!(
+        (last["outcome"].as_str(), last["reason"].as_str()),
+        (Some("failed"), Some("metered")),
+        "the reboot recovery lost its extra-charge refusal: {decided}"
+    );
     case.nobody_launched();
     assert!(terminal_generation(&case.core, &started["terminal"], 2).is_none());
     still_unknown(&case, &mut owner).await;
