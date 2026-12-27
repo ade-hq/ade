@@ -6,6 +6,7 @@ import { shownRoleTitle } from "../team/role-titles";
 import { showLocalIcons } from "../clients/marks";
 import { nameAccounts } from "../core/comes-back";
 import { readStoreStartup, type StoreStartup } from "../core/store-diagnostics";
+import type { ShutdownReady } from "../ipc/carriers";
 import {
   ClosedHere,
   CoreClient,
@@ -149,7 +150,10 @@ export function projectList(projects: readonly Common_Project[]): Project[] {
 
 export interface CoreSourceOptions {
   /** With `early`, a connection may ask for it right behind its hello. */
-  connect: (early?: EarlyReads) => Promise<CoreClient>;
+  connect: (
+    early?: EarlyReads,
+    onPreviousCore?: (waiting: boolean) => void,
+  ) => Promise<CoreClient>;
   /** The welcome of the last connection, where the page before this one kept it. */
   known?: Wire["welcome"];
   listRepositories: (root: string) => Promise<readonly Repository[]>;
@@ -158,7 +162,7 @@ export interface CoreSourceOptions {
   /** This window's build and its sibling core's (ADE-10r); without it the window never reports a mismatch. */
   desktopBuild?: () => Promise<DesktopBuild>;
   /** Stops the core and starts its sibling (the desktop bridge's `core_restart`). */
-  restartCore?: () => Promise<void>;
+  restartCore?: (send: (status: ShutdownReady | null) => void) => Promise<void>;
   /** How long a restart waits for the replacement's first answer. */
   restartBoundMs?: number;
   /** Keeps why there is no core, once per change; the desktop writes its log. */
@@ -292,6 +296,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     state: "connecting",
     last: null,
   });
+  const [waitingForPreviousCore, setPreviousCoreWait] = createSignal(false);
   const [doubted, setDoubted] = createSignal(false);
   const [elsewhere, setElsewhere] = createSignal<(() => void) | undefined>(
     undefined,
@@ -335,6 +340,9 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   // The connected core's `welcome.core.build`; null when it names none (a core before ADE-10r).
   const [coreBuild, setCoreBuild] = createSignal<string | null>(null);
   const [restart, setRestart] = createSignal<RestartState>({ step: "idle" });
+  const [shutdownReady, setShutdownReady] = createSignal<ShutdownReady | null>(
+    null,
+  );
   // control.md 3.3: what `core.status` says of role control; null for a core
   // before CT-1, which names nothing.
   const [controlOffer, setControlOffer] =
@@ -549,8 +557,13 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       let connected: CoreClient | undefined;
       let ended: Error | undefined;
       let liveSince: number | undefined;
+      let opening = true;
       try {
-        connected = await options.connect(early());
+        connected = await options.connect(early(), (waiting) => {
+          if (opening && !stopped) setPreviousCoreWait(waiting);
+        });
+        opening = false;
+        setPreviousCoreWait(false);
         if (stopped) {
           connected.close();
           return;
@@ -631,6 +644,8 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
           void followHeldStore(connected, lost);
         throw await lost;
       } catch (problem) {
+        opening = false;
+        setPreviousCoreWait(false);
         // What ended the connection says more than what then found it closed.
         const error =
           ended &&
@@ -1121,6 +1136,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
     },
     liveRoles,
     connection: seen,
+    waitingForPreviousCore,
     coreState() {
       const startup = startupStore();
       if (startup) return startup.core;
@@ -1208,6 +1224,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
         : { own: build.own, core, remedy: buildRemedy(build) };
     },
     restart,
+    shutdownReady,
     async requestRestart() {
       setRestart({ step: "counting" });
       try {
@@ -1251,7 +1268,10 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       };
       replacement = waiting;
       try {
-        await options.restartCore();
+        await options.restartCore((status) => {
+          if (replacement === waiting) setShutdownReady(status);
+        });
+        setShutdownReady(null);
         // The old connection ends with the old core; connect to the new one at once.
         wake.resolve();
         if (!waiting.answered)
@@ -1268,6 +1288,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
       } finally {
         clearTimeout(waiting.timer);
         replacement = undefined;
+        setShutdownReady(null);
       }
     },
     cancelRestart() {

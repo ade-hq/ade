@@ -606,4 +606,10 @@ impl Store {
     pub(crate) fn hold_instance(&mut self, guard: Arc<InstanceGuard>) {
         self._instance = Some(guard);
     }
+
+    pub(crate) fn close_for_shutdown(self) -> Result<(), StoreError> {
+        self.connection
+            .close()
+            .map_err(|(_, error)| StoreError::Sqlite(error))
+    }
 }

@@ -14,7 +14,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use super::kqueue::ExitWatch;
 use super::launchd::Agent;
 use super::libproc::{ProcInfo, gone, positive_pid};
-use crate::api::lifetime::InstanceHold;
+use crate::api::lifetime::{InstanceHold, wait_to_start};
 use crate::fake::fixture::{TEST_PATHS_ENV, TEST_ROOT_ENV, TEST_SUFFIX_ENV};
 use crate::log_file::shorten_core_log;
 use crate::portable::names::CORE_EXE;
@@ -164,6 +164,7 @@ impl MacLifetime {
             core_version: crate::build_id().into(),
             phase: InstancePhase::Starting,
             session: None,
+            shutdown_ready: None,
         };
         if publish {
             // Register before publishing the record: another process can stop a Starting core.
@@ -302,6 +303,39 @@ impl MacLifetime {
     }
 }
 
+impl MacLifetime {
+    fn start_waiting(
+        &self,
+        _wait: StartWait,
+        waiting: Option<&mut dyn FnMut()>,
+    ) -> Result<Started, PlatformError> {
+        let (record, deadline) = wait_to_start(self, waiting)?;
+        if let Some(record) = record {
+            return Ok(Started::AlreadyRunning { record });
+        }
+        match self.agent.autostart() {
+            Autostart::On => {
+                if self
+                    .agent
+                    .kickstart(deadline.saturating_duration_since(Instant::now()))
+                    .is_ok()
+                {
+                    return Ok(Started::ServiceManager);
+                }
+                self.trace_fallback("launchagent_kickstart_refused_detached");
+            }
+            Autostart::NeedsUserApproval => {
+                self.trace_fallback("launchagent_needs_approval_detached")
+            }
+            Autostart::Unavailable { .. } => {
+                self.trace_fallback("launchagent_unavailable_detached")
+            }
+            Autostart::Off => {}
+        }
+        self.detached(deadline)
+    }
+}
+
 impl CoreLifetime for MacLifetime {
     fn acquire_instance(&self) -> Result<InstanceGuard, PlatformError> {
         self.take_instance(true)
@@ -337,37 +371,16 @@ impl CoreLifetime for MacLifetime {
         Ok(())
     }
 
-    fn start(&self, _wait: StartWait) -> Result<Started, PlatformError> {
-        let deadline = Instant::now() + START_BOUND;
-        while let Some(record) = self.running()? {
-            if record.phase != InstancePhase::Stopping {
-                return Ok(Started::AlreadyRunning { record });
-            }
-            if Instant::now() >= deadline {
-                return Err(timeout("wait for the previous core", START_BOUND));
-            }
-            pause(deadline);
-        }
-        match self.agent.autostart() {
-            Autostart::On => {
-                if self
-                    .agent
-                    .kickstart(deadline.saturating_duration_since(Instant::now()))
-                    .is_ok()
-                {
-                    return Ok(Started::ServiceManager);
-                }
-                self.trace_fallback("launchagent_kickstart_refused_detached");
-            }
-            Autostart::NeedsUserApproval => {
-                self.trace_fallback("launchagent_needs_approval_detached")
-            }
-            Autostart::Unavailable { .. } => {
-                self.trace_fallback("launchagent_unavailable_detached")
-            }
-            Autostart::Off => {}
-        }
-        self.detached(deadline)
+    fn start(&self, wait: StartWait) -> Result<Started, PlatformError> {
+        self.start_waiting(wait, None)
+    }
+
+    fn start_for_desktop(
+        &self,
+        wait: StartWait,
+        waiting: &mut dyn FnMut(),
+    ) -> Result<Started, PlatformError> {
+        self.start_waiting(wait, Some(waiting))
     }
 
     fn running(&self) -> Result<Option<InstanceRecord>, PlatformError> {
@@ -375,10 +388,19 @@ impl CoreLifetime for MacLifetime {
     }
 
     fn stop(&self, budget: Duration) -> Result<Stopped, PlatformError> {
+        self.stop_for_desktop(budget, &mut |_| {})
+    }
+
+    fn stop_for_desktop(
+        &self,
+        budget: Duration,
+        target: &mut dyn FnMut(&ProcessIdentity),
+    ) -> Result<Stopped, PlatformError> {
         let deadline = Instant::now() + budget;
         let Some(record) = self.running()? else {
             return Ok(Stopped::NotRunning);
         };
+        target(&record.process);
         self.stop_instance(&record, deadline, budget)
     }
 
