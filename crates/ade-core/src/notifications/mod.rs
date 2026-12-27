@@ -147,7 +147,7 @@ pub(crate) struct Notifications {
 type Shown = (String, String, Option<&'static str>);
 
 #[cfg(test)]
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct CapturedDesktopNotice {
     pub(crate) title: String,
     pub(crate) text: String,
