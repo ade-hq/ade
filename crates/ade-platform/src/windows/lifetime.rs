@@ -131,7 +131,7 @@ fn atomic_write(paths: &dyn Paths, destination: &Path, bytes: &[u8]) -> Result<(
             .and_then(|()| file.sync_all())
             .map_err(|e| PlatformError::io("write the instance record", e))?;
         drop(file);
-        fs::rename(&temp, destination)
+        retry_record_io(|| fs::rename(&temp, destination))
             .map_err(|e| PlatformError::io("publish the instance record", e))
     })();
     if written.is_err() {
@@ -143,9 +143,13 @@ fn atomic_write(paths: &dyn Paths, destination: &Path, bytes: &[u8]) -> Result<(
 /// Another process can hold the record for a moment while it is replaced (a virus scanner reads
 /// each new file), so a refused open is tried again before it counts.
 fn open_record(path: &Path) -> io::Result<File> {
+    retry_record_io(|| File::open(path))
+}
+
+fn retry_record_io<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut tries = 0;
     loop {
-        match File::open(path) {
+        match operation() {
             Err(e)
                 if tries < 10
                     && (is_code(&e, ERROR_ACCESS_DENIED)
