@@ -48,7 +48,6 @@ jobs:
         run: bun run lint:rust
   change:
     name: The cases
-    needs: clippy
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 70
@@ -103,7 +102,6 @@ jobs:
           path: 'with-*.log'
   halves:
     name: The halves
-    needs: clippy
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 130

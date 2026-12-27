@@ -2122,7 +2122,7 @@ async fn an_early_reset_gives_the_idle_failback_on_room_to_spare_a_quarter_of_an
 fn answers_about(core: &Core, folder: &Path, five_hour: Option<(u64, i64)>) {
     let program = core.root.path().canonicalize().unwrap().join("bin/claude");
     core.machine
-        .move_program(&program, &program.with_extension("saved"));
+        .move_program(&program, program.with_extension("saved"));
     fs::write(&program, "").unwrap();
     let folder = folder.canonicalize().unwrap();
     core.machine.register_program(

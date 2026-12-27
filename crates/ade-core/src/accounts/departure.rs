@@ -27,6 +27,15 @@ pub(crate) enum By<'a> {
     Itself { project: Option<&'a str> },
 }
 
+/// An account's own whole answer since the role left it.
+pub(crate) struct SinceLeft<'a> {
+    reading: &'a AccountLimitReading,
+    verdict: LimitVerdict,
+    read_at: i64,
+    /// When the role left, where that time is kept.
+    left: Option<i64>,
+}
+
 impl Service {
     /// The account's own answer while it still says something, with what it says. A status line
     /// repeats old figures and has no windows of single models.
@@ -39,7 +48,7 @@ impl Service {
         (verdict != LimitVerdict::Unknown).then_some((reading, verdict))
     }
 
-    /// The account's own whole answer about itself since the role left it, and when the leave was.
+    /// The account's own whole answer about itself since the role left it.
     /// An answer from before the leave says nothing of an early reset. Where no time of a leave is
     /// kept, any current one counts.
     pub(crate) fn answer_since_left<'a>(
@@ -48,7 +57,7 @@ impl Service {
         role_key: &str,
         account: &str,
         reading: Option<&'a AccountLimitReading>,
-    ) -> Result<Option<(&'a AccountLimitReading, LimitVerdict, i64, Option<i64>)>, StoreError> {
+    ) -> Result<Option<SinceLeft<'a>>, StoreError> {
         let Some((reading, verdict)) = self.own_answer(reading) else {
             return Ok(None);
         };
@@ -57,7 +66,12 @@ impl Service {
         };
         let left = store.left_at(role_key, account)?;
         let before = left.is_some_and(|left| read_at < left);
-        Ok((!reading.incomplete && !before).then_some((reading, verdict, read_at, left)))
+        Ok((!reading.incomplete && !before).then_some(SinceLeft {
+            reading,
+            verdict,
+            read_at,
+            left,
+        }))
     }
 
     /// Whether the account has just answered in full and shows no room, read no earlier than
@@ -94,7 +108,13 @@ impl Service {
         };
         let answer =
             self.answer_since_left(store, role_key, account, row.account.limits.as_ref())?;
-        let Some((reading, verdict, read_at, left)) = answer else {
+        let Some(SinceLeft {
+            reading,
+            verdict,
+            read_at,
+            left,
+        }) = answer
+        else {
             return Ok(false);
         };
         if verdict != LimitVerdict::Room || !shows_room(reading, read_at) {
