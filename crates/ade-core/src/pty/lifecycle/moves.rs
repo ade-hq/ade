@@ -2255,12 +2255,13 @@ impl Run {
         let service = self.service.clone();
         let store = self.store.clone();
         let terminal = self.record.terminal_id.clone();
+        let move_id = self.record.move_id.clone();
         let stood = crate::tasks::ended::stood(&store.lock().expect("store poisoned"), &terminal);
         if self.drive_with_hold(hold) || service.pty.check_stopping().is_err() {
             return;
         }
         let mut store = store.lock().expect("store poisoned");
-        crate::tasks::ended::failed_press(&service, &mut store, &terminal, stood);
+        crate::tasks::ended::failed_press(&service, &mut store, &terminal, &move_id, stood);
     }
 
     fn drive_and_retry(self) {

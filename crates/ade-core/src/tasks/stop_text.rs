@@ -25,6 +25,7 @@ pub(crate) struct StopText<'a> {
     pub(crate) overloaded: bool,
     /// The round and the subject, when the stopped work is a review.
     pub(crate) review: Option<(u64, Option<&'a TaskSubject>)>,
+    pub(crate) failed_start: Option<&'a str>,
 }
 
 impl StopText<'_> {
@@ -36,7 +37,15 @@ impl StopText<'_> {
         } else {
             "work"
         };
-        let mut text = format!("{key}: the {work} by {role} stopped. {}", self.what());
+        let mut text = format!("{key}: the {work} by {role} stopped.");
+        if self.failed_start.is_none() || self.ended.reason != TaskWorkerEndedReason::NoAccount {
+            text.push(' ');
+            text.push_str(&self.what());
+        }
+        if let Some(failed_start) = self.failed_start {
+            text.push(' ');
+            text.push_str(failed_start);
+        }
         match &self.review {
             Some((round, Some(subject))) => text.push_str(&format!(
                 " Review round {round} of {} is not finished.",

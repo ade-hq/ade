@@ -1,10 +1,13 @@
-//! A person presses start on another account for an agent that adehq has stopped, and it starts
+//! A person presses start on another account for a stopped agent, and it starts
 //! nowhere (docs/contracts/tasks.md 2.4). The stop from before the press is still why it is down.
+use super::super::super::resumed::stopped as person_stops;
 use super::*;
 use crate::ipc::control::tests::account_plan::choice::nearly_used;
 
 const HOUR: i64 = 60 * MINUTE;
 const LONG: Duration = Duration::from_secs(60);
+const BOTH_STARTS_FAILED: &str =
+    "The start on second failed, and the agent could not be brought back on first. It is stopped.";
 
 /// A worker that adehq stopped at the limit of its account. The second one keeps the rest of its
 /// limit for two hours, and adehq is to try it then.
@@ -89,8 +92,8 @@ async fn a_press_that_starts_nobody_keeps_the_reason_and_sends_one_letter() {
     assert_eq!(after["goes_on"], Value::Null, "still promised: {after}");
     assert_eq!(after["until"], Value::Null, "still promised: {after}");
     assert_eq!(told.len(), 2, "{told:?}");
-    let stays = "Its limit is used up and no other account has room.";
-    assert!(told[1].1.contains(stays), "{told:?}");
+    assert!(told[1].1.contains(BOTH_STARTS_FAILED), "{told:?}");
+    assert!(!told[1].1.contains("no other account has room"), "{told:?}");
     assert_eq!(
         shown(&team),
         shown_before,
@@ -108,6 +111,29 @@ async fn a_second_press_with_the_same_end_sends_no_second_letter() {
     assert_eq!(work.ended(&team.core), after);
     assert_eq!(work.told(&team.core), told);
     assert_eq!(told.len(), 2, "{told:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_press_after_the_persons_stop_names_both_accounts_once() {
+    let mut team = Team::of("recovery_tick_ms = 50\nmove_confirm_ms = 1000\n").await;
+    let (role, work) = team.works("worker").await;
+    person_stops(&mut team.owner, &role).await;
+    let before = work.ended(&team.core);
+    assert_eq!(before["reason"], "stopped_by_person", "{before}");
+    let already_told = work.told(&team.core);
+
+    presses_in_vain(&team, &role).await;
+    let told = work.told(&team.core);
+    assert_eq!(told.len(), already_told.len() + 1, "{told:?}");
+    assert!(
+        told.last().unwrap().1.contains(BOTH_STARTS_FAILED),
+        "{told:?}"
+    );
+    assert_eq!(work.ended(&team.core), before);
+
+    presses_in_vain(&team, &role).await;
+    assert_eq!(work.told(&team.core), told);
+    assert_eq!(work.ended(&team.core), before);
 }
 
 /// The recovery has given up on the agent. Its record then has no row in the journal and no notice of

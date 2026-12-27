@@ -802,6 +802,7 @@ pub(in crate::store) fn end_generation(
                 since: at,
                 overloaded: false,
                 review,
+                failed_start: None,
             }
             .text();
             notice.event = TaskNoticeEvent::WorkerStopped;

@@ -750,17 +750,19 @@ fn tell(
         since: stop.since,
         overloaded: stop.overloaded,
         cause: None,
+        failed_start: None,
     };
     tell_record(service, store, task, assignments, assignment, told, at)
 }
 
 /// A record that is told and has its own time. `overloaded` as in `Stop`.
-struct Told {
+struct Told<'a> {
     ended: TaskWorkerEnded,
     since: Millis,
     overloaded: bool,
     /// `move` after a press that failed (`failed_press`).
     cause: Option<TaskEventDataCause>,
+    failed_start: Option<&'a str>,
 }
 
 fn tell_record(
@@ -769,7 +771,7 @@ fn tell_record(
     mut task: TaskRecord,
     assignments: &[TaskAssignment],
     assignment: &TaskAssignment,
-    told: Told,
+    told: Told<'_>,
     at: Millis,
 ) -> Result<(), TaskFault> {
     let Told {
@@ -777,6 +779,7 @@ fn tell_record(
         since,
         overloaded,
         cause,
+        failed_start,
     } = told;
     let role = match &assignment.holder {
         TaskHolder::Role { role_id } => store.role(role_id).map_err(|_| internal())?,
@@ -797,6 +800,7 @@ fn tell_record(
         since,
         overloaded,
         review,
+        failed_start,
     }
     .text();
     // The agent has stood since the limit was told, and the windows show that time. The notice above
