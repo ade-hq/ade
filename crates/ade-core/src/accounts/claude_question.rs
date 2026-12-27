@@ -76,7 +76,7 @@ pub(super) enum Start {
     /// The core moves a role there by itself.
     Automatic,
     /// Nobody pressed for a start whose room is judged elsewhere: who pays now?
-    Unpressed,
+    Unpressed { renew_charges: bool },
     /// A role goes on under the account it had.
     Again,
     /// A start that rests on an announced time alone, with no reading that proves it (ADE-835).
@@ -845,11 +845,17 @@ impl Service {
         let denied = self.accounts.proofs.denied(row);
         // adehq takes the agent there by itself, and no session of the agent has worked there.
         let elsewhere = start == Start::Automatic;
-        let asks_who = matches!(start, Start::Again | Start::Unpressed);
+        let asks_who = matches!(start, Start::Again | Start::Unpressed { .. });
         // Also where the client named a key before, which makes the start `Automatic` below.
-        let unpressed = start == Start::Unpressed;
+        let unpressed = matches!(start, Start::Unpressed { .. });
+        let renew_charges = matches!(
+            start,
+            Start::Unpressed {
+                renew_charges: true
+            }
+        );
         let start = match start {
-            Start::Again | Start::Unpressed if denied.is_some() => Start::Automatic,
+            Start::Again | Start::Unpressed { .. } if denied.is_some() => Start::Automatic,
             start => start,
         };
         let waited_turn = || {
@@ -911,8 +917,8 @@ impl Service {
         });
         let fresh = start != Start::Again
             && self.claude_proved(&current)
-            && (!matches!(start, Start::Automatic | Start::Unpressed)
-                || recently_asked
+            && (!matches!(start, Start::Automatic | Start::Unpressed { .. })
+                || recently_asked && !renew_charges
                 || !self.extra_charges_need_reading(&current));
         let asked = if current.file_id == row.file_id && fresh {
             Asked::Said(Some(Said::Fresh), Some(turn))

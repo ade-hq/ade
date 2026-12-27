@@ -6,7 +6,7 @@ use crate::{
     accounts::{
         claude_usage::PROOF_MS,
         gate,
-        moves::{BillingCheck, RouteFailure},
+        moves::{BillingCheck, OwnRecoveryRoute, RouteFailure},
     },
     agents::continuation::{self, Choice},
     claude::{Confirmation, StartSource},
@@ -234,7 +234,7 @@ pub(in crate::pty::lifecycle) struct Admission {
     /// The account that was left gave no answer who is signed in: this launch is not one that began
     /// after its reset was proven, so it does not use up that account's own try.
     left_silent: bool,
-    /// When Claude Code said who is signed in, for a start by an announced time.
+    /// When Claude Code said who is signed in, for a start that needs a live answer.
     asked: Option<i64>,
 }
 
@@ -380,13 +380,12 @@ struct RouteQuestion {
     cwd: PathBuf,
     env: Environment,
     codex_openai_thread: bool,
-    /// The start rests on an announced time alone.
-    on_time: bool,
+    check: OwnRecoveryRoute,
 }
 
 struct RouteAnswer {
     route: String,
-    on_time: bool,
+    check: OwnRecoveryRoute,
     at: i64,
     told: std::result::Result<(), RouteFailure>,
 }
@@ -427,10 +426,10 @@ impl Heard {
                     codex_openai_thread: question.codex_openai_thread,
                 };
                 let (account, cwd) = (&question.account, &question.cwd);
-                let told = service.own_recovery_route(account, cwd, billing, question.on_time);
+                let told = service.own_recovery_route(account, cwd, billing, question.check);
                 self.route = Some(RouteAnswer {
                     route: route_key(&question.account),
-                    on_time: question.on_time,
+                    check: question.check,
                     at: now(),
                     told,
                 });
@@ -439,10 +438,14 @@ impl Heard {
     }
 
     /// What the client said of this very account, for as long as an answer proves a sign-in.
-    fn told(&self, route: &str, on_time: bool) -> Option<std::result::Result<(), RouteFailure>> {
+    fn told(
+        &self,
+        route: &str,
+        check: OwnRecoveryRoute,
+    ) -> Option<std::result::Result<(), RouteFailure>> {
         let answer = self.route.as_ref()?;
         let counts = answer.route == route
-            && answer.on_time >= on_time
+            && answer.check == check
             && (0..=PROOF_MS).contains(&(now() - answer.at));
         counts.then(|| answer.told.clone())
     }
@@ -1315,8 +1318,21 @@ impl Manager {
         }
         // A reset proves only the account whose window reset. Where nobody can ask for usage,
         // still ask who pays: a key can have been signed in since.
-        let on_time = by_time || duty::cannot_be_asked(&account);
-        let told = match heard.told(&route, on_time) {
+        let check = if by_time || duty::cannot_be_asked(&account) {
+            OwnRecoveryRoute::ByTime
+        } else if left_silent
+            || spare.is_some() && {
+                let db = store.lock().expect("store poisoned");
+                duty::left_proven_by_time(service, &db, episode)
+                    .map_err(store_failure)?
+                    .is_some()
+            }
+        {
+            OwnRecoveryRoute::AfterOtherReset
+        } else {
+            OwnRecoveryRoute::Again
+        };
+        let told = match heard.told(&route, check) {
             // The person can have changed the settings since the question.
             Some(told) => told.and_then(|()| service.recovery_route_stands(&account, cwd, billing)),
             None if heard.routes < 2 => {
@@ -1325,7 +1341,7 @@ impl Manager {
                     env: env.clone(),
                     codex_openai_thread,
                     account,
-                    on_time,
+                    check,
                 })));
                 return Ok(Attempt::busy(source));
             }
@@ -1435,7 +1451,7 @@ impl Manager {
             asked: heard
                 .route
                 .as_ref()
-                .filter(|_| on_time)
+                .filter(|_| check != OwnRecoveryRoute::Again)
                 .map(|answer| answer.at),
         });
         let receipt = duty.map(|(_, receipt)| {
