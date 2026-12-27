@@ -97,8 +97,13 @@ async fn the_word_is_over_once_the_plan_has_paid_again() {
 
     signs_in_anew(&pair, "{ }");
     later(&core, 2 * MINUTE);
+    let before = asked_who(&vendor);
     letter(&core, &pair, &role);
     is_told(&dialogue, 2).await;
+    // The keychain of macOS does not show that somebody signed in.
+    let seen = usize::from(ade_platform::host_os() != ade_platform::HostOs::Macos);
+    let asked = asked_who(&vendor) - before;
+    assert_eq!(asked, seen, "questions about the renewed sign-in");
 
     *vendor.method.lock().unwrap() = None;
     signs_in_anew(&pair, "{  }");
