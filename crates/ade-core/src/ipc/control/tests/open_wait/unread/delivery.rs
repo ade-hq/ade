@@ -38,8 +38,8 @@ async fn hold_reply(core: &Core, lead: &mut Agent, team: &Team, bound: Duration)
     }
 }
 
-fn assert_delivery(core: &Core, letter: &str, state: &str, deliveries: u64) {
-    let row: (String, u64) = core
+fn assert_delivery(core: &Core, letter: &str, state: &str, deliveries: i64) {
+    let row: (String, i64) = core
         .db()
         .query_row(
             "SELECT state, deliveries FROM messages WHERE id = ?1",
