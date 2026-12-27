@@ -1,0 +1,127 @@
+name: ADE-996 live input and approved wording
+on:
+  push:
+    branches: ["DXVSI/probe-ade-996-live-input"]
+
+permissions:
+  contents: read
+
+env:
+  ADE_996_SOURCE: f2fddcbc16529e7ba3bc8e99c2297b0a8929d76b
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  NO_COLOR: "1"
+
+jobs:
+  core:
+    name: Linux Clippy, live terminal and dialogue with controls
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the delivery tree
+        run: git diff --exit-code "$ADE_996_SOURCE" HEAD -- . ':!.github/workflows'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install locked dependencies and build the web UI
+        run: |
+          node scripts/check-public.mjs
+          bun install --frozen-lockfile
+          bun run build
+      - name: Clippy with warnings denied
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - name: Check both message paths and both controls
+        shell: bash
+        run: |
+          mkdir -p artifacts/ade-996
+          terminal=sending_a_terminal_line_at_an_undated_limit_asks_for_room
+          dialogue=sending_a_dialogue_message_at_an_undated_limit_asks_for_room
+          run_case() {
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$1" -- --show-output
+          }
+          failed=0
+          for case in "$terminal" "$dialogue"; do
+            log="artifacts/ade-996/$case.log"
+            run_case "$case" > "$log" 2>&1 || failed=1
+            tail -n 50 "$log"
+            grep -q 'test result: ok. 1 passed; 0 failed' "$log" || failed=1
+          done
+          test "$failed" = 0
+          limits=crates/ade-core/src/accounts/limits.rs
+          needle='let _ = service.read_limits_after_stop(account, *since);'
+          test "$(grep -cF "$needle" "$limits")" = 1
+          sed -i 's/let _ = service.read_limits_after_stop(account, \*since);/let _ = (account, since);/' "$limits"
+          git diff --exit-code -- "$limits" && exit 1
+          for case in "$terminal" "$dialogue"; do
+            log="artifacts/ade-996/$case-without-read.log"
+            if run_case "$case" > "$log" 2>&1; then
+              failed=1
+            fi
+            tail -n 50 "$log"
+            grep -q 'test result: FAILED. 0 passed; 1 failed' "$log" || failed=1
+            if [[ "$case" = "$terminal" ]]; then
+              grep -qF 'waiting for the Enter press asks and saves quota for the running Codex' "$log" || failed=1
+            else
+              grep -qF 'waiting for the dialogue message asks and saves quota for live Claude' "$log" || failed=1
+            fi
+          done
+          test "$failed" = 0
+      - name: Upload core logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-live-input
+          path: artifacts/ade-996/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  page:
+    name: WebKit approved Russian and English wording
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the delivery tree
+        run: git diff --exit-code "$ADE_996_SOURCE" HEAD -- . ':!.github/workflows'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies and build the web UI
+        run: |
+          node scripts/check-public.mjs
+          bun install --frozen-lockfile
+          bun run build
+      - run: node node_modules/@playwright/test/cli.js install --with-deps webkit
+      - name: Check the four scenes
+        run: |
+          mkdir -p artifacts/ade-996
+          log=artifacts/ade-996/webkit.log
+          if ! bun run e2e:browser ui/e2e/notice-press.spec.ts --project=webkit --grep 'ADE-996 undated limit' --trace=retain-on-failure > "$log" 2>&1; then
+            tail -n 90 "$log"
+            exit 1
+          fi
+          grep -aF '4 passed' "$log"
+      - name: Upload browser log and any failed traces
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-wording
+          path: |
+            artifacts/ade-996/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
