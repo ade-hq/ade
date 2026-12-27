@@ -11,13 +11,9 @@ env:
   CLAUDE: ipc::control::tests::account_plan::standing::charge_recovery::silent_charge_read_retries_once_for_two_recoveries_after_a_restart
   CODEX: ipc::control::tests::account_plan::standing::charge_recovery::a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait
 jobs:
-  recovery:
-    name: Recovery (${{ matrix.check }})
+  fixed:
+    name: Compile and run targeted recovery cases
     if: github.repository == 'ade-hq/ade'
-    strategy:
-      fail-fast: false
-      matrix:
-        check: [fixed, claude-closes, codex-closes, per-role, no-backoff, no-notice, no-clean-wake]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -32,7 +28,6 @@ jobs:
       - run: mkdir -p ui/dist
       - run: bash scripts/ci/tests-in-memory.sh
       - name: Clippy and targeted recovery cases
-        if: matrix.check == 'fixed'
         shell: bash
         run: |
           cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
@@ -43,8 +38,28 @@ jobs:
             cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$test" -- --exact --nocapture | tee "$log"
             grep -qF "test $test ... ok" "$log"
           done
+  recovery:
+    name: Recovery (${{ matrix.check }})
+    needs: fixed
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [claude-closes, codex-closes, per-role, no-backoff, no-notice, no-clean-wake]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: mkdir -p ui/dist
+      - run: bash scripts/ci/tests-in-memory.sh
       - name: Change one recovery rule and require its assertion to fail
-        if: matrix.check != 'fixed'
         shell: bash
         env:
           CHECK: ${{ matrix.check }}
