@@ -1008,11 +1008,11 @@ test(
       fullLimit: { account: account.id, readAt, refusesResolve: true },
     });
     await page.goto(`/?project=${pm.project_id}&tab=agents`);
-    const card = page.locator("[data-waiting-start]").filter({
-      hasText: account.label,
-    });
+    const card = page.locator(".saved-role-start");
+    await expect(card).toBeVisible();
     const press = card.getByRole("button", {
-      name: ru.team.roster.live.startShort,
+      name: ru.team.roster.live.start(pm.title),
+      exact: true,
     });
     await expect(
       press,

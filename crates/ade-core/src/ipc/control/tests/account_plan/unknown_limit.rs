@@ -2,7 +2,6 @@
 use super::*;
 
 const OFFER: &str = "confirm_unknown_limit";
-const HOUR: i64 = 60 * 60 * 1000;
 
 struct Case {
     core: Core,
@@ -413,13 +412,39 @@ fn no_charge_reading(case: &Case, account: &Account, at: i64) {
 async fn question_without_charges(all: bool) -> (Case, Account, Value) {
     let mut case = Case::new().await;
     let account = case.account("work").await;
+    let target = json!({"account_id": account.id});
+    ok(&case
+        .owner
+        .req("account.check_sign_in", target.clone())
+        .await);
+    ok(&case
+        .owner
+        .req(
+            "account.update",
+            json!({"account_id": account.id, "overage": "none"}),
+        )
+        .await);
+    // The person has disabled extra charges. Codex can report an empty credit
+    // balance even when it has no quota windows to report.
+    fs::write(
+        account.home.join(CODEX_LIMIT_ANSWER),
+        json!({"rateLimits": {
+            "limitId": "codex",
+            "credits": {"hasCredits": false, "balance": "0", "unlimited": false},
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let answer = case.owner.req("account.read_limits", target).await;
+    let reading = &ok(&answer)["reading"];
+    assert_eq!(reading["verdict"], "unknown", "{answer}");
+    assert_eq!(reading["codex_credits"]["balance"], 0, "{answer}");
+
     if all {
         all_accounts::works_on_all(&case.core, &case.project);
     } else {
         case.plan(&[(&account, None)]);
     }
-    case.unknown(&account);
-    no_charge_reading(&case, &account, now() - HOUR);
     let args = case.args("worker", Some(&account));
     let question = case.press("agent.start", &args).await;
     let offer = &question["error"]["details"][OFFER];

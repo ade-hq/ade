@@ -24,7 +24,7 @@ jobs:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: node scripts/check-public.mjs
-      - run: test "$(git rev-parse HEAD~2)" = be8f7bc36d7e19b1879f7bf72f74a803be86ded4
+      - run: test "$(git rev-parse HEAD~3)" = be8f7bc36d7e19b1879f7bf72f74a803be86ded4
       - name: Set up Bun and system libraries
         run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - name: Prepare the pinned source
@@ -62,7 +62,7 @@ jobs:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: node scripts/check-public.mjs
-      - run: test "$(git rev-parse HEAD~2)" = be8f7bc36d7e19b1879f7bf72f74a803be86ded4
+      - run: test "$(git rev-parse HEAD~3)" = be8f7bc36d7e19b1879f7bf72f74a803be86ded4
       - if: runner.os == 'Linux'
         run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - if: runner.os == 'Windows'
@@ -93,6 +93,9 @@ jobs:
       - name: Existing launch and standing cases
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: bash scripts/ci/probe-ade-1010-review.sh regression
+      - name: The old unknown-limit guard admits both changed-terms presses
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: bash scripts/ci/probe-ade-1010-review.sh previous-unknown-guard
       - name: The reviewed product fails each new assertion
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: bash scripts/ci/probe-ade-1010-review.sh previous
@@ -115,13 +118,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 5
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: node scripts/check-public.mjs
-      - run: test "$(git rev-parse HEAD~2)" = be8f7bc36d7e19b1879f7bf72f74a803be86ded4
+      - run: test "$(git rev-parse HEAD~3)" = be8f7bc36d7e19b1879f7bf72f74a803be86ded4
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
       - name: TypeScript
@@ -138,7 +141,7 @@ jobs:
         env:
           ADE_BROWSER_ENGINE: ${{ matrix.engine }}
         run: |
-          git restore --source=HEAD~3 -- ui/src/core/SavedRoleStart.tsx
+          git restore --source=HEAD~4 -- ui/src/core/SavedRoleStart.tsx
           bun run build
           result=0
           bun run e2e:browser --project="$ADE_BROWSER_ENGINE" --reporter=list ui/e2e/full-limit.spec.ts --grep "a saved PM without a plan starts on its default full account" > browser-half.log 2>&1 || result=$?
