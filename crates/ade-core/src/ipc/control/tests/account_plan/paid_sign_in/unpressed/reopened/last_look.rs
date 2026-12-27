@@ -338,19 +338,29 @@ async fn a_key_before_the_last_look_holds_a_recovery_codex() {
 
 /// Event: an agent comes to the limit of its account, and the plan begins a new session on the other one,
 /// where a key becomes known after the question. The agent keeps its session, and one press takes it up
-/// where it was.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_key_before_the_last_look_holds_a_new_session_after_a_stop() {
+/// where it was. The other account is of the same client, which holds another history there, or of Codex.
+async fn a_new_session_after_a_stop(next: AccountClient) {
     for look in LOOKS {
         let mut case = Case::new(AccountClient::ClaudeCode).await;
         pack_git(&case.core, true);
+        // The agent's own account stays on its plan, whatever the other client names.
+        let by_plan = methods(AccountClient::ClaudeCode).0;
+        fs::write(case.own.home.join(CLAUDE_SIGNED_IN_WITH), by_plan).unwrap();
         let role = case.working().await;
+        if next == AccountClient::Codex {
+            case.other = Account::create_codex(&mut case.owner, "next").await;
+            case.other.catalogue(&[SOL]);
+            trust_hooks(&case.core, &case.other);
+            let check = json!({"account_id": case.other.id});
+            ok(&case.owner.req("account.check_sign_in", check).await);
+        } else {
+            let folder = case.other.home.join("projects/team-fixture");
+            fs::create_dir_all(&folder).unwrap();
+            let history = folder.join(format!("{}.jsonl", role.launch.session));
+            fs::write(history, b"another history\n").unwrap();
+        }
         let both = [(&case.own, None), (&case.other, None)];
         plan(&case.core, &case.project, &both, &[], true);
-        let folder = case.other.home.join("projects/team-fixture");
-        fs::create_dir_all(&folder).unwrap();
-        let history = folder.join(format!("{}.jsonl", role.launch.session));
-        fs::write(history, b"another history\n").unwrap();
         case.since_the_reading(&case.other, Now::Plan);
         let held = case.holds_at(&case.other, look);
         case.own.reading(&case.core, 100, now() + HOUR);
@@ -377,6 +387,41 @@ async fn a_key_before_the_last_look_holds_a_new_session_after_a_stop() {
         for word in ["last_error", "key_named_at", "key_account_id"] {
             assert_eq!(tab["agent"][word], Value::Null, "{tab}");
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_before_the_last_look_holds_a_new_session_after_a_stop() {
+    a_new_session_after_a_stop(AccountClient::ClaudeCode).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_before_the_last_look_holds_a_new_session_in_codex_after_a_stop() {
+    a_new_session_after_a_stop(AccountClient::Codex).await;
+}
+
+/// Event: an agent comes to the limit of its account, and the plan takes its session to the other one by
+/// itself. A key becomes known there after the question. No person asked for this move, so nobody is started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_key_before_the_last_look_holds_a_move_by_the_plan() {
+    for look in LOOKS {
+        let mut case = Case::new(AccountClient::ClaudeCode).await;
+        let role = case.working().await;
+        let both = [(&case.own, None), (&case.other, None)];
+        plan(&case.core, &case.project, &both, &[], true);
+        case.since_the_reading(&case.other, Now::Plan);
+        let held = case.holds_at(&case.other, look);
+        case.own.reading(&case.core, 100, now() + HOUR);
+        check_gates(&case.core, &case.project);
+        case.hears_a_key_before(&held, &case.other).await;
+        case.is_held(role.terminal(), &case.other, look, 2).await;
+        wait("the end of the move", || {
+            (move_states(&case.core, role.terminal()) == ["failed"]).then_some(())
+        })
+        .await;
+        // Time for another try of the plan, which asks first.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        case.nobody_launched();
     }
 }
 
