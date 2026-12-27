@@ -177,6 +177,8 @@ for (const language of ["ru", "en"] as const) {
         await page.setViewportSize({ width, height: 844 });
         await inSight(line, [button(text.goOn), button(text.stop)]);
         await shot(page, {
+          // What the wider window shows anew fades in.
+          animations: "disabled",
           path: info.outputPath(
             `letters-held-command-${language}-${String(width)}.png`,
           ),
@@ -211,6 +213,8 @@ for (const language of ["ru", "en"] as const) {
           await expect(button(text.goOn)).toBeVisible();
           await inSight(line, [button(text.goOn), button(text.stop)]);
           await shot(page, {
+            // What the wider window shows anew fades in.
+            animations: "disabled",
             path: info.outputPath(
               `letters-held-${kind}-${language}-${String(width)}.png`,
             ),

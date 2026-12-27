@@ -92,6 +92,8 @@ for (const language of ["ru", "en"] as const) {
         await page.setViewportSize({ width, height: 844 });
         await expect(row.locator(".waiting-title")).toBeVisible();
         await shot(page, {
+          // What the wider window shows anew fades in.
+          animations: "disabled",
           path: info.outputPath(`payer-changed-${language}-${width}.png`),
         });
       }
