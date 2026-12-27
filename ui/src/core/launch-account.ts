@@ -76,7 +76,7 @@ export function withCharged(
   preview: Result<"account.plan.preview">,
   actions: Pick<AccountActions, "list">,
 ): LaunchPreview {
-  if (preview.next || preview.move_charge_check || !preview.skipped?.length)
+  if (preview.next || preview.charge_check || !preview.skipped?.length)
     return preview;
   const found = leftToPerson(preview.skipped, undefined, actions.list());
   return found ? { ...preview, left: labelsOf(found) } : preview;
@@ -200,7 +200,7 @@ export const startsNobody = (
 ) =>
   preview !== undefined &&
   !isPaused(preview) &&
-  preview.move_charge_check === undefined &&
+  preview.charge_check === undefined &&
   shownAccount(preview, byPlan) === undefined;
 
 /** The model and the effort of a role that waits: asked in the preview, then sent by the press. */
@@ -232,6 +232,7 @@ export function planItem(
   if (!preview) return strings.accounts.plan.title;
   const next = preview.next;
   if (next) return text.byPlan(name(next.account_id));
+  if (chargeCheckHint(preview)) return strings.accounts.plan.title;
   // A sentence is no value of a list: it stands under the field (`chargedHint`).
   return preview.left && !isPaused(preview) && !isOverloaded(preview)
     ? strings.wizard.core.pickAccount
@@ -240,8 +241,21 @@ export function planItem(
 
 /** Under a field that asks for an account: whose it is to start, and why adehq does not choose. */
 export const chargedHint = (preview: LaunchPreview | undefined) =>
-  preview?.left && !preview.next && !isPaused(preview) && !isOverloaded(preview)
+  preview?.left &&
+  !chargeCheckHint(preview) &&
+  !preview.next &&
+  !isPaused(preview) &&
+  !isOverloaded(preview)
     ? `${leftReason(preview.left)}.`
+    : undefined;
+
+export const chargeCheckHint = (preview: LaunchPreview | undefined) =>
+  preview?.charge_check &&
+  !preview.next &&
+  !preview.choice?.applies &&
+  !isPaused(preview) &&
+  !isOverloaded(preview)
+    ? text.byPlanChargeCheck
     : undefined;
 
 function noAccount(
@@ -250,7 +264,8 @@ function noAccount(
 ): string {
   if (isPaused(preview)) return paused.planItem;
   if (isOverloaded(preview)) return text.byPlanOverloaded;
-  if (preview.move_charge_check) return text.checksChargesAtStart;
+  const check = chargeCheckHint(preview);
+  if (check) return check;
   if (preview.left) return leftReason(preview.left);
   const client = chosen && strings.accounts.clients[chosen];
   if (client && preview.reason === "no_account_in_plan")
@@ -270,7 +285,7 @@ export const isSlowed = (preview: LaunchPreview) =>
  */
 export const saysNoRoom = (preview: LaunchPreview | undefined) =>
   preview !== undefined &&
-  preview.move_charge_check === undefined &&
+  preview.charge_check === undefined &&
   (isSlowed(preview) || (!isPaused(preview) && endsWithReset(preview))) &&
   shownAccount(preview) === undefined;
 
@@ -280,7 +295,8 @@ function noAccountLine(
   chosen?: Common_AccountClient,
 ): string {
   const until = preview.retry_at ?? undefined;
-  if (preview.move_charge_check) return text.checksChargesAtStart;
+  const check = chargeCheckHint(preview);
+  if (check) return check;
   if (isSlowed(preview)) return text.byPlanSlowed(until);
   if (isOverloaded(preview)) return text.byPlanOverloadedLine(until);
   if (isPaused(preview)) return noAccount(preview);
@@ -604,7 +620,8 @@ export function launchLine(
   const line = accountLine(preview, session, current, name);
   if (isPaused(preview))
     return line === undefined ? noPlan : paused.starts(line);
-  if (line === undefined) return noAccountLine(preview);
+  if (line === undefined)
+    return chargeCheckHint(preview) ?? noAccountLine(preview);
   const starts = !(preview.choice?.applies && preview.choice.reason);
   const overloaded = starts ? overloadedLine(preview) : undefined;
   return overloaded ? `${overloaded} ${line}` : line;

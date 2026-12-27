@@ -378,10 +378,39 @@ async fn a_pressed_resume_renews_expired_charge_evidence_on_its_own_account() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_fresh_partial_reading_does_not_leave_a_plan_share_unknown() {
-    if has_a_probe() {
-        needs_the_week(false).await;
+async fn an_unpressed_resume_goes_to_the_spare_after_the_last_payer_read_turns_on() {
+    if !has_a_probe() {
+        return;
     }
+    use super::extra_usage::{extra_usage_for, with_extra_usage};
+
+    let (core, vendor, mut owner, pair) = with_extra_usage().await;
+    extra_usage_for(&vendor, &mut owner, &pair.first, false).await;
+    extra_usage_for(&vendor, &mut owner, &pair.second, false).await;
+    let (lead, launch) = core
+        .launch(&mut owner, &pair.project, &pair.second.id, "pm", "pm")
+        .await;
+    let _peer = verified_claude(&core, &lead["terminal"], &launch, false).await;
+    let (mut caller, _) = core.capability(&launch).await;
+    let worker = idle_one(&core, &mut owner, &pair.project, &pair.first, false).await;
+    let at = now() - 2 * MINUTE;
+    five_hour(&core, &pair.first, (20, at + FIVE_HOURS), at);
+    core.service().accounts.proofs.age(2 * MINUTE);
+    let before = vendor.asked_of(&pair.first);
+    vendor
+        .extra_usage
+        .lock()
+        .unwrap()
+        .insert(pair.first.home.clone(), true);
+
+    let args = json!({"role_id":worker.id, "expect_generation":1, "session":"resume",
+        "by_plan":true, "grace_ms":0, "expect_account_id":pair.second.id});
+    let response = caller
+        .mutation("agent.relaunch", args, Uuid::now_v7())
+        .await;
+    assert_eq!(vendor.asked_of(&pair.first), before + 1, "{response}");
+    assert_account(ok(&response), &pair.second);
+    assert_resume(&last_launch(&core), &pair.second, &worker.launch);
 }
 
 async fn charge_read_beside_live_numbers(vendor_age: i64, live_age: i64, expected: &str) {

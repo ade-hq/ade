@@ -119,10 +119,10 @@ export function moveChargeCheck(
   if (
     !evidence ||
     typeof evidence !== "object" ||
-    !("move_charge_check" in evidence)
+    !("charge_check" in evidence)
   )
     return undefined;
-  const check = evidence.move_charge_check;
+  const check = evidence.charge_check;
   if (
     !check ||
     typeof check !== "object" ||

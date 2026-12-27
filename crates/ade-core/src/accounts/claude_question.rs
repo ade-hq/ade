@@ -851,7 +851,10 @@ impl Service {
             return Ok(Live::SignIn(by_answer(now())));
         }
         // These starts ask below who is signed in, so numbers from before this run serve them too.
-        let fresh = start != Start::Again && self.claude_proved(&current);
+        let fresh = start != Start::Again
+            && self.claude_proved(&current)
+            && (!matches!(start, Start::Automatic | Start::Unpressed)
+                || !self.extra_charges_need_reading(&current));
         let asked = if current.file_id == row.file_id && fresh {
             Asked::Said(Some(Said::Fresh), Some(turn))
         } else {
