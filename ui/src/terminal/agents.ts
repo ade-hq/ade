@@ -1,4 +1,5 @@
 import { CoreError } from "../ipc/client";
+import { clientFacts } from "../accounts/clients";
 import type { Args } from "../ipc/wire";
 import type {
   Common_AccountClient,
@@ -43,35 +44,50 @@ const clientTitles = {
 } satisfies Record<Common_AccountClient, string>;
 
 export function agentLaunchRequest(
-  program: AgentProgram,
+  program: TerminalAgentProgram,
   projectId: string,
   worktreeId: string | null,
+  account?: NonNullable<Args<"terminal.create">["agent"]>,
 ): Args<"terminal.create"> {
   return {
     cwd: worktreeId
       ? { kind: "worktree", worktree_id: worktreeId }
       : { kind: "project", project_id: projectId },
-    shell: { program, args: [] },
-    title: agents[program].title,
+    ...(account ? { agent: account } : { shell: { program, args: [] } }),
+    title: clientNames[terminalAgentClients[program]],
   };
 }
 
 export function terminalAgent(terminal: Common_Terminal) {
   const file = terminal.shell.program.split(/[\\/]/).at(-1)?.toLowerCase();
   const executable = file?.replace(/\.(exe|bat|cmd)$/, "");
-  return agentPrograms.find(
+  return terminalAgentPrograms.find(
     (program) =>
-      program === executable && terminal.title_user === agents[program].title,
+      (program === executable ||
+        (program === "opencode2" && executable === "opencode")) &&
+      terminal.title_user === clientNames[terminalAgentClients[program]],
   );
 }
 
-const clientPrograms = {
+export const terminalAgentClients = {
   claude: "claude_code",
   codex: "codex",
   qwen: "qwen_code",
   agy: "antigravity",
-  opencode: "open_code2",
+  opencode2: "open_code2",
 } as const satisfies Record<string, Common_AccountClient>;
+export type TerminalAgentProgram = keyof typeof terminalAgentClients;
+export const terminalAgentPrograms = [
+  ...agentPrograms,
+  "qwen",
+  "agy",
+  "opencode2",
+] as const;
+
+const clientPrograms = {
+  ...terminalAgentClients,
+  opencode: "open_code2",
+} as const;
 
 /** The client whose executable the terminal itself was started with. */
 function programClient(terminal: Common_Terminal) {
@@ -127,7 +143,10 @@ export function terminalName(terminal: Common_Terminal): string {
   );
 }
 
-export function agentLaunchError(program: AgentProgram, error: unknown) {
+export function agentLaunchError(
+  program: TerminalAgentProgram,
+  error: unknown,
+) {
   if (
     !(error instanceof CoreError) ||
     (error.code !== "shell_not_found" &&
@@ -135,8 +154,9 @@ export function agentLaunchError(program: AgentProgram, error: unknown) {
       error.code !== "client_not_installed")
   )
     return null;
+  const client = terminalAgentClients[program];
   return {
-    text: strings.terminal.agentNotFound(agents[program].title),
-    install: agents[program].install,
+    text: strings.terminal.agentNotFound(clientNames[client]),
+    install: clientFacts[client].install,
   };
 }

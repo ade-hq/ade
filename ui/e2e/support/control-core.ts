@@ -634,6 +634,8 @@ type TeamChange =
 type TeamProbe = (change: TeamChange) => void;
 
 export type ControlSetup = {
+  /** The core accepts an account-bound agent in terminal.create. */
+  terminalAgentLaunch?: boolean;
   unreadWait?: "unread_wait" | "unread_wait_routing";
   branchPicker?: {
     offered?: boolean;
@@ -1117,6 +1119,7 @@ function controlBridge(setup: BridgeSetup) {
   const features = [
     "agents",
     "accounts",
+    ...(setup.terminalAgentLaunch ? ["terminal_agent_launch"] : []),
     ...(setup.unreadWait ? ["unread_wait"] : []),
     ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),
@@ -1693,11 +1696,113 @@ function controlBridge(setup: BridgeSetup) {
       case "events.unsubscribe":
         return reply(id, {});
       case "terminal.list":
-        return reply(id, { terminals: setup.terminals });
+        return reply(id, {
+          terminals: setup.terminals,
+          ...(setup.terminalAgentLaunch && args.past_sessions
+            ? { past_sessions: { sessions: [], plan_account_id: null } }
+            : {}),
+        });
+      case "terminal.create": {
+        if (!setup.terminalAgentLaunch) break;
+        requests.push({ op, args });
+        const create = args as Args<"terminal.create">;
+        const name = create.agent?.client;
+        const program =
+          create.shell?.program ??
+          setup.clients?.find((client) => client.client === name)?.program ??
+          "/bin/sh";
+        const projectId =
+          create.cwd.kind === "project" ? create.cwd.project_id : "";
+        const tab: Common_Terminal = {
+          id: `01a254bc-f780-7004-8004-5eed${String(setup.terminals.length).padStart(8, "0")}`,
+          project_id: projectId,
+          worktree_id: null,
+          cwd: "/projects/site",
+          shell: { program, args: [] },
+          title: create.title ?? program,
+          title_user: create.title ?? null,
+          title_program: null,
+          size: { cols: 80, rows: 24 },
+          state: "running",
+          generation: 1,
+          process: null,
+          exit: null,
+          survivors: "none",
+          output_epoch: epoch,
+          seq_head: 0,
+          attached: 0,
+          position: setup.terminals.length,
+          created_at: new Date().toISOString(),
+          accounts: create.agent
+            ? [
+                {
+                  account_id: create.agent.account_id,
+                  client: create.agent.client,
+                  resolved_by: "explicit",
+                },
+              ]
+            : [],
+        };
+        const finish = () => {
+          if ("ADE_TERMINAL_AGENT_REFUSED" in window)
+            return refuse(id, "account_unusable", {
+              account_id: create.agent?.account_id,
+              reason: "vendor_limit_reached",
+            });
+          changeTeam({ terminal: tab });
+          return reply(id, { terminal: tab });
+        };
+        if ("ADE_TERMINAL_AGENT_HOLD" in window)
+          window.addEventListener("ade-fixture-terminal-release", finish, {
+            once: true,
+          });
+        else finish();
+        return;
+      }
+      case "terminal.attach":
+        if (!setup.terminalAgentLaunch) break;
+        return reply(id, {
+          stream: 1,
+          mode: "control",
+          mode_used: "replay",
+          generation: 1,
+          state: "running",
+          size: { cols: 80, rows: 24 },
+          output_epoch: epoch,
+          seq_head: 0,
+        });
+      case "terminal.detach":
+      case "terminal.resize":
+        if (!setup.terminalAgentLaunch) break;
+        return reply(id, {});
       case "worktree.list":
         return reply(id, { worktrees: mainFolders(args.project_id) });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
+      case "account.resolve": {
+        if (!setup.terminalAgentLaunch) break;
+        const selected = setup.accounts.find(
+          (account) =>
+            account.client === args.client &&
+            (args.account_id
+              ? account.id === args.account_id
+              : account.is_default),
+        );
+        if (!selected) return refuse(id, "no_account");
+        if (selected.sign_in.state === "signed_out")
+          return refuse(id, "account_unusable", {
+            account_id: selected.id,
+            reason: "signed_out",
+          });
+        return reply(id, {
+          account: selected,
+          binding: {
+            account_id: selected.id,
+            client: selected.client,
+            resolved_by: "client_default",
+          },
+        });
+      }
       case "account.move.preview":
         if (!setup.accountMove) break;
         return reply(id, { billing_route_verified: true });
@@ -1795,6 +1900,18 @@ function controlBridge(setup: BridgeSetup) {
           ),
         });
       case "account.model_options":
+        if (setup.terminalAgentLaunch && args.client === "open_code2")
+          return reply(id, {
+            default_model: null,
+            models: [
+              {
+                id: "fixture/model",
+                output_micros_per_mtok: null,
+                efforts: null,
+              },
+            ],
+            efforts: [],
+          });
         if (setup.hooksQuestion)
           return reply(id, {
             default_model: null,
@@ -2160,6 +2277,18 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { project: found });
       }
       case "settings.set": {
+        if (
+          setup.terminalAgentLaunch &&
+          args.id === "agent_mode" &&
+          args.value === "team"
+        ) {
+          const found = projects.find((item) => item.id === args.project_id);
+          if (!found) return refuse(id, "not_found");
+          found.agent_mode = "team";
+          requests.push({ op, args });
+          publish("project.updated", { project: found });
+          return reply(id, { value: "team", configured: true });
+        }
         if (args.id === "new_roles_permission") {
           status.new_roles_permission = args.value as "default" | "full";
           publish("core.updated", status);

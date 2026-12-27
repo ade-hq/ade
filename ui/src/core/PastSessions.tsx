@@ -377,6 +377,12 @@ export function TerminalSessionDialog(props: {
   single: boolean;
   freshLabel: string;
   programBlock?: string;
+  fresh?: {
+    note?: string;
+    confirm?: boolean;
+    disabled?: boolean;
+    launch: () => Promise<boolean> | undefined;
+  };
   operationError: () => JSX.Element;
   close: () => void;
 }) {
@@ -433,12 +439,14 @@ export function TerminalSessionDialog(props: {
   const gateError = () =>
     gate() && checked()?.request === gate() ? checked()?.error : undefined;
   const shownError = press.hold(gateError);
+  const freshBlocked = () => !picker.selected() && props.fresh?.disabled;
   const blocked = () =>
     !picker.ready() ||
     Boolean(picker.lost()) ||
     props.controls.busy() ||
     Boolean(
       props.programBlock ||
+      freshBlocked() ||
       gateError() ||
       (gate() && gate() !== checked()?.request),
     );
@@ -449,11 +457,9 @@ export function TerminalSessionDialog(props: {
   const submit = async () => {
     if (blocked()) return;
     const resume = picker.resume();
-    const started = await props.controls.launch(
-      props.program,
-      resume,
-      picker.destination(),
-    );
+    const started = await (!resume && props.fresh
+      ? props.fresh.launch()
+      : props.controls.launch(props.program, resume, picker.destination()));
     if (!dialog?.isConnected) return;
     if (started) props.close();
     else {
@@ -468,12 +474,17 @@ export function TerminalSessionDialog(props: {
   createEffect(picker.ready, (ready) => {
     if (!ready) return;
     const immediate =
-      first && !picker.failed() && !picker.rows()?.length && !blocked();
+      first &&
+      !picker.failed() &&
+      !picker.rows()?.length &&
+      !blocked() &&
+      !props.fresh?.confirm;
     first = false;
     if (immediate) {
       // No picker opened. Keep the normal terminal error and installation
       // link accessible if the fresh launch fails.
-      void props.controls.launch(props.program);
+      if (props.fresh) void props.fresh.launch();
+      else void props.controls.launch(props.program);
       props.close();
     } else showDialog();
   });
@@ -503,6 +514,9 @@ export function TerminalSessionDialog(props: {
         </Show>
         <Show when={props.programBlock}>
           {(message) => <p role="alert">{message()}</p>}
+        </Show>
+        <Show when={!picker.selected() && props.fresh?.note}>
+          {(note) => <p>{note()}</p>}
         </Show>
         <Show when={shownError()}>
           {(error) => <ErrorMessage error={error()} />}

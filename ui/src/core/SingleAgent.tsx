@@ -390,7 +390,12 @@ export function SingleAgent(props: {
   );
 }
 
-function OwnerTeamSwitch(props: { client: CoreClient; projectId: string }) {
+export function OwnerTeamSwitch(props: {
+  client: CoreClient;
+  projectId: string;
+  /** Another trigger already opened this confirmation from the terminal menu. */
+  opened?: { dismiss: () => void };
+}) {
   const [confirming, setConfirming] = createSignal(false);
   const action = createAction(undefined);
   const confirmationId = createUniqueId();
@@ -401,7 +406,8 @@ function OwnerTeamSwitch(props: { client: CoreClient; projectId: string }) {
     if (action.running()) return;
     action.clear();
     setConfirming(false);
-    onSettled(() => trigger?.focus());
+    if (props.opened) props.opened.dismiss();
+    else onSettled(() => trigger?.focus());
   }
 
   async function enableTeam() {
@@ -413,30 +419,35 @@ function OwnerTeamSwitch(props: { client: CoreClient; projectId: string }) {
         project_id: props.projectId,
       }),
     );
-    if (changed) setConfirming(false);
+    if (changed) {
+      if (props.opened) props.opened.dismiss();
+      else setConfirming(false);
+    }
   }
 
   return (
     <>
-      <button
-        type="button"
-        class="quiet role-tab-team"
-        ref={(element) => (trigger = element)}
-        aria-expanded={confirming() ? "true" : "false"}
-        aria-controls={confirming() ? confirmationId : undefined}
-        disabled={action.running()}
-        onClick={() => {
-          if (confirming()) dismiss();
-          else {
-            setConfirming(true);
-            onSettled(() => cancel?.focus());
-          }
-        }}
-      >
-        {text.team}
-        <ChevronRight />
-      </button>
-      <Show when={confirming()}>
+      <Show when={!props.opened}>
+        <button
+          type="button"
+          class="quiet role-tab-team"
+          ref={(element) => (trigger = element)}
+          aria-expanded={confirming() ? "true" : "false"}
+          aria-controls={confirming() ? confirmationId : undefined}
+          disabled={action.running()}
+          onClick={() => {
+            if (confirming()) dismiss();
+            else {
+              setConfirming(true);
+              onSettled(() => cancel?.focus());
+            }
+          }}
+        >
+          {text.team}
+          <ChevronRight />
+        </button>
+      </Show>
+      <Show when={props.opened || confirming()}>
         <div
           class="core-confirm"
           id={confirmationId}
@@ -459,7 +470,10 @@ function OwnerTeamSwitch(props: { client: CoreClient; projectId: string }) {
           <button
             type="button"
             class="quiet"
-            ref={(element) => (cancel = element)}
+            ref={(element) => {
+              cancel = element;
+              if (props.opened) onSettled(() => cancel?.focus());
+            }}
             disabled={action.running()}
             onClick={dismiss}
           >

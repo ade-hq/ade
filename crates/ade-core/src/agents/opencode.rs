@@ -171,14 +171,18 @@ pub(crate) fn terminal_environment(
     model: &str,
 ) -> io::Result<Environment> {
     let model = Model::picked(Some(model), None)?.ok_or(io::ErrorKind::InvalidInput)?;
+    let switches = Switches::for_model(&model);
     let configured = env
         .get(OsStr::new(CONTENT))
         .map_or(Some("{}"), OsStr::to_str);
     let content = configured
-        .and_then(|configured| Switches::for_model(&model).write(configured))
+        .and_then(|configured| switches.write(configured))
         .ok_or(io::ErrorKind::InvalidData)?;
     let mut env = isolated_environment(env, home);
     env.set(CONTENT, content);
+    if !switches.free {
+        env.set(NO_FREE_MODELS, "1");
+    }
     Ok(env)
 }
 

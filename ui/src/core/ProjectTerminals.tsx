@@ -37,9 +37,12 @@ import {
   clientNames,
   runningAgent,
   terminalAgent,
+  terminalAgentClients,
+  terminalAgentPrograms,
   terminalClient,
   terminalName,
   type AgentProgram,
+  type TerminalAgentProgram,
 } from "../terminal/agents";
 import {
   StartAccounts,
@@ -53,6 +56,11 @@ import { ManagedComposer } from "../dialogue/ManagedComposer";
 import { PreviousMessages } from "../dialogue/PreviousMessages";
 import { createWide } from "../dialogue/wide";
 import { TerminalSessionDialog } from "./PastSessions";
+import { TerminalAgentPrompt } from "./TerminalAgentPrompt";
+import { createTerminalAgentMenu } from "./terminal-agent-menu";
+import { useControlActions } from "./ApprovalRows";
+import { OwnerTeamSwitch } from "./SingleAgent";
+import { followInApp, settingsHref } from "../shell/section-list";
 import {
   newRoleProfile as newRoleValues,
   type RoleProfileValues,
@@ -268,7 +276,8 @@ export function createProjectTerminals(
   const [activity, setActivity] = createSignal<
     "creating" | "launching" | "closing" | "changingRole" | "startingRole"
   >("creating");
-  const [attemptedAgent, setAttemptedAgent] = createSignal<AgentProgram>();
+  const [attemptedAgent, setAttemptedAgent] =
+    createSignal<TerminalAgentProgram>();
   const [managedLaunch, setManagedLaunch] = createSignal<ManagedLaunch>();
   // ADE-485: the last start or relaunch, which a refusal about its account offers to send again by
   // the plan, and the role whose person then asked for another account.
@@ -683,7 +692,7 @@ export function createProjectTerminals(
 
   function create(
     input: Args<"terminal.create">,
-    agent?: AgentProgram,
+    agent?: TerminalAgentProgram,
     onCreated?: (id: string) => void,
   ) {
     if (busy()) return;
@@ -1122,6 +1131,14 @@ export function createProjectTerminals(
         undefined,
         onCreated,
       ),
+    launchAgent: (
+      program: TerminalAgentProgram,
+      account?: NonNullable<Args<"terminal.create">["agent"]>,
+    ) =>
+      create(
+        agentLaunchRequest(program, projectId(), worktreeId() || null, account),
+        program,
+      ),
     // A fresh CLI is separate. The core binds a single-agent resume to the project role.
     launch: (
       program: AgentProgram,
@@ -1156,6 +1173,8 @@ export function ProjectTerminals(props: {
   ) => JSX.Element;
   /** The tab whose «Запустить» starts the project's agent, for the empty line. */
   agentTab: string;
+  modeHref?: string;
+  onMode?: () => void;
   /** The task a role holds, from the task journal; none without it. */
   taskOf?: (roleId: string) => RoleTask | null | undefined;
   /** Where a role works, for its «⋯». */
@@ -1168,6 +1187,9 @@ export function ProjectTerminals(props: {
   // The project keeps the user's choices while the terminal stream is closed.
   const detachedTerminals = new Map<string, number>();
   const [choosing, setChoosing] = createSignal<AgentProgram>();
+  const [prompt, setPrompt] = createSignal<TerminalAgentProgram>();
+  const [team, setTeam] = createSignal(false);
+  let teamTrigger: HTMLButtonElement | undefined;
   const [terminalToFocus, setTerminalToFocus] = createSignal<{
     id: string;
     from?: StartPlace;
@@ -1178,10 +1200,29 @@ export function ProjectTerminals(props: {
       if (!open) {
         setTerminalToFocus(undefined);
         setChoosing(undefined);
+        setPrompt(undefined);
+        setTeam(false);
       }
     },
   );
   const { action, busy, terminal, terminals, client } = props.controls;
+  const control = useControlActions();
+  const menu = createTerminalAgentMenu(
+    client,
+    props.controls.accounts,
+    props.controls.projectId,
+    () => props.open && !props.sandbox,
+  );
+  const owner = () => {
+    const connected = client();
+    return connected?.welcome.principal.kind === "owner"
+      ? connected
+      : undefined;
+  };
+  const dismissTeam = () => {
+    setTeam(false);
+    onSettled(() => teamTrigger?.focus());
+  };
   /** Why nothing can be pressed: an operation under way, or no connection. */
   const busyReason = () =>
     client() && !props.controls.elsewhere()
@@ -1203,23 +1244,43 @@ export function ProjectTerminals(props: {
     props.controls.accounts,
     props.controls.projectId,
     agentClients,
-    () => props.open,
+    () => props.open && !menu.available(),
   );
   const lineIds = new Map<Common_AccountClient, string>(
-    agentClients.map((client) => [client, createUniqueId()]),
+    terminalAgentPrograms.map((program) => [
+      terminalAgentClients[program],
+      createUniqueId(),
+    ]),
   );
   const lineId = (client: Common_AccountClient) => lineIds.get(client) ?? "";
   // A missing program prevents both starts. Account refusals are checked
   // separately for the selected session or copy target.
   const launchBlocked = (program: AgentProgram) =>
-    starts.notInstalled(agents[program].client);
+    menu.available()
+      ? menu.choice(program).state !== "ready"
+      : starts.notInstalled(agents[program].client);
   /** Review B2: the account a launch uses, or why it goes without one. */
   const launchHint = (program: AgentProgram) => {
+    if (menu.available()) return menu.choice(program).hint;
     const client = agents[program].client;
     const start = starts
       .starts()
       ?.find((entry) => entry.client === client)?.start;
     return start ? startHint(client, start) : undefined;
+  };
+  const launchFresh = (program: TerminalAgentProgram, model?: string) => {
+    const choice = menu.choice(program);
+    if (choice.state !== "ready") return;
+    return props.controls.launchAgent(
+      program,
+      choice.account
+        ? {
+            client: choice.account.client,
+            account_id: choice.account.id,
+            ...(model ? { model } : {}),
+          }
+        : undefined,
+    );
   };
   const launchError = () => {
     const program = props.controls.attemptedAgent();
@@ -1306,12 +1367,18 @@ export function ProjectTerminals(props: {
 
   // ADE-73: the agent starts on «Обзор» or «Агенты»; here a terminal, plain
   // or running a client's CLI with the account the line under it names.
-  const launchName = (program: AgentProgram) =>
+  const launchName = (program: TerminalAgentProgram) =>
     props.single
       ? text.single.separateAgent(
-          strings.accounts.clients[agents[program].client],
+          strings.accounts.clients[terminalAgentClients[program]],
         )
-      : strings.shell.palette.actions[agents[program].command];
+      : program === "qwen"
+        ? text.launchQwen
+        : program === "agy"
+          ? text.launchAntigravity
+          : program === "opencode2"
+            ? text.launchOpenCode
+            : strings.shell.palette.actions[agents[program].command];
   const markOf = (item: Common_Terminal) =>
     item.agent?.client ?? terminalClient(item);
   let tablist: HTMLDivElement | undefined;
@@ -1600,7 +1667,11 @@ export function ProjectTerminals(props: {
         <PlusIcon />
         <span class="terminal-new-label">{text.create}</span>
       </button>
-      <MoreMenu label={text.withClient} icon={<ChevronDown />}>
+      <MoreMenu
+        class={menu.available() ? "terminal-agent-menu" : undefined}
+        label={text.withClient}
+        icon={<ChevronDown />}
+      >
         <label for={checkout}>{text.checkout}</label>
         <Dropdown
           id={checkout}
@@ -1617,36 +1688,68 @@ export function ProjectTerminals(props: {
           ]}
           onChange={(value) => props.controls.setWorktree(value)}
         />
-        <For each={agentPrograms}>
+        <For each={menu.available() ? terminalAgentPrograms : agentPrograms}>
           {(program) => {
             const hintId = createUniqueId();
+            const legacy =
+              program === "claude" || program === "codex" ? program : undefined;
+            const choice = () =>
+              menu.available() ? menu.choice(program) : undefined;
+            const hint = () => choice()?.hint ?? (legacy && launchHint(legacy));
+            const blocked = () => {
+              const current = choice();
+              return current
+                ? current.state !== "ready" && current.state !== "setup"
+                : Boolean(legacy && launchBlocked(legacy));
+            };
+            const press = (event: MouseEvent) => {
+              const current = choice();
+              if (current?.state === "setup") {
+                followInApp(event, settingsHref("accounts"));
+              } else if (legacy) setChoosing(legacy);
+              else if (program === "opencode2" || current?.confirmKey)
+                setPrompt(program);
+              else void launchFresh(program);
+            };
             return (
               <button
                 type="button"
                 disabled={
-                  busy() || Boolean(choosing()) || launchBlocked(program)
+                  busy() || Boolean(choosing() || prompt()) || blocked()
                 }
                 aria-describedby={
-                  launchBlocked(program)
-                    ? lineId(agents[program].client)
-                    : launchHint(program)
+                  (
+                    menu.available()
+                      ? menu
+                          .starts()
+                          ?.find(
+                            (entry) =>
+                              entry.client === terminalAgentClients[program],
+                          )?.start.kind === "notInstalled"
+                      : blocked()
+                  )
+                    ? lineId(terminalAgentClients[program])
+                    : hint()
                       ? hintId
                       : undefined
                 }
                 aria-label={launchName(program)}
-                onClick={() => setChoosing(program)}
+                onClick={press}
               >
-                <ClientMark client={agents[program].client} />
+                <ClientMark client={terminalAgentClients[program]} />
                 <span class="terminal-launch-text">
                   {launchName(program)}
                   {/* Named by its label. The line is its description:
                       the account it uses or why it goes without (review
                       2, N2), or the start list's line when it cannot
                       start. */}
-                  <Show when={launchHint(program)}>
-                    {(hint) => (
+                  <Show when={hint()}>
+                    {(detail) => (
                       <span id={hintId} class="terminal-launch-hint">
-                        {hint()}
+                        {detail()}
+                        <Show when={choice()?.cost}>
+                          {(cost) => <> {cost()}</>}
+                        </Show>
                       </span>
                     )}
                   </Show>
@@ -1655,6 +1758,27 @@ export function ProjectTerminals(props: {
             );
           }}
         </For>
+        <Show when={menu.available() && props.single && (control() || owner())}>
+          <button
+            type="button"
+            disabled={busy()}
+            onClick={(event) => {
+              if (control() && props.modeHref) {
+                followInApp(event, props.modeHref);
+                if (event.defaultPrevented) props.onMode?.();
+              } else {
+                teamTrigger =
+                  event.currentTarget
+                    .closest(".terminal-agent-menu")
+                    ?.querySelector<HTMLButtonElement>(":scope > button") ??
+                  undefined;
+                setTeam(true);
+              }
+            }}
+          >
+            {text.single.team}
+          </button>
+        </Show>
       </MoreMenu>
       {showRoleEntry && props.roleEntry?.()}
     </div>
@@ -2010,6 +2134,25 @@ export function ProjectTerminals(props: {
               single={Boolean(props.single)}
               freshLabel={launchName(program)}
               operationError={() => operationError()}
+              fresh={
+                menu.available()
+                  ? {
+                      get confirm() {
+                        return menu.choice(program).confirmKey;
+                      },
+                      get note() {
+                        const choice = menu.choice(program);
+                        return choice.confirmKey
+                          ? [choice.hint, choice.cost].filter(Boolean).join(" ")
+                          : undefined;
+                      },
+                      get disabled() {
+                        return menu.choice(program).state !== "ready";
+                      },
+                      launch: () => launchFresh(program),
+                    }
+                  : undefined
+              }
               programBlock={
                 launchBlocked(program) ? launchHint(program) : undefined
               }
@@ -2017,10 +2160,36 @@ export function ProjectTerminals(props: {
             />
           )}
         </Show>
+        <Show when={prompt()} keyed>
+          {(program) => (
+            <TerminalAgentPrompt
+              choices={menu.choice(program)}
+              needsModel={program === "opencode2"}
+              title={strings.accounts.clients[terminalAgentClients[program]]}
+              label={launchName(program)}
+              controls={props.controls}
+              start={(model) => launchFresh(program, model)}
+              operationError={() => operationError()}
+              close={() => setPrompt(undefined)}
+            />
+          )}
+        </Show>
+        <Show when={team() && owner()} keyed>
+          {(connected) => (
+            <OwnerTeamSwitch
+              client={connected}
+              projectId={props.controls.projectId()}
+              opened={{ dismiss: dismissTeam }}
+            />
+          )}
+        </Show>
         <Show when={!terminal()}>{newBar(true)}</Show>
         <Show when={props.controls.accounts()}>
           <div class="visually-hidden">
-            <StartAccounts starts={starts.starts()} lineId={lineId} />
+            <StartAccounts
+              starts={menu.available() ? menu.starts() : starts.starts()}
+              lineId={lineId}
+            />
           </div>
         </Show>
       </Show>

@@ -2261,6 +2261,12 @@ export const ru: typeof en = {
     projectTitle: "Терминалы проекта",
     create: "Новый терминал",
     withClient: "Терминал с агентом",
+    launchQwen: "Запустить Qwen Code",
+    launchAntigravity: "Запустить Antigravity",
+    launchOpenCode: "Запустить OpenCode 2",
+    noAgentAccount: "Нет аккаунта в adehq",
+    checkingAgentPrograms: "Проверяем установленные программы…",
+    agentProgramsFailed: "Не удалось проверить установленные программы.",
     /** ADE-73, an empty «Терминалы»: what opens one. */
     empty: (agentTab: string) =>
       `Терминалов пока нет. Откройте «Новый терминал» или запустите агента на вкладке «${agentTab}».`,
