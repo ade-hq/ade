@@ -5831,6 +5831,11 @@ export const ru: typeof en = {
         lasts_until_reset: "Хватит до сброса",
         runs_out_before_reset: "Исчерпается до сброса",
         not_enough_data: "Прогноз: мало данных",
+        short: {
+          lasts_until_reset: "Хватит до сброса",
+          runs_out_before_reset: "Кончится раньше",
+          not_enough_data: "Мало данных",
+        },
         riskShort: (time: string | null) =>
           time ? `кончится ${at(time)}` : "кончится до сброса",
         pace: (rate: number, minutes: number) =>

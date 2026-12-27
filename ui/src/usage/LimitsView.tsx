@@ -176,11 +176,12 @@ function AccountObservations(props: { account: LimitsAccount }) {
   const labels = text.observations;
   const fields = () => {
     const account = props.account;
+    if (needsSignIn(account)) return [];
     const grant = account.api_grant;
     if (account.kind !== "subscription" && !grant) {
       return [{ label: labels.budget, value: labels.noData }];
     }
-    if (account.home || needsSignIn(account)) return [];
+    if (account.home) return [];
     if (showApiBudget(account) && grant) {
       return [
         { label: labels.remaining, value: usd(grant.remaining_usd) },
@@ -617,7 +618,11 @@ function periodPrice(spent: Common_UsageMatrixAmount): string {
 }
 
 /** The summary and detail read the same windows, keyed by their wire names. */
-function AccountLimits(props: Pick<RowProps, "account" | "watch">) {
+function AccountLimits(
+  props: Pick<RowProps, "account" | "watch" | "open"> & {
+    showStatusDetail?: boolean;
+  },
+) {
   const reading = () => props.account.reading;
   const signedOut = () => needsSignIn(props.account);
   const incomplete = () => {
@@ -628,6 +633,14 @@ function AccountLimits(props: Pick<RowProps, "account" | "watch">) {
     signedOut()
       ? readingText({ state: "none", why: "signed_out" }, props.account.client)
       : limitStatus(props.account);
+  const statusDetail = () => {
+    const current = reading();
+    return props.showStatusDetail &&
+      current.state === "none" &&
+      current.why === "opencode_no_windows"
+      ? status()?.detail
+      : null;
+  };
   const windows = () => {
     const current = reading();
     return signedOut() || props.account.home || !("windows" in current)
@@ -648,11 +661,7 @@ function AccountLimits(props: Pick<RowProps, "account" | "watch">) {
         {(said) => (
           <p class="usage-limit-text" data-account-status>
             {refreshing() ? text.reading : said().text}
-            <Show
-              when={reading().state === "none" && !signedOut() && said().detail}
-            >
-              {(detail) => <> {detail()}</>}
-            </Show>
+            <Show when={statusDetail()}>{(detail) => <> {detail()}</>}</Show>
           </p>
         )}
       </Show>
@@ -660,7 +669,7 @@ function AccountLimits(props: Pick<RowProps, "account" | "watch">) {
         when={signedOut()}
         fallback={
           <>
-            <Show when={windows().length > 0}>
+            <Show when={!props.open && windows().length > 0}>
               <ul class="usage-summary-windows">
                 <For each={windows()} keyed={(window) => window.name}>
                   {(window) => (
@@ -689,9 +698,9 @@ function AccountLimits(props: Pick<RowProps, "account" | "watch">) {
               <Show when={incomplete()}>
                 <span>{text.incomplete}</span>
               </Show>
-              <Show when={windows().length > 0}>
+              <Show when={!props.open && windows().length > 0}>
                 <span class="usage-summary-read">
-                  <ReadTime account={props.account} />
+                  <ReadTime account={props.account} format={text.readAt} />
                 </span>
               </Show>
             </div>
@@ -747,7 +756,11 @@ function AccountLine(props: RowProps) {
         <SlowedChip account={props.account} />
       </div>
       <AccountSpend id={props.account.account_id} ledger={props.ledger} />
-      <AccountLimits account={props.account} watch={props.watch} />
+      <AccountLimits
+        account={props.account}
+        watch={props.watch}
+        open={props.open}
+      />
       <AccountObservations account={props.account} />
       <Show when={!canExpand(props.account) && grantUpdate(props.account)}>
         {(update) => <p class="muted usage-grant-update">{update()}</p>}
@@ -908,7 +921,12 @@ function AccountCells(props: RowProps) {
           <AccountSpend id={props.account.account_id} ledger={props.ledger} />
         </td>
         <td>
-          <AccountLimits account={props.account} watch={props.watch} />
+          <AccountLimits
+            account={props.account}
+            watch={props.watch}
+            open={props.open}
+            showStatusDetail
+          />
         </td>
       </tr>
       <Show when={expandable() && props.open}>
@@ -1114,11 +1132,13 @@ export function LimitsView(props: {
         months={months()}
         onChange={props.onChange}
       />
-      <p class="muted">{text.countedThroughAde}</p>
+      <p class="muted usage-spend-scope-note">{text.countedThroughAde}</p>
       <Show when={props.place.month}>
         <p class="muted">{text.currentWithMonth}</p>
       </Show>
-      <h3 class="usage-summary-title">{text.accountsTitle}</h3>
+      <h3 class="usage-summary-title usage-accounts-heading">
+        {text.accountsTitle}
+      </h3>
       <Answer watch={watch}>
         {(result) => (
           <Show
@@ -1130,18 +1150,7 @@ export function LimitsView(props: {
               </p>
             }
           >
-            <Show
-              when={wide()}
-              fallback={
-                <>
-                  <div class="usage-summary-labels muted">
-                    <span>{text.periodSpend}</span>
-                    <span>{text.liveForecast}</span>
-                  </div>
-                  <AccountList {...list(result())} />
-                </>
-              }
-            >
+            <Show when={wide()} fallback={<AccountList {...list(result())} />}>
               <AccountTable {...list(result())} />
             </Show>
           </Show>

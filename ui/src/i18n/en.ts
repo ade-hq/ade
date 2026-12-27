@@ -5783,6 +5783,11 @@ export const en = {
         lasts_until_reset: "Lasts until reset",
         runs_out_before_reset: "Runs out before reset",
         not_enough_data: "Forecast: not enough data",
+        short: {
+          lasts_until_reset: "Lasts until reset",
+          runs_out_before_reset: "Runs out early",
+          not_enough_data: "Not enough data",
+        },
         riskShort: (time: string | null) =>
           time ? `runs out ${at(time)}` : "runs out before reset",
         pace: (rate: number, minutes: number) =>

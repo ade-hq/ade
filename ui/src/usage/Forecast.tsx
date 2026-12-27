@@ -84,11 +84,16 @@ export function Forecast(props: {
             data-summary={props.summary ? "" : undefined}
             title={props.summary ? undefined : notes(forecast()) || undefined}
           >
-            <span>
+            <span class="usage-forecast-full">
               {props.unreportedPercent
                 ? strings.usage.limits.noPercent
                 : verdict(forecast(), props.resetsAt)}
             </span>
+            <Show when={props.summary && !props.unreportedPercent}>
+              <span class="usage-forecast-short">
+                {text.short[forecast().verdict]}
+              </span>
+            </Show>
             <Show when={estimate()}>
               {(sample) => (
                 <span class="muted usage-forecast-context">
