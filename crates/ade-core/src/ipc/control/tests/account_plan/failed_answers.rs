@@ -426,6 +426,7 @@ async fn an_antigravity_move_checks_the_cold_program_and_waits_if_it_is_silent()
     );
 
     core.restart();
+    let _ready = core.owner().await;
     let service = core.service();
     let row = service
         .store_handle()

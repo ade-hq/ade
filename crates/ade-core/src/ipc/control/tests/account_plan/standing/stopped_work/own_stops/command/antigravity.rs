@@ -251,6 +251,15 @@ async fn an_antigravity_limit_tab_does_not_promise_a_restart_before_proof() {
     let core = looks_often("");
     let mut owner = core.owner().await;
     let agent = Agy::start(&core, &mut owner).await;
+    let transcript =
+        crate::agents::antigravity::transcript_path(&agent.account.home, &agent.session);
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    fs::write(transcript, "").unwrap();
+    agent.reports(&core, "SessionStart", json!({}));
+    wait("the Antigravity session can be resumed", || {
+        (adapter(&core, &agent.terminal)?["binding"]["session"]["resumable"] == true).then_some(())
+    })
+    .await;
     let binding = adapter(&core, &agent.terminal).unwrap();
     let policy = json!({"role_id": binding["binding"]["role_id"],
         "on_reboot": false, "on_reset": true, "on_crash": false,
