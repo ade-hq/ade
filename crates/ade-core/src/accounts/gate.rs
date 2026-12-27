@@ -797,8 +797,8 @@ fn full_window_for_press(
     row: &AccountRecord,
     at: i64,
 ) -> Option<AccountLimitGate> {
-    let allow_undated = fresh_for_press(service, row, at)
-        || full_limit_may_charge(row) && !can_ask_limits(row);
+    let allow_undated =
+        fresh_for_press(service, row, at) || full_limit_may_charge(row) && !can_ask_limits(row);
     full_window(row, at, allow_undated)
 }
 

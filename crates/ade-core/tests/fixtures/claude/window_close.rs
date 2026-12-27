@@ -553,10 +553,7 @@ fn a_full_reading_without_a_reset_blocks_resume_only_while_fresh() {
         "UPDATE account_readings SET reading=json_set(reading,'$.read_at',?2), read_at=?3 WHERE account_id=?1",
         params![account, old.to_rfc3339(), old.timestamp_millis()],
     ).unwrap();
-    #[cfg(not(target_os = "windows"))]
-    ok(fixture.relaunch(&first, "resume", json!({})));
-    #[cfg(target_os = "windows")]
-    {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
         let offer = failed(
             fixture.relaunch(&first, "resume", json!({})),
             "account_unusable",
@@ -577,7 +574,9 @@ fn a_full_reading_without_a_reset_blocks_resume_only_while_fresh() {
             json!({"expect_account_id":account,
                    "confirm_full_limit":{"read_at":read_at,"confirm_extra_charge":true}}),
         ));
+        return;
     }
+    ok(fixture.relaunch(&first, "resume", json!({})));
 }
 
 #[test]
