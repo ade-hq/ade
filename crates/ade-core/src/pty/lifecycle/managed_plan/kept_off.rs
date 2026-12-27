@@ -6,7 +6,16 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::*;
-use crate::{accounts::claude_usage::ProgramFile, notifications::stopped::NotMoved};
+use crate::{
+    accounts::claude_usage::ProgramFile,
+    notifications::stopped::NotMoved,
+    store::{Change, Episode, HistoryRow, RecoveryWrite},
+    wire::agents::RecoveryHistoryKind,
+};
+
+/// What the history of a recovery says of an account that the person was told of.
+const KEY: &str = "billing_route_unknown";
+const VERSION: &str = "client_version";
 
 #[derive(Default)]
 pub(in crate::pty) struct KeptOff {
@@ -94,6 +103,46 @@ pub(in crate::pty::lifecycle) fn tell(
         }
     }
     Ok(())
+}
+
+/// The same for an agent whose recovery is on: once for each account in the whole recovery. Its
+/// history keeps what was told, so neither its next looks nor a restart of the core tell it again.
+pub(in crate::pty::lifecycle) fn tell_in_recovery(
+    service: &std::sync::Arc<Service>,
+    store: &mut Store,
+    (role, from, episode): (&AdapterRole, &str, &Episode),
+    left_out: &BTreeSet<String>,
+    mut skipped: Vec<AccountMoveSkip>,
+) -> Result<()> {
+    name_causes(store, &mut skipped)?;
+    let mut keys = named_keys(service, store, from, left_out, &skipped)?;
+    skipped.retain(|skip| skip.client_version.is_some());
+    let told = store.told_in_episode(episode).map_err(store_failure)?;
+    let told =
+        |id: &str, why: &str| (told.iter()).any(|(account, reason)| account == id && reason == why);
+    keys.retain(|id| !told(id, KEY));
+    skipped.retain(|skip| !told(&skip.account_id, VERSION));
+    let row = |id: &String, why: &str| {
+        let mut row = HistoryRow::of(episode, RecoveryHistoryKind::Waiting, now());
+        row.account_id = Some(id.clone());
+        row.reason = Some(why.into());
+        row
+    };
+    let rows: Vec<_> = (keys.iter().map(|id| row(id, KEY)))
+        .chain(skipped.iter().map(|skip| row(&skip.account_id, VERSION)))
+        .collect();
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let tab = (episode.terminal_id.as_str(), episode.current_generation);
+    tell(service, store, role, tab, &keys, &skipped)?;
+    let write = Change::PutRecovery(RecoveryWrite {
+        policy: None,
+        episode: None,
+        history: &rows,
+        mail: None,
+    });
+    store.apply(&[write]).map_err(store_failure)
 }
 
 /// The accounts of a standing block that wait for another version of the client, if its file is

@@ -2916,8 +2916,6 @@ impl Run {
         Ok(())
     }
 
-    /// The whole rule of accounts.md 5.3 again, since the account may have changed since
-    /// admission. Once the agent has `stopped`, only by what the core knows.
     /// A key that became known between the admission and the start (accounts.md 5.1).
     fn by_payer(&self, account: &str, exit: Exit) -> Exit {
         match exit {
@@ -2928,6 +2926,8 @@ impl Run {
         }
     }
 
+    /// The whole rule of accounts.md 5.3 again, since the account may have changed since
+    /// admission. Once the agent has `stopped`, only by what the core knows.
     fn recheck_target(&self, stopped: bool) -> Step<crate::store::AccountRecord> {
         self.check_automatic_setting()?;
         let (row, permission) = {

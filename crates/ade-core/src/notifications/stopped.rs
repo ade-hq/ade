@@ -137,13 +137,13 @@ impl NotMoved<'_> {
             }
             (Self::Version(ClientVersion::Blocked, _), Language::English) => {
                 "with the installed version of Claude Code adehq cannot tell how much of its limit \
-                 is left. Start the agent yourself. Once the next version of Claude Code is \
+                 is left. If you need it now, start the agent yourself. Once the next version is \
                  installed, adehq will check this account by itself."
             }
             (Self::Version(ClientVersion::Blocked, _), Language::Russian) => {
                 "с установленной версией Claude Code adehq не может узнать, сколько лимита на нём \
-                 осталось. Запустите агента сами. Когда выйдет и установится следующая версия \
-                 Claude Code, adehq проверит этот аккаунт сам."
+                 осталось. Если нужно, запустите агента сами. После установки следующей версии \
+                 Claude Code adehq проверит этот аккаунт сам."
             }
         };
         if english {
