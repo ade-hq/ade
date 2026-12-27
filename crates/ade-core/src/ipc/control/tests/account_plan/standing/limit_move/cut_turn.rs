@@ -1395,12 +1395,23 @@ async fn a_failed_cut_turn_continuation_tells_the_person_once() {
     let service = core.service();
     service.notifications.test_capture(&service);
     let terminal = role.terminal["id"].as_str().unwrap();
+    eprintln!("ADE-744 continuation capture began: now={}", now());
     let before_stop = service.pty.park_restart_of(terminal);
     show_room_and_age_proof(&core, &pair, &role, 3).await;
     assert!(before_stop.parks_within(BOUND));
+    eprintln!(
+        "ADE-744 continuation before stop: now={} notices={:?}",
+        now(),
+        service.notifications.test_shown(),
+    );
     let after_stop = service.pty.park_restart_of(terminal);
     before_stop.open();
     assert!(after_stop.parks_within(BOUND));
+    eprintln!(
+        "ADE-744 continuation after stop: now={} notices={:?}",
+        now(),
+        service.notifications.test_shown(),
+    );
     let root = core.root.path();
     core.machine
         .move_program(root.join("bin/claude"), root.join("elsewhere/claude"));

@@ -256,6 +256,17 @@ impl Agent {
             activity.told.insert(wait.id.clone())
         };
         if new {
+            #[cfg(test)]
+            if std::env::var("ADE_744_TRACE_RESTART").as_deref() == Ok("1")
+                && wait.reason == WaitReason::Limit
+            {
+                eprintln!(
+                    "ADE-744 generic limit notice: generation={} now={} wait_since={}",
+                    self.generation,
+                    now(),
+                    wait.since,
+                );
+            }
             service.notifications.wait_began(
                 service,
                 wait,

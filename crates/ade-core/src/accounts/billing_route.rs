@@ -114,7 +114,22 @@ pub(crate) fn codex_saved_openai(service: &Service, id: &str) -> bool {
 /// `None` where the thread or its record cannot be read, or does not name a provider.
 fn codex_saved_by_openai(service: &Service, id: &str) -> Option<bool> {
     let store = service.ensure_codex_store().ok()?;
-    let rollout = crate::dialogue::codex::find(&store.join("sessions"), id)
+    let found = crate::dialogue::codex::find(&store.join("sessions"), id);
+    #[cfg(test)]
+    if std::env::var("ADE_744_TRACE_RESTART").as_deref() == Ok("1") {
+        let rollout = match &found {
+            Ok(Some(_)) => "found",
+            Ok(None) => "missing",
+            Err(_) => "unreadable",
+        };
+        let database = store.join("sqlite/state_5.sqlite");
+        let provider = sqlite_provider(&database, id);
+        eprintln!(
+            "ADE-744 shared payer evidence: rollout={rollout} database_exists={} thread_provider_is_openai={provider:?}",
+            database.is_file(),
+        );
+    }
+    let rollout = found
         .ok()
         .flatten()
         .and_then(|path| crate::dialogue::codex::session_meta(&path))
@@ -259,11 +274,40 @@ pub(super) fn prepare(
     let claude_config = |root: &Path, file: &str| claude_config(&fs, root, file, token);
     match client {
         AccountClient::Codex => {
-            prepare_codex(&fs, home, cwd, env, codex)?;
+            let settings = prepare_codex(&fs, home, cwd, env, codex);
+            #[cfg(test)]
+            if std::env::var("ADE_744_TRACE_RESTART").as_deref() == Ok("1")
+                && let CodexBilling::Resume { store, .. } = codex
+            {
+                let store = match store {
+                    CodexResumeStore::Assigned => "assigned",
+                    CodexResumeStore::Legacy => "legacy",
+                    CodexResumeStore::Plain => "plain",
+                };
+                eprintln!(
+                    "ADE-744 exact Codex payer settings: store={store} accepted={}",
+                    settings.is_ok(),
+                );
+            }
+            settings?;
             match codex {
                 CodexBilling::New => Ok(()),
                 CodexBilling::Resume { id, store } => {
-                    (resume_codex_provider(service, home, cwd, env, (id, store))? == Some(true))
+                    let provider = resume_codex_provider(service, home, cwd, env, (id, store));
+                    #[cfg(test)]
+                    if std::env::var("ADE_744_TRACE_RESTART").as_deref() == Ok("1") {
+                        eprintln!(
+                            "ADE-744 exact Codex payer provider: {}",
+                            match &provider {
+                                Ok(Some(true)) => "openai",
+                                Ok(Some(false)) => "other",
+                                Ok(None) => "unknown",
+                                Err(NoPlan::Unproven) => "unproven",
+                                Err(NoPlan::Named(_)) => "named elsewhere",
+                            }
+                        );
+                    }
+                    (provider? == Some(true))
                         .then_some(())
                         .ok_or(NoPlan::Unproven)
                 }
