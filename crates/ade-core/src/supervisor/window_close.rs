@@ -109,10 +109,14 @@ pub(crate) struct HeldOutcome {
 
 #[cfg(test)]
 impl HeldOutcome {
-    fn stand(&self) {
-        use std::sync::atomic::Ordering;
+    /// Until the case lets it go. A case that has fallen holds nothing any more, or its runtime would wait
+    /// for this thread for ever.
+    fn stand(self: &std::sync::Arc<Self>) {
+        use std::sync::{Arc, atomic::Ordering};
         self.reached.store(true, Ordering::SeqCst);
-        while !self.released.load(Ordering::SeqCst) {
+        let until = Instant::now() + Duration::from_secs(60);
+        while !self.released.load(Ordering::SeqCst) && Arc::strong_count(self) > 1 {
+            assert!(Instant::now() < until, "the case has let nobody go");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
