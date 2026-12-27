@@ -185,6 +185,13 @@ pub(super) fn told_since_refused(row: &AccountRecord) -> bool {
     }
 }
 
+/// Whether a start that nobody pressed asks the client nothing here, and goes by the stored sign-in
+/// and the settings (accounts.md 4.4).
+pub(crate) fn goes_by_stored(row: &AccountRecord) -> bool {
+    row.account.client == AccountClient::ClaudeCode
+        && (version_refused(row) || unaskable(row).is_some() && !told_since_refused(row))
+}
+
 /// Whether Claude Code is not asked about the account, whatever its folder holds: on Windows, for a
 /// plan of an organisation, or with a version that is refused or blocked.
 pub(super) fn not_asked(row: &AccountRecord) -> bool {

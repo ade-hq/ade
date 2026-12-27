@@ -1,9 +1,13 @@
 //! An agent that a gate stopped, and that no other account took only because its client did not say
 //! who is signed in (accounts.md 5.3). The role's recovery asks again by itself; without one the
-//! core asks for an hour, and then tells the person and whoever gave out the work.
+//! core asks for an hour, or once more where the client gets no question but the bare status, and
+//! then tells the person and whoever gave out the work.
+
+use std::collections::BTreeMap;
 
 use super::*;
 use crate::{
+    accounts::claude_usage::goes_by_stored,
     supervisor::{duty, timestamp},
     wire::{accounts::UnansweredSignIn, events::SubscriptionData, terminals::State},
 };
@@ -18,6 +22,14 @@ const ASKS_MS: [i64; 6] = [60_000, 360_000, 1_260_000, 2_160_000, 3_060_000, 3_6
 const ASKS_MS: [i64; 3] = [3_000, 6_000, 12_000];
 const LAST_MS: i64 = ASKS_MS[ASKS_MS.len() - 1];
 
+/// The one more question where the client gets no other than the bare status, which can cost a
+/// sign-in that is being renewed. The reading there grows old, since nobody can ask for a new one,
+/// so it comes soon.
+#[cfg(not(test))]
+const ONCE_MS: [i64; 1] = [60_000];
+#[cfg(test)]
+const ONCE_MS: [i64; 1] = [6_000];
+
 /// How long a try can take. The next time is written before the try, so that neither a try without
 /// a result nor a restart of the core loses the wait or asks sooner.
 #[cfg(not(test))]
@@ -31,13 +43,14 @@ fn since(skip: &AccountMoveSkip) -> Option<i64> {
 }
 
 /// Gives each silent account its next question. `asked`: those whose client said nothing when it
-/// was asked who is signed in. One whose old reading could not be renewed, since the client did not
-/// answer, is silent too. Whether the last question has passed, and nothing else brings a try.
+/// was asked who is signed in, `true` for one that is asked only once more. One whose old reading
+/// could not be renewed, since the client did not answer, is silent too. Whether the last question
+/// has passed, and nothing else brings a try.
 pub(in crate::pty::lifecycle) fn mark(
     store: &Store,
     role: &str,
     (terminal, generation): (&str, u64),
-    asked: BTreeSet<String>,
+    asked: BTreeMap<String, bool>,
     skipped: &mut Vec<AccountMoveSkip>,
 ) -> Result<bool> {
     let ended = store
@@ -61,19 +74,41 @@ pub(in crate::pty::lifecycle) fn mark(
         let of_a_reserve = skip.until.is_some()
             && before(&skip.account_id).is_none_or(|before| before.unanswered.is_none());
         if !of_a_reserve && crate::accounts::moves::unanswered(store, skip, None)? {
-            silent.insert(skip.account_id.clone());
+            silent.entry(skip.account_id.clone()).or_insert(false);
+        }
+    }
+    // The one further question ends the wait, whatever it found: its answer let nobody start, or the
+    // reading had grown too old for a move, and nobody can ask there for a new one.
+    for known in standing.iter().flat_map(|block| &block.skipped) {
+        let id = &known.account_id;
+        // An account without a reading gets a time too (`move_skips`), which brings no new one here.
+        let waits = |skip: &AccountMoveSkip| {
+            skip.account_id == *id
+                && skip.until.is_some()
+                && skip.reason != MoveSkipReason::ReadingUnknown
+        };
+        if known.unanswered.is_some() && known.until.is_some() && !skipped.iter().any(waits) {
+            let account = store.account(id).map_err(store_failure)?;
+            if account.is_some_and(|account| goes_by_stored(&account)) {
+                silent.insert(id.clone(), true);
+            }
         }
     }
     let at = now();
     let mut over = false;
-    skipped.retain(|skip| !silent.contains(&skip.account_id));
-    for account_id in silent {
+    skipped.retain(|skip| !silent.contains_key(&skip.account_id));
+    for (account_id, once) in silent {
         let Some(row) = store.account(&account_id).map_err(store_failure)? else {
             continue;
         };
         // The clock can have been set back since.
         let first = (before(&account_id).and_then(since)).map_or(at, |first| first.min(at));
-        let next = (ASKS_MS.iter())
+        let asks: &[i64] = if once || goes_by_stored(&row) {
+            &ONCE_MS
+        } else {
+            &ASKS_MS
+        };
+        let next = (asks.iter())
             .map(|after| first.saturating_add(*after))
             .find(|next| *next > at);
         over |= next.is_none();
