@@ -239,6 +239,177 @@ async fn stopping_the_generation_keeps_the_linked_key_refusal_in_the_tab() {
     );
 }
 
+async fn rejected_prompt(core: &Core, session: &mut Session) -> i64 {
+    session
+        .reports(
+            "UserPromptSubmit",
+            json!({"prompt_id":"first","prompt":"Fix the build"}),
+        )
+        .await;
+    session
+        .reports(
+            "StopFailure",
+            json!({"prompt_id":"first","error":"authentication_failed"}),
+        )
+        .await;
+    wait("the first turn's failure", || {
+        let state = adapter(core, session.terminal())?;
+        state["turn"]["end"]["at"].as_i64()
+    })
+    .await
+}
+
+async fn retry_prompt(core: &Core, session: &mut Session, refused: i64) {
+    wait("a time after the refusal", || {
+        (now() > refused).then_some(())
+    })
+    .await;
+    session
+        .reports(
+            "UserPromptSubmit",
+            json!({"prompt_id":"retry","prompt":"Try again"}),
+        )
+        .await;
+    wait("the retry prompt", || {
+        (adapter(core, session.terminal())?["last_prompt_submit"].as_i64()? > refused).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_answer_in_the_new_claude_turn_lifts_the_wait_before_stop() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut session = Session::start(&core, &mut owner, &pair, true).await;
+    let refused = rejected_prompt(&core, &mut session).await;
+    retry_prompt(&core, &mut session, refused).await;
+    assert_eq!(
+        session.tab(&mut owner).await["key_sign_in_refusal"],
+        json!({"account_id":pair.first.id})
+    );
+
+    session
+        .reports(
+            "PostToolUse",
+            json!({"prompt_id":"retry","tool_name":"Read"}),
+        )
+        .await;
+    wait("the new turn's tool answer lifts the key wait", || {
+        adapter(&core, session.terminal())?["key_sign_in_refusal"]
+            .is_null()
+            .then_some(())
+    })
+    .await;
+    assert_eq!(
+        session.tab(&mut owner).await["key_sign_in_refusal"],
+        Value::Null
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_tool_answer_from_the_refused_claude_turn_does_not_lift_the_wait() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut session = Session::start(&core, &mut owner, &pair, true).await;
+    let refused = rejected_prompt(&core, &mut session).await;
+    retry_prompt(&core, &mut session, refused).await;
+    session
+        .reports(
+            "PermissionRequest",
+            json!({"prompt_id":"retry","tool_name":"Read"}),
+        )
+        .await;
+    wait("the request in the new turn", || {
+        (adapter(&core, session.terminal())?["binding"]["state"] == "waiting_approval")
+            .then_some(())
+    })
+    .await;
+
+    session
+        .reports(
+            "PostToolUse",
+            json!({"prompt_id":"first","tool_name":"Read"}),
+        )
+        .await;
+    wait("the late tool report was processed", || {
+        (adapter(&core, session.terminal())?["binding"]["state"] == "running").then_some(())
+    })
+    .await;
+    assert_eq!(
+        session.tab(&mut owner).await["key_sign_in_refusal"],
+        json!({"account_id":pair.first.id}),
+        "the tool report belongs to the refused turn"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_failed_turns_unacknowledged_letter_returns_once_after_key_replacement() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let mut session = Session::start(&core, &mut owner, &pair, true).await;
+    let sent = owner.mutation("mail.send", json!({
+        "project_id":pair.project, "to":{"kind":"role","role_id":session.started["role"]["id"]},
+        "text":"Review the change"
+    }), Uuid::now_v7()).await;
+    let id = ok(&sent)["message"]["id"].as_str().unwrap();
+    let (mut worker, _) = core.capability(&session.launch).await;
+    let inbox = worker.req("mail.inbox", json!({})).await;
+    assert_eq!(ok(&inbox)["messages"][0]["id"], id);
+    let delivery = || -> (String, Option<i64>) {
+        core.db()
+            .query_row(
+                "SELECT state, delivered_at FROM messages WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap()
+    };
+    let delivered = wait("the letter was handed to the generation", || {
+        let (state, delivered) = delivery();
+        (state == "delivered").then_some(delivered).flatten()
+    })
+    .await;
+
+    let refused = session.fails(&core, "authentication_failed").await;
+    assert_eq!(
+        delivery().0,
+        "delivered",
+        "the failure did not acknowledge the letter"
+    );
+    let service = core.service();
+    let handle = service.store_handle().unwrap();
+    crate::tasks::mail::tick(
+        &service,
+        &mut handle.lock().unwrap(),
+        delivered + service.mail.lease_ms,
+    );
+    assert_eq!(
+        delivery().0,
+        "queued",
+        "the existing lease returned the letter"
+    );
+    let inbox = worker.req("mail.inbox", json!({})).await;
+    assert_eq!(
+        ok(&inbox)["messages"],
+        json!([]),
+        "the refusal still holds the returned letter"
+    );
+
+    repaired(&core, &pair.first, Some(refused + 1), None);
+    let inbox = worker.req("mail.inbox", json!({})).await;
+    let messages = ok(&inbox)["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1, "the failed turn's letter came back once");
+    assert_eq!(messages[0]["id"], id);
+    ok(&worker.req("mail.ack", json!({"message_ids":[id]})).await);
+    assert_eq!(
+        ok(&worker.req("mail.inbox", json!({})).await)["messages"],
+        json!([])
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_letter_and_the_task_stay_queued_and_are_available_once_after_key_repair() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
