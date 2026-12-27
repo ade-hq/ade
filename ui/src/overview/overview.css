@@ -61,6 +61,7 @@
     --ov-spend-limit-row: var(--ov-packed-limit-row);
     --ov-spend-column: 1 / span var(--ov-packed-spend-span);
     --ov-limit-align: start;
+    --ov-spend-container: inline-size;
   }
 
   .ov-grid[data-pack-spend] > .ov-cell[data-block="limits"] {
@@ -95,6 +96,21 @@
     --ov-spend-limit-row: var(--ov-packed-limit-row);
     --ov-spend-column: 1 / span var(--ov-packed-spend-span);
     --ov-limit-align: start;
+    --ov-spend-container: inline-size;
+  }
+}
+
+/* The default five-column limits track still stacks its resets just above
+   56rem of pane. Keep the previous cutoff for saved column splits. */
+@container (53rem <= width < 56.125rem) {
+  .ov-grid[data-pack-spend][data-spend-default-split]:has(
+      > .ov-cell[data-block="limits"] > [data-spend-room="narrow"]
+    ) {
+    --ov-spend-rows: var(--ov-packed-rows);
+    --ov-spend-limit-row: var(--ov-packed-limit-row);
+    --ov-spend-column: 1 / span var(--ov-packed-spend-span);
+    --ov-limit-align: start;
+    --ov-spend-container: inline-size;
   }
 }
 
@@ -1634,6 +1650,12 @@
   }
 }
 
+/* Packed Expense uses its card width. At full width its existing summary
+   rules still use the pane. */
+.ov-spend {
+  container: ov-spend / var(--ov-spend-container, normal);
+}
+
 /* The spend summary needs its own line sooner than shorter card summaries. */
 @container (max-width: 44rem) {
   .ov-spend .ov-row-head {
@@ -1718,6 +1740,18 @@
   display: grid;
   gap: var(--space-2);
   font-size: var(--text-sm);
+}
+
+@container ov-spend (width < 34rem) {
+  .ov-spend-body .ov-model-list,
+  .ov-spend-body .usage-kinds {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ov-spend-body .ov-model-name {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
 }
 
 .ov-error {

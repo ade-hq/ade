@@ -1654,3 +1654,46 @@ test(
     ).toBeFocused();
   },
 );
+
+test(
+  "open Expense fits the narrow Overview column at 1200px",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "Chromium and WebKit wrap and measure the Expense text inside their own card containers.",
+    },
+  },
+  async ({ page }) => {
+    await page.setViewportSize({ width: 1200, height: 900 });
+    await openPage(page, "/?project=demo-lotos");
+    const expense = summaryCard(page, "Расход");
+    const toggle = expense.getByRole("button", { name: "Расход", exact: true });
+    await toggle.press("Enter");
+    const panel = expense.locator(".ov-row-panel");
+    await expect(panel).toBeVisible();
+    await expect(panel.locator(".ov-model")).toHaveCount(3);
+    await page.evaluate(() => document.fonts.ready);
+
+    const content = await expense.evaluate((card) => {
+      const area = card.getBoundingClientRect();
+      const list = card.querySelector(".ov-model-list");
+      const selectors =
+        ".ov-spend-summary, .usage-kinds dt, .usage-kinds dd, .ov-model-name, .ov-model-count";
+      const clipped = Array.from(card.querySelectorAll<HTMLElement>(selectors))
+        .filter((element) => {
+          if (!element.getClientRects().length) return false;
+          const bounds = element.getBoundingClientRect();
+          if (element.scrollWidth > element.clientWidth + 1) return true;
+          return bounds.left < area.left - 1 || bounds.right > area.right + 1;
+        })
+        .map((element) => element.textContent?.trim());
+      return {
+        columns:
+          list && getComputedStyle(list).gridTemplateColumns.split(" ").length,
+        clipped,
+      };
+    });
+    expect(content).toEqual({ columns: 1, clipped: [] });
+  },
+);

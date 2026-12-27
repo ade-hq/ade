@@ -363,6 +363,11 @@ function Blocks(props: {
     <div
       class="ov-grid"
       data-pack-spend={placed().spendColumn ? "" : undefined}
+      data-spend-default-split={
+        placed().spendColumn?.columns === blockSpec("ci").span.columns
+          ? ""
+          : undefined
+      }
       style={{
         "--ov-rows": placed().rows.join(" "),
         "--ov-packed-rows": placed().spendColumn?.rows.join(" "),

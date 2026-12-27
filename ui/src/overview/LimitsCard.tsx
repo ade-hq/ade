@@ -31,7 +31,11 @@ import {
 import { goesOnLine } from "./limit-move";
 import { runningAccounts, worstFirst } from "./limit-rings";
 import type { ModelsPlacement } from "./layout";
-import { watchModelsPlacement } from "./models-placement";
+import {
+  idlePreview,
+  previewSpendRoom,
+  watchModelsPlacement,
+} from "./models-placement";
 import { ProjectLimitRow, projectLimitWindows } from "./ProjectLimitRow";
 import { Card, ListPreview, NoData, ShowAll } from "./parts";
 
@@ -39,7 +43,6 @@ const text = strings.overview.limits;
 const usage = strings.usage;
 
 const movesShown = 2;
-const idlePreview = 3;
 
 export function LimitsCard(props: {
   projectId: string;
@@ -329,9 +332,6 @@ export function LimitsCard(props: {
     | {
         projectId: string;
         short: boolean;
-        foldedCount: number;
-        active: number;
-        windows: number[];
       }
     | undefined
   >((previous) => {
@@ -355,56 +355,40 @@ export function LimitsCard(props: {
       short:
         (count < idlePreview && !(twoWorking && hasWindows())) ||
         (count === idlePreview && !hasWindows()),
-      foldedCount: count,
-      active,
-      windows: quotaWindows(),
     };
   });
-  // Keep the inventory through a cached reply. The person's press still
-  // changes which of those rows take space, even before another reply comes.
+  const inventory = props.onModelsPlacement
+    ? watchModelsPlacement(
+        () => props.projectId,
+        () => {
+          if (!props.open || pendingPlan()) return undefined;
+          if (watch.problem() || failedPlan()) return "failed";
+          const result = watch.result();
+          if (!result) return undefined;
+          const count = visibleCount();
+          const opening = visit();
+          return {
+            count,
+            fitsModels:
+              count > idlePreview || (count === idlePreview && hasWindows()),
+            cached: result === opening.cached,
+            opening,
+            inventory: {
+              count,
+              active: activeCount(),
+              windows: quotaWindows(),
+            },
+          };
+        },
+        (projectId, place) => props.onModelsPlacement?.(projectId, place),
+      )
+    : undefined;
   const spendRoom = () => {
-    const layout = previewLayout();
-    if (!layout) return undefined;
-    const { active, foldedCount, windows } = layout;
-    const shown = all() ? windows.length : foldedCount;
-    const visible = windows.slice(0, shown);
-    const quotaRows = visible.filter((length) => length > 0).length;
-    // A long quota list can take another compact card. A working preview with
-    // a hidden idle group can also take it at widths where resets sit below
-    // the rings. Use the settled inventory so changes to notes leave it put.
-    if (
-      quotaRows > idlePreview + 1 ||
-      (quotaRows > idlePreview && active >= idlePreview && shown > active)
-    )
-      return "wide";
-    if (
-      shown === idlePreview &&
-      active === idlePreview &&
-      windows.length > shown &&
-      visible.every((length) => length >= 2)
-    )
-      return "narrow";
-    return undefined;
+    const kept = inventory?.();
+    if (!kept) return undefined;
+    // The toggle applies to the kept inventory even while another reply waits.
+    return previewSpendRoom(kept, expanded());
   };
-  if (props.onModelsPlacement) {
-    watchModelsPlacement(
-      () => props.projectId,
-      () => {
-        if (!props.open || pendingPlan()) return undefined;
-        if (watch.problem() || failedPlan()) return "failed";
-        const result = watch.result();
-        if (!result) return undefined;
-        const count = visibleCount();
-        return {
-          count,
-          fitsModels:
-            count > idlePreview || (count === idlePreview && hasWindows()),
-          cached: result === visit().cached,
-        };
-      },
-      (projectId, place) => props.onModelsPlacement?.(projectId, place),
-    );
-  }
   const settingsHref = () =>
     `/?project=${encodeURIComponent(props.projectId)}&tab=settings#project-account-plan`;
   const href = () => usageHref("limits", { scope: props.projectId });
