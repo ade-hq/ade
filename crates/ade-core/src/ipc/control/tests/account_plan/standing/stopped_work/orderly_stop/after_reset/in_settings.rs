@@ -12,9 +12,6 @@ async fn a_task_at_a_limit_is_not_said_to_go_on_by_itself_where_the_settings_nam
         let mut team = team().await;
         let (role, _, limit) = at_its_limit(&mut team, "worker").await;
         allow(&mut team.owner, &role, "ade", &["reset"], 0).await;
-        // Room that is newer than adehq's own look ends the wait, and adehq can start the agent
-        // before the person does. So the room is written as read before that look.
-        let read_at = now();
         team.restarts().await;
         let looked_at = || {
             let waits = "SELECT checked_at FROM recovery_episodes
@@ -22,8 +19,11 @@ async fn a_task_at_a_limit_is_not_said_to_go_on_by_itself_where_the_settings_nam
             let db = team.core.db();
             db.query_row(waits, [], |row| row.get::<_, i64>(0)).ok()
         };
+        // The look keeps the time of the newest change that it saw, and only a later one wakes
+        // the wait. So the room is written as read at that time: adehq does not look again, and
+        // does not start the agent before the person does.
         let looked = wait("adehq's look at the limit", looked_at).await;
-        five_hour(&team.core, &team.pair.first, (2, far_reset()), read_at);
+        five_hour(&team.core, &team.pair.first, (2, far_reset()), looked);
         if let Some(names) = names {
             names.written(&team.core, &team.pair.first);
         }
@@ -35,6 +35,10 @@ async fn a_task_at_a_limit_is_not_said_to_go_on_by_itself_where_the_settings_nam
         })
         .await;
         assert_eq!(looked_at(), Some(looked), "{names:?}: adehq looked again");
+        let later = "SELECT count(*) FROM generations WHERE terminal_id = ?1 AND n > 1";
+        let terminal = [role.terminal["id"].as_str()];
+        let started = (team.core.db()).query_row(later, terminal, |row| row.get::<_, i64>(0));
+        assert_eq!(started.unwrap(), 0, "{names:?}: adehq started the agent");
         let args = json!({"role_id": role.id, "expect_generation": 1, "session": "resume",
             "grace_ms": 0, "account_id": team.pair.first.id});
         let answer = (team.owner)
