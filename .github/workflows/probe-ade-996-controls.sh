@@ -65,6 +65,6 @@ expect_red half-hour "$core::an_undated_codex_account_is_asked_once_per_half_hou
   'the next half-hour claim survives the restart'
 restore
 
-replace "$roles" 'if !recent {' 'if !recent && false {'
+replace "$roles" 'service.read_limits_after_stop(&account.account_id, since)' 'service.read_limits_for_start(&account.account_id)'
 expect_red ask-at-press "$core::a_manual_codex_resume_asks_for_room_at_the_press" \
   'the answer asked at the press releases the queued letter'
