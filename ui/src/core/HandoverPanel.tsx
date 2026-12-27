@@ -18,7 +18,11 @@ import {
 import type { JSX } from "@solidjs/web";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { RoleFieldRow } from "./RoleFieldRow";
-import { accountLimitLeft, previewLimitLeft } from "../accounts/limit-left";
+import {
+  accountLimitLeft,
+  hasAccountLimitDetail,
+  previewLimitLeft,
+} from "../accounts/limit-left";
 import { createMinuteClock } from "../team/stop";
 import { LocalServerField } from "./LocalServerField";
 import { createClientChoice } from "../clients/ClientChoice";
@@ -49,7 +53,6 @@ import {
   createUnnamedPress,
   isPaused,
   launchLine,
-  describeAccountLimit,
   limitDetails,
   previewAccountHint,
   overloadedLine,
@@ -1056,8 +1059,10 @@ export function HandoverPanel(props: {
                     showSelectedDescription
                     describeSelectedOption={(id) =>
                       !id ||
-                      describeAccountLimit(
+                      hasAccountLimitDetail(
                         accounts().find((row) => row.id === id),
+                        model(),
+                        limitNow(),
                       )
                     }
                     describedBy={

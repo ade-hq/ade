@@ -5,7 +5,11 @@ import type {
   Common_AccountLimitWindow,
 } from "../ipc/wire.generated";
 import { language, setLanguage, type Language } from "../strings";
-import { accountLimitLeft, previewLimitLeft } from "./limit-left";
+import {
+  accountLimitLeft,
+  hasAccountLimitDetail,
+  previewLimitLeft,
+} from "./limit-left";
 
 const now = new Date(2026, 11, 27, 15, 8).getTime();
 const reset = new Date(2026, 11, 31, 8).toISOString();
@@ -22,6 +26,16 @@ const window = (
   ...options,
 });
 
+const subscriptionSignIn: Common_Account["sign_in"] = {
+  state: "signed_in",
+  source: "vendor_status",
+  method: "claude.ai",
+  identity: null,
+  plan: null,
+  expires_at: null,
+  checked_at: null,
+};
+
 const account = (
   windows: Common_AccountLimitWindow[],
   options: Partial<Parameters<typeof accountLimitLeft>[0]> = {},
@@ -30,6 +44,7 @@ const account = (
   label: "Account B",
   client: "claude_code" as Common_Account["client"],
   kind: "subscription" as Common_Account["kind"],
+  sign_in: subscriptionSignIn,
   limits: {
     source: "claude_usage_control" as const,
     verdict: "room" as const,
@@ -48,16 +63,30 @@ const before = language();
 afterEach(() => useLanguage(before));
 
 describe("remaining quota in account choices", () => {
-  test("reports both known windows with the week first", () => {
+  test("puts the window with less quota left first, then the shorter window on ties", () => {
+    const shortReset = new Date(2026, 11, 27, 15, 45).toISOString();
+    const readings = [
+      account([
+        window("seven_day", 10),
+        window("five_hour", 99, { resets_at: shortReset }),
+      ]),
+      account([window("five_hour", 40), window("seven_day", 70)]),
+      account([window("seven_day", 10), window("five_hour", 10)]),
+    ];
+    const hints = () =>
+      readings.map((reading) => accountLimitLeft(reading, "", now));
     useLanguage("en");
-    const reading = account([window("five_hour", 40), window("seven_day", 10)]);
-    expect(accountLimitLeft(reading, "", now)).toBe(
-      "Left: week 90%, 5 hours 60%",
-    );
+    expect(hints()).toEqual([
+      "Left: 5 hours 1% (resets at\u00a015:45), week 90%",
+      "Left: week 30%, 5 hours 60%",
+      "Left: 5 hours 90%, week 90%",
+    ]);
     useLanguage("ru");
-    expect(accountLimitLeft(reading, "", now)).toBe(
-      "Осталось: неделя 90\u00a0%, 5 часов 60\u00a0%",
-    );
+    expect(hints()).toEqual([
+      "Осталось: 5 часов 1\u00a0% (сброс в\u00a015:45), неделя 90\u00a0%",
+      "Осталось: неделя 30\u00a0%, 5 часов 60\u00a0%",
+      "Осталось: 5 часов 90\u00a0%, неделя 90\u00a0%",
+    ]);
   });
 
   test("reports the single known window and distinguishes one percent from a fraction", () => {
@@ -76,14 +105,14 @@ describe("remaining quota in account choices", () => {
       window("five_hour", null, { reached: true, resets_at: reset }),
     ]);
     expect(accountLimitLeft(reading, "", now)).toBe(
-      "Limit reached, resets Dec 31 at 08:00",
+      "Limit reached, resets Dec 31 at\u00a008:00",
     );
     expect(accountLimitLeft(account([window("seven_day", 100)]), "", now)).toBe(
       "Limit reached",
     );
     useLanguage("ru");
     expect(accountLimitLeft(reading, "", now)).toBe(
-      "Лимит исчерпан, сброс 31 дек. в 08:00",
+      "Лимит исчерпан, сброс 31 дек. в\u00a008:00",
     );
   });
 
@@ -95,7 +124,18 @@ describe("remaining quota in account choices", () => {
       window("five_hour", 90, { resets_at: reset }),
     ]);
     expect(accountLimitLeft(reading, "", now)).toBe(
-      "Left: week 11%, 5 hours 10% (resets Dec 31 at 08:00)",
+      "Left: 5 hours 10% (resets Dec 31 at\u00a008:00), week 11%",
+    );
+  });
+
+  test("includes a reset when the displayed remainder rounds down to ten percent", () => {
+    useLanguage("en");
+    const reading = account([window("seven_day", 89.5, { resets_at: reset })]);
+    expect(accountLimitLeft(reading, "", now)).toBe(
+      "Left: week 10% (resets Dec 31 at\u00a008:00)",
+    );
+    expect(previewLimitLeft(reading, "", now)).toBe(
+      "Now: Account B, 10% of the week left, resets Dec 31 at\u00a008:00",
     );
   });
 
@@ -133,6 +173,56 @@ describe("remaining quota in account choices", () => {
     );
   });
 
+  test("dates only quota numbers and describes only known account details", () => {
+    useLanguage("en");
+    const saved = new Date(2026, 11, 27, 14, 7).getTime();
+    const expired = window("five_hour", 100, {
+      reached: true,
+      resets_at: new Date(now - 1).toISOString(),
+    });
+    const resetReading = account([expired], {}, saved);
+    const emptyReading = account([], {}, saved);
+    const reached = account(
+      [window("five_hour", null, { reached: true })],
+      {},
+      saved,
+    );
+    const modelReading = account(
+      [window("seven_day_scoped.1", 57, { model: "Fable" })],
+      {},
+      saved,
+    );
+    expect(accountLimitLeft(resetReading, "", now)).toBe(
+      "The limit has reset, waiting for new numbers",
+    );
+    expect(accountLimitLeft(emptyReading, "", now)).toBe("Limit unknown");
+    expect(previewLimitLeft(emptyReading, "", now)).toBe(
+      "Now: Account B, limit unknown",
+    );
+    expect(accountLimitLeft(reached, "", now)).toBe("Limit reached");
+    expect(hasAccountLimitDetail(resetReading, "", now)).toBe(true);
+    expect(hasAccountLimitDetail(emptyReading, "", now)).toBe(false);
+    expect(hasAccountLimitDetail(modelReading, "", now)).toBe(false);
+    expect(hasAccountLimitDetail(modelReading, "claude-fable-5-2", now)).toBe(
+      true,
+    );
+  });
+
+  test("reports billing by key when the stored subscription is signed in by key", () => {
+    const reading = account([window("seven_day", 10)], {
+      sign_in: { ...subscriptionSignIn, method: "api_key" },
+    });
+    const noReading = { ...reading, limits: null };
+    useLanguage("en");
+    expect(accountLimitLeft(reading, "", now)).toBe("Paid by API key");
+    expect(hasAccountLimitDetail(noReading, "", now)).toBe(true);
+    expect(previewLimitLeft(noReading, "", now)).toBe(
+      "Now: Account B, paid by API key",
+    );
+    useLanguage("ru");
+    expect(accountLimitLeft(reading, "", now)).toBe("Оплата по ключу");
+  });
+
   test("shows the saved quota for prepaid accounts or an unknown limit", () => {
     useLanguage("en");
     expect(
@@ -168,10 +258,10 @@ describe("remaining quota in account choices", () => {
       window("seven_day_scoped.1", 57, { model: "Fable" }),
     ]);
     expect(accountLimitLeft(reading, "claude-fable-5-2", now)).toBe(
-      "Left: week 90%, week (Fable) 43%",
+      "Left: week (Fable) 43%, week 90%",
     );
     expect(accountLimitLeft(reading, "fable", now)).toBe(
-      "Left: week 90%, week (Fable) 43%",
+      "Left: week (Fable) 43%, week 90%",
     );
     expect(accountLimitLeft(reading, "claude-opus-5-6", now)).toBe(
       "Left: week 90%",
@@ -189,7 +279,7 @@ describe("remaining quota in account choices", () => {
       { client: "antigravity" },
     );
     expect(accountLimitLeft(reading, "", now)).toBe(
-      "Left: week (Gemini) 80%, week (Claude and GPT) 20%",
+      "Left: week (Claude and GPT) 20%, week (Gemini) 80%",
     );
     expect(accountLimitLeft(reading, "gemini-4-neon-high", now)).toBe(
       "Left: week (Gemini) 80%",
@@ -224,14 +314,14 @@ describe("remaining quota in account choices", () => {
       readings.map((reading) => previewLimitLeft(reading, "", now));
     useLanguage("en");
     expect(previews()).toEqual([
-      "Now: Account B, left: week 90%, 5 hours 60%",
+      "Now: Account B, left: 5 hours 60%, week 90%",
       "Now: Account B, limit unknown",
       "Now: Account B, limit reached",
       "Now: Account B, paid by API key",
     ]);
     useLanguage("ru");
     expect(previews()).toEqual([
-      "Сейчас: Account B, осталось: неделя 90\u00a0%, 5 часов 60\u00a0%",
+      "Сейчас: Account B, осталось: 5 часов 60\u00a0%, неделя 90\u00a0%",
       "Сейчас: Account B, лимит неизвестен",
       "Сейчас: Account B, лимит исчерпан",
       "Сейчас: Account B, оплата по ключу",

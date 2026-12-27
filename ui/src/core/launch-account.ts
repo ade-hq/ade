@@ -3,7 +3,11 @@
 import { createEffect, createMemo, createSignal, type Signal } from "solid-js";
 import { modelName } from "../clients/model-name";
 import { clientFacts } from "../accounts/clients";
-import { accountLimitLeft, previewLimitLeft } from "../accounts/limit-left";
+import {
+  accountLimitLeft,
+  hasAccountLimitDetail,
+  previewLimitLeft,
+} from "../accounts/limit-left";
 import {
   labelsOf,
   leftReason,
@@ -378,9 +382,23 @@ export const limitDetails = (hint: string | undefined) => ({
   description: hint,
 });
 
-/** Only a saved reading or a known API-key route adds detail to the closed control. */
-export const describeAccountLimit = (account: Common_Account | undefined) =>
-  !!account && (account.kind === "api_key" || !!account.limits);
+const accountLimitModel = (
+  client: Common_AccountClient,
+  selection?: LaunchPair,
+) => (selection?.client === client ? (selection.model ?? "") : "");
+
+/** The closed control describes a named account's known quota or billing. */
+export const describeAccountLimit = (
+  account: Common_Account | undefined,
+  selection: LaunchPair,
+  now: number,
+) =>
+  !!account &&
+  hasAccountLimitDetail(
+    account,
+    accountLimitModel(account.client, selection),
+    now,
+  );
 
 /**
  * The accounts that a start form offers: the picked client's own, or those of every client under
@@ -394,7 +412,7 @@ export const accountOptions = (
 ) =>
   listed.map((account) => {
     const { id, label, client } = account;
-    const model = selection?.client === client ? (selection.model ?? "") : "";
+    const model = accountLimitModel(client, selection);
     const hint = accountLimitLeft(account, model, now);
     return {
       value: id,

@@ -1113,8 +1113,11 @@ export const en = {
       reached: "Limit reached",
       reachedWindow: (window: string) => `Limit reached (${window})`,
       reset: (iso: string, now: number) => {
-        const time = moment(iso, new Date(now));
-        return `resets ${atReady(time.replace(/,? (\d{2}:\d{2})$/, " at $1"))}`;
+        const time = moment(iso, new Date(now)).replace(
+          /,? (\d{2}:\d{2})$/,
+          " at $1",
+        );
+        return `resets ${atReady(time).replace(/at (?=\d{2}:\d{2}$)/, "at\u00a0")}`;
       },
       unknown: "Limit unknown",
       awaitingReading: "The limit has reset, waiting for new numbers",

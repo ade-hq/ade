@@ -1114,8 +1114,11 @@ export const ru: typeof en = {
       reached: "Лимит исчерпан",
       reachedWindow: (window: string) => `Лимит исчерпан (${window})`,
       reset: (iso: string, now: number) => {
-        const time = moment(iso, new Date(now));
-        return `сброс ${atReady(time.replace(/,? (\d{2}:\d{2})$/, " в $1"))}`;
+        const time = moment(iso, new Date(now)).replace(
+          /,? (\d{2}:\d{2})$/,
+          " в $1",
+        );
+        return `сброс ${atReady(time).replace(/в (?=\d{2}:\d{2}$)/, "в\u00a0")}`;
       },
       unknown: "Лимит неизвестен",
       awaitingReading: "Лимит сбросился, ждём новых данных",

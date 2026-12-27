@@ -1614,7 +1614,12 @@ export function StartForm(props: {
                     fullValueTitle
                     showSelectedDescription
                     describeSelectedOption={(id) =>
-                      !id || describeAccountLimit(pickedAccount())
+                      !id ||
+                      describeAccountLimit(
+                        pickedAccount(),
+                        { client: client(), model: named.model() },
+                        limitNow(),
+                      )
                     }
                     label={text.account}
                     describedBy={

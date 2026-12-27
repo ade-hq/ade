@@ -4,13 +4,16 @@ import type {
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { windowGroup, windowLength } from "../usage/texts";
+import { paidByKey } from "./clients";
 
 const minute = 60_000;
-const weekMinutes = 7 * 24 * 60;
+const dayMinutes = 24 * 60;
+const weekMinutes = 7 * dayMinutes;
+const fiveHourMinutes = 5 * 60;
 const text = strings.core.limitLeft;
 type LimitAccount = Pick<
   Common_Account,
-  "client" | "kind" | "label" | "limits"
+  "client" | "kind" | "label" | "limits" | "sign_in"
 >;
 
 const modelId = (name: string) =>
@@ -46,12 +49,12 @@ function period(window: Common_AccountLimitWindow): string {
   const name = window.name.split(".").at(-1) ?? window.name;
   if (isWeek(window)) return text.week;
   if (
-    window.window_minutes === 300 ||
+    window.window_minutes === fiveHourMinutes ||
     name === "five_hour" ||
     name === "session"
   )
     return text.fiveHours;
-  if (window.window_minutes === 1_440 || name === "daily") return text.day;
+  if (window.window_minutes === dayMinutes || name === "daily") return text.day;
   if (name === "monthly") return text.month;
   if (name === "quota" || name === "spend_limit")
     return strings.usage.limits.names[name].toLowerCase();
@@ -68,6 +71,25 @@ function isWeek(window: Common_AccountLimitWindow): boolean {
   );
 }
 
+function duration(window: Common_AccountLimitWindow): number {
+  if (window.window_minutes !== null) return window.window_minutes;
+  if (isWeek(window)) return weekMinutes;
+  switch (window.name.split(".").at(-1)) {
+    case "five_hour":
+    case "session":
+      return fiveHourMinutes;
+    case "daily":
+      return dayMinutes;
+    case "monthly":
+      return 30 * dayMinutes;
+    default:
+      return Number.MAX_SAFE_INTEGER;
+  }
+}
+
+const remainingPercent = (window: Common_AccountLimitWindow) =>
+  window.reached ? 0 : Math.max(0, 100 - (window.used_percent ?? 100));
+
 function windowLabel(window: Common_AccountLimitWindow): string {
   const name = period(window);
   const scope = window.model ?? windowGroup(window.name);
@@ -79,10 +101,10 @@ function limitLeft(
   model: string,
   now: number,
   preview = false,
-): string {
-  if (account.kind === "api_key") return text.apiKey;
+): string | undefined {
+  if (account.kind === "api_key" || paidByKey(account)) return text.apiKey;
   const reading = account.limits;
-  if (!reading) return text.unknown;
+  if (!reading) return undefined;
 
   const relevantWindows = reading.windows.filter((window) =>
     relevant(account, window, model),
@@ -92,14 +114,17 @@ function limitLeft(
   );
   const measured = current
     .filter(({ reached, used_percent }) => reached || used_percent !== null)
-    .sort((a, b) => Number(isWeek(b)) - Number(isWeek(a)));
+    .sort(
+      (a, b) =>
+        remainingPercent(a) - remainingPercent(b) || duration(a) - duration(b),
+    );
   const reached: string[] = [];
   const left: string[] = [];
   let previewWeek: string | undefined;
   for (const window of measured) {
     const reset = window.resets_at ? text.reset(window.resets_at, now) : "";
-    const used = window.used_percent ?? 100;
-    if (window.reached || used >= 100) {
+    const remaining = remainingPercent(window);
+    if (remaining === 0) {
       const scoped =
         measured.length > 1 || window.model || windowGroup(window.name);
       const line = scoped
@@ -109,37 +134,44 @@ function limitLeft(
       continue;
     }
 
-    const remaining = 100 - used;
+    const displayedRemaining = Math.floor(remaining);
+    const lowReset = displayedRemaining <= 10 ? reset : "";
     if (
       preview &&
       measured.length === 1 &&
       isWeek(window) &&
       !window.model &&
       !windowGroup(window.name) &&
-      remaining >= 1
+      displayedRemaining >= 1
     ) {
-      const line = text.weekLeft(100 - Math.floor(remaining));
-      previewWeek = remaining <= 10 && reset ? `${line}, ${reset}` : line;
+      const line = text.weekLeft(100 - displayedRemaining);
+      previewWeek = lowReset ? `${line}, ${lowReset}` : line;
       continue;
     }
     const value =
-      remaining < 1
+      displayedRemaining < 1
         ? text.lessThanOne
-        : strings.percentOf(Math.floor(remaining));
+        : strings.percentOf(displayedRemaining);
     const line = `${windowLabel(window)} ${value}`;
-    left.push(remaining <= 10 && reset ? `${line} (${reset})` : line);
+    left.push(lowReset ? `${line} (${lowReset})` : line);
   }
 
   const awaitingReading = relevantWindows.length > 0 && current.length === 0;
   const leftLine =
     previewWeek ?? (left.length ? text.left(left.join(", ")) : undefined);
-  const line =
-    [...reached, leftLine].filter(Boolean).join(" · ") ||
-    (awaitingReading ? text.awaitingReading : text.unknown);
-  return now - Date.parse(reading.read_at) > 60 * minute
+  const line = [...reached, leftLine].filter(Boolean).join(" · ");
+  if (!line) return awaitingReading ? text.awaitingReading : undefined;
+  return leftLine && now - Date.parse(reading.read_at) > 60 * minute
     ? text.asOf(line, reading.read_at, now)
     : line;
 }
+
+/** Only known quota or billing detail describes the closed account field. */
+export const hasAccountLimitDetail = (
+  account: LimitAccount | undefined,
+  model: string,
+  now: number,
+): boolean => !!account && limitLeft(account, model, now) !== undefined;
 
 /** Vendor quota from the saved reading. This does not decide admission. */
 export function accountLimitLeft(
@@ -147,7 +179,7 @@ export function accountLimitLeft(
   model: string,
   now: number,
 ): string {
-  return limitLeft(account, model, now);
+  return limitLeft(account, model, now) ?? text.unknown;
 }
 
 /** The same stored reading, for the account already named by the launch preview. */
@@ -156,7 +188,7 @@ export function previewLimitLeft(
   model: string,
   now: number,
 ): string {
-  const line = limitLeft(account, model, now, true);
+  const line = limitLeft(account, model, now, true) ?? text.unknown;
   return text.now(
     account.label,
     line.charAt(0).toLocaleLowerCase(strings.locale) + line.slice(1),
