@@ -366,3 +366,30 @@ async fn a_new_possible_answer_does_not_stop_a_working_claude_agent() {
     );
     assert_no_launch(&core);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unpressed_plan_does_not_read_a_held_account_before_the_free_one() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = with_extra_usage().await;
+    let (mut caller, args) = plan_start(&core, &mut owner, &pair, false).await;
+    let good = Account::register(&core, &mut owner, "free", AccountClient::ClaudeCode, false).await;
+    extra_usage_for(&vendor, &mut owner, &good, false).await;
+    crate::ipc::control::tests::account_plan::holds::write_hold(
+        &store(&core),
+        &pair.second.id,
+        now() + HOUR_MS,
+    );
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.second, None), (&good, None)],
+        &[],
+        false,
+    );
+    let before = vendor.asked_of(&pair.second);
+    let answer = caller.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_eq!(vendor.asked_of(&pair.second), before, "{answer}");
+    assert_account(ok(&answer), &good);
+}
