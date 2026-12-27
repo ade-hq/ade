@@ -478,19 +478,46 @@ pub(super) fn prompt_gate_stop(
             .and_then(parse_limit_timestamp)
     });
     let window = reading
-        .into_iter()
-        .flat_map(|reading| &reading.windows)
-        .find(|window| {
-            resets_at.is_some()
-                && window.resets_at.as_deref().and_then(parse_limit_timestamp) == resets_at
-        });
+        .zip(resets_at)
+        .and_then(|(reading, reset)| prompt_reset_window(reading, reset, adapter.binding.client));
     crate::wire::accounts::AccountGateStop {
         gate: crate::wire::accounts::LimitGateKind::VendorLimit,
         limit_percent: 100,
         percent: None,
-        window: window.map(|window| window.name.clone()),
+        window: window.map(str::to_owned),
         resets_at: resets_at.map(crate::supervisor::timestamp),
     }
+}
+
+pub(super) fn prompt_reset_window(
+    reading: &AccountLimitReading,
+    reset: i64,
+    client: AccountClient,
+) -> Option<&str> {
+    let windows = reading.windows.iter().filter_map(|window| {
+        if client == AccountClient::ClaudeCode
+            && !matches!(window.name.as_str(), "five_hour" | "seven_day")
+        {
+            return None;
+        }
+        let end = window
+            .resets_at
+            .as_deref()
+            .and_then(parse_limit_timestamp)?;
+        Some((window.name.as_str(), end.abs_diff(reset)))
+    });
+    if let Some((name, _)) = windows.clone().find(|(_, difference)| *difference == 0) {
+        return Some(name);
+    }
+    if client != AccountClient::ClaudeCode {
+        return None;
+    }
+    windows
+        .filter(|(_, difference)| {
+            *difference < super::gates::RESET_WINDOW_TOLERANCE_MS.unsigned_abs()
+        })
+        .min_by_key(|(_, difference)| *difference)
+        .map(|(name, _)| name)
 }
 
 /// A Qwen Code session idle at the limit (accounts.md 5.2): the subscription's 402 stopped it
@@ -673,8 +700,8 @@ impl Manager {
             else {
                 return Ok(false);
             };
-            if let ManagedBoundary::Failback { revision, .. } = &boundary
-                && plan.revision() != *revision
+            if let ManagedBoundary::Failback { checked_return, .. } = &boundary
+                && plan.revision() != checked_return.revision
             {
                 return Ok(false);
             }
@@ -728,8 +755,8 @@ impl Manager {
             let from = source.account_id.as_str();
             let request = match &boundary {
                 ManagedBoundary::Gate(_) => managed_plan::successor(&db, &role, kind, from)?,
-                ManagedBoundary::Failback { account, left, .. } => {
-                    let to = (account.as_str(), *left);
+                ManagedBoundary::Failback { checked_return, .. } => {
+                    let to = (checked_return.account.as_str(), checked_return.left);
                     let back = managed_plan::failback(&db, &plan, &role, kind, from, to)?;
                     let Some((request, others)) = back else {
                         return Ok(false);
@@ -755,7 +782,21 @@ impl Manager {
                 (excluded.clone(), Some(asked.clone())),
             ) {
                 Ok(pick) => Arc::new(pick),
-                Err(cause) if cause.code == ErrorCode::NoAccount && !at_limit => return Ok(false),
+                Err(cause) if cause.code == ErrorCode::NoAccount && !at_limit => {
+                    if let ManagedBoundary::Failback { checked_return, .. } = &boundary {
+                        let db = store.lock().expect("store poisoned");
+                        let reason = super::gates::refusal(&cause, &checked_return.account);
+                        self.show_return_refusal(
+                            service,
+                            &db,
+                            &session,
+                            generation,
+                            checked_return,
+                            reason,
+                        );
+                    }
+                    return Ok(false);
+                }
                 Err(cause) => {
                     let mut skipped = Vec::new();
                     managed_plan::move_skips(&cause, &excluded, &waited, &mut skipped);
@@ -826,9 +867,22 @@ impl Manager {
                 }
             };
             let candidate = &pick.selected.account_id;
-            if let ManagedBoundary::Failback { account, .. } = &boundary
-                && candidate != account
+            if let ManagedBoundary::Failback { checked_return, .. } = &boundary
+                && candidate != &checked_return.account
             {
+                let db = store.lock().expect("store poisoned");
+                let reason = pick
+                    .return_skip(&checked_return.account)
+                    .filter(|skip| skip.reason != MoveSkipReason::Unavailable)
+                    .map(|skip| super::gates::blocked(skip.reason, skip.until));
+                self.show_return_refusal(
+                    service,
+                    &db,
+                    &session,
+                    generation,
+                    checked_return,
+                    reason,
+                );
                 return Ok(false);
             }
             // Without the package an agent that still runs stays where it is.
@@ -859,12 +913,12 @@ impl Manager {
             });
             // The agent runs well where it is, and its session can still go back later. A new one
             // there would leave the conversation behind.
-            if let (ManagedBoundary::Failback { left, revision, .. }, Some(Err(cause))) =
+            if let (ManagedBoundary::Failback { checked_return, .. }, Some(Err(cause))) =
                 (&boundary, &admitted)
                 && cause.code != ErrorCode::MoveNotSupported
             {
                 let here = (generation, source.account_id.as_str());
-                self.return_later(service, store, &session, here, (*left, *revision, cause))?;
+                self.return_later(service, store, &session, here, checked_return, cause)?;
                 return Ok(false);
             }
             // A new session there would go by the stored sign-in, which does not speak for a client
@@ -914,12 +968,12 @@ impl Manager {
                 }
                 // The agent still stands: the new one could not start there, or a person or a turn
                 // came first.
-                if let (ManagedBoundary::Failback { left, revision, .. }, Err(cause)) =
+                if let (ManagedBoundary::Failback { checked_return, .. }, Err(cause)) =
                     (&boundary, &result)
                     && super::handovers::may_pass(cause)
                 {
                     let here = (generation, source.account_id.as_str());
-                    self.return_later(service, store, &session, here, (*left, *revision, cause))?;
+                    self.return_later(service, store, &session, here, checked_return, cause)?;
                     return Ok(false);
                 }
                 if at_limit
@@ -2096,11 +2150,8 @@ impl Manager {
 pub(super) enum ManagedBoundary {
     Gate(Apart),
     Failback {
-        account: String,
-        /// The generation that left the account.
-        left: u64,
+        checked_return: super::gates::Failback,
         input: Option<i64>,
-        revision: crate::store::account_plan::AccountPlanRevision,
     },
 }
 
