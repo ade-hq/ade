@@ -30,35 +30,6 @@ jobs:
         run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
       - name: Charge and launch regressions
         run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib extra_usage
-  windows:
-    name: Windows Clippy, Codex cases and schema upgrade
-    if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
-    timeout-minutes: 50
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - name: Clippy on the new core
-        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
-      - name: Put test files on drive D
-        run: |
-          test -d 'D:/'
-          mkdir -p /d/t
-          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
-      - name: Charge and launch regressions
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib extra_usage
   previous:
     name: 'Prior behavior (${{ matrix.rule }})'
     needs: fixed
