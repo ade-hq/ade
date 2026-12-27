@@ -469,6 +469,134 @@ async fn a_subscription_whose_client_is_signed_in_with_a_key_is_no_unchecked_one
     assert_no_launch(&core);
 }
 
+/// The client names this way of signing in from here on, and the account is stored with it.
+pub(super) async fn signed_in_with(
+    core: &Core,
+    owner: &mut Client,
+    account: &Account,
+    method: Option<&str>,
+) {
+    fs::write(account.home.join("auth-method"), method.unwrap_or("untold")).unwrap();
+    // The check that the registration asked for ends first, or its answer would come over this.
+    let check = json!({"account_id":account.id});
+    ok(&owner.req("account.check_sign_in", check).await);
+    let told = "UPDATE accounts SET sign_in = json_patch(sign_in,
+        json_object('state', 'signed_in', 'method', ?2)) WHERE id = ?1";
+    let store = core.service().store_handle().unwrap();
+    let _held = store.lock().unwrap();
+    let changed = core.db().execute(told, params![account.id, method]);
+    assert_eq!(changed.unwrap(), 1);
+}
+
+/// Event: the only subscription is signed in with a token of `claude setup-token`, and nobody has said
+/// whether it can charge extra. A start that names nobody must not spend there, whoever asks for it,
+/// and the person who pressed is told which account to choose.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_token_that_nobody_answered_for_starts_only_by_its_name() {
+    let mut came = Vec::new();
+    for read in [false, true] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let only = connected(&core, &mut owner, "only").await;
+        if read {
+            only.reading(&core, 20, now() + 3_600_000);
+        }
+        works_on_all(&core, &project);
+        signed_in_with(&core, &mut owner, &only, Some("oauth_token")).await;
+
+        let next = shown(&core, &project).await;
+        println!("a reading {read}, the form: {next}");
+        let named = next["next"]["account_id"].as_str().is_some();
+        came.push((read, "the form", named, next["reason"].clone()));
+        let pressed = start_as(&mut owner, &project, "worker").await;
+        println!("a reading {read}, a person: {pressed}");
+        let error = &pressed["error"];
+        came.push((
+            read,
+            "a person",
+            pressed["ok"] == true,
+            error["code"].clone(),
+        ));
+        if pressed["ok"] == true {
+            last_launch(&core);
+        } else {
+            assert_eq!(error["details"]["by_hand"], only.id, "{pressed}");
+        }
+
+        // Named by the person it starts, and stays theirs.
+        let (pm, process) = core
+            .launch(&mut owner, &project, &only.id, "pm", "pm")
+            .await;
+        assert_account(&pm, &only);
+        assert_home(&process, &only);
+        assert_eq!(person_choice(&core, &pm), Some(only.id.clone()));
+
+        // The agent there asks nobody for a consent that would open the account to all.
+        let (mut pm, _) = core.capability(&process).await;
+        let asked = start_as(&mut pm, &project, "other").await;
+        println!("a reading {read}, an agent: {asked}");
+        came.push((
+            read,
+            "an agent",
+            asked["ok"] == true,
+            asked["error"]["code"].clone(),
+        ));
+        assert_no_launch(&core);
+
+        // One beside it takes the start: by a plan, or before its first check.
+        let open = unchecked(&core, &mut owner, "open").await;
+        for (key, method) in [("by-a-plan", Some("claude.ai")), ("not-checked", None)] {
+            signed_in_with(&core, &mut owner, &open, method).await;
+            let response = start_as(&mut owner, &project, key).await;
+            assert_account(ok(&response), &open);
+            assert_home(&last_launch(&core), &open);
+        }
+    }
+    // Every row is told, so that none hides another.
+    let expected = |read| {
+        [
+            (read, "the form", false, json!("metered")),
+            (read, "a person", false, json!("no_account")),
+            (read, "an agent", false, json!("no_account")),
+        ]
+    };
+    assert_eq!(
+        came,
+        [expected(false), expected(true)].concat(),
+        "a reading, who asks, whether the token is taken, the reason"
+    );
+}
+
+/// Event: a person works on a subscription that adehq chose, and signs in there with a token. Their
+/// session goes on, and a new one waits for the account's name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_goes_on_where_a_token_came_after_its_start() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let only = unchecked(&core, &mut owner, "only").await;
+    works_on_all(&core, &project);
+    let role = Working::start(&core, &mut owner, &project, None, &only).await;
+    assert_eq!(person_choice(&core, &role.started), None);
+    signed_in_with(&core, &mut owner, &only, Some("oauth_token")).await;
+
+    let refused = role.relaunch(&mut owner, 1, json!({"session":"new"})).await;
+    let error = &refused["error"];
+    assert_eq!(error["code"], "no_account", "a new session: {refused}");
+    assert_eq!(error["details"]["by_hand"], only.id, "{refused}");
+    role.assert_untouched(&core, 1);
+
+    let same = role
+        .relaunch(&mut owner, 1, json!({"session":"resume"}))
+        .await;
+    assert_eq!(same["ok"], true, "the same session: {same}");
+    assert_account(ok(&same), &only);
+    let launch = last_launch(&core);
+    assert_home(&launch, &only);
+    assert_eq!(launch.session, role.launch.session);
+}
+
 /// Event: an agent works on the only unchecked subscription until its limit. The page must not
 /// offer a start that the core refuses, and says when it can go.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

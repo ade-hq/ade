@@ -679,7 +679,8 @@ impl Press {
         let store = db.lock().expect("store poisoned");
         let project = (self.role.project_id.as_str(), plan);
         let clients = (bound, Some(self.role.client));
-        let found = super::unchecked_account(service, &store, project, kind, clients)?;
+        let own = source.map(|source| source.account_id.as_str());
+        let found = super::unchecked_account(service, &store, project, kind, clients, own)?;
         let Some(source) = source else {
             return Ok(found);
         };

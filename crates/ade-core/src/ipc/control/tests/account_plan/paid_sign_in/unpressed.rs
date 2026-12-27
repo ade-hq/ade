@@ -393,8 +393,8 @@ async fn a_lead_starts_nobody_on_the_token_of_another_account() {
 }
 
 /// Event: the same lead, and extra charges are possible on its account, or nobody has said yet
-/// whether they are. Its press starts nobody. Where nobody has said it of any account, the person is
-/// asked first, as for an account without a token.
+/// whether they are. Its press starts nobody, and the person is not asked to open the token to it. Of
+/// the other account, used up and open too, the lead hears when it has room again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lead_on_a_token_starts_nobody_where_extra_charges_are_not_ruled_out() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
@@ -417,9 +417,6 @@ async fn a_lead_on_a_token_starts_nobody_where_extra_charges_are_not_ruled_out()
         let started = case.core.launches.try_recv().is_ok();
         let code = answer["error"]["code"].as_str().unwrap_or("started");
         came.push((overage, of_the_other, code.to_owned(), started));
-        if code == "approval_required" {
-            assert_eq!(reasons(&answer), json!(["overage_account"]), "{answer}");
-        }
 
         // It was the word on extra charges alone that refused.
         stands(&case.core, &case.own, TOKEN);
@@ -434,7 +431,7 @@ async fn a_lead_on_a_token_starts_nobody_where_extra_charges_are_not_ruled_out()
     let expected = [
         ("possible", "none", "no_account".to_owned(), false),
         ("unknown", "none", "no_account".to_owned(), false),
-        ("unknown", "unknown", "approval_required".to_owned(), false),
+        ("unknown", "unknown", "account_unusable".to_owned(), false),
     ];
     assert_eq!(came, expected, "the lead's account, the other, the answer");
 }
