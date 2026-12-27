@@ -441,6 +441,7 @@ export const ru: typeof en = {
       },
     },
     connecting: "Подключаемся к ядру adehq…",
+    waitingForPreviousCore: "Ждём, пока закроется прежний adehq…",
     /** One browser holds one connection: another window has it (ADE-748). */
     elsewhere: {
       line: "adehq открыт в другом окне. Здесь данные не обновляются.",
@@ -1007,6 +1008,9 @@ export const ru: typeof en = {
       confirmRestart: "Да, перезапустить",
       cancel: "Отмена",
       restarting: "Перезапускаем ядро и ждём новое…",
+      waitingForSignIn: (client: string) =>
+        `Агенты остановлены. Ждём, пока ${client} закончит проверку входа, это до 35 секунд.`,
+      waitingForExit: "Агенты остановлены. Ждём, пока закроется ядро…",
       development:
         "Это окно из сборки для разработки и работает с установленным ядром. Перезапускать ядро отсюда не нужно.",
       reopen:

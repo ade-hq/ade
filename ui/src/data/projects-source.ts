@@ -12,6 +12,7 @@ import {
   stoppedByPlan,
 } from "../core/moves";
 import type { StoreStartup } from "../core/store-diagnostics";
+import type { ShutdownReady } from "../ipc/carriers";
 import type { CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import type {
@@ -433,6 +434,7 @@ export interface CoreActions {
     | import("../ipc/wire.generated").Session_SandboxAvailability["worktree"]
     | undefined;
   connection(): CoreConnection;
+  waitingForPreviousCore(): boolean;
   localModels(): Promise<Result<"local_models.get">>;
   localModelsAction(
     args: Args<"local_models.action">,
@@ -478,6 +480,7 @@ export interface CoreActions {
   buildCheck(): BuildCheck | null;
   /** The restart the owner started, kept across the old core's disconnect. */
   restart(): RestartState;
+  shutdownReady(): ShutdownReady | null;
   /** Reads the sibling core and a fresh terminal count, then asks. */
   requestRestart(): Promise<void>;
   /** Stops the core, starts its replacement and waits for its `welcome`. */

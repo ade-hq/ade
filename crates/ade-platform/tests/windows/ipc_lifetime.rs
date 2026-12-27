@@ -11,6 +11,7 @@ mod suite;
 #[path = "acl.rs"]
 mod acl;
 
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,9 @@ use std::process::{Command, Stdio};
 use std::ptr::null;
 use std::time::{Duration, Instant};
 
+use ade_platform::ShutdownReady;
 use ade_platform::portable::core_task::{self, RegisteredTask};
+use ade_platform::portable::names::INSTANCE_FILE;
 use ade_platform::portable::names::{STOP_EVENT_PREFIX, WINDOWS_TEST_TASK_PREFIX};
 use ade_platform::portable::win_cmdline;
 use ade_platform::{
@@ -39,6 +42,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_GENERIC_READ, FILE_GENERIC_WRITE, OPEN_EXISTING, READ_CONTROL,
     SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
+use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -59,6 +63,134 @@ crate::contract_group!(lifetime, crate::suite::harness::native, lifetime:
     instance_second_refused, instance_released_on_kill, instance_record,
     lifetime_stop_request, lifetime_stop_graceful_then_forced, lifetime_stop_budget,
     lifetime_stop_wrong_identity, lifetime_stop_and_hold);
+
+fn publish_while_record_is_open<T>(
+    reader: &Platform,
+    path: &Path,
+    share_delete: bool,
+    publish: impl FnOnce() -> T,
+) -> T {
+    let hold = Duration::from_millis(50);
+    std::thread::scope(|scope| {
+        let (opened, started) = std::sync::mpsc::sync_channel(0);
+        scope.spawn(move || {
+            let file = if share_delete {
+                std::fs::File::open(path)
+            } else {
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                    .open(path)
+            }
+            .expect("open the old core.instance for reading");
+            opened.send(()).expect("start the publication");
+            std::thread::sleep(hold);
+            drop(file);
+        });
+        started.recv().expect("the reader holds core.instance");
+        scope.spawn(move || {
+            let until = Instant::now() + hold;
+            loop {
+                reader
+                    .lifetime
+                    .running()
+                    .expect("poll the record as adehq does");
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                std::thread::sleep(left.min(Duration::from_millis(20)));
+            }
+        });
+        publish()
+    })
+}
+
+fn instance_publications_with_reader(env: &Env, share_delete: bool) {
+    let reader = env.restart();
+    let lifetime = &env.platform.lifetime;
+    let rendezvous = env.platform.paths.rendezvous().expect("rendezvous");
+    let record = rendezvous.runtime_dir.join(INSTANCE_FILE);
+    let mut failures = Vec::new();
+
+    let old = lifetime.acquire_instance().expect("first core lock");
+    old.set_phase(InstancePhase::Serving).expect("serving");
+    let stopped = publish_while_record_is_open(&reader, &record, share_delete, || {
+        old.set_phase(InstancePhase::Stopping)
+    });
+    if let Err(error) = stopped {
+        failures.push(format!("set_phase(Stopping): {error}"));
+        // Establish Stopping without the reader so shutdown_ready is tried independently.
+        old.set_phase(InstancePhase::Stopping)
+            .expect("stopping without a reader");
+    } else {
+        let seen = reader.lifetime.running().unwrap().unwrap();
+        assert_eq!(seen.phase, InstancePhase::Stopping);
+    }
+
+    let status = ShutdownReady {
+        held_client: Some("claude_code".into()),
+    };
+    let ready = publish_while_record_is_open(&reader, &record, share_delete, || {
+        old.set_shutdown_ready(status.clone())
+    });
+    if let Err(error) = ready {
+        failures.push(format!("set_shutdown_ready: {error}"));
+    } else {
+        let seen = reader.lifetime.running().unwrap().unwrap();
+        assert_eq!(seen.phase, InstancePhase::Stopping);
+        assert_eq!(seen.shutdown_ready, Some(status));
+    }
+    drop(old);
+
+    let CoreStart::Serving(old) = env.start_core(false, None) else {
+        panic!("the predecessor core did not start");
+    };
+    env.kill_core(&old);
+    assert!(env.core_exited(&old, WAIT), "the predecessor core exited");
+    assert!(reader.lifetime.running().unwrap().is_none());
+    let next = env.restart();
+    let started = publish_while_record_is_open(&reader, &record, share_delete, || {
+        next.lifetime.acquire_instance()
+    });
+    match started {
+        Err(error) => failures.push(format!("next core first record: {error}")),
+        Ok(guard) => {
+            let seen = reader.lifetime.running().unwrap().unwrap();
+            assert_eq!(&seen, guard.record());
+            assert_ne!(seen.process.pid, old.pid);
+            assert_eq!(seen.phase, InstancePhase::Starting);
+            assert!(seen.shutdown_ready.is_none());
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "instance publication failed:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn ade_971_windows_instance_publications_with_ade_reader() {
+    bounded(
+        "ade_971_windows_instance_publications_with_ade_reader",
+        || {
+            let env = native("ade_971_windows_instance_publications_with_ade_reader");
+            instance_publications_with_reader(&env, true);
+        },
+    );
+}
+
+#[test]
+fn ade_971_windows_instance_publications_with_delete_denied() {
+    bounded(
+        "ade_971_windows_instance_publications_with_delete_denied",
+        || {
+            let env = native("ade_971_windows_instance_publications_with_delete_denied");
+            instance_publications_with_reader(&env, false);
+        },
+    );
+}
 
 fn pipe_name(endpoint: &EndpointAddress) -> String {
     match endpoint {

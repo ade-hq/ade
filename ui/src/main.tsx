@@ -70,9 +70,9 @@ function coreSourceFor(): CoreSource | null {
   if (choice !== "core") return null;
   if (desktop)
     return createCoreSource({
-      connect: () =>
+      connect: (_early, waiting) =>
         CoreClient.connect(
-          desktopCarrier(),
+          desktopCarrier(waiting),
           undefined,
           undefined,
           recordRequest,
