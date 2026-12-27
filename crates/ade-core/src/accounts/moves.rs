@@ -59,6 +59,22 @@ impl Payers {
         self.settings.as_ref() == Some(payer) || self.sign_in.as_ref() == Some(payer)
     }
 
+    /// What has the person's word as an agent begins on it. A client that names a key beside one of the
+    /// settings means that one, so its answer has no word of its own for the time after it.
+    pub(crate) fn at_start(mut self) -> Self {
+        if self.settings_name_the_sign_in() {
+            self.sign_in = None;
+        }
+        self
+    }
+
+    /// Whether the settings name a key or a token. Behind an address or an unreadable file the sign-in
+    /// counts for itself.
+    fn settings_name_the_sign_in(&self) -> bool {
+        use PaidElsewhereKind::{Address, Unreadable};
+        (self.settings.as_ref()).is_some_and(|named| !matches!(named.kind, Address | Unreadable))
+    }
+
     /// The one to name first.
     pub(crate) fn first(&self) -> Option<PaidElsewhere> {
         self.settings.clone().or_else(|| self.sign_in.clone())
@@ -85,14 +101,10 @@ impl Payers {
 
     /// What of this is not in `agreed`: of the settings the same kind, by the same file or variable. Of
     /// a key that took the place of another one nothing is seen, since none is read. While the settings
-    /// name an agreed key or token, the client that names one means that. Behind an address or an
-    /// unreadable file the sign-in counts for itself.
+    /// name an agreed key or token, the client that names one means that.
     pub(crate) fn without_a_word(&self, agreed: &Self) -> Self {
-        use PaidElsewhereKind::{Address, Unreadable};
         let known = self.settings == agreed.settings;
-        let meant = known
-            && (self.settings.as_ref())
-                .is_some_and(|named| !matches!(named.kind, Address | Unreadable));
+        let meant = known && self.settings_name_the_sign_in();
         Self {
             settings: self.settings.clone().filter(|_| !known),
             sign_in: (self.sign_in.clone()).filter(|_| !meant && self.sign_in != agreed.sign_in),

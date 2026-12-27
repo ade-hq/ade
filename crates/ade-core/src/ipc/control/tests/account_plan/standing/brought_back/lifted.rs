@@ -268,6 +268,44 @@ async fn a_stored_key_does_not_hide_the_key_of_the_settings() {
     }
 }
 
+/// Events: the agent was started where the settings name a key, and the client says that it signed in
+/// with one, which means the same. Its letters come. Then the settings name none any more and the client
+/// still names a key. Nobody was asked about that one, so the next letter waits for the person.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_start_on_a_key_of_the_settings_is_no_word_for_the_one_of_the_client() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let file = Names::Key.written(&core, &pair.first);
+    client_names(&vendor, &mut owner, &pair, "api_key").await;
+    let role = at_rest(&core, &mut owner, &pair).await;
+    let mut open = waits(&core, &role, 20_000).await;
+    later(&core, 2 * MINUTE);
+    letter(&core, &pair, &role);
+    let answer = in_time(&mut open, "the letter on the key of the start").await;
+    assert_eq!(ok(&answer)["state"], "met", "on both keys: {answer}");
+    assert_eq!(held(&core, &role).await, Value::Null, "on both keys");
+    wait("the first letter to be delivered", || {
+        (queued(&core, &role) == 0).then_some(())
+    })
+    .await;
+
+    let mut open = waits(&core, &role, 20_000).await;
+    fs::remove_file(&file).unwrap();
+    later(&core, 2 * MINUTE);
+    letter(&core, &pair, &role);
+    some_looks().await;
+    assert!(
+        still_open(&core, &role),
+        "the key of the client passed for the one of the settings"
+    );
+    assert_eq!(queued(&core, &role), 1, "the letter was handed over");
+    let next = held(&core, &role).await;
+    let named = &next["paid_elsewhere"];
+    assert_eq!(named["kind"], "key", "the key of the client: {next}");
+    ok(&press(&core, &role, &next).await);
+    let answer = in_time(&mut open, "the letter after the press").await;
+    assert_eq!(ok(&answer)["state"], "met", "after the press: {answer}");
+}
+
 /// Events: the client does not say who pays, and the tab says so. Then somebody signs in with a key. The
 /// person was asked about the sign-in before that, so the button of that line lets nothing through and
 /// the line is gone. The client is asked about the new one, and names the key.

@@ -126,7 +126,7 @@ impl Payer {
         cwd: &Path,
     ) -> Self {
         let account = account.and_then(|id| store.account(id).ok().flatten());
-        let agreed = account.map(|row| payers(service, &row, cwd));
+        let agreed = account.map(|row| payers(service, &row, cwd).at_start());
         Self {
             read: Mutex::new(Read {
                 agreed: agreed.unwrap_or_default(),
