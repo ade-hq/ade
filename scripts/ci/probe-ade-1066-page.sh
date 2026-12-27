@@ -12,12 +12,12 @@ browser() {
   return $status
 }
 echo "=== UNIT"
-CI=1 bun run test:ui src/core src/waiting src/ipc || failed=1
+CI=1 bun run test:ui src/core src/waiting src/ipc src/terminal || failed=1
 echo "=== THE FILE"
-browser --project=webkit --project=chromium ui/e2e/letters-held.spec.ts || failed=1
+browser --project=webkit --project=chromium ui/e2e/letters-held.spec.ts ui/e2e/payer-changed.spec.ts || failed=1
 echo "=== THE NEIGHBOURS"
 browser --project=webkit --project=chromium ui/e2e/limit-reset.spec.ts ui/e2e/limit-room.spec.ts ui/e2e/payer-unknown.spec.ts ui/e2e/agent-hook-status.spec.ts || failed=1
-find . -path ./node_modules -prune -o -path ./frames -prune -o -name 'letters-held-*.png' -print | while read -r shot; do
+find . -path ./node_modules -prune -o -path ./frames -prune -o \( -name 'letters-held-*.png' -o -name 'payer-changed-*.png' \) -print | while read -r shot; do
   case $shot in *webkit*) by=webkit ;; *) by=chromium ;; esac
   cp "$shot" "frames/$by-$(basename "$shot")"
 done
@@ -33,7 +33,7 @@ open(name, "w", encoding="utf8").write(text.replace(old, new))
 PY
   echo "=== HALF $1"; git diff -U0 -- ui/src | grep '^[-+@]'
   bun run build > build.log 2>&1 || { tail -30 build.log; exit 1; }
-  browser --project=webkit --project=chromium ui/e2e/letters-held.spec.ts -g "$7"
+  browser --project=webkit --project=chromium ui/e2e/letters-held.spec.ts ui/e2e/payer-changed.spec.ts -g "$7"
   local fell on
   fell=$(plain | sed -nE 's/^ +([0-9]+) failed.*/\1/p' | tail -1)
   # Words of a message stand in the error, and may stand in the quoted line too.
@@ -56,4 +56,7 @@ half "the press names nothing that was shown" $L 'terminal_id: terminal.id, id }
 half "a refused press says nothing" $L 'setFailed(id);' 'setFailed(undefined);' "toContainText(words.ru.failed)" 1 "a refused press"
 half "a held Enter goes on pressing" $L '            element.addEventListener("keydown", dropRepeatedEnter, true);' '            void dropRepeatedEnter;' "a press for another payer" 1 "a held Enter"
 half "a press answers for whoever pays at its end" $L 'const other = seen !== undefined && seen !== id;' 'const other = false;' "a press for another payer" 1 "a held Space"
+W=ui/src/waiting/agent-wait.ts
+half "the row does not say why" $W 'if (wait.reason === "payer_changed") return heldLine(wait, client);' '' "toContainText(text.why)" 2 "the list says once"
+half "the project does not say why" $W 'return keptLetter(wait) || wait.reason === "payer_changed"' 'return keptLetter(wait)' "toContainText(text.why)" 2 "the list says once"
 exit "$failed"

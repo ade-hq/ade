@@ -59,6 +59,7 @@ other=another_payer_than_the_one_from_the_start_keeps_the_letters
 silent=a_silent_client_keeps_the_letter_until_it_names_the_plan
 minute=one_answer_serves_the_letters_of_its_minute
 same=an_answer_counts_only_for_the_sign_in_that_it_was_given_for
+entry=a_change_during_the_work_tells_the_person_once
 case $PART in
 compile)
   cargo clippy --locked --workspace --all-targets -- -D warnings && cargo clippy --locked -p ade-core --all-targets $F -- -D warnings && echo "CLIPPY clean" || failed=1
@@ -94,8 +95,8 @@ wait-halves)
         return false;' '        let waits = &service.mail.waits;
         return waits.takes_notice_now(&adapter.binding.role_id, terminal, process.generation, task);'
   half "a held wait counts as a reader" "$over=who reads a letter"
-  change $C/pty/unread.rs 'if !deaf && process.keeps_letters() =>' 'if !deaf && { let _ = process.keeps_letters(); false } =>'
-  half "a held wait counts as the one that wakes the agent" "$over=the row is silent"
+  change $C/pty/managed.rs 'asked.payer_changed = process.payer_changed();' 'asked.payer_changed = process.payer_changed().filter(|_| false);'
+  half "the change has no entry beside a held wait" "$over=the row is silent"
   change $E '.filter(|end| !held || now < *end)' '.filter(|_| { let _ = held; true })'
   half "the command ends at its own end though it is held" "$past=past its own end"
   change $E '(left <= u128::from(wait_ms))' '(left <= u128::from(wait_ms) || left > 0)'
@@ -162,7 +163,23 @@ halves)
             self.reads_the_payer_again();' ''
   half "the row does not learn of the answer" "$changed=SignIn(\"api_key\"): "
   change $B 'is_some_and(|(_, changed, ..)| *changed);' 'is_some_and(|(_, changed, ..)| *changed && !process.person_wrote());'
-  half "a plain message lifts the hold" "$changed=a plain message let a letter through" ;;
+  half "a plain message lifts the hold" "$changed=a plain message let a letter through"
+  change $C/agents/waits.rs '            Some(wait) => Ok(Some(wait.into())),
+            None => unread' '            Some(mut wait) => {
+                let letters = store.role_queued_mail(&tab.binding.role_id)?.len();
+                wait.id = format!("{}:{letters}", wait.id);
+                Ok(Some(wait.into()))
+            }
+            None => unread'
+  half "the entry is of the letters and not of the change" "$entry=notifications for one change"
+  change $C/pty/open_wait.rs '        keeps_letters(service, store, terminal, &process, adapter);' '        let _ = keeps_letters;'
+  half "only a letter makes the change known" "$entry=the notice without a letter"
+  change $C/wire/terminals.rs 'WaitReason::PayerChanged => self.payer_changed,' 'WaitReason::PayerChanged => true,'
+  half "a window that does not know the reason gets it" "$entry=an older window"
+  change $C/pty/unread.rs 'if matches!(waker(adapter), Waker::Core)
+' 'if matches!(waker(adapter), Waker::Nobody)
+'
+  half "a letter behind a silent client asks the person to write" "$silent=a row while the client is silent" ;;
 standing) run --no-fail-fast --lib -- $P::standing ;;
 paid) run --no-fail-fast --lib -- $P::paid_sign_in ;;
 plan) run --no-fail-fast --lib -- $P --skip $P::standing --skip $P::paid_sign_in ;;
