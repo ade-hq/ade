@@ -38,12 +38,15 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Format, lint and types of the page
         run: |
-          bunx prettier --check ui/src/core ui/src/team ui/src/i18n ui/e2e/roster-start.spec.ts
-          bunx oxlint --deny-warnings -D eslint/no-debugger -D typescript/no-explicit-any ui/src/core ui/src/team ui/e2e/roster-start.spec.ts
+          node_modules/.bin/prettier --check ui/src/core ui/src/team ui/src/i18n ui/e2e/roster-start.spec.ts
+          node_modules/.bin/oxlint --deny-warnings -D eslint/no-debugger -D typescript/no-explicit-any ui/src/core ui/src/team ui/e2e/roster-start.spec.ts
           bun run types
-      - run: bun run build
-      - run: bash scripts/browser-e2e.sh --pull-image
+      - if: success() || failure()
+        run: bun run build
+      - if: success() || failure()
+        run: bash scripts/browser-e2e.sh --pull-image
       - name: The starts in the list, the line among them
+        if: success() || failure()
         env:
           PLAYWRIGHT_PROJECT: chromium
           ADE_PLAYWRIGHT_CONTAINER: "1"
