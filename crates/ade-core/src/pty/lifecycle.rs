@@ -760,7 +760,10 @@ impl Manager {
                     let store = store.lock().expect("store poisoned");
                     let account = pick.recheck_admitted(service, &store, admitted_at)?;
                     drop(store);
-                    pick.check_billing(service, &account, &spec)?;
+                    let previous = role
+                        .as_ref()
+                        .and_then(|plan| plan.generation.previous.as_ref());
+                    pick.check_billing(service, &account, &spec, previous)?;
                 }
                 let profile = if let Some(plan) = &role {
                     store
