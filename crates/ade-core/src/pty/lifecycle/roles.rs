@@ -2353,6 +2353,8 @@ impl Manager {
             now()
         );
         let operations = self.project_role_operations(&project);
+        #[cfg(test)]
+        eprintln!("saved-choice trace {} found project operation lock", now());
         let _order = operations.lock().expect("role operations poisoned");
         #[cfg(test)]
         eprintln!(

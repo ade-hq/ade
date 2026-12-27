@@ -2841,8 +2841,14 @@ struct StoppedGeneration {
 
 fn stop_generation(process: &Running, grace: Duration) -> End {
     // Capture live members before close can empty the unit.
+    #[cfg(test)]
+    eprintln!("saved-choice trace {} read source process tree", now());
     let tree = process.tree.record().ok();
+    #[cfg(test)]
+    eprintln!("saved-choice trace {} stop the source writer", now());
     process.writer.stop();
+    #[cfg(test)]
+    eprintln!("saved-choice trace {} close the source PTY", now());
     let stop = process.control.close(grace).unwrap_or_else(|_| StopReport {
         root: process
             .tree
@@ -2855,6 +2861,11 @@ fn stop_generation(process: &Running, grace: Duration) -> End {
             reason: "close failed",
         },
     });
+    #[cfg(test)]
+    eprintln!(
+        "saved-choice trace {} source PTY close returned, detach output",
+        now()
+    );
     process.control.detach_output();
     End { stop, tree }
 }
