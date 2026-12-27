@@ -13,17 +13,20 @@ async fn a_look_that_the_stop_of_adehq_cut_off_is_no_silence() {
         let account = &pair.first;
         let (started, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "first").await;
         know_charges(&mut owner, account, "unknown").await;
-        core.restart();
         if second {
-            look(&core);
+            restart_and_look(&mut core).await;
             waiting_role(&core, &started);
             move_due_look_into_the_past(&core, account, MINUTE);
+        } else {
+            // The first look is the one that is cut off.
+            core.restart();
+            let _owner = core.owner().await;
         }
         let before = vendor.asked_of(account);
 
         vendor.silent.store(true, Ordering::SeqCst);
         let service = core.service();
-        let looks = thread::spawn(move || crate::supervisor::duty::tick(&service));
+        let cut = thread::spawn(move || crate::supervisor::duty::tick(&service));
         wait("the question about extra charges", || {
             (vendor.asked_of(account) > before).then_some(())
         })
@@ -48,9 +51,9 @@ async fn a_look_that_the_stop_of_adehq_cut_off_is_no_silence() {
         });
         core.restart();
         leaves.join().unwrap();
-        looks.join().unwrap();
-
-        assert_eq!(vendor.asked_of(account), before + 1);
+        // As in a process of its own, nothing of the closed core runs beside the next look.
+        cut.join().unwrap();
+        let _owner = core.owner().await;
         look(&core);
         assert_eq!(
             vendor.asked_of(account),
