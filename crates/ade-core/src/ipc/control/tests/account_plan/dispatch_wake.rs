@@ -1549,6 +1549,126 @@ async fn set_claude_key_account(team: &mut Team, account: &Account) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_without_a_quota_reader_offers_a_personal_resume_with_mail() {
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        eprintln!("Claude's quota probe is already unavailable on Windows");
+        return;
+    }
+    for (state, method) in [("signed_in", Some("oauth_token")), ("unknown", None)] {
+        let core = Core::start_fixture(
+            FakeContainment::Cgroup,
+            "recovery_tick_ms = 600000\n",
+            Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+        );
+        let mut team = Team::start(&core).await;
+        let (account, worker, _peer) = claude_stops_without_a_date(&core, &mut team).await;
+        fs::remove_file(account.home.join("remote-settings.json")).unwrap();
+        let service = core.service();
+        let shared = service.store_handle().unwrap();
+        let terminal = worker["terminal"]["id"].as_str().unwrap();
+        let generation = worker["terminal"]["generation"].as_u64().unwrap();
+        let (since, asked_before) = {
+            let mut store = shared.lock().unwrap();
+            let mut row = store.account(&account.id).unwrap().unwrap();
+            row.account.sign_in.state = serde_json::from_value(json!(state)).unwrap();
+            row.account.sign_in.method = method.map(str::to_owned);
+            row.limit_failure = None;
+            store
+                .apply(&[crate::store::Change::PutAccount(&row)])
+                .unwrap();
+            let (_, limit) = store.undated_limit(terminal, generation).unwrap().unwrap();
+            (limit.since, store.limits_asked_at(&account.id).unwrap())
+        };
+        let assignment = team
+            .assignment(&worker, "Wait for a person to resume")
+            .await;
+        ok(&dispatch(&mut team.owner, assignment).await);
+        assert_one_letter(&core, &worker);
+        fs::write(
+            service.platform.paths.dirs().state.join("ui-settings.json"),
+            r#"{"language":"ru"}"#,
+        )
+        .unwrap();
+        service.notifications.test_capture(&service);
+        service
+            .pty
+            .test_look_at_undated_limits(&service, since + 30 * 60_000);
+        assert_eq!(
+            service.notifications.test_shown(),
+            [
+                "Лимит Claude Code исчерпан, время сброса неизвестно. Письма ждут. Продолжите сами, во вкладке агента."
+            ],
+            "sign-in {state}, {method:?}"
+        );
+        assert_eq!(
+            shared
+                .lock()
+                .unwrap()
+                .undated_limit_due(&account.id)
+                .unwrap(),
+            None
+        );
+        let tabs = team.owner.req("terminal.list", json!({})).await;
+        let tab = ok(&tabs)["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tab| tab["id"] == terminal)
+            .unwrap();
+        assert!(
+            tab["waits"]["id"]
+                .as_str()
+                .unwrap()
+                .starts_with("limit_undated:manual:")
+        );
+        let (launched, resume) = team.resume(&worker, &core.launches).await;
+        assert!(resume.args.last().unwrap().contains("ade mail inbox"));
+        assert!(launched["unread_dispatch_after_reset"].is_null());
+        assert_eq!(
+            shared.lock().unwrap().limits_asked_at(&account.id).unwrap(),
+            asked_before
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_leads_resume_does_not_promise_automatic_mail_without_a_quota_reader() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut team = Team::start(&core).await;
+    let (_account, worker, _peer) = claude_stops_without_a_date(&core, &mut team).await;
+    // Automatic recovery is allowed, but the account's managed settings prevent a quota probe.
+    ok(&team
+        .owner
+        .req(
+            "role.recovery.set",
+            json!({
+                "role_id":worker["role"]["id"], "on_reboot":true, "on_crash":false, "on_reset":true,
+                "authority":"ade", "expect_revision":0,
+            }),
+        )
+        .await);
+    let assignment = team.assignment(&worker, "Wait for a readable reset").await;
+    ok(&dispatch(&mut team.owner, assignment).await);
+    let (mut lead, _) = core.capability(&team.lead_launch).await;
+    let mut args = stop(&worker);
+    args["session"] = json!("resume");
+    let resumed = lead.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let waiting = ok(&resumed);
+    let launch = core.launches.recv_timeout(BOUND).unwrap();
+    assert!(!launch.args.last().unwrap().contains("ade mail inbox"));
+    assert_eq!(
+        waiting["unread_dispatch_after_reset"],
+        json!({"by_itself":false,"at":null}),
+        "a resume without a quota reader must not promise automatic dispatch"
+    );
+    assert_one_letter(&core, &worker);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_undated_stop_on_a_key_account_resumes_with_its_letter() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut team = Team::start(&core).await;
@@ -1752,6 +1872,66 @@ async fn a_manual_codex_resume_starts_without_mail_if_the_reply_is_full() {
         "a second press keeps the date and the notice that the letter waits"
     );
     assert_eq!(questions.load(Ordering::SeqCst), before + 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manual_codex_resume_keeps_mail_held_on_a_stale_reached_reply() {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_tick_ms = 600000\nreading_min_interval_ms = 30000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    core.service().pty.test_queue_turn_gates();
+    let questions = Arc::new(AtomicUsize::new(0));
+    let stale = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let asked = questions.clone();
+    let answer = stale.clone();
+    let launches = fake_codex_with_limit_reply(
+        &core,
+        "0.177.0",
+        move |_, method| {
+            if method == "account/rateLimits/read" {
+                asked.fetch_add(1, Ordering::SeqCst);
+            }
+        },
+        |_, _| {},
+        move || {
+            let mut bucket = json!({"limitId":"codex","primary":{
+                "usedPercent":20,"windowDurationMins":300,"resetsAt":now()/1000+3600,
+            }});
+            if answer.load(Ordering::SeqCst) {
+                bucket["rateLimitReachedType"] = json!("primary");
+                bucket["primary"]["usedPercent"] = json!(100);
+                bucket["primary"]["resetsAt"] = json!(now() / 1000 - 60);
+            }
+            json!({"rateLimits":bucket})
+        },
+    );
+    let mut team = Team::start(&core).await;
+    let (account, worker, first) = team.codex(&core, &launches).await;
+    codex_reaches_limit(&core, &account, &worker, &first).await;
+    core.db()
+        .execute(
+            "DELETE FROM account_readings WHERE account_id = ?1",
+            [&account.id],
+        )
+        .unwrap();
+    stale.store(true, Ordering::SeqCst);
+    let assignment = team
+        .assignment(&worker, "Hold despite the stale reset")
+        .await;
+    ok(&dispatch(&mut team.owner, assignment).await);
+    let before = questions.load(Ordering::SeqCst);
+    let (waiting, launched) = team.resume(&worker, &launches).await;
+    assert_eq!(questions.load(Ordering::SeqCst), before + 1);
+    assert_eq!(
+        launched.args.last(),
+        Some(&first.session),
+        "a reached reply with a past reset must keep the letter out of the first prompt"
+    );
+    assert!(waiting["unread_dispatch_after_reset"].is_object());
+    assert!(waiting["unread_dispatch_after_reset"]["at"].is_null());
+    assert_one_letter(&core, &waiting);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

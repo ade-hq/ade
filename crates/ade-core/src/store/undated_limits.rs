@@ -5,12 +5,9 @@ use super::{
     entities::{optional_json, read_many, read_one, to_json, unsigned},
 };
 use crate::{
-    accounts::{claude_usage, extra_usage::UndatedLimitWait as AccountWait},
+    accounts::{claude_usage, extra_usage::UndatedLimitWait as AccountWait, limits},
     claude::CarriedLimit,
-    wire::{
-        accounts::{AccountKind, Payer},
-        agents::{AccountClient, AdapterState},
-    },
+    wire::agents::{AccountClient, AdapterState},
 };
 
 pub(crate) struct UndatedLimitWait {
@@ -22,16 +19,18 @@ pub(crate) struct UndatedLimitWait {
 }
 
 impl AccountRecord {
-    /// Unknown billing keeps the hold. A registered key or the client's key sign-in does not.
+    /// Unknown billing keeps the hold. Accounts known to pay by use do not.
     pub(crate) fn keeps_undated_limit(&self) -> bool {
-        self.account.kind != AccountKind::ApiKey && self.account.payer() != Payer::Key
+        !self.account.has_no_plan()
     }
 
     pub(crate) fn reads_undated_limits(&self) -> bool {
         let client = self.account.client;
         self.keeps_undated_limit()
             && client.definition().capabilities.limit_probe.is_some()
-            && (client != AccountClient::ClaudeCode || !claude_usage::not_asked(self))
+            && (client != AccountClient::ClaudeCode
+                || !claude_usage::not_asked(self)
+                    && limits::claude_probe_unavailable(self).is_none())
     }
 }
 

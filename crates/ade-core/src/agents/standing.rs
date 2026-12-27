@@ -267,7 +267,8 @@ pub(crate) fn read_reset(reading: &AccountLimitReading, since: i64) -> Option<i6
     // A Codex quota reply can report 100% without naming a reached limit.
     Awaited::of(reading)
         .map(|awaited| awaited.resets_at)
-        .or_else(|| used_up_reset(reading).filter(|reset| *reset > at))
+        .or_else(|| used_up_reset(reading))
+        .filter(|reset| *reset > at)
 }
 
 /// One role at one limit.

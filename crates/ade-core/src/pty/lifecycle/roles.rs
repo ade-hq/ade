@@ -3745,7 +3745,8 @@ impl Manager {
                             .is_some_and(|record| {
                                 let session = prepared.session();
                                 let cwd = row.cwd_canonical.as_path();
-                                crate::accounts::moves::metered_refusal(&record).is_none()
+                                (limit.resets_at.is_some() || record.reads_undated_limits())
+                                    && crate::accounts::moves::metered_refusal(&record).is_none()
                                     && super::moves::paid_elsewhere(service, &record, session, cwd)
                                         .is_none()
                             });

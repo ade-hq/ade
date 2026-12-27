@@ -1838,12 +1838,14 @@ mod tests {
         assert!(carried(&fixture.store).is_none());
 
         account.account.sign_in.method = None;
-        account.account.kind = AccountKind::ApiKey;
-        fixture
-            .store
-            .apply(&[Change::PutAccount(&account)])
-            .unwrap();
-        assert!(carried(&fixture.store).is_none());
+        for kind in [AccountKind::ApiKey, AccountKind::Prepaid] {
+            account.account.kind = kind;
+            fixture
+                .store
+                .apply(&[Change::PutAccount(&account)])
+                .unwrap();
+            assert!(carried(&fixture.store).is_none(), "{kind:?}");
+        }
     }
 
     #[test]
