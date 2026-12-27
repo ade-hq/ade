@@ -9,10 +9,26 @@ use super::*;
 const MODEL: &str = "gpt-6.2-sol";
 
 async fn setup(core: &Core, owner: &mut Client) -> (Pair, Role, Account, Arc<AtomicUsize>) {
+    setup_with_codex(core, owner, false).await
+}
+
+async fn setup_with_codex(
+    core: &Core,
+    owner: &mut Client,
+    shared_history: bool,
+) -> (Pair, Role, Account, Arc<AtomicUsize>) {
     let packs = pack_git(core, true);
     core.service().pty.test_queue_turn_gates();
     let pair = Pair::claude(core, owner, false).await;
-    let target = successor(core, owner, "codex").await;
+    let target = if shared_history {
+        // Reboot recovery proves the saved thread in ADE's shared store.
+        // Recovery of an added Codex folder is covered by ADE-1074.
+        let target = Account::create_codex(owner, "codex").await;
+        set_codex_room(core, &target);
+        target
+    } else {
+        successor(core, owner, "codex").await
+    };
     let role = worker(core, owner, &pair, "worker").await;
     pair.second.reading(core, 100, in_an_hour());
     plan(
@@ -27,10 +43,14 @@ async fn setup(core: &Core, owner: &mut Client) -> (Pair, Role, Account, Arc<Ato
 
 async fn successor(core: &Core, owner: &mut Client, name: &str) -> Account {
     let target = Account::register(core, owner, name, AccountClient::Codex, false).await;
+    set_codex_room(core, &target);
+    target
+}
+
+fn set_codex_room(core: &Core, target: &Account) {
     target.catalogue(&[MODEL]);
     target.reading(core, 20, in_an_hour());
-    store_program_no(core, &target, now());
-    target
+    store_program_no(core, target, now());
 }
 
 fn forget_charge_answer(core: &Core, account: &Account) {
@@ -184,7 +204,7 @@ async fn pack_and_return(observed: Option<&str>, restart: bool) {
         }
     });
     let mut owner = core.owner().await;
-    let (pair, mut role, target, _) = setup(&core, &mut owner).await;
+    let (pair, mut role, target, _) = setup_with_codex(&core, &mut owner, restart).await;
     if let Some(model) = observed {
         status_line(&mut role, json!({"model":{"id":model}})).await;
         wait("the original Claude model from the status line", || {
