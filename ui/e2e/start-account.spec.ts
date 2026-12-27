@@ -6690,7 +6690,9 @@ test(
     await expect(
       dialog.getByRole("group", { name: unchecked.label, exact: true }),
     ).toHaveCount(0);
-    await expect(dialog.getByText(en.accounts.plan.checking)).toBeVisible();
+    await expect(
+      dialog.getByText(en.core.launchAccount.checkingCharges),
+    ).toBeVisible();
     await answerWith(page, "account.read_limits", {
       account_id: unchecked.id,
       reading: null,
@@ -8633,6 +8635,9 @@ test("ADE-1021 the plan has one Check when its automatic and move previews name 
   page,
 }) => {
   await addLateAnswers(page);
+  const now = Date.now();
+  const readAt = new Date(now).toISOString();
+  const resetsAt = new Date(now + 60 * 60 * 1000).toISOString();
   const active = { ...own, kind: "subscription", overage: "none" } as const;
   const spare = {
     ...planned,
@@ -8659,7 +8664,7 @@ test("ADE-1021 the plan has one Check when its automatic and move previews name 
       ],
     },
     usageLimits: {
-      as_of: new Date().toISOString(),
+      as_of: readAt,
       fresh_ms: 600_000,
       next_change_at: null,
       accounts: [
@@ -8678,7 +8683,26 @@ test("ADE-1021 the plan has one Check when its automatic and move previews name 
               relations: ["bound", "allowed"],
             },
           ],
-          reading: { state: "none", why: "no_reading" },
+          reading: {
+            state: "fresh",
+            source: "codex_app_server",
+            read_at: readAt,
+            completeness: "complete",
+            headline: "seven_day",
+            windows: [
+              {
+                name: "seven_day",
+                class: "week",
+                state: "current",
+                used_percent: 95,
+                reached: false,
+                resets_at: resetsAt,
+                window_minutes: 10_080,
+                ends_at: resetsAt,
+                ends_by: "reset",
+              },
+            ],
+          },
         },
       ],
     },
