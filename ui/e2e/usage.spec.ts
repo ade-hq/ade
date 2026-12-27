@@ -4332,6 +4332,75 @@ test.describe("ADE-938 limits card", () => {
         expect(Math.abs(models.bottom - bottom)).toBeLessThanOrEqual(1);
       },
     );
+
+    test(
+      "ADE-993 r1 hidden Expense leaves the narrow folded strip empty",
+      layoutTags,
+      async ({ page }) => {
+        await page.addInitScript((key) => {
+          localStorage.setItem(
+            key,
+            JSON.stringify({ order: [], hidden: ["spend"], span: {} }),
+          );
+        }, `ade.ui.overview.v1:${projectId}`);
+        await openCard(page, (fixture) => {
+          quotaRows(fixture);
+          fixture.limits.accounts = fixture.limits.accounts.slice(0, 4);
+          for (const row of fixture.limits.accounts) {
+            row.place = "bound";
+            row.projects = [
+              {
+                project_id: projectId,
+                name: fixture.project.name,
+                relations: ["bound"],
+              },
+            ];
+          }
+        });
+        const grid = page.locator(".ov-grid");
+        await expect(rows(page).locator(".ov-limit-windows")).toHaveCount(4);
+        await expect(section(page)).toHaveAttribute(
+          "data-folded-working-preview",
+          "",
+        );
+        await expect(section(page)).toHaveAttribute(
+          "data-spend-room",
+          "narrow",
+        );
+        await expect(grid).toHaveAttribute("data-limit-strip-tracks", "");
+        await expect(grid.locator(':scope > [data-block="spend"]')).toHaveCount(
+          0,
+        );
+        await page.evaluate(() => document.fonts.ready);
+
+        const added = await grid.evaluate((element) => {
+          const heights = () =>
+            ["ci", "worktree", "load"].map(
+              (block) =>
+                element
+                  .querySelector(`[data-block="${block}"] > .ov-card`)!
+                  .getBoundingClientRect().height,
+            );
+          const actual = heights();
+          element.removeAttribute("data-limit-strip-tracks");
+          const natural = heights();
+          element.setAttribute("data-limit-strip-tracks", "");
+          return actual.map((height, index) =>
+            Math.abs(height - natural[index]!),
+          );
+        });
+        expect(
+          Math.max(...added.slice(1)),
+          "Worktree and Load keep their content height when Expense is hidden",
+        ).toBeLessThanOrEqual(1);
+        expect(added[0]!).toBeLessThanOrEqual(1);
+        const models = await modelsSize(page);
+        const limitsBottom = await section(page).evaluate(
+          (card) => card.getBoundingClientRect().bottom,
+        );
+        expect(limitsBottom - models.bottom).toBeGreaterThan(1);
+      },
+    );
   });
 });
 

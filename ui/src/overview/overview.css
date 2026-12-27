@@ -115,7 +115,8 @@
    making room for Expense in a working preview with three quota rows. */
 @container (44rem <= width < 53rem) {
   .ov-grid[data-limit-strip-tracks]:has(
-      > .ov-cell[data-block="limits"] > [data-spend-room="narrow"]
+      > .ov-cell[data-block="limits"]
+        > [data-folded-working-preview][data-spend-room="narrow"]
     ) {
     --ov-limit-rows: initial;
     --ov-share-align: initial;
