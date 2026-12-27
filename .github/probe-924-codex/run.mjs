@@ -174,7 +174,7 @@ function serverClient(binary, args, cwd, env, describeFailure) {
     return response.result;
   }
   return {
-    async start(controlKey) {
+    async start(controlKey, loginOnly = false) {
       await call("initialize", { clientInfo: { name: "ade_probe", version: "1" } });
       send({ method: "initialized" });
       if (controlKey) {
@@ -185,6 +185,7 @@ function serverClient(binary, args, cwd, env, describeFailure) {
         if (login.type !== "apiKey" || after.account?.type !== "apiKey")
           throw new Error("BuiltInApiKeyNotSelected");
       }
+      if (loginOnly) return;
       const result = await call("thread/start", { cwd, approvalPolicy: "never" });
       return result.thread.id;
     },
@@ -219,6 +220,40 @@ function serverClient(binary, args, cwd, env, describeFailure) {
       for (const line of stderr) describeFailure("stderr", line);
     },
   };
+}
+
+async function profileTurn(binary, args, cwd, env, describeFailure) {
+  // Both pinned releases accept a config profile in exec, and reject it in app-server.
+  const child = spawn(binary, [...args, "exec", "--profile", "alternate", "--json", "-"], {
+    cwd, env, stdio: ["pipe", "pipe", "pipe"],
+  });
+  let answered = false;
+  let completed = false;
+  const lines = createInterface({ input: child.stdout });
+  lines.on("line", (line) => {
+    try {
+      const event = JSON.parse(line);
+      if (event.type === "error" || event.type === "turn.failed")
+        describeFailure(event.type, event.error?.message ?? event.message);
+      if (event.type === "turn.completed") completed = true;
+      if (event.type === "item.completed" && event.item?.type === "agent_message")
+        answered ||= event.item.text === answer;
+    } catch {
+      // Ignore non-protocol output.
+    }
+  });
+  const errors = createInterface({ input: child.stderr });
+  errors.on("line", (line) => describeFailure("exec stderr", line));
+  child.stdin.on("error", () => {});
+  child.stdin.end("Reply with the stand-in response.\n");
+  const deadline = setTimeout(() => child.kill("SIGKILL"), 30_000);
+  try {
+    const [status, signal] = await once(child, "close");
+    if (status !== 0) throw new Error(`ProfileExecExit:${status ?? signal}`);
+    if (!completed || !answered) throw new Error("StandInAnswerMissing");
+  } finally {
+    clearTimeout(deadline);
+  }
 }
 
 function safeName(value) {
@@ -275,15 +310,15 @@ async function run(binary, initialArgs, row, pinned) {
       "",
     ].join("\n");
     await writeFile(settings, user(
-      row === "built-in-baseline" || row === "user-config" ? b.url
+      row === "built-in-baseline" || row === "env-only-diagnostic" || row === "user-config" ? b.url
         : row === "inherited-environment" ? null : a.url,
     ));
     if (row === "project-config") {
       await writeFile(join(project, ".codex", "config.toml"),
         `model = "${projectModel}"\nopenai_base_url = "${b.url}"\n`);
     }
-    const profile = row === "selected-profile" ? ["--profile", "alternate"] : [];
-    if (profile.length)
+    const profile = row === "selected-profile";
+    if (profile)
       await writeFile(join(config, "alternate.config.toml"), `openai_base_url = "${b.url}"\n`);
 
     const pinnedArgs = initialArgs.map((arg) => arg.replace(origin, a.url));
@@ -298,16 +333,29 @@ async function run(binary, initialArgs, row, pinned) {
       ...(!pinned ? { OPENAI_API_KEY: key } : {}),
       ...(!pinned && row === "inherited-environment" ? { OPENAI_BASE_URL: b.url } : {}),
     };
-    async function begin() {
+    async function begin(loginOnly = false) {
       const client = serverClient(
-        binary, [...(pinned ? pinnedArgs : []), ...profile], project, env, describeFailure,
+        binary, pinned ? pinnedArgs : [], project, env, describeFailure,
       );
       programs.push(client);
-      return { client, thread: await client.start(pinned ? undefined : key) };
+      const controlKey = !pinned && row !== "env-only-diagnostic" ? key : undefined;
+      return { client, thread: await client.start(controlKey, loginOnly) };
     }
     stage = "first-turn";
-    const { client, thread } = await begin();
-    await client.turn(thread);
+    let session;
+    if (profile) {
+      if (!pinned) {
+        stage = "profile-control-login";
+        const { client } = await begin(true);
+        await client.close();
+        programs.pop();
+      }
+      stage = "profile-exec";
+      await profileTurn(binary, pinned ? pinnedArgs : [], project, env, describeFailure);
+    } else {
+      session = await begin();
+      await session.client.turn(session.thread);
+    }
     const firstA = a.count.messages;
     const firstB = b.count.messages;
     let liveA = 0;
@@ -316,9 +364,9 @@ async function run(binary, initialArgs, row, pinned) {
     let projectLayerSeen = false;
     if (row === "live-change") {
       if (firstA !== 1 || firstB !== 0) throw new Error("LiveBaseline");
-      await writeFile(settings, user(b.url));
       stage = "same-thread-after-edit";
-      await client.turn(thread);
+      await writeFile(settings, user(b.url));
+      await session.client.turn(session.thread);
       liveA = a.count.messages - firstA;
       liveB = b.count.messages - firstB;
       if (!pinned) {
@@ -385,6 +433,7 @@ try {
       throw new Error("ProductProviderOverride");
     console.log("Product provider arguments: the OpenAI origin alone is replaced with loopback A.");
     console.log("A/B show requests / requests with the synthetic credential. First/live show completed responses at A/B.");
+    await run(binary, [], "env-only-diagnostic", false);
     let verified = 0;
     const rows = ["user-config", "project-config", "selected-profile", "inherited-environment", "live-change"];
     for (const row of rows) {
