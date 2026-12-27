@@ -1,0 +1,71 @@
+name: ADE-1010 paid launch presses
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-1010-paid-press"]
+
+permissions:
+  contents: read
+
+env:
+  ADE_BASE: e274624ffed52a3b91e61fbe6bb131de054308ea
+
+jobs:
+  browser:
+    name: Paid launch controls (${{ matrix.engine }})
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      ADE_ENGINE: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the delivery source and its group 80 base
+        run: |
+          test "$(git rev-parse HEAD^^^)" = "$ADE_BASE"
+          git diff --exit-code HEAD^ HEAD -- crates ui contracts
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: |
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Run the complete start-account spec and the other launch surfaces
+        run: |
+          bun run e2e:browser --project="$ADE_ENGINE" \
+            ui/e2e/start-account.spec.ts \
+            ui/e2e/moved-press.spec.ts ui/e2e/limit-move.spec.ts \
+            ui/e2e/handover.spec.ts ui/e2e/past-sessions.spec.ts \
+            ui/e2e/global-roster.spec.ts ui/e2e/waiting.spec.ts \
+            ui/e2e/approvals.spec.ts ui/e2e/approval-deletion.spec.ts \
+            ui/e2e/approval-letter.spec.ts ui/e2e/approval-strictness.spec.ts \
+            ui/e2e/roles.spec.ts ui/e2e/add-role.spec.ts ui/e2e/role-form-layout.spec.ts \
+            ui/e2e/new-project.spec.ts ui/e2e/new-project-account.spec.ts \
+            ui/e2e/palette.spec.ts ui/e2e/dialogue-roles.spec.ts
+      - name: Prove the held Enter case fails on group 80 without the fix
+        if: ${{ !cancelled() && matrix.engine == 'chromium' }}
+        run: |
+          git restore --source="$ADE_BASE" --worktree ui/src
+          bun run build
+          if bun run e2e:browser --project=chromium ui/e2e/start-account.spec.ts \
+            --grep 'ADE-1010 a held Enter cannot confirm a newly shown paid key' \
+            > "$RUNNER_TEMP/held-enter.log" 2>&1; then
+            cat "$RUNNER_TEMP/held-enter.log"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/held-enter.log"
+          grep -F '1 failed' "$RUNNER_TEMP/held-enter.log"
+          grep -F 'Error: the original gesture must not submit the newly shown paid key' "$RUNNER_TEMP/held-enter.log"
