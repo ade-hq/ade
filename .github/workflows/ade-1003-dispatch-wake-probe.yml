@@ -20,7 +20,7 @@ jobs:
       RUST_BACKTRACE: "1"
       ADE_1003_HEAD: 94242753322531b373b02b8cc1ddb8ff9f38f0d3
       ADE_1003_BASE: 69fb46a0cfbf97cd6100f611ba43335455eecd04
-      ADE_1003_GROUP_80: 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
+      ADE_1003_GROUP_80: 082ceae0bbadf8187d24f8cf3c3a5ff6221339a8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -72,9 +72,9 @@ jobs:
         shell: bash
         run: |
           logs="$RUNNER_TEMP/ade-1003-dispatch-wake"
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-1003-build"
           for tree in base head group80; do
             checkout="$RUNNER_TEMP/ade-1003-$tree"
+            export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-1003-build-$tree"
             (
               cd "$checkout"
               bun install --frozen-lockfile
@@ -87,6 +87,10 @@ jobs:
             )
             binary=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "ade_core" and .profile.test and .executable != null) | .executable' "$logs/$tree-build.json")
             test -x "$binary"
+            case "$binary" in
+              "$CARGO_TARGET_DIR"/*) ;;
+              *) printf 'Unexpected binary outside %s\n' "$CARGO_TARGET_DIR"; exit 1 ;;
+            esac
             probe_binary="$(dirname "$binary")/ade-core-$tree-probe"
             cp "$binary" "$probe_binary"
             test -x "$probe_binary"
