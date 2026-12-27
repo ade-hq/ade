@@ -31,7 +31,6 @@ import {
 } from "../clients/ModelPicker";
 import type { Args } from "../ipc/wire";
 import type {
-  Common_Account,
   Common_AccountClient,
   Common_AdapterHandoverFile,
   Common_AdapterHandoverPackPreview,

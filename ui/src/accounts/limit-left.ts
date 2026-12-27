@@ -22,7 +22,7 @@ const modelId = (name: string) =>
 function matchesModel(name: string, model: string): boolean {
   const tag = modelId(name);
   const id = modelId(model);
-  return tag === id || id.split(/[-\[]/).includes(tag);
+  return tag === id || id.split(/[-[]/).includes(tag);
 }
 
 function relevant(
