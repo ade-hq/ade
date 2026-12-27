@@ -2,6 +2,7 @@
 use super::*;
 
 const OFFER: &str = "confirm_unknown_limit";
+const HOUR: i64 = 60 * 60 * 1000;
 
 struct Case {
     core: Core,
