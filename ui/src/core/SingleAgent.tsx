@@ -82,6 +82,7 @@ import { ArrowRight, ChevronRight, PlayIcon, UsersIcon } from "../shell/icons";
 import { createPress } from "../shell/press";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { strings } from "../strings";
+import { createMinuteClock } from "../team/stop";
 import { roleTitle, singleTitle } from "../wizard/creation";
 import { windowGroup } from "../usage/texts";
 import {
@@ -105,6 +106,9 @@ import {
 import {
   accountName,
   accountOptions,
+  describeAccountLimit,
+  limitDetails,
+  previewAccountHint,
   accountsOf,
   changedOn,
   clientAtLimit,
@@ -1388,6 +1392,9 @@ export function StartForm(props: {
     }),
   );
   const named = createNamedModel(client, undefined, draft.named);
+  const limitNow = createMinuteClock(
+    () => props.open && !local() && !past.selected(),
+  );
   const options = heldModelOptions(
     createModelOptions(props.controls.accounts, () =>
       props.open && !props.collapsed && !local() && ownClient()
@@ -1634,6 +1641,15 @@ export function StartForm(props: {
                     id={ids.account}
                     class="start-account"
                     fullValueTitle
+                    showSelectedDescription
+                    describeSelectedOption={(id) =>
+                      !id ||
+                      describeAccountLimit(
+                        pickedAccount(),
+                        { client: client(), model: named.model() },
+                        limitNow(),
+                      )
+                    }
                     label={text.account}
                     describedBy={
                       unoffered()?.why
@@ -1651,9 +1667,24 @@ export function StartForm(props: {
                       {
                         value: "",
                         label: launchOrder(),
+                        ...limitDetails(
+                          plannedAccount() ===
+                            selection()?.preview?.next?.account_id
+                            ? previewAccountHint(
+                                selection()?.preview,
+                                accounts(),
+                                limitNow(),
+                              )
+                            : undefined,
+                        ),
                         disabled: !!charged(),
                       },
-                      ...accountOptions(accounts(), planGivesClient()),
+                      ...accountOptions(
+                        accounts(),
+                        planGivesClient(),
+                        { client: client(), model: named.model() },
+                        limitNow(),
+                      ),
                       ...goneOption(unoffered()),
                     ]}
                     onChange={(id) =>
