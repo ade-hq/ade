@@ -1,9 +1,9 @@
-name: ADE-993 compare intrinsic and fractional tracks
+name: ADE-993 compare min-content and auto tracks
 
 on:
   push:
     branches:
-      - real/DXVSI/probe-ade-993-tracks
+      - real/DXVSI/probe-ade-993-models-track
 
 permissions:
   contents: read
@@ -40,7 +40,7 @@ jobs:
         run: |
           mkdir -p ade-993-tracks
           passing=0
-          for candidate in fraction fit-content; do
+          for candidate in min-content auto; do
             both=1
             for engine in chromium webkit; do
               log="ade-993-tracks/$candidate-$engine.log"

@@ -196,8 +196,8 @@ for (const [width, name] of [
 }
 
 const trackCandidates = {
-  fraction: ["minmax(max-content, 0.001fr)", "max-content"],
-  "fit-content": ["max-content", "fit-content(0px)"],
+  "min-content": ["min-content", "minmax(min-content, 0px)"],
+  auto: ["auto", "minmax(min-content, 0px)"],
 } as const;
 
 for (const [candidate, [above, last]] of Object.entries(trackCandidates)) {
@@ -241,9 +241,14 @@ for (const [candidate, [above, last]] of Object.entries(trackCandidates)) {
               width,
               name,
               originalBand: baseline.band,
+              originalLimitsHeight: baseline.limitsHeight,
               ...sizes,
             }),
         );
+        expect(
+          Math.abs(sizes.limitsHeight - baseline.limitsHeight),
+          "Limits keep their height",
+        ).toBeLessThanOrEqual(1);
         if (sizes.spendBeside) {
           expect(sizes.added).toEqual([0, 0, 0]);
           return;
