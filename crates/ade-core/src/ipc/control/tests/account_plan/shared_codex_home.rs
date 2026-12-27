@@ -74,6 +74,96 @@ async fn refused_payer(config: &str, overage: &str, reason: &str) {
     assert!(launches.try_recv().is_err());
 }
 
+async fn claude_at_its_limit(
+    core: &Core,
+    owner: &mut Client,
+) -> (String, Value, Launch, Client, Account) {
+    let project = core.project("team");
+    pack_git(core, true);
+    let source = Account::register(core, owner, "claude", AccountClient::ClaudeCode, false).await;
+    let target = Account::register(core, owner, "codex", AccountClient::Codex, false).await;
+    target.catalogue(&[MODEL]);
+    write_config(&target, CATALOGUE);
+    for account in [&source, &target] {
+        account.reading(core, 20, now() + FIVE_HOURS);
+    }
+    super::all_accounts::works_on_all(core, &project);
+    core.service().pty.test_queue_turn_gates();
+
+    let started = ok(&start(owner, &project, "worker").await).clone();
+    assert_account(&started, &source);
+    let launch = last_launch(core);
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(core, terminal, &launch, false).await;
+    idle(core, &mut peer, terminal, &launch).await;
+    source.reading(core, 100, now() + FIVE_HOURS);
+    (project, started, launch, peer, target)
+}
+
+async fn handover_preview(core: &Core, project: &str, started: &Value) -> Value {
+    let mut picker = directory_test_picker(core).await;
+    ok(&picker
+        .req(
+            "account.plan.preview",
+            json!({"project_id":project,"role_id":started["role"]["id"]}),
+        )
+        .await)
+    .clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_claude_role_hands_over_to_codex_with_sqlite_home() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let (project, started, first, _peer, target) = claude_at_its_limit(&core, &mut owner).await;
+
+    check_gates(&core, &project);
+    let launch = launches
+        .recv_timeout(BOUND)
+        .expect("the full Claude role must launch its Codex handover");
+    assert_eq!(
+        launch.env.get(OsStr::new("CODEX_HOME")),
+        Some(target.home.as_os_str())
+    );
+    assert_model(&launch, MODEL);
+    assert_ne!(launch.session, first.session);
+    assert!(
+        launch
+            .args
+            .iter()
+            .all(|arg| arg != "resume" && arg != "--resume")
+    );
+    let terminal = json!({"id":started["terminal"]["id"],"generation":2});
+    prove_codex(&core, &terminal, &launch, false).await;
+    assert_eq!(
+        wait("the Codex handover", || finished_handover(&core, &started)).await,
+        ("other_client".into(), 1)
+    );
+
+    let response = handover_preview(&core, &project, &started).await;
+    assert_eq!(response["active"]["client"], "codex", "{response}");
+    assert_eq!(response["active"]["account_id"], target.id, "{response}");
+    assert!(launches.try_recv().is_err(), "Codex started twice");
+    assert_no_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_claude_roles_preview_offers_a_codex_handover_with_sqlite_home() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let (project, started, _first, _peer, target) = claude_at_its_limit(&core, &mut owner).await;
+
+    let response = handover_preview(&core, &project, &started).await;
+    assert_eq!(
+        response["next"]["account_id"], target.id,
+        "the preview must offer the Codex handover: {response}"
+    );
+    assert_eq!(response["next"]["transition"], "handover", "{response}");
+    assert!(launches.try_recv().is_err(), "the preview launched Codex");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_plan_refuses_a_key_in_the_home_with_a_shared_sqlite_database() {
     refused_payer("forced_login_method = 'api'", "none", "billing_unverified").await;
@@ -97,6 +187,11 @@ async fn the_plan_refuses_another_provider_in_the_home_with_a_shared_sqlite_data
         "billing_unverified",
     )
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_plan_refuses_a_selected_profile_beside_sqlite_home() {
+    refused_payer("profile = 'local'", "none", "billing_unverified").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -274,6 +369,102 @@ async fn stopped_session(
     (pm, args, launch.session)
 }
 
+async fn assert_named_payer_question(pm: &mut Client, mut args: Value, account: &Account) {
+    args.as_object_mut().unwrap().remove("by_plan");
+    args["account_id"] = json!(account.id);
+    let response = pm.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(
+        response["error"]["code"], "approval_required",
+        "a named continuation must ask about the payer: {response}"
+    );
+    assert_eq!(
+        response["error"]["details"]["reasons"],
+        json!(["payer_unknown"]),
+        "{response}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_default_codex_home_uses_its_configured_sqlite_payer() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::in_the_default_folder(&core, &mut owner, AccountClient::Codex).await;
+    let (mut pm, args, session) =
+        stopped_session(&core, &mut owner, &launches, &account, &project).await;
+    write_config(&account, CATALOGUE);
+    put_thread(
+        &account.home.join("shared-state/state_5.sqlite"),
+        &session,
+        "local-ollama",
+    );
+
+    let response = pm
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(
+        response["error"]["code"], "no_account",
+        "the plan must use the default Codex home's payer: {response}"
+    );
+    assert_named_payer_question(&mut pm, args, &account).await;
+    assert!(launches.try_recv().is_err(), "it started before approval");
+}
+
+async fn project_codex_payer(config: &[u8]) {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let account = Account::create_codex(&mut owner, "shared").await;
+    let project = core.project("team");
+    let (mut pm, args, session) =
+        stopped_session(&core, &mut owner, &launches, &account, &project).await;
+    let store = core.service().ensure_codex_store().unwrap();
+    put_thread(&store.join("sqlite/state_5.sqlite"), &session, "openai");
+    let project_config = core.root.path().join("team/.codex");
+    fs::create_dir(&project_config).unwrap();
+    fs::write(project_config.join("config.toml"), config).unwrap();
+
+    assert_named_payer_question(&mut pm, args, &account).await;
+    assert!(launches.try_recv().is_err(), "it started before approval");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_continuation_asks_when_the_project_overrides_its_sqlite_home() {
+    project_codex_payer(b"sqlite_home = 'project-state'").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_continuation_asks_when_the_project_codex_config_is_unreadable() {
+    project_codex_payer(b"sqlite_home = [").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_with_a_broken_store_link_has_an_unproven_payer() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let account = Account::create_codex(&mut owner, "shared").await;
+    core.project("team");
+    let service = core.service();
+    let handle = service.store_handle().unwrap();
+    let row = handle
+        .lock()
+        .unwrap()
+        .account(&account.id)
+        .unwrap()
+        .unwrap();
+    let cwd = core.root.path().join("team");
+    let env = service.platform.shells.base_environment(false).unwrap().env;
+    let sessions = account.home.join("sessions");
+    fs::rename(&sessions, account.home.join("displaced-sessions")).unwrap();
+
+    assert_eq!(
+        service.paid_elsewhere(&row, Some("fixture-thread"), &cwd, &env),
+        Some(crate::wire::accounts::PaidElsewhere::unnamed()),
+        "a broken Codex store link must leave the payer unproven"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_continuation_reads_its_provider_from_the_configured_sqlite_home() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -343,6 +534,32 @@ async fn a_continuation_opens_a_database_inside_a_linked_sqlite_directory() {
     assert_eq!(response["ok"], true, "linked directory refused: {response}");
     assert_account(ok(&response), &account);
     assert_eq!(launches.recv_timeout(BOUND).unwrap().session, session);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_continuation_refuses_another_provider_in_the_configured_database() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let account = Account::create_codex(&mut owner, "shared").await;
+    let project = core.project("team");
+    let (mut pm, args, session) =
+        stopped_session(&core, &mut owner, &launches, &account, &project).await;
+    let store = core.service().ensure_codex_store().unwrap();
+    put_thread(&store.join("sqlite/state_5.sqlite"), &session, "openai");
+    put_thread(
+        &account.home.join("shared-state/state_5.sqlite"),
+        &session,
+        "local-ollama",
+    );
+    write_config(&account, CATALOGUE);
+
+    let response = pm.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(
+        response["error"]["code"], "no_account",
+        "the plan must exclude the configured thread's payer: {response}"
+    );
+    assert!(launches.try_recv().is_err(), "the plan launched Codex");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
