@@ -1195,7 +1195,10 @@ impl Manager {
         // The client whose numbers have no time is still held in the folder, and nothing newer
         // comes from it.
         let told = unknown && ran && service.undated_verdict(&account).is_some();
-        if !told && !heard.limits && (unknown || unknown_gate(&account)?) {
+        if !told
+            && !heard.limits
+            && (unknown || gate::needs_full_answer(&account, now()) || unknown_gate(&account)?)
+        {
             heard.open = Some(Question::Limits(account.account.id.clone()));
             return Ok(Attempt::busy(source));
         }

@@ -466,6 +466,7 @@ impl Press {
                 client: source.client,
                 pick: None,
                 non_metered: false,
+                open: false,
             });
         }
         if let Some(chosen) = self.chosen(service, db, false)?
@@ -557,10 +558,11 @@ impl Press {
         source: &Source,
         preview: bool,
     ) -> Result<()> {
-        window_close::check_resume_limit(
+        window_close::check_pressed_resume_limit(
             service,
             &db.lock().expect("store poisoned"),
             &source.row,
+            self.gates,
         )?;
         let own = (source.client, source.account_id.as_str());
         startable(
@@ -641,7 +643,10 @@ impl Press {
             account.ok_or_else(changed)
         };
         let mut row = read()?;
-        if !preview && service.start_verdict(&row) == LimitVerdict::Unknown {
+        if !preview
+            && (service.start_verdict(&row) == LimitVerdict::Unknown
+                || gate::needs_full_answer(&row, now()))
+        {
             let _ = service.read_limits_for_start(id);
             row = read()?;
         }

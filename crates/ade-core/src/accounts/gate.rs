@@ -69,7 +69,10 @@ impl Gates {
     }
 
     pub(crate) fn asked(self) -> bool {
-        matches!(self, Self::Asked | Self::AskedOnOwn | Self::Pressed | Self::PressedAtFull(_))
+        matches!(
+            self,
+            Self::Asked | Self::AskedOnOwn | Self::Pressed | Self::PressedAtFull(_)
+        )
     }
 
     pub(crate) fn without_full_confirmation(self) -> Self {
@@ -83,8 +86,7 @@ impl Gates {
         let Self::PressedAtFull(shown_at) = self else {
             return false;
         };
-        full_confirmation_reading(row)
-            .and_then(|reading| parse_limit_timestamp(&reading.read_at))
+        full_confirmation_reading(row).and_then(|reading| parse_limit_timestamp(&reading.read_at))
             == Some(shown_at)
     }
 }
@@ -736,6 +738,33 @@ pub(crate) fn used_up(row: &AccountRecord, at: i64) -> Option<AccountLimitGate> 
     })
 }
 
+/// A session's full window cannot settle whether the vendor released it early. An askable
+/// account gets one ordinary quota read before a start is picked or refused on that evidence.
+pub(crate) fn needs_full_answer(row: &AccountRecord, at: i64) -> bool {
+    row.account.client == AccountClient::ClaudeCode
+        && !duty::cannot_be_asked(row)
+        && row.account.limits.as_ref().is_some_and(|reading| {
+            reading.source == crate::wire::accounts::LimitSource::ClaudeStatusline
+        })
+        && used_up(row, at).is_some()
+}
+
+/// The exact full sample a person confirmed at the spawn, if it still holds the account.
+pub(crate) fn confirmed_full_at(
+    service: &Service,
+    row: &AccountRecord,
+    at: i64,
+    gates: Gates,
+) -> Option<i64> {
+    if !gates.confirms_full_reading(row)
+        || row.account.payer() == Payer::Key
+        || used_up(&judged(&service.accounts.limits, row, at), at).is_none()
+    {
+        return None;
+    }
+    full_confirmation_reading(row).and_then(|reading| parse_limit_timestamp(&reading.read_at))
+}
+
 /// `start_refusal` for a start that somebody asked for on an account that they or the plan named.
 pub(crate) fn asked_refusal(
     service: &Service,
@@ -764,7 +793,7 @@ fn full_confirmation_reading(row: &AccountRecord) -> Option<&AccountLimitReading
         .flatten()
 }
 
-fn says_unaskable(
+pub(crate) fn says_unaskable(
     row: &AccountRecord,
     mut refusal: Error<ErrorCode>,
     gates: Gates,
@@ -886,7 +915,10 @@ impl Service {
     ) -> std::result::Result<bool, StoreError> {
         let pays = match row.account.payer() {
             Payer::Plan => gates.asked(),
-            Payer::Token => matches!(gates, Gates::Pressed | Gates::PressedAtFull(_) | Gates::AskedOnOwn),
+            Payer::Token => matches!(
+                gates,
+                Gates::Pressed | Gates::PressedAtFull(_) | Gates::AskedOnOwn
+            ),
             Payer::Key | Payer::Untold => false,
         };
         let full =
@@ -927,7 +959,10 @@ impl Service {
                 let Some(check) = checks.into_iter().find(|check| check.reason().is_some()) else {
                     return Ok(());
                 };
-                if first && check.gate.state == LimitGateState::Unknown {
+                if first
+                    && (check.gate.state == LimitGateState::Unknown
+                        || check.kind == GateKind::VendorLimit && needs_full_answer(&row, at))
+                {
                     None
                 } else if gates.asked() {
                     check
@@ -979,7 +1014,9 @@ impl Service {
             .into_iter()
             .filter(|check| unaskable || check.gate.state != LimitGateState::Unknown)
             .find_map(|check| check.refusal(id));
-        refusal.map_or(Ok(()), |refusal| Err(says_unaskable(&row, refusal, Gates::Pressed)))
+        refusal.map_or(Ok(()), |refusal| {
+            Err(says_unaskable(&row, refusal, Gates::Pressed))
+        })
     }
 
     /// The project's current share of every live subscription (accounts.md 4.4).

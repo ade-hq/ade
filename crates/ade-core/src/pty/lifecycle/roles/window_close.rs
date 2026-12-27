@@ -500,33 +500,50 @@ pub(in crate::pty::lifecycle) fn check_resume_limit(
     store: &Store,
     row: &TerminalRecord,
 ) -> Result<()> {
+    check_pressed_resume_limit(service, store, row, crate::accounts::gate::Gates::Strict)
+}
+
+pub(in crate::pty::lifecycle) fn check_pressed_resume_limit(
+    service: &Service,
+    store: &Store,
+    row: &TerminalRecord,
+    gates: crate::accounts::gate::Gates,
+) -> Result<()> {
+    use crate::accounts::gate;
     let Some(reset) = store
         .restore_limit(&row.id, row.generation)
         .map_err(store_failure)?
     else {
         return Ok(());
     };
-    match reset.as_deref().and_then(parse_limit_timestamp) {
-        Some(reset) if reset <= now() => return Ok(()),
-        None => {
-            let account = match store
-                .claude_account(&row.id, row.generation)
-                .map_err(store_failure)?
-            {
-                Some(binding) => store.account(&binding.account_id).map_err(store_failure)?,
-                None => None,
-            };
-            let reading = account.and_then(|row| row.account.limits);
-            if service
-                .accounts
-                .limits
-                .start_verdict(reading.as_ref(), now())
-                != LimitVerdict::Full
-            {
-                return Ok(());
-            }
-        }
-        _ => {}
+    let at = now();
+    let end = reset.as_deref().and_then(parse_limit_timestamp);
+    if end.is_some_and(|end| end <= at) {
+        return Ok(());
+    }
+    let account = match store
+        .claude_account(&row.id, row.generation)
+        .map_err(store_failure)?
+    {
+        Some(binding) => store.account(&binding.account_id).map_err(store_failure)?,
+        None => None,
+    };
+    if let Some(account) = &account
+        && matches!(gates, gate::Gates::Pressed | gate::Gates::PressedAtFull(_))
+        && account.account.limits.is_some()
+        && crate::supervisor::duty::cannot_be_asked(account)
+    {
+        // Let the current account and project checks decide this press, including whether it
+        // still needs confirmation. The saved restore date describes an earlier reading.
+        return Ok(());
+    }
+    if end.is_none()
+        && service.accounts.limits.start_verdict(
+            account.as_ref().and_then(|row| row.account.limits.as_ref()),
+            at,
+        ) != LimitVerdict::Full
+    {
+        return Ok(());
     }
     Err(error(
         ErrorCode::AccountUnusable,

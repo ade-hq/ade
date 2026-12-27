@@ -511,6 +511,7 @@ impl Service {
         Ok(Some(id))
     }
 
+    #[cfg(test)]
     pub(crate) fn record_claude_limits(
         &self,
         store: &mut Store,
@@ -526,6 +527,19 @@ impl Service {
         else {
             return Ok(None);
         };
+        self.record_claude_reported_limits(store, (terminal, generation), rate_limits, (at, None))
+    }
+
+    pub(crate) fn record_claude_reported_limits(
+        &self,
+        store: &mut Store,
+        (terminal, generation): (&str, u64),
+        rate_limits: &serde_json::Map<String, Value>,
+        (at, began_at): (i64, Option<i64>),
+    ) -> std::result::Result<Option<String>, StoreError> {
+        if rate_limits.is_empty() {
+            return Ok(None);
+        }
         let Some(binding) = store.claude_account(terminal, generation)? else {
             return Ok(None);
         };
@@ -537,7 +551,23 @@ impl Service {
         }
         let (windows, complete) = claude_windows(rate_limits);
         if lowers_full_claude_window(&row, &windows, at) {
-            return Ok(None);
+            let Some(began_at) = began_at else {
+                return Ok(None);
+            };
+            let Some(sample_at) = row
+                .account
+                .limits
+                .as_ref()
+                .and_then(|reading| parse_limit_timestamp(&reading.read_at))
+            else {
+                return Ok(None);
+            };
+            let cutoff = store
+                .claude_vendor_stop_since(&row.account.id, sample_at)?
+                .unwrap_or(sample_at);
+            if began_at <= cutoff {
+                return Ok(None);
+            }
         }
         let reading =
             self.accounts
@@ -560,25 +590,26 @@ pub(super) fn lowers_full_claude_window(
     windows: &[AccountLimitWindow],
     at: i64,
 ) -> bool {
-    let reset = |window: &AccountLimitWindow| {
-        window
-            .resets_at
-            .as_deref()
-            .and_then(parse_limit_timestamp)
-    };
-    let full = |window: &AccountLimitWindow| window.reached || used(window).is_some_and(|v| v >= 100.0);
-    row.account.limits.iter().flat_map(|one| &one.windows).any(|kept| {
-        matches!(kept.name.as_str(), "five_hour" | "seven_day")
-            && kept.model.is_none()
-            && full(kept)
-            && reset(kept).is_none_or(|reset| reset > at)
-            && !windows.iter().any(|next| {
-                next.name == kept.name
-                    && next.model.is_none()
-                    && full(next)
-                    && reset(kept).is_none_or(|same| reset(next) == Some(same))
-            })
-    })
+    let reset =
+        |window: &AccountLimitWindow| window.resets_at.as_deref().and_then(parse_limit_timestamp);
+    let full =
+        |window: &AccountLimitWindow| window.reached || used(window).is_some_and(|v| v >= 100.0);
+    row.account
+        .limits
+        .iter()
+        .flat_map(|one| &one.windows)
+        .any(|kept| {
+            matches!(kept.name.as_str(), "five_hour" | "seven_day")
+                && kept.model.is_none()
+                && full(kept)
+                && reset(kept).is_none_or(|reset| reset > at)
+                && !windows.iter().any(|next| {
+                    next.name == kept.name
+                        && next.model.is_none()
+                        && full(next)
+                        && reset(kept).is_none_or(|same| reset(next) == Some(same))
+                })
+        })
 }
 
 /// Stores what a session of the account told. It says nothing of the account's plan, so the reason

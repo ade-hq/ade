@@ -458,13 +458,12 @@ impl Store {
             params![id, sample_at],
             |row| {
                 let ended: Option<Millis> = row.get("ended_at")?;
-                let gate = if row.get::<_, Option<String>>("gate")?.as_deref()
-                    == Some("vendor_limit")
-                {
-                    row.get::<_, Option<Millis>>("gate_at")?.or(ended)
-                } else {
-                    None
-                };
+                let gate =
+                    if row.get::<_, Option<String>>("gate")?.as_deref() == Some("vendor_limit") {
+                        row.get::<_, Option<Millis>>("gate_at")?.or(ended)
+                    } else {
+                        None
+                    };
                 let native = if row.get::<_, Option<String>>("limit_kind")?.as_deref()
                     == Some("usage_limit")
                 {
@@ -477,7 +476,11 @@ impl Store {
                 Ok(gate.max(native))
             },
         )?;
-        Ok(stops.into_iter().flatten().filter(|at| *at >= sample_at).max())
+        Ok(stops
+            .into_iter()
+            .flatten()
+            .filter(|at| *at >= sample_at)
+            .max())
     }
 
     pub(crate) fn removed_account(

@@ -666,11 +666,12 @@ impl Service {
                 .limits
                 .as_ref()
                 .and_then(|reading| parse_limit_timestamp(&reading.read_at))
-            && given.min(asked_at)
-                < store
-                    .claude_vendor_stop_since(id, sample_at)
-                    .map_err(store_error)?
-                    .unwrap_or(sample_at)
+            && store
+                .claude_vendor_stop_since(id, sample_at)
+                .map_err(store_error)?
+                .map_or(given.min(asked_at) < sample_at, |stop| {
+                    given.min(asked_at) <= stop
+                })
         {
             return Ok(());
         }

@@ -110,6 +110,9 @@ async fn keeps_vendor_window(full_week: bool, settings: bool) {
     })
     .await;
 
+    // The vendor has supplied no newer answer while the real full window stops the worker.
+    // The fake's earlier 20% was only for the initial launches.
+    vendor.five_hour.lock().unwrap().take();
     let full = if full_week {
         json!({"five_hour":{"used_percentage":20,"resets_at":five},"seven_day":{"used_percentage":100,"resets_at":week}})
     } else {
@@ -142,6 +145,7 @@ async fn keeps_vendor_window(full_week: bool, settings: bool) {
     })
     .await;
 
+    vendor.says(20, five * 1_000);
     let questions = vendor.asked_of(&pair.first);
     send_status(
         &mut peer,
@@ -234,4 +238,119 @@ async fn send_status(
         "truncated":false, "payload_bytes":payload.to_string().len(),
     }});
     peer.send(&report).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_owner_can_confirm_a_full_account_and_its_next_turn_can_report_room() {
+    let core = recovering();
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (_, reporter) = core
+        .launch(&mut owner, &pair.project, &pair.second.id, "lead", "lead")
+        .await;
+    let (mut agent, _) = core.capability(&reporter).await;
+    of_an_organisation(&pair.first, true);
+    let reset = (now() + 60 * MINUTE) / 1_000;
+    let old = now() - 6 * MINUTE;
+    pair.first.reading_at(&core, 100, reset * 1_000, old);
+
+    let mut args = json!({
+        "project_id": pair.project, "role": {"key":"direct","title":"Direct"},
+        "client":"claude_code", "account_id": pair.first.id,
+        "cwd":{"kind":"project"}, "control":{"set":"worker"}
+    });
+    let refused = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    let confirmation = refused["error"]["details"]["confirm_full_limit"].clone();
+    assert_eq!(confirmation["read_at"], timestamp(old), "{refused}");
+    args["confirm_full_limit"] = confirmation;
+    let refused = agent
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(refused["error"]["code"], "permission_denied", "{refused}");
+    assert_eq!(
+        refused["error"]["details"]["reason"], "owner_only",
+        "{refused}"
+    );
+
+    // The old answer cannot cover a different full reading written while the warning was open.
+    let fresh = now();
+    pair.first.reading_at(&core, 100, reset * 1_000, fresh);
+    let refused = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    let confirmation = refused["error"]["details"]["confirm_full_limit"].clone();
+    assert_eq!(confirmation["read_at"], timestamp(fresh), "{refused}");
+
+    args["confirm_full_limit"] = confirmation;
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let started = ok(&response);
+    let terminal = &started["terminal"];
+    let launch = last_launch(&core);
+    let mut peer = verified_claude(&core, terminal, &launch, false).await;
+    idle(&core, &mut peer, terminal, &launch).await;
+    check_gates(&core, &pair.project);
+    assert!(terminal_generation(&core, terminal, 1).is_some());
+
+    wait("the turn is later than the full reading", || {
+        (now() > fresh).then_some(())
+    })
+    .await;
+    let mut worker = Role {
+        id: started["role"]["id"].clone(),
+        terminal: terminal.clone(),
+        launch,
+        peer,
+    };
+    worker
+        .reports(
+            "UserPromptSubmit",
+            json!({"prompt_id":"new-turn","prompt":"Continue working"}),
+        )
+        .await;
+    send_status(
+        &mut worker.peer,
+        &worker.terminal,
+        &worker.launch,
+        "new-turn",
+        json!({"five_hour":{"used_percentage":20,"resets_at":reset}}),
+    )
+    .await;
+    wait(
+        "the rate line is delivered before the successful Stop",
+        || {
+            let state = adapter(&core, &worker.terminal)?;
+            (state["last_status"][0] == "new-turn").then_some(())
+        },
+    )
+    .await;
+    let service = core.service();
+    let handle = service.store_handle().unwrap();
+    let room = || {
+        let account = handle
+            .lock()
+            .unwrap()
+            .account(&pair.first.id)
+            .unwrap()
+            .unwrap();
+        account
+            .account
+            .limits
+            .is_some_and(|reading| reading.verdict == crate::wire::accounts::LimitVerdict::Room)
+    };
+    assert!(
+        !room(),
+        "a prompt or a status line cannot prove it finished"
+    );
+    worker
+        .reports("Stop", json!({"prompt_id":"new-turn"}))
+        .await;
+    wait("the successful turn's matching rate line is saved", || {
+        room().then_some(())
+    })
+    .await;
+    idle(&core, &mut worker.peer, &worker.terminal, &worker.launch).await;
+    check_gates(&core, &pair.project);
+    assert!(terminal_generation(&core, &worker.terminal, 1).is_some());
 }

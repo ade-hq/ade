@@ -42,9 +42,10 @@ use crate::{
         agents::{
             AccountClient, AdapterAgentMode, AdapterCwd, AdapterRole, AdapterRoleState,
             AdapterSession, AdapterSessionMode, AdapterVerification, ApplyPermissionDefaultArgs,
-            ApplyPermissionDefaultResult, ConfirmFullLimit, RecoveryCause, RecoveryHistoryKind, RecoverySource,
-            RelaunchArgs, RolePermission, RoleProfile, RoleProfileInput, SandboxMode,
-            SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs, UnreadDispatchAfterReset,
+            ApplyPermissionDefaultResult, ConfirmFullLimit, RecoveryCause, RecoveryHistoryKind,
+            RecoverySource, RelaunchArgs, RolePermission, RoleProfile, RoleProfileInput,
+            SandboxMode, SetProfileArgs, SetSandboxArgs, StartArgs, StopArgs,
+            UnreadDispatchAfterReset,
         },
         common::{CoreState, Principal, PrincipalKind},
         control::{ControlKeep, ControlRole, ControlSet, KeepArgs, RoleResult, SetControlArgs},
@@ -2237,7 +2238,7 @@ impl Manager {
                 }
                 // The route has weighed it for the session's own account.
                 if route.is_none() || args.go_on.is_some() {
-                    window_close::check_resume_limit(service, &store, &row)?;
+                    window_close::check_pressed_resume_limit(service, &store, &row, gates)?;
                 }
                 Some(binding.clone())
             } else {
@@ -3142,6 +3143,8 @@ impl Manager {
                     if let Some(refusal) = refusal {
                         return Err(refusal);
                     }
+                    plan.generation.vendor_quota_confirmed_at =
+                        gate::confirmed_full_at(service, &record, now(), gates);
                 }
             }
             if let Some(selection) = &past {
