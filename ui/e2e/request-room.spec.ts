@@ -374,7 +374,7 @@ function bridge(setup: Setup) {
                   message: "The first read failed",
                 },
               });
-            } else if (holdEventRead) {
+            } else if (holdEventRead && setup.press !== "status") {
               holdEventRead = false;
               heldReader.push(() => reply(result));
             } else reply(result);
@@ -501,7 +501,15 @@ function bridge(setup: Setup) {
             } satisfies Result<"agent.question">);
             break;
           case "terminal.list":
-            reply({ terminals });
+            // The Status batch reads terminals. The project CI watch does not.
+            if (
+              setup.press === "status" &&
+              holdEventRead &&
+              data.args.project_id === project.id
+            ) {
+              holdEventRead = false;
+              heldReader.push(() => reply({ terminals }));
+            } else reply({ terminals });
             break;
           case "worktree.list":
             reply({ worktrees: [] });
@@ -961,7 +969,7 @@ test.describe("foreground refresh", { tag: "@chromium" }, () => {
     await expect(retry).toBeVisible();
 
     // The Status event reread stays unanswered while Retry reads again.
-    const pending = await holdEventRead(page, "project.ci");
+    const pending = await holdEventRead(page, "terminal.list");
     await retry.click();
     await expect(
       page.getByText("No Run binding", { exact: true }),
