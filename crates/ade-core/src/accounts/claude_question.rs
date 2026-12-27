@@ -750,6 +750,7 @@ impl Service {
         if matches!(answer.said, Some(Said::Named | Said::Fresh)) {
             self.accounts.answers.note(&current, answer.undated);
         }
+        let limit_terms = crate::tasks::ended::limit_account_terms(&current);
         let previous = current.account.overage;
         let positive = answer
             .asked_at
@@ -774,7 +775,7 @@ impl Service {
                     .map_err(store_error)?
             {
                 self.notify_extra_charges(previous, &current.account);
-                self.publish_account(current, false);
+                self.publish_account_with_limit_answer(&store, current, limit_terms);
             }
             return Ok(());
         }
@@ -828,7 +829,7 @@ impl Service {
         };
         if changed.map_err(store_error)? {
             self.notify_extra_charges(previous, &current.account);
-            self.publish_account(current, false);
+            self.publish_account_with_limit_answer(&store, current, limit_terms);
         }
         Ok(())
     }
