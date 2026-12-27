@@ -2213,6 +2213,8 @@ impl Manager {
         approval_id: Option<&str>,
         promotion: Option<promotion::Promotion<'_>>,
     ) -> Result<JsonObject> {
+        #[cfg(test)]
+        eprintln!("saved-choice trace {} relaunch entered", now());
         let gates = if let Some(confirmation) = &args.confirm_unknown_limit {
             if args.confirm_full_limit.is_some()
                 || args.by_plan
@@ -2280,8 +2282,15 @@ impl Manager {
         }
         // Nobody pressed: the core restarts a role that stands after its limit has reset.
         let core = by_core(&receipt.request.principal);
+        #[cfg(test)]
+        eprintln!(
+            "saved-choice trace {} wait for store to prepare relaunch",
+            now()
+        );
         let (project, prepare) = {
             let store = store.lock().expect("store poisoned");
+            #[cfg(test)]
+            eprintln!("saved-choice trace {} store locked for preparation", now());
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
@@ -2328,19 +2337,39 @@ impl Manager {
             (role.project_id, prepare)
         };
         if prepare {
+            #[cfg(test)]
+            eprintln!(
+                "saved-choice trace {} managed package preparation entered",
+                now()
+            );
             managed_package::prepare(service)?;
         }
         if let Some(request) = &args.handover {
             return self.relaunch_handover(service, store, receipt, args, request);
         }
+        #[cfg(test)]
+        eprintln!(
+            "saved-choice trace {} wait for project operation lock",
+            now()
+        );
         let operations = self.project_role_operations(&project);
         let _order = operations.lock().expect("role operations poisoned");
+        #[cfg(test)]
+        eprintln!(
+            "saved-choice trace {} project operation lock acquired",
+            now()
+        );
         let store_handle = store;
         let press = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
             }
+            #[cfg(test)]
+            eprintln!(
+                "saved-choice trace {} store locked for route preparation",
+                now()
+            );
             if promotion.is_none() && route::concerns(&store, args)? {
                 // The route asks vendors, so what no account changes is refused before it.
                 let (_, row, _, pristine) =
@@ -2363,7 +2392,14 @@ impl Manager {
             && args.confirm_unknown_limit.is_none();
         let named_client = args.client.is_some();
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
+        #[cfg(test)]
+        eprintln!("saved-choice trace {} route selection entered", now());
         let route = press.map(|press| press.route(service, store)).transpose()?;
+        #[cfg(test)]
+        eprintln!(
+            "saved-choice trace {} route selection returned successfully",
+            now()
+        );
         let routed;
         let args = if let Some(route) = &route {
             route::shown(args.expect_account_id.as_deref(), Some(&route.account_id))?;
@@ -2621,6 +2657,8 @@ impl Manager {
                 gates
             };
         let mut mail_prompt = None;
+        #[cfg(test)]
+        eprintln!("saved-choice trace {} plan_launch entered", now());
         let mut launch = plan_launch(
             service,
             role,
@@ -2703,11 +2741,15 @@ impl Manager {
         launch.sandbox_override = args.sandbox;
         launch.task_start = task_start;
         let asked = route.as_ref().is_some_and(|route| route.asked);
+        #[cfg(test)]
+        eprintln!("saved-choice trace {} payer verification entered", now());
         let payer = launch.ask_payer(service, store, &receipt.request.principal, asked)?;
         if moved_to.is_some() && !asked {
             // No session goes to an account that costs money, and its client may just have said so.
             launch.refuse_metered(&store.lock().expect("store poisoned"))?;
         }
+        #[cfg(test)]
+        eprintln!("saved-choice trace {} payer verification returned", now());
         let mut approval = launch.approval_check(
             receipt,
             approval_id,
@@ -2784,10 +2826,17 @@ impl Manager {
                 check_waiting_resume(service, store, Some((launch, expected)))
             }
         };
+        #[cfg(test)]
+        eprintln!("saved-choice trace {} wait for the admission fence", now());
         let progress = progress("relaunching");
         {
             let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
             let mut store = store.lock().expect("store poisoned");
+            #[cfg(test)]
+            eprintln!(
+                "saved-choice trace {} admission fence and store acquired",
+                now()
+            );
             check_resume(&store, &launch)?;
             check_go_on(&store, &launch)?;
             launch.check_model(service, &store, &receipt.request.principal)?;
@@ -2814,6 +2863,8 @@ impl Manager {
         // What the person had typed when the last check began.
         let position = std::cell::Cell::new(None);
         let result = (|| {
+            #[cfg(test)]
+            eprintln!("saved-choice trace {} wait for the launch fence", now());
             let _fence = self.wait_and_fence(
                 service,
                 store,
@@ -2867,6 +2918,8 @@ impl Manager {
                     Ok(())
                 },
             )?;
+            #[cfg(test)]
+            eprintln!("saved-choice trace {} launch fence acquired", now());
             let replacing = session.replace_running(store);
             launch.replaces_running = replacing.is_some();
             if let Some(position) = pristine.filter(|_| !core)
@@ -2880,10 +2933,16 @@ impl Manager {
             if let Some(position) = position.get() {
                 self.stop_to_restart(service, store, &session, position)?;
             } else {
+                #[cfg(test)]
+                eprintln!("saved-choice trace {} stop old process entered", now());
                 self.stop_role_process(service, store, &session, args.grace_ms, None)?;
             }
             #[cfg(test)]
+            eprintln!("saved-choice trace {} old process stop returned", now());
+            #[cfg(test)]
             self.pass_gate(&session.id);
+            #[cfg(test)]
+            eprintln!("saved-choice trace {} wait for repository turn", now());
             let turn = repository_turn(service, store, &project)?;
             {
                 let store = store.lock().expect("store poisoned");
@@ -2898,6 +2957,8 @@ impl Manager {
                     ));
                 }
             }
+            #[cfg(test)]
+            eprintln!("saved-choice trace {} final launch entered", now());
             self.launch_role(
                 service,
                 store,

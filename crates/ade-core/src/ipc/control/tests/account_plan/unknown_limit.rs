@@ -453,6 +453,7 @@ async fn question_without_charges(all: bool) -> (Case, Account, Value) {
     let args = case.args("worker", Some(&account));
     let question = case.press("agent.start", &args).await;
     let offer = &question["error"]["details"][OFFER];
+    eprintln!("unknown-limit trace all={all} first press {question}");
     assert_eq!(question["ok"], false, "{question}");
     assert_eq!(question["error"]["details"]["account_id"], account.id);
     assert_eq!(offer["may_charge_extra"], false, "{question}");

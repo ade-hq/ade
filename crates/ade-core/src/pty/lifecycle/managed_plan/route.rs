@@ -255,6 +255,11 @@ fn startable_with_read(
     (preview, gates): (bool, Gates),
     prior_read: StartLimitCheck<'_>,
 ) -> Result<bool> {
+    #[cfg(test)]
+    eprintln!(
+        "saved-choice trace {} wait for store to snapshot hold",
+        now()
+    );
     let unaskable = {
         let store = db.lock().expect("store poisoned");
         gate::refuse_held(&store, account)?;
@@ -263,7 +268,11 @@ fn startable_with_read(
     };
     // A preview drops what is unknown, which a press may learn by asking. Of an account that
     // nobody can ask there is nothing to learn: the form shows what the press will judge.
+    #[cfg(test)]
+    eprintln!("saved-choice trace {} hold snapshot returned", now());
     let stored = preview && !(gates.asked() && unaskable);
+    #[cfg(test)]
+    eprintln!("saved-choice trace {} account resolve entered", now());
     service.resolve_account_gated(
         &ResolveArgs {
             client,
@@ -275,10 +284,18 @@ fn startable_with_read(
         // The launch looks for its own program.
         true,
     )?;
+    #[cfg(test)]
+    eprintln!("saved-choice trace {} account resolve returned", now());
     if stored {
+        #[cfg(test)]
+        eprintln!("saved-choice trace {} stored gate preview entered", now());
         service.plan_start_gates(account, Some(project))?;
+        #[cfg(test)]
+        eprintln!("saved-choice trace {} stored gate preview returned", now());
         Ok(false)
     } else {
+        #[cfg(test)]
+        eprintln!("saved-choice trace {} live gate check entered", now());
         service.check_start_gates_with_read(account, Some(project), gates, prior_read)
     }
 }
@@ -581,6 +598,8 @@ impl Press {
 
     /// The account this press starts on, or why it starts on none.
     pub fn route(&self, service: &Service, db: &SharedStore) -> Result<Route> {
+        #[cfg(test)]
+        eprintln!("saved-choice trace {} account route entered", now());
         let confirmed = self
             .source
             .as_ref()
@@ -590,6 +609,11 @@ impl Press {
                 .chosen(service, db, true)?
                 .filter(|choice| choice.applies)
         {
+            #[cfg(test)]
+            eprintln!(
+                "saved-choice trace {} confirmed choice preview returned",
+                now()
+            );
             shown(Some(&source.account_id), Some(&chosen.account_id))?;
         }
         if let Some(source) = self.source.as_ref().filter(|_| self.stays) {
@@ -608,6 +632,11 @@ impl Press {
         }
         if let Some(source) = confirmed {
             let mut pressed = PressedCharges::default();
+            #[cfg(test)]
+            eprintln!(
+                "saved-choice trace {} confirmed source plan check entered",
+                now()
+            );
             self.own_account_by_plan(service, db, source, false, &mut pressed)?;
             return Ok(Route {
                 account_id: source.account_id.clone(),
@@ -719,12 +748,19 @@ impl Press {
         preview: bool,
         prior_read: StartLimitCheck<'_>,
     ) -> Result<bool> {
+        #[cfg(test)]
+        eprintln!(
+            "saved-choice trace {} wait for store to read restore limit",
+            now()
+        );
         let restore_limit = window_close::check_pressed_resume_limit(
             service,
             &db.lock().expect("store poisoned"),
             &source.row,
             self.gates,
         )?;
+        #[cfg(test)]
+        eprintln!("saved-choice trace {} restore limit check returned", now());
         let own = (source.client, source.account_id.as_str());
         startable_with_read(
             service,
@@ -746,7 +782,11 @@ impl Press {
         pressed: &mut PressedCharges,
     ) -> Result<()> {
         let id = source.account_id.as_str();
+        #[cfg(test)]
+        eprintln!("saved-choice trace {} source plan membership check", now());
         if gate::managed::entry(&self.plan.plan, id).is_none() {
+            #[cfg(test)]
+            eprintln!("saved-choice trace {} source is outside_plan", now());
             return Err(unusable(id, "outside_plan"));
         }
         let asks = self.unpressed && !preview;

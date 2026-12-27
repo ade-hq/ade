@@ -1825,7 +1825,14 @@ async fn a_handover_names_the_ceiling_before_the_full_window() {
 async fn confirming_resume_keeps_the_saved_choice_outside_the_plan() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;
+    #[cfg(test)]
+    eprintln!("saved-choice trace {} fixture register accounts", now());
     let pair = Pair::claude(&core, &mut owner, false).await;
+    #[cfg(test)]
+    eprintln!(
+        "saved-choice trace {} fixture start source and verify idle",
+        now()
+    );
     let worker = Working::start(
         &core,
         &mut owner,
@@ -1834,13 +1841,22 @@ async fn confirming_resume_keeps_the_saved_choice_outside_the_plan() {
         &pair.first,
     )
     .await;
+    #[cfg(test)]
+    eprintln!(
+        "saved-choice trace {} fixture source verified idle; change plan",
+        now()
+    );
     plan(&core, &pair.project, &[(&pair.second, None)], &[], false);
     let at = now();
     pair.first.reading_at(&core, 100, at + HOUR, at);
 
+    #[cfg(test)]
+    eprintln!("saved-choice trace {} fixture request offer", now());
     let offered = worker
         .relaunch(&mut owner, 1, json!({"session":"resume"}))
         .await;
+    #[cfg(test)]
+    eprintln!("saved-choice trace {} fixture received offer", now());
     let details = &offered["error"]["details"];
     assert_eq!(details["account_id"], pair.first.id, "{offered}");
     assert_eq!(
@@ -1850,6 +1866,8 @@ async fn confirming_resume_keeps_the_saved_choice_outside_the_plan() {
     );
     worker.assert_untouched(&core, 1);
 
+    #[cfg(test)]
+    eprintln!("saved-choice trace {} fixture submit confirmation", now());
     let started = worker
         .relaunch(
             &mut owner,
@@ -1860,6 +1878,11 @@ async fn confirming_resume_keeps_the_saved_choice_outside_the_plan() {
             }),
         )
         .await;
+    #[cfg(test)]
+    eprintln!(
+        "saved-choice trace {} fixture received confirmation answer",
+        now()
+    );
     assert_eq!(
         started["ok"], true,
         "confirmation must use the role's saved choice: {started}"

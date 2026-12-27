@@ -1416,7 +1416,11 @@ impl Service {
         };
         loop {
             let refusal = {
+                #[cfg(test)]
+                eprintln!("saved-choice trace {} wait for store in live gate", now());
                 let store = handle.lock().expect("store poisoned");
+                #[cfg(test)]
+                eprintln!("saved-choice trace {} store acquired in live gate", now());
                 let row = get(&store, id)?;
                 let (limits, at) = (&self.accounts.limits, now());
                 if (first && gates.checks_full_window()) || gates.offers_unknown_confirmation() {
@@ -1429,6 +1433,8 @@ impl Service {
                 {
                     drop(store);
                     first = false;
+                    #[cfg(test)]
+                    eprintln!("saved-choice trace {} ask for a fresh full sample", now());
                     fresh_read_at = ask();
                     continue;
                 }
@@ -1469,6 +1475,8 @@ impl Service {
             }
             first = false;
             // The read stores what it finds; its own errors leave the gate unknown.
+            #[cfg(test)]
+            eprintln!("saved-choice trace {} ask for the vendor number", now());
             fresh_read_at = ask();
         }
     }

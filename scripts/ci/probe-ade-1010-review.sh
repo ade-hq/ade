@@ -47,6 +47,11 @@ case "$1" in
     run_case "$saved_choice" "confirmation must use the role's saved choice:"
     grep -F 'outside_plan' "$log" || failed=1
     ;;
+  current-unknown-guard)
+    for name in "$changed_room" "$changed_unknown" "$unchanged_room"; do
+      run_case "$name"
+    done
+    ;;
   previous-unknown-guard)
     gate=crates/ade-core/src/accounts/gate.rs
     offer=crates/ade-core/src/accounts/unknown_limit.rs

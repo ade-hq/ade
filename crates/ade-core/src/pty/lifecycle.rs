@@ -1599,8 +1599,18 @@ impl Manager {
                 },
             }
         } else {
+            #[cfg(test)]
+            eprintln!(
+                "saved-choice trace {} waiting for the source process to stop",
+                now()
+            );
             stop_generation(&process, grace)
         };
+        #[cfg(test)]
+        eprintln!(
+            "saved-choice trace {} source process stop returned; persist final state",
+            now()
+        );
         self.finalize_stopped(
             service,
             store,
