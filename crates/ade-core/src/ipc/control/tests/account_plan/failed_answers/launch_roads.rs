@@ -700,6 +700,19 @@ async fn a_queued_review_with_approved_strictness_still_asks_the_antigravity_pay
     .await;
     alternate.reading(&core, 40, now() + FIVE_HOURS);
     plan(&core, &project, &[(&alternate, Some(0))], &[], false);
+    let terminal = &resumed["terminal"];
+    // The core records this marker when it starts stopping an agent after a hand-in.
+    core.service()
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .put_return_stop(
+            terminal["id"].as_str().unwrap(),
+            terminal["generation"].as_u64().unwrap(),
+            0,
+        )
+        .unwrap();
     let why = "No other maker is available";
     let review = lead_peer.mutation("task.dispatch", json!({
         "task_id":task,"to":{"kind":"role","role_id":reviewer["role"]["id"]},"purpose":"review",
@@ -714,7 +727,6 @@ async fn a_queued_review_with_approved_strictness_still_asks_the_antigravity_pay
     ok(&owner
         .mutation("agent.stop", stop(resumed), Uuid::now_v7())
         .await);
-    let terminal = &resumed["terminal"];
     let task_id = task.as_str().unwrap();
     let first = pending_review(
         &core,
