@@ -15,7 +15,7 @@ import { windowName } from "../usage/texts";
 import type { LimitsAccount } from "../usage/usage-source";
 import type { ChosenAccount } from "./account-choice";
 import { accountSettingsId, planReason } from "./AccountPlanStatus";
-import { askedAccounts } from "./extra-charges";
+import { askedAccounts, signedInByToken } from "./extra-charges";
 import {
   limitLeavesOut,
   notCounted,
@@ -218,6 +218,7 @@ export function AccountChoiceRow(props: {
     if (props.now || signedOut()) return null;
     if (askedAccounts([account()]).length > 0) {
       if (account().overage === "possible") return words.possible;
+      if (signedInByToken(account())) return words.byToken;
       if (account().overage === "unknown") return words.unchecked;
     }
     return props.status?.unavailable === "metered"

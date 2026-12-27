@@ -619,10 +619,14 @@ export function AccountPlanEditor(props: {
     uncheckedCharges(accountsOf(choice(), accounts())),
   );
   const few = () => {
-    const { unchecked, checked, of } = charges();
-    if (now() || !projectId() || unchecked === 0) return null;
+    const { checked, token, of } = charges();
+    if (now() || !projectId() || checked === of) return null;
+    if (token.length === of)
+      return strings.accounts.extraCharges.byToken(token);
     if (of === 1) return words.oneUnchecked;
-    return checked === 0 ? words.noneChecked : words.few(checked, of);
+    return checked + token.length === 0
+      ? words.noneChecked
+      : words.few(checked, of, token);
   };
   const moveHint = () => {
     if (!choice().autoMove) return words.moveOff;
@@ -843,13 +847,16 @@ export function AccountPlanEditor(props: {
                 {(line) => (
                   <div class="account-choice-few">
                     <p>{line()}</p>
-                    <button
-                      type="button"
-                      class="ov-button"
-                      onClick={() => setAsking(true)}
-                    >
-                      {strings.accounts.extraCharges.check}
-                    </button>
+                    {/* An answer changes nothing for a token. */}
+                    <Show when={charges().unchecked > 0}>
+                      <button
+                        type="button"
+                        class="ov-button"
+                        onClick={() => setAsking(true)}
+                      >
+                        {strings.accounts.extraCharges.check}
+                      </button>
+                    </Show>
                   </div>
                 )}
               </Show>

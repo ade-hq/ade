@@ -1,4 +1,6 @@
 import { expect, test } from "vitest";
+import { en } from "../i18n/en";
+import { ru } from "../i18n/ru";
 import type {
   Common_Account,
   Common_AccountPlan as Plan,
@@ -10,6 +12,7 @@ import {
   endedLimits,
   leaving,
   moved,
+  pickable,
   planOf,
   rowOrder,
   samePlan,
@@ -220,6 +223,7 @@ test("a program whose turns nobody sees end is named, not promised to stop", () 
 });
 
 test("only accounts that adehq could pick count as unchecked", () => {
+  const token = { state: "signed_in", method: "oauth_token" } as const;
   expect(
     uncheckedCharges([
       one,
@@ -227,8 +231,73 @@ test("only accounts that adehq could pick count as unchecked", () => {
       account("paid", { overage: "possible" }),
       account("qwen", { client: "qwen_code", overage: "unknown" }),
       key,
+      ...(["unknown", "none", "possible"] as const).map((overage) =>
+        account(`token ${overage}`, {
+          overage,
+          sign_in: token as Common_Account["sign_in"],
+        }),
+      ),
     ]),
-  ).toEqual({ unchecked: 1, checked: 1, of: 2 });
+  ).toEqual({
+    unchecked: 1,
+    checked: 1,
+    token: ["token unknown", "token none", "token possible"],
+    of: 5,
+  });
+});
+
+test("an account on a token takes over no agent of another", () => {
+  const sign_in = {
+    state: "signed_in",
+    method: "oauth_token",
+  } as Common_Account["sign_in"];
+  expect(pickable(one)).toBe(true);
+  expect(pickable(account("token", { sign_in }))).toBe(false);
+});
+
+test("the lines of the choice follow how many accounts and agents there are", () => {
+  const [russian, english] = [ru.accounts.choice, en.accounts.choice];
+  const token = "подключён по токену, и adehq не видит, чья это подписка.";
+  expect(russian.few(2, 3)).toBe(
+    "adehq сам выбирает только 2 из 3 аккаунтов. На оставшемся не проверено, возможна ли доплата после лимита.",
+  );
+  expect(russian.few(1, 8)).toBe(
+    "adehq сам выбирает только 1 из 8 аккаунтов. На остальных не проверено, возможна ли доплата после лимита.",
+  );
+  expect(russian.few(20, 21)).toContain("только 20 из 21 аккаунта. ");
+  expect(russian.few(2, 3, ["X"])).toBe(
+    `adehq сам выбирает только 2 из 3 аккаунтов. Аккаунт «X» ${token}`,
+  );
+  expect(russian.few(1, 3, ["X"])).toBe(
+    `adehq сам выбирает только 1 из 3 аккаунтов. На одном из них не проверено, возможна ли доплата после лимита. Аккаунт «X» ${token}`,
+  );
+  expect(russian.few(0, 4, ["X", "Y"])).toBe(
+    "Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает. На 2 из них не проверено, возможна ли доплата после лимита. Аккаунты «X» и «Y» подключены по токену, и adehq не видит, чьи это подписки.",
+  );
+  expect(english.few(2, 3)).toBe(
+    "adehq picks only 2 of 3 accounts by itself. Nobody has checked whether the other one can charge extra after the limit.",
+  );
+  expect(english.few(1, 3, ["X"])).toBe(
+    "adehq picks only 1 of 3 accounts by itself. Nobody has checked whether one of them can charge extra after the limit. The account “X” is connected by a token, and adehq cannot tell whose subscription it is.",
+  );
+
+  expect(russian.moves(["A"])).toBe(
+    "Этот агент закончит ход и перейдёт на другой отмеченный аккаунт, а если места нет, остановится: A.",
+  );
+  expect(russian.moves(["A", "B"])).toContain("Эти агенты закончат ход");
+  expect(russian.movesAll(["A"])).toContain("перейдёт на другую подписку");
+  expect(russian.stops(["A"])).toBe("Остановится в конце хода: A.");
+  expect(russian.stops(["A", "B"])).toBe("Остановятся в конце хода: A, B.");
+  expect(russian.unticked(["S"])).toBe("Аккаунт «S» больше не отмечен.");
+  expect(russian.keyLeft(["S"])).toBe(
+    "Аккаунт «S» не входит во «все подписки».",
+  );
+  expect(english.moves(["A"])).toContain("This agent will finish its turn");
+  expect(english.movesAll(["A", "B"])).toContain("These agents will finish");
+  expect(english.stops(["A"])).toBe("Will stop at the end of its turn: A.");
+  expect(russian.nowListed(["A"], false)).not.toContain("первом из них");
+  expect(russian.nowListed(["A", "B"], false)).toContain("первом из них");
+  expect(russian.moveHint).not.toContain("Доплат не будет");
 });
 
 test("a changed limit is kept on a chosen account only", () => {

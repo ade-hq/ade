@@ -154,11 +154,14 @@ const leftToPerson = (accounts: readonly string[]) =>
     ? `На аккаунте ${namedAccounts(accounts)} возможна доплата сверх подписки, поэтому adehq не выбирает его сам`
     : `На аккаунтах ${namedAccounts(accounts)} возможна доплата сверх подписки, поэтому adehq не выбирает их сам`;
 
-/** ADE-946: the same on an account whose client is signed in with a token. */
-const leftByToken = (accounts: readonly string[]) =>
+/** ADE-946: the client of the account is signed in with a token. */
+const onToken = (accounts: readonly string[]) =>
   accounts.length === 1
-    ? `Аккаунт ${namedAccounts(accounts)} подключён по токену, и adehq не видит, чья это подписка, поэтому не выбирает его сам`
-    : `Аккаунты ${namedAccounts(accounts)} подключены по токену, и adehq не видит, чьи это подписки, поэтому не выбирает их сам`;
+    ? `Аккаунт ${namedAccounts(accounts)} подключён по токену, и adehq не видит, чья это подписка`
+    : `Аккаунты ${namedAccounts(accounts)} подключены по токену, и adehq не видит, чьи это подписки`;
+/** So only the person starts an agent there. */
+const leftByToken = (accounts: readonly string[]) =>
+  `${onToken(accounts)}, поэтому не выбирает ${accounts.length === 1 ? "его" : "их"} сам`;
 
 /** ADE-519: when a start is possible after a slowdown near a limit. */
 const startable = (until?: string) =>
@@ -6409,22 +6412,41 @@ export const ru: typeof en = {
       pick: "adehq выбирает модель под задачу и берёт первый сверху аккаунт, где она есть и остался лимит.",
       move: "Когда лимит кончится, продолжать на другой подписке",
       moveHint:
-        "Доплат не будет. Если свободна только подписка другой программы, агент начнёт там новую сессию и получит записи о прошлой.",
+        "Только на подписки, для которых вы указали, что доплат нет. Если свободна только подписка другой программы, агент начнёт там новую сессию и получит записи о прошлой.",
       moveOff: "Сейчас выключено: агент останавливается и ждёт сброса.",
       moveUnsaved: "Сейчас выключено. Включится, когда вы сохраните.",
       nowhere:
         "Перейти пока некуда: другого проверенного аккаунта нет. Когда лимит кончится, агент остановится и подождёт сброса.",
       now: "Сейчас агент запускается на аккаунте, где работал в прошлый раз, а новый на аккаунте по умолчанию для своей программы. Если лимит кончился, агент ждёт сброса.",
       nowListed: (accounts: readonly string[], moves: boolean) =>
-        `Порядок аккаунтов: ${orderedAccounts(accounts)}. Агент запускается там, где работал в прошлый раз, а новый на первом из них для своей программы. Когда лимит кончится, ${moves ? "агент переходит на другой из них" : "агент ждёт сброса"}.`,
+        accounts.length === 1
+          ? `Аккаунт проекта: ${namedAccounts(accounts)}. Агент запускается там, где работал в прошлый раз, а новый на этом аккаунте, если он для его программы. Когда лимит кончится, агент ждёт сброса.`
+          : `Порядок аккаунтов: ${orderedAccounts(accounts)}. Агент запускается там, где работал в прошлый раз, а новый на первом из них для своей программы. Когда лимит кончится, ${moves ? "агент переходит на другой из них" : "агент ждёт сброса"}.`,
       nowLimit: (percent: number) =>
         `Сейчас проект тратит не больше ${percentOf(percent)} на каждом аккаунте.`,
       toAll: "Перейти на все подписки",
       toChosen: "Выбрать аккаунты",
       toAllNote:
         "После перехода adehq сам выберет программу, модель и аккаунт с остатком для запусков, где вы их не назвали, и продолжит работу на другой подписке, когда лимит кончится.",
-      few: (checked: number, of: number) =>
-        `adehq сам выбирает только ${numbers.format(checked)} из ${numbers.format(of)} аккаунтов. На остальных не проверено, возможна ли доплата после лимита.`,
+      /** The accounts that adehq does not pick by itself, each sort with its own reason. */
+      few: (checked: number, of: number, token: readonly string[] = []) => {
+        const unchecked = of - checked - token.length;
+        const where =
+          token.length > 0
+            ? `${unchecked === 1 ? "одном" : numbers.format(unchecked)} из них`
+            : unchecked === 1
+              ? "оставшемся"
+              : "остальных";
+        return [
+          checked === 0
+            ? "Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает."
+            : `adehq сам выбирает только ${numbers.format(checked)} из ${counted(of, { one: "аккаунта", few: "аккаунтов", many: "аккаунтов", other: "аккаунта" })}.`,
+          ...(unchecked > 0
+            ? [`На ${where} не проверено, возможна ли доплата после лимита.`]
+            : []),
+          ...(token.length > 0 ? [`${onToken(token)}.`] : []),
+        ].join(" ");
+      },
       noneChecked:
         "Не проверено, возможна ли на аккаунтах доплата после лимита. Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает.",
       oneUnchecked:
@@ -6433,6 +6455,8 @@ export const ru: typeof en = {
         "adehq не берёт его сам: не проверено, возможна ли здесь доплата после лимита.",
       possible:
         "adehq не берёт его сам: здесь возможна доплата сверх подписки.",
+      byToken:
+        "adehq не берёт его сам: он подключён по токену, и adehq не видит, чья это подписка.",
       held: (until: string) =>
         `На паузе до ${moment(until)}. До этого adehq его не берёт.`,
       unmeasured:
@@ -6459,19 +6483,19 @@ export const ru: typeof en = {
       showAll: (count: number) => `Показать все (${numbers.format(count)})`,
       showLess: "Показать только нужные",
       moves: (names: readonly string[]) =>
-        `Эти агенты закончат ход и перейдут на другой отмеченный аккаунт, а если места нет, остановятся: ${firstNames(names)}.`,
+        `${names.length === 1 ? "Этот агент закончит ход и перейдёт на другой отмеченный аккаунт, а если места нет, остановится" : "Эти агенты закончат ход и перейдут на другой отмеченный аккаунт, а если места нет, остановятся"}: ${firstNames(names)}.`,
       movesAll: (names: readonly string[]) =>
-        `Эти агенты закончат ход и перейдут на другую подписку, а если места нет, остановятся: ${firstNames(names)}.`,
+        `${names.length === 1 ? "Этот агент закончит ход и перейдёт на другую подписку, а если места нет, остановится" : "Эти агенты закончат ход и перейдут на другую подписку, а если места нет, остановятся"}: ${firstNames(names)}.`,
       stops: (names: readonly string[]) =>
-        `Остановятся в конце хода: ${firstNames(names)}.`,
+        `${names.length === 1 ? "Остановится" : "Остановятся"} в конце хода: ${firstNames(names)}.`,
       unticked: (accounts: readonly string[]) =>
         accounts.length === 1
-          ? `Их аккаунт ${namedAccounts(accounts)} больше не отмечен.`
-          : `Их аккаунты ${namedAccounts(accounts)} больше не отмечены.`,
+          ? `Аккаунт ${namedAccounts(accounts)} больше не отмечен.`
+          : `Аккаунты ${namedAccounts(accounts)} больше не отмечены.`,
       keyLeft: (accounts: readonly string[]) =>
         accounts.length === 1
-          ? `Их аккаунт ${namedAccounts(accounts)} не входит во «все подписки».`
-          : `Их аккаунты ${namedAccounts(accounts)} не входят во «все подписки».`,
+          ? `Аккаунт ${namedAccounts(accounts)} не входит во «все подписки».`
+          : `Аккаунты ${namedAccounts(accounts)} не входят во «все подписки».`,
       unstopped: (client: string) =>
         `Работающего агента ${client} ${appName} не остановит. Остановите его сами.`,
       limitEnds: (percent: number) =>
@@ -6518,7 +6542,6 @@ export const ru: typeof en = {
       },
       title: "План аккаунтов",
       edit: "Изменить аккаунты проекта",
-      empty: "В списке нет аккаунтов",
       automatic:
         "Переключать при достижении предела проекта или лимита аккаунта",
       handover: "При смене программы новая сессия получит контекст роли.",
@@ -6530,21 +6553,14 @@ export const ru: typeof en = {
       weekWindow: "Неделя",
       shortWindow: "5 часов",
       unlimited: "Без предела",
-      preview: "Предпросмотр для роли",
       current: "Сейчас",
       /** After the account in that row: the person picked it for this agent. */
       youChose: "выбрали вы",
       next: "Следующий",
-      account: "Аккаунт",
-      choose: "Выберите аккаунт",
-      add: "Добавить аккаунт",
-      remove: "Удалить",
       up: "Выше",
       down: "Ниже",
       drag: "Перетащить",
       actions: "Действия с аккаунтом",
-      save: "Сохранить",
-      cancel: "Отмена",
       reload: "Загрузить заново",
       loading: "Загружаем аккаунты проекта…",
       emptySave: "Отметьте хотя бы один аккаунт, чтобы сохранить.",

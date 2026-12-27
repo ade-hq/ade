@@ -7,7 +7,7 @@ import type {
   Common_AccountPlanOverflow as Overflow,
 } from "../ipc/wire.generated";
 import type { WorkingAgent } from "../overview/working-agents";
-import { askedAccounts } from "./extra-charges";
+import { askedAccounts, signedInByToken } from "./extra-charges";
 import { unmeasured } from "./unmeasured";
 
 export interface ChosenAccount {
@@ -192,17 +192,28 @@ export function moved(
 export const pickable = (account: Common_Account) =>
   account.kind === "subscription" &&
   account.overage === "none" &&
+  !signedInByToken(account) &&
   !unmeasured(account) &&
   account.sign_in.state !== "signed_out" &&
   account.sign_in.state !== "expired";
 
-/** How many subscriptions nobody has answered for, among those adehq could pick by itself. */
+/**
+ * How many subscriptions nobody has answered for, among those adehq could pick by itself, and which
+ * it leaves out since they are signed in with a token, whatever the answer.
+ */
 export function uncheckedCharges(accounts: Accounts) {
-  const asked = askedAccounts(accounts).filter(
-    ({ overage }) => overage !== "possible",
+  const all = askedAccounts(accounts);
+  const token = all.filter(signedInByToken).map(({ label }) => label);
+  const asked = all.filter(
+    (account) => account.overage !== "possible" && !signedInByToken(account),
   );
   const unchecked = asked.filter(({ overage }) => overage === "unknown").length;
-  return { unchecked, checked: asked.length - unchecked, of: asked.length };
+  return {
+    unchecked,
+    checked: asked.length - unchecked,
+    token,
+    of: asked.length + token.length,
+  };
 }
 
 /** The accounts of the choice: all subscriptions, or the ticked ones. */

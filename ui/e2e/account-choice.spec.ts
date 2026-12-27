@@ -16,7 +16,7 @@ import {
   teamProject,
   terminals,
 } from "./support/control-core";
-import { addCoreBridge, type FixtureBuild } from "./support/core-build";
+import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 
 const words = ru.accounts.choice;
 const now = "2026-12-20T09:00:00.000Z";
@@ -614,7 +614,9 @@ test("@chromium a project without a choice shows the new block alone, and its ol
   await expect(block.getByRole("checkbox", { checked: true })).toHaveCount(2);
   await expect(tick(block, work)).toBeChecked();
   await expect(tick(block, studio)).toBeChecked();
-  await expect(block).not.toContainText(/остановятся|закончат ход/i);
+  await expect(block).not.toContainText(
+    /остановятся|законч[аи]т ход|в конце хода/i,
+  );
   await tick(block, home).check();
   await expect(
     block.getByText(words.limitIs(40, "неделя"), { exact: true }),
@@ -727,7 +729,9 @@ test("@chromium an agent on a paid key keeps it only where a person named it", a
   });
   await mode(byPerson, words.all).check();
   await expect(save(byPerson)).toBeEnabled();
-  await expect(byPerson).not.toContainText(/остановятся|закончат ход/i);
+  await expect(byPerson).not.toContainText(
+    /остановятся|законч[аи]т ход|в конце хода/i,
+  );
   await byPerson
     .getByRole("button", { name: words.cancel, exact: true })
     .click();
@@ -760,6 +764,58 @@ test("@chromium one line over the list asks about extra charges, and the answers
   await expect(dialog).toBeHidden();
   await expect(line).toHaveCount(0);
   await expect(block).not.toContainText(words.unchecked);
+});
+
+// ADE-946: an answer about extra charges does not make adehq take a token, so it has its own reason.
+test("@chromium the line over the list tells a token from an account that nobody checked", async ({
+  page,
+}, info) => {
+  const token: Common_Account = {
+    ...home,
+    id: accountId(6),
+    label: "Claude по токену",
+    sign_in: { ...home.sign_in, method: "oauth_token" },
+  };
+  const block = await open(page, {
+    plan: all,
+    accounts: [studio, home, token],
+    working: [studio, home],
+  });
+  const line = block.locator(".account-choice-few");
+  const check = line.getByRole("button", {
+    name: ru.accounts.extraCharges.check,
+    exact: true,
+  });
+  const why =
+    "Аккаунт «Claude по токену» подключён по токену, и adehq не видит, чья это подписка.";
+  await expect(line.locator("p")).toHaveText(
+    `adehq сам выбирает только 1 из 3 аккаунтов. На одном из них не проверено, возможна ли доплата после лимита. ${why}`,
+  );
+  const row = block.locator(`li[data-account="${token.id}"]`);
+  await expect(row).toContainText(words.byToken);
+  await expect(row).not.toContainText(words.unchecked);
+  await line.scrollIntoViewIfNeeded();
+  await shot(page, { path: info.outputPath("token-line-each.png") });
+
+  await check.click();
+  const dialog = page.getByRole("dialog");
+  for (const { label } of [home, token])
+    await dialog
+      .getByRole("group", { name: label })
+      .getByRole("radio", { name: ru.accounts.extraCharges.answers.none })
+      .check();
+  await dialog
+    .getByRole("button", { name: ru.accounts.extraCharges.save })
+    .click();
+  await expect(dialog).toBeHidden();
+  await expect(line.locator("p")).toHaveText(
+    `adehq сам выбирает только 2 из 3 аккаунтов. ${why}`,
+  );
+  await expect(check).toHaveCount(0);
+  await expect(block).not.toContainText("не проверено");
+  await expect(row).toContainText(words.byToken);
+  await line.scrollIntoViewIfNeeded();
+  await shot(page, { path: info.outputPath("token-line-two.png") });
 });
 
 test("@chromium a save whose connection broke leaves what the core has saved on the page", async ({

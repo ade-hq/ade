@@ -44,7 +44,7 @@ export const askedAccounts = (accounts: readonly Common_Account[]) =>
  * Signed in with a token: adehq cannot tell whose subscription it is, whatever the person has said
  * of extra charges.
  */
-const signedInByToken = ({ client, kind, sign_in }: Common_Account) =>
+export const signedInByToken = ({ client, kind, sign_in }: Common_Account) =>
   client === "claude_code" &&
   kind === "subscription" &&
   sign_in.state !== "signed_out" &&
