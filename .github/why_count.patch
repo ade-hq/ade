@@ -1,0 +1,130 @@
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in.rs b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in.rs
+index 9e4b392b7..3e5f06b50 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in.rs
+@@ -307,6 +307,23 @@ fn fake_claude(core: &mut Core, answer: Answer) {
+         Arc::new(move |ctx: ProcCtx, args| {
+             let words: Vec<_> = args.iter().map(String::as_str).collect();
+             let told = *answer.lock().unwrap();
++            // Probe only: which questions this account's client got.
++            let kind = match words.as_slice() {
++                ["--version"] => None,
++                ["auth", "status"] => Some("who "),
++                _ if claude_answers::asked(&args) => Some("limits "),
++                ["mcp", "serve"] => Some("serve "),
++                _ => Some("LAUNCH "),
++            };
++            let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
++            if let (Some(kind), Some(home)) = (kind, home) {
++                let mut file = fs::OpenOptions::new()
++                    .create(true)
++                    .append(true)
++                    .open(Path::new(home).join("probe-asked"))
++                    .unwrap();
++                std::io::Write::write_all(&mut file, kind.as_bytes()).unwrap();
++            }
+             // A client whose limits nobody can read, and which still says who is signed in.
+             let unread = told.is_some_and(|told| told.starts_with(UNREAD));
+             let told = told.map(|told| told.trim_start_matches(UNREAD));
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs
+index 8c871fbf2..8efb9b292 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in/unpressed.rs
+@@ -1279,3 +1279,97 @@ async fn no_qwen_session_goes_on_for_an_agent_where_the_projects_settings_choose
+         launch.session
+     );
+ }
++
++/// Probe only: an agent starts the role anew, and the person has chosen the other account for it.
++/// The key there is known to adehq, or the person has signed in with it since the last answer.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn probe_a_key_on_a_chosen_account() {
++    for (known, session) in [(false, "new"), (true, "new"), (false, "resume")] {
++        println!("DIAG ===== the key is known {known}, session {session}");
++        let (case, mut lead, role) = Case::with_an_agent(AccountClient::ClaudeCode).await;
++        let both = [(&case.own, None), (&case.other, None)];
++        plan(&case.core, &case.project, &both, &[], false);
++        super::super::choice::choose(&case.core, &role.started["role"]["id"], &case.other);
++        case.since_the_reading(&case.other, Now::Key);
++        if known {
++            let row = ("subscription", "none", Some("api_key"));
++            stands(&case.core, &case.other, row);
++        }
++        println!("DIAG stored before {:?}", said(&case.core, &case.other));
++        let questions = || {
++            let asked =
++                |home: &Path| fs::read_to_string(home.join("probe-asked")).unwrap_or_default();
++            println!(
++                "DIAG questions: own {:?}, other {:?}",
++                asked(&case.own.home),
++                asked(&case.other.home)
++            );
++        };
++        questions();
++        let answer = role
++            .relaunch(&mut lead, 1, json!({"session": session}))
++            .await;
++        println!("DIAG the answer to the agent: {answer}");
++        let mut started = 0;
++        while let Ok(launch) = case.core.launches.recv_timeout(Duration::from_secs(3)) {
++            started += 1;
++            let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
++            println!("DIAG started in {home:?} with {:?}", launch.args);
++        }
++        println!(
++            "DIAG started {started}, the chosen account is in {:?}",
++            case.other.home
++        );
++        questions();
++        println!("DIAG stored after {:?}", said(&case.core, &case.other));
++        let next = terminal_generation(&case.core, role.terminal(), 2);
++        println!("DIAG a second generation: {}", next.is_some());
++    }
++}
++
++/// Probe only: an agent starts the role anew, and the person has chosen the other account for it.
++/// The key there is known to adehq, or the person has signed in with it since the last answer.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn probe_a_key_on_the_own_account_that_was_chosen() {
++    for (known, session) in [(false, "resume"), (true, "resume"), (false, "new")] {
++        println!("DIAG ===== the key is known {known}, session {session}");
++        let (case, mut lead, role) = Case::with_an_agent(AccountClient::ClaudeCode).await;
++        let both = [(&case.own, None), (&case.other, None)];
++        plan(&case.core, &case.project, &both, &[], false);
++        super::super::choice::choose(&case.core, &role.started["role"]["id"], &case.own);
++        case.since_the_reading(&case.own, Now::Key);
++        if known {
++            let row = ("subscription", "none", Some("api_key"));
++            stands(&case.core, &case.own, row);
++        }
++        println!("DIAG stored before {:?}", said(&case.core, &case.own));
++        let questions = || {
++            let asked =
++                |home: &Path| fs::read_to_string(home.join("probe-asked")).unwrap_or_default();
++            println!(
++                "DIAG questions: own {:?}, other {:?}",
++                asked(&case.own.home),
++                asked(&case.other.home)
++            );
++        };
++        questions();
++        let answer = role
++            .relaunch(&mut lead, 1, json!({"session": session}))
++            .await;
++        println!("DIAG the answer to the agent: {answer}");
++        let mut started = 0;
++        while let Ok(launch) = case.core.launches.recv_timeout(Duration::from_secs(3)) {
++            started += 1;
++            let home = launch.env.get(OsStr::new("CLAUDE_CONFIG_DIR"));
++            println!("DIAG started in {home:?} with {:?}", launch.args);
++        }
++        println!(
++            "DIAG started {started}, the chosen account is in {:?}",
++            case.own.home
++        );
++        questions();
++        println!("DIAG stored after {:?}", said(&case.core, &case.own));
++        let next = terminal_generation(&case.core, role.terminal(), 2);
++        println!("DIAG a second generation: {}", next.is_some());
++    }
++}
