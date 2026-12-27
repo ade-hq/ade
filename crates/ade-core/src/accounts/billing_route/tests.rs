@@ -188,29 +188,100 @@ fn owned_key_refuses_file(client: AccountClient, file: &str, content: impl FnOnc
     assert_eq!(vendor.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }
 
-#[test]
-fn a_claude_key_refuses_the_address_in_its_account_settings() {
-    owned_key_refuses_file(AccountClient::ClaudeCode, "home/settings.json", |url| {
-        json!({"env": {"ANTHROPIC_BASE_URL": url}}).to_string()
-    });
+fn claude_key_accepts_a_pinned_address(file: &str) {
+    let files = Files::new();
+    let root = files.root.path();
+    let home = files.path("home");
+    let cwd = files.path("worktree");
+    let checkout = files.path("main");
+    let admin = checkout.join(".git/worktrees/worktree");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir_all(&admin).unwrap();
+    fs::write(checkout.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(admin.join("commondir"), "../..\n").unwrap();
+    fs::write(cwd.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+
+    let settings = files.path(file);
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let config = with(CLAUDE_ADDRESS);
+    fs::write(&settings, &config).unwrap();
+    let mut env = Environment::new();
+    env.set("ProgramFiles", root.join("ProgramFiles"));
+    assert_eq!(
+        owned_key_settings(&files.fs, AccountClient::ClaudeCode, &home, &cwd, &env, &[]),
+        Ok(()),
+    );
+    assert!(fs::read(settings).unwrap() == config.as_bytes());
 }
 
 #[test]
-fn a_claude_key_refuses_the_address_in_its_project_settings() {
-    owned_key_refuses_file(
-        AccountClient::ClaudeCode,
-        "worktree/.claude/settings.json",
-        |url| json!({"env": {"ANTHROPIC_BASE_URL": url}}).to_string(),
-    );
+fn a_claude_key_uses_the_pin_over_its_account_settings() {
+    claude_key_accepts_a_pinned_address("home/settings.json");
 }
 
 #[test]
-fn a_claude_key_refuses_the_address_in_the_main_checkouts_local_settings() {
-    owned_key_refuses_file(
-        AccountClient::ClaudeCode,
-        "main/.claude/settings.local.json",
-        |url| json!({"env": {"ANTHROPIC_BASE_URL": url}}).to_string(),
-    );
+fn a_claude_key_uses_the_pin_over_its_project_settings() {
+    claude_key_accepts_a_pinned_address("worktree/.claude/settings.json");
+}
+
+#[test]
+fn a_claude_key_uses_the_pin_over_the_main_checkouts_local_settings() {
+    claude_key_accepts_a_pinned_address("main/.claude/settings.local.json");
+}
+
+#[test]
+fn an_owned_claude_key_ignores_only_the_personal_overrides_the_pin_covers() {
+    let files = Files::new();
+    let root = files.root.path();
+    let config = files.path("settings.json");
+    // Independently name the settings the CLI must receive in the pinned fixture.
+    for (name, expected) in [
+        (CLAUDE_ADDRESS, "https://api.anthropic.com"),
+        ("ANTHROPIC_AUTH_TOKEN", ""),
+        ("ANTHROPIC_API_KEY", ""),
+        ("CLAUDE_CODE_OAUTH_TOKEN", ""),
+        ("CLAUDE_CODE_USE_BEDROCK", ""),
+        ("CLAUDE_CODE_USE_VERTEX", ""),
+        ("CLAUDE_CODE_USE_FOUNDRY", ""),
+        ("CLAUDE_CODE_USE_MANTLE", ""),
+        ("CLAUDE_CODE_USE_ANTHROPIC_AWS", ""),
+        ("CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", ""),
+    ] {
+        assert!(claude_owned_key_pin().any(|pair| pair == (name, expected)));
+        fs::write(&config, with(name)).unwrap();
+        assert_eq!(
+            claude_config(
+                &files.fs,
+                root,
+                "settings.json",
+                ClaudeSettingsUse::OwnedKeyPersonal
+            ),
+            Ok(()),
+            "{name}",
+        );
+    }
+    for name in [
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+        "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+        "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+        "ANTHROPIC_PROFILE",
+        "ANTHROPIC_FEDERATION_RULE_ID",
+        "ANTHROPIC_CONFIG_DIR",
+    ] {
+        fs::write(&config, with(name)).unwrap();
+        files.names(
+            claude_config(
+                &files.fs,
+                root,
+                "settings.json",
+                ClaudeSettingsUse::OwnedKeyPersonal,
+            ),
+            "settings.json",
+            Kind::Way,
+        );
+    }
 }
 
 #[test]
@@ -341,7 +412,7 @@ fn owned_key_refuses_macos_preferences(client: AccountClient, relative: &[&str])
 fn an_owned_claude_key_names_settings_with_a_policy_helper() {
     let files = Files::new();
     let root = files.root.path();
-    let config = root.join("settings.json");
+    let config = root.join("remote-settings.json");
     fs::write(
         &config,
         json!({"policyHelper": {"path": VALUE}}).to_string(),

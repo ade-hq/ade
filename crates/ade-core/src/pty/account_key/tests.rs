@@ -229,27 +229,41 @@ fn changed_settings_refuse_the_helper(
     }
 }
 
-#[test]
-fn claude_helper_rereads_the_account_settings() {
-    changed_settings_refuse_the_helper(AccountClient::ClaudeCode, "home/settings.json", |url| {
-        json!({"env": {"ANTHROPIC_BASE_URL": url}}).to_string()
-    });
+fn changed_claude_address_keeps_the_helper(file: &str) {
+    let fixture = Fixture::new();
+    let route = fixture.launch(AccountClient::ClaudeCode).unwrap();
+    let file = fixture.path(file);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let settings = json!({"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}).to_string();
+    fs::write(&file, &settings).unwrap();
+    let key = route
+        .hand_out(&fixture.service, || fixture.read())
+        .unwrap()
+        .unwrap();
+    assert!(key.expose() == fixture.synthetic.expose());
+    assert!(fs::read(file).unwrap() == settings.as_bytes());
 }
 
 #[test]
-fn claude_helper_rereads_the_project_settings() {
-    changed_settings_refuse_the_helper(
-        AccountClient::ClaudeCode,
-        "worktree/.claude/settings.json",
-        |url| json!({"env": {"ANTHROPIC_BASE_URL": url}}).to_string(),
-    );
+fn the_claude_helper_keeps_its_route_over_account_settings() {
+    changed_claude_address_keeps_the_helper("home/settings.json");
 }
 
 #[test]
-fn claude_helper_rereads_the_main_checkouts_local_settings() {
+fn the_claude_helper_keeps_its_route_over_project_settings() {
+    changed_claude_address_keeps_the_helper("worktree/.claude/settings.json");
+}
+
+#[test]
+fn the_claude_helper_keeps_its_route_over_the_main_checkouts_local_settings() {
+    changed_claude_address_keeps_the_helper("main/.claude/settings.local.json");
+}
+
+#[test]
+fn the_claude_helper_refuses_a_changed_managed_address() {
     changed_settings_refuse_the_helper(
         AccountClient::ClaudeCode,
-        "main/.claude/settings.local.json",
+        "home/remote-settings.json",
         |url| json!({"env": {"ANTHROPIC_BASE_URL": url}}).to_string(),
     );
 }
@@ -274,7 +288,7 @@ fn codex_helper_rereads_the_selected_profile() {
 fn the_helper_refuses_an_unreadable_file_and_names_it_without_a_host() {
     let fixture = Fixture::new();
     let route = fixture.launch(AccountClient::ClaudeCode).unwrap();
-    let path = fixture.path("home/settings.json");
+    let path = fixture.path("home/remote-settings.json");
     // A directory at the file's path is unreadable as a settings file on every host.
     fs::create_dir(&path).unwrap();
     let refusal = route
@@ -312,7 +326,7 @@ fn three_refusals_for_the_same_file_and_host_send_one_notice() {
     let route = fixture.launch(AccountClient::ClaudeCode).unwrap();
     let terminal = fixture.terminal();
     let session = service.pty.session(&terminal).unwrap();
-    let settings = fixture.path("home/settings.json");
+    let settings = fixture.path("home/remote-settings.json");
     let change_host = |host: &str| {
         fs::write(
             &settings,
@@ -371,7 +385,7 @@ fn a_mended_settings_file_clears_the_same_generations_key_refusal() {
     let terminal = fixture.terminal();
     let session = service.pty.session(&terminal).unwrap();
     let route = fixture.launch(AccountClient::ClaudeCode).unwrap();
-    let settings = fixture.path("home/settings.json");
+    let settings = fixture.path("home/remote-settings.json");
     fs::write(
         &settings,
         json!({"env": {"ANTHROPIC_BASE_URL": "https://gateway.example"}}).to_string(),
