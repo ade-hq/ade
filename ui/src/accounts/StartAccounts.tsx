@@ -29,9 +29,9 @@ const text = strings.accounts;
 export type Start =
   | {
       kind: "account";
-      id?: string;
       label: string;
       by: Common_AccountBinding["resolved_by"];
+      accountId?: string;
     }
   | { kind: "none" }
   | { kind: "notInstalled" }
@@ -86,9 +86,9 @@ async function resolve(
     });
     return {
       kind: "account",
-      id: account.id,
       label: account.label,
       by: binding.resolved_by,
+      accountId: account.id,
     };
   } catch (error) {
     return refusedStart(actions, error);

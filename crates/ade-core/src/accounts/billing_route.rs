@@ -671,8 +671,6 @@ pub(super) fn prepare(
     whose: Whose,
 ) -> Shown {
     let fs = StdFs::new(service.platform.paths.clone());
-    let token = whose == Whose::AgentsOwn;
-    let claude_config = |root: &Path, file: &str| claude_config(&fs, root, file, token);
     match client {
         AccountClient::Codex => {
             prepare_codex(&fs, home, cwd, env, codex)?;
@@ -687,19 +685,11 @@ pub(super) fn prepare(
             }
         }
         AccountClient::ClaudeCode => {
-            let mut found = claude_environment(env);
-            found.push(claude_config(home, "settings.json"));
-            // The client's own copy of what its server sets for an organisation.
-            found.push(claude_config(home, "remote-settings.json"));
-            for root in project_ancestors(cwd) {
-                found.push(claude_config(root, ".claude/settings.json"));
-                found.push(claude_config(root, claude::LOCAL_SETTINGS));
+            let settings = claude_settings(&fs, home, cwd, env);
+            match whose {
+                Whose::Any => settings.any,
+                Whose::AgentsOwn => settings.beside_a_token,
             }
-            if let Some(root) = claude::local_settings_root(cwd, env) {
-                found.push(claude_config(&root, claude::LOCAL_SETTINGS));
-            }
-            found.extend(claude_managed(&fs, env, token));
-            first_of(found)
         }
         AccountClient::QwenCode => first_of(
             crate::agents::qwen::billing_settings(env, cwd, home)
@@ -715,6 +705,56 @@ pub(super) fn prepare(
                 }),
         ),
         AccountClient::Antigravity | AccountClient::OpenCode2 => Err(NoPlan::Unproven),
+    }
+}
+
+/// Whether the settings that count in this folder name the token of a subscription and no other
+/// payer.
+pub(super) fn claude_names_only_a_token(
+    service: &Service,
+    home: &Path,
+    cwd: &Path,
+    env: &Environment,
+) -> bool {
+    let fs = StdFs::new(service.platform.paths.clone());
+    only_a_token(&fs, home, cwd, env)
+}
+
+fn only_a_token(fs: &dyn HomeFs, home: &Path, cwd: &Path, env: &Environment) -> bool {
+    let says = claude_settings(fs, home, cwd, env);
+    says.beside_a_token.is_ok() && says.any.is_err()
+}
+
+/// What names another payer than the sign-in in the folder. Both answers are of one read: where each
+/// has a read of its own, a payer that is written between the two looks like a token.
+struct Says {
+    any: Shown,
+    /// The same without the token of a subscription.
+    beside_a_token: Shown,
+}
+
+/// The environment of a launch and every settings file that counts in `cwd`, each read once.
+fn claude_settings(fs: &dyn HomeFs, home: &Path, cwd: &Path, env: &Environment) -> Says {
+    let mut found = vec![
+        claude_file(fs, home, "settings.json"),
+        // The client's own copy of what its server sets for an organisation.
+        claude_file(fs, home, "remote-settings.json"),
+    ];
+    for root in project_ancestors(cwd) {
+        found.push(claude_file(fs, root, ".claude/settings.json"));
+        found.push(claude_file(fs, root, claude::LOCAL_SETTINGS));
+    }
+    if let Some(root) = claude::local_settings_root(cwd, env) {
+        found.push(claude_file(fs, &root, claude::LOCAL_SETTINGS));
+    }
+    found.extend(claude_managed(fs, env));
+    let (any, beside): (Vec<_>, Vec<_>) = (found.into_iter())
+        .map(|says| (says.any, says.beside_a_token))
+        .unzip();
+    let environment = claude_environment(env);
+    Says {
+        any: first_of(environment.iter().cloned().chain(any)),
+        beside_a_token: first_of(environment.iter().cloned().chain(beside)),
     }
 }
 
@@ -1004,19 +1044,21 @@ fn codex_plan(config: &toml::Table, names: &mut Vec<String>) -> bool {
     })
 }
 
-/// Whether the settings leave the sign-in of the folder to pay. `token`: the token of a subscription
-/// may stand in its place.
-fn claude_config(fs: &dyn HomeFs, root: &Path, file: &str, token: bool) -> Shown {
-    json_config(fs, root, Path::new(file), |settings| {
+/// Whether the settings leave the sign-in of the folder to pay.
+fn claude_file(fs: &dyn HomeFs, root: &Path, file: &str) -> Says {
+    let mut token = false;
+    let beside_a_token = json_config(fs, root, Path::new(file), |settings| {
         let env = match settings.get("env") {
             None => None,
             Some(env) => Some(env.as_object().ok_or(Kind::Unreadable)?),
         };
         let named = |name: &&str| {
-            !(token && *name == CLAUDE_TOKEN)
-                && env.is_some_and(|env| env.keys().any(|key| key.eq_ignore_ascii_case(name)))
+            env.is_some_and(|env| env.keys().any(|key| key.eq_ignore_ascii_case(name)))
         };
-        let kinds: Vec<_> = claude_names().filter(named).map(claude_kind).collect();
+        let names: Vec<_> = claude_names().filter(named).collect();
+        token = names.contains(&CLAUDE_TOKEN);
+        let others = names.into_iter().filter(|name| *name != CLAUDE_TOKEN);
+        let kinds: Vec<_> = others.map(claude_kind).collect();
         // While another address or provider stands there, a key beside it does not say who pays.
         for kind in [Kind::Way, Kind::Address, Kind::Key] {
             if kinds.contains(&kind) {
@@ -1027,7 +1069,16 @@ fn claude_config(fs: &dyn HomeFs, root: &Path, file: &str, token: bool) -> Shown
             Some(_) => Err(Kind::KeyCommand),
             None => Ok(()),
         }
-    })
+    });
+    let any = if token {
+        Err(in_file(claude_kind(CLAUDE_TOKEN), &root.join(file)))
+    } else {
+        beside_a_token.clone()
+    };
+    Says {
+        any,
+        beside_a_token,
+    }
 }
 
 pub(super) fn claude_api_settings(
@@ -1049,7 +1100,7 @@ pub(super) fn claude_api_settings(
         .iter()
         .chain(CLAUDE_ROUTE)
         .any(|name| route_override(name) && env.get(OsStr::new(name)).is_some())
-        || first_of(claude_managed(&fs, env, false)).is_err()
+        || (claude_managed(&fs, env).iter()).any(|says| says.any.is_err())
     {
         return Err(Unsupported);
     }
@@ -1074,30 +1125,34 @@ pub(super) fn claude_api_settings(
     Ok(settings)
 }
 
-fn claude_managed(fs: &dyn HomeFs, env: &Environment, token: bool) -> Vec<Shown> {
+fn claude_managed(fs: &dyn HomeFs, env: &Environment) -> Vec<Says> {
+    let unshown = |why: NoPlan| Says {
+        any: Err(why.clone()),
+        beside_a_token: Err(why),
+    };
     let root = match std::env::consts::OS {
         "linux" => Path::new("/etc/claude-code").to_owned(),
         "macos" => Path::new("/Library/Application Support/ClaudeCode").to_owned(),
         "windows" => {
             let Some(program_files) = env.get(OsStr::new("ProgramFiles")) else {
-                return vec![Err(NoPlan::Unproven)];
+                return vec![unshown(NoPlan::Unproven)];
             };
             Path::new(program_files).join("ClaudeCode")
         }
-        _ => return vec![Err(NoPlan::Unproven)],
+        _ => return vec![unshown(NoPlan::Unproven)],
     };
     let drop_ins = root.join("managed-settings.d");
-    let mut found = vec![claude_config(fs, &root, "managed-settings.json", token)];
+    let mut found = vec![claude_file(fs, &root, "managed-settings.json")];
     match fs.read_dir(&drop_ins) {
         Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(_) => found.push(Err(in_file(Kind::Unreadable, &drop_ins))),
+        Err(_) => found.push(unshown(in_file(Kind::Unreadable, &drop_ins))),
         Ok(entries) => found.extend(entries.iter().filter_map(|entry| {
             let Some(name) = entry.name.to_str() else {
                 let path = drop_ins.join(&entry.name);
-                return Some(Err(in_file(Kind::Unreadable, &path)));
+                return Some(unshown(in_file(Kind::Unreadable, &path)));
             };
             (!name.starts_with('.') && name.ends_with(".json"))
-                .then(|| claude_config(fs, &drop_ins, name, token))
+                .then(|| claude_file(fs, &drop_ins, name))
         })),
     }
     found

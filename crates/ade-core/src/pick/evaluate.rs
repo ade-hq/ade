@@ -2291,6 +2291,8 @@ impl Candidate {
     }
 }
 
+pub(crate) const NO_ELIGIBLE_OPTION: &str = "no_eligible_option";
+
 fn outcome(candidates: &[Candidate]) -> Outcome {
     let selected = candidates.iter().find(|item| item.eligible());
     if let Some(item) = selected
@@ -2309,7 +2311,7 @@ fn outcome(candidates: &[Candidate]) -> Outcome {
         });
     }
     Outcome::Refused {
-        code: "no_eligible_option",
+        code: NO_ELIGIBLE_OPTION,
         retry_at: retry_at(candidates),
     }
 }

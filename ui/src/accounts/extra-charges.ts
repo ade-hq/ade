@@ -9,6 +9,7 @@ import type {
 import { isFullReason } from "../core/holds";
 import { strings } from "../strings";
 import { clientFacts, reportedKind } from "./clients";
+import { paidBilling } from "./paid-billing";
 
 /** The programs whose own pages say whether extra use can be charged, in the window's order. */
 export const chargePages = {
@@ -108,6 +109,65 @@ export const payerUnseen = ({
     ? extra_charges?.source !== "person" &&
       extra_charges?.source !== "antigravity_settings"
     : !clientFacts[client].payerShown;
+
+const canCheckCharges = (account: Common_Account) =>
+  account.sign_in.state === "signed_in" &&
+  !paidBilling(account) &&
+  !payerUnseen(account) &&
+  !signedInByToken(account) &&
+  askedAccounts([account]).length > 0;
+
+/** A subscription whose extra charges the person can check on the account. */
+export const canCheckUnknownCharges = (account: Common_Account) =>
+  account.overage === "unknown" && canCheckCharges(account);
+
+export const formatMoveQuota = (remaining: number) =>
+  strings.quota.amount(remaining) ?? strings.quota.left(remaining);
+
+/** The core names a usable account for which the charge check is the only blocker. */
+export function moveChargeCheck(
+  evidence: unknown,
+  accounts: readonly Common_Account[],
+) {
+  if (
+    !evidence ||
+    typeof evidence !== "object" ||
+    !("charge_check" in evidence)
+  )
+    return undefined;
+  const check = evidence.charge_check;
+  if (
+    !check ||
+    typeof check !== "object" ||
+    !("account_id" in check) ||
+    !("remaining_percent" in check)
+  )
+    return undefined;
+  const { remaining_percent: remaining } = check;
+  if (typeof remaining !== "number" || !(remaining > 0 && remaining <= 100))
+    return undefined;
+  const account = accounts.find(({ id }) => id === check.account_id);
+  if (!account || !canCheckCharges(account)) return undefined;
+  const program = programChecksCharges(account);
+  const answer = account.extra_charges;
+  const expiredPossible =
+    program &&
+    account.overage === "possible" &&
+    !answer?.checked_at &&
+    answer?.last_known?.overage === "possible" &&
+    (answer.source === "codex_credits" || answer.source === "claude_usage");
+  if (account.overage !== "unknown" && !expiredPossible) return undefined;
+  const last = lastNoWithoutCurrentAnswer(account);
+  if (program && last && !last.check_failed) return undefined;
+  const quota = formatMoveQuota(remaining);
+  return {
+    accountId: account.id,
+    line:
+      program && !answer?.ask_codex_top_up
+        ? strings.core.launchAccount.moveChecksProgram(account.label, quota)
+        : strings.core.launchAccount.moveNeedsChargeCheck(account.label, quota),
+  };
+}
 
 /** One account that the core passed over, with the first reason against it. */
 export interface PassedOver {

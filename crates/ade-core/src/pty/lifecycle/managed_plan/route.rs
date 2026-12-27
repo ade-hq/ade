@@ -926,11 +926,7 @@ impl Press {
         let Some((from, to)) = from.zip(to) else {
             return Ok(false);
         };
-        Ok(to.account.client == source.client
-            && [&from, &to].into_iter().all(|row| {
-                !accounts::plain_home(&row.account) && service.check_codex_move_home(row).is_ok()
-            })
-            && moves::check_resume_history(service, adapter, &to, &source.id).is_ok())
+        Ok(carries_between(service, adapter, &source.id, &from, &to))
     }
 
     /// The account of a project on all accounts where no checked one can do this work
@@ -1101,7 +1097,11 @@ impl Press {
         let request = self.request(&db.lock().expect("store poisoned"), kind)?;
         // Settings that forbid full access are the reason, and not a lack of room.
         let mut forbidden = None;
+        // A form asks nobody, and this question brings no session to another account.
+        let asks_token = self.source.is_none() && self.unpressed && !preview;
+        let mut token = TokenQuestion::default();
         loop {
+            token.within(&walk);
             let pick = match choose_with(
                 service,
                 db,
@@ -1121,19 +1121,37 @@ impl Press {
                         new_project: false,
                     },
                     self.asked.clone(),
-                    (!preview).then_some(&mut *pressed),
+                    Beside {
+                        pressed: (!preview).then_some(&mut *pressed),
+                        token: asks_token.then_some(&mut token),
+                        billing: None,
+                    },
                 ),
             ) {
                 Ok(pick) => pick,
+                // The refusal is the reason to ask the client once more.
+                Err(_) if token.is_open() => {
+                    token.ask(service, &self.cwd)?;
+                    continue;
+                }
                 Err(mut cause) => {
                     if let Some(check) = own_charge_check {
                         cause.details.insert(CHARGE_CHECK.into(), check);
+                    } else if self.source.is_some()
+                        && let Some(target) = cause
+                            .details
+                            .get(CHARGE_CHECK)
+                            .and_then(|check| check["account_id"].as_str())
+                        && !self.carries(service, db, target)?
+                    {
+                        cause.details.remove(CHARGE_CHECK);
                     }
                     return Err(forbidden.unwrap_or(cause));
                 }
             };
             let id = pick.selected.account_id.clone();
-            if walk.over() {
+            let named = pick.on_named_plan();
+            if !named && walk.over() {
                 return Err(forbidden.unwrap_or_else(|| payer_unanswered(&id)));
             }
             if let Some(source) = &self.source {
@@ -1161,6 +1179,7 @@ impl Press {
             if self.source.is_none()
                 && self.unpressed
                 && !preview
+                && !named
                 && let Err(cause) = check_unpressed(service, db, &pick, &self.cwd)
             {
                 if accounts::moves::no_answer(&cause) {
@@ -1300,6 +1319,7 @@ pub(in crate::pty::lifecycle) fn again(
     };
     // The person confirms the same account and model, with a new budget to check that route.
     let mut pressed = super::PressedCharges::default();
+    // No client is asked about a stored token here: no agent confirms a replacement.
     choose_with(
         service,
         db,
@@ -1307,9 +1327,31 @@ pub(in crate::pty::lifecycle) fn again(
         request,
         review,
         cwd,
-        (scan, None, asked.then_some(&mut pressed)),
+        (
+            scan,
+            None,
+            Beside {
+                pressed: asked.then_some(&mut pressed),
+                ..Beside::default()
+            },
+        ),
     )
     .map(Some)
+}
+
+/// Whether the target home can continue the session in the source home.
+pub(super) fn carries_between(
+    service: &Service,
+    adapter: &crate::claude::Generation,
+    id: &str,
+    from: &AccountRecord,
+    to: &AccountRecord,
+) -> bool {
+    to.account.client == adapter.binding.client
+        && [from, to].into_iter().all(|row| {
+            !accounts::plain_home(&row.account) && service.check_codex_move_home(row).is_ok()
+        })
+        && moves::check_resume_history(service, adapter, to, id).is_ok()
 }
 
 /// What a form shows before the press: the person's choice and the account without it. It reads

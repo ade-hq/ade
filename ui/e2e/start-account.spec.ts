@@ -174,6 +174,7 @@ type Setup = FixtureBuild & {
   control?: true;
   /** The model lists, by account id. Without them the core cannot give any. */
   models?: Record<string, Result<"account.model_options">>;
+  automaticPlan?: Preview;
   usageLimits?: Result<"usage.limits">;
 };
 
@@ -224,6 +225,7 @@ function bridge(setup: Setup) {
   const refusals = [...(setup.refusals ?? [])];
   /** Every request that changes a role or anything else, in order. */
   const changes: { op: string; args: unknown }[] = [];
+  const chargeReads: unknown[] = [];
   const previewed: unknown[] = [];
   const held: (() => void)[] = [];
   const callbacks = new Map<number, (message: unknown) => void>();
@@ -252,6 +254,7 @@ function bridge(setup: Setup) {
       /^role\.(set|recovery\.set)/.test(op)
     )
       changes.push({ op, args });
+    if (op === "account.read_limits") chargeReads.push(args);
     if (op === "account.plan.preview") previewed.push(args);
     const result = (value: object) =>
       send({ t: "res", id, ev: 1, ok: true, result: value });
@@ -375,7 +378,12 @@ function bridge(setup: Setup) {
           limits: [],
         });
       case "account.plan.preview": {
-        const { session } = args as { session?: "new" | "resume" };
+        const { session, target } = args as {
+          session?: "new" | "resume";
+          target?: string;
+        };
+        if (target === "automatic_accounts" && setup.automaticPlan)
+          return result(setup.automaticPlan);
         const name = () => result(previews[session ?? "new"]);
         const { role_id } = args as { role_id?: string };
         const ofRole = setup.byRole?.[role_id ?? ""];
@@ -545,6 +553,7 @@ function bridge(setup: Setup) {
   Object.assign(window, {
     isTauri: true,
     ADE_CHANGES: () => changes,
+    ADE_CHARGE_READS: () => chargeReads,
     ADE_PREVIEWED: () => previewed,
     ADE_REFUSE_PLAN: (refused: boolean) => {
       planRefused = refused;
@@ -620,7 +629,15 @@ async function open(
     Pick<Setup, "resolveAntigravity"> &
     Pick<Setup, "planStays" | "unusable"> &
     Partial<
-      Pick<Setup, "project" | "accounts" | "roles" | "terminal" | "usageLimits">
+      Pick<
+        Setup,
+        | "project"
+        | "accounts"
+        | "roles"
+        | "terminal"
+        | "automaticPlan"
+        | "usageLimits"
+      >
     >,
   /** A tab of the project, or the common «Агенты». */
   tab: "terminals" | "agents" | "common list" = "terminals",
@@ -6504,6 +6521,71 @@ function resolvedLaunch(
   };
 }
 
+test(
+  "ADE-1021 the launch-order account shows its saved quota in the single-agent form",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const next: Common_Account = {
+      ...claude,
+      kind: "subscription",
+      sign_in: { ...claude.sign_in, method: "claude.ai", state: "signed_in" },
+      limits: {
+        source: "claude_usage_control",
+        verdict: "room",
+        read_at: new Date().toISOString(),
+        windows: [
+          {
+            name: "seven_day",
+            used_percent: 10,
+            resets_at: null,
+            window_minutes: 10_080,
+            reached: false,
+          },
+        ],
+      },
+    };
+    await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: byPlan,
+        unplanned: true,
+        resolves: true,
+        control: true,
+        project: { ...teamProject, agent_mode: "single" },
+        accounts: [next],
+        roles: [],
+        terminal: terminals[1]!,
+      },
+      "agents",
+    );
+    await page.goto(`/?project=${teamProject.id}`);
+    const text = ru.terminal.single;
+    await page.getByRole("button", { name: text.open, exact: true }).click();
+    const form = page.locator(".single-agent-start");
+    const client = form.getByRole("combobox", {
+      name: text.client,
+      exact: true,
+    });
+    await client.click();
+    await page
+      .getByRole("option", { name: "Claude Code", exact: true })
+      .click();
+    const field = form.getByRole("combobox", {
+      name: text.account,
+      exact: true,
+    });
+    const label = text.launchOrderAccount(next.label);
+    const quota = `Сейчас: ${next.label}, осталось 90 % недели`;
+    await expect(field).toHaveText(label);
+    await expect(field).toHaveAccessibleDescription(quota);
+    await field.click();
+    const option = page.getByRole("option", { name: label, exact: true });
+    await expect(option).toHaveAccessibleDescription(quota);
+  },
+);
+
 const legacyKey: Common_Account = {
   ...planned,
   kind: "api_key",
@@ -6545,6 +6627,158 @@ function savedLegacyRole(terminal: Common_Terminal) {
     title: terminal.title,
   } satisfies Common_AdapterRole;
 }
+
+test(
+  "ADE-1021 opens a project terminal without a surcharge notice",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const view = await open(page, "en", 800, {
+      previews: byPlan,
+      accounts: [legacyIncluded, { ...planned, overage: "none" }],
+    });
+    const header = page.locator(".role-tab-header");
+    await expect(
+      header.getByRole("button", { name: view.role.more, exact: true }),
+    ).toBeVisible();
+    await expect(
+      header.getByRole("button", {
+        name: en.accounts.extraCharges.check,
+        exact: true,
+      }),
+    ).toHaveCount(0);
+    await expect(header.locator(".role-launch-cost")).toHaveCount(0);
+  },
+);
+
+test(
+  "ADE-1021 Check reads the named account before asking the person",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "Both engines must render the Start warning after the native charges dialog closes.",
+    },
+  },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const terminal = legacyStopped(false);
+    const unchecked: Common_Account = {
+      ...legacyIncluded,
+      overage: "unknown",
+    };
+    const other: Common_Account = {
+      ...unchecked,
+      id: planned.id,
+      label: planned.label,
+    };
+    const view = await open(
+      page,
+      "en",
+      390,
+      {
+        previews: byPlan,
+        unplanned: true,
+        terminal,
+        accounts: [unchecked, other],
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(unchecked, "client_default"),
+    );
+    await releaseAnswers(page);
+    await expect(
+      page.getByText(
+        `Not checked: whether “${unchecked.label}” charges extra once the plan's limit is used up.`,
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await holdAnswers(page, "account.read_limits");
+    await page.getByRole("button", { name: "Check", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await answerIsLate(page);
+    await expect(
+      dialog.getByRole("group", { name: unchecked.label, exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      dialog.getByText(en.core.launchAccount.checkingCharges),
+    ).toBeVisible();
+    await answerWith(page, "account.read_limits", {
+      account_id: unchecked.id,
+      reading: null,
+    } satisfies Result<"account.read_limits">);
+    await releaseAnswers(page);
+    await expect(
+      dialog.getByRole("group", { name: unchecked.label, exact: true }),
+    ).toBeVisible();
+    await expect(
+      dialog.getByRole("group", { name: other.label, exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      dialog.getByRole("radio", {
+        name: en.accounts.extraCharges.answers.unknown,
+      }),
+    ).toBeChecked();
+    const chargeReads = () =>
+      page.evaluate(() =>
+        (
+          window as unknown as { ADE_CHARGE_READS: () => unknown[] }
+        ).ADE_CHARGE_READS(),
+      );
+    expect(await chargeReads()).toEqual([{ account_id: unchecked.id }]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await holdAnswers(page, "account.read_limits");
+    await page.getByRole("button", { name: "Check", exact: true }).click();
+    await answerIsLate(page);
+    const checkedAt = new Date().toISOString();
+    const checked: Common_Account = {
+      ...unchecked,
+      overage: "possible",
+      extra_charges: {
+        source: "codex_credits",
+        checked_at: checkedAt,
+        last_known: {
+          checked_at: checkedAt,
+          source: "codex_credits",
+          overage: "possible",
+        },
+      },
+    };
+    await publishEvent(page, "account.updated", 10, { account: checked });
+    await releaseAnswers(page);
+    await expect(
+      dialog.getByText(en.accounts.extraCharges.creditsMayBeSpent(checkedAt)),
+    ).toBeVisible();
+    await expect(dialog.getByRole("radio")).toHaveCount(0);
+    expect(await chargeReads()).toEqual([
+      { account_id: unchecked.id },
+      { account_id: unchecked.id },
+    ]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    const header = page.locator(".role-tab-header");
+    const cost = header.locator(".role-launch-cost");
+    await expect(cost).toHaveText(view.words.overagePossible(unchecked.label));
+    await expect(header).toBeFocused();
+
+    for (const [sequence, extra_charges] of [
+      [11, { ask_codex_top_up: true }],
+      [12, { codex_top_up: "dont_know" }],
+    ] as const) {
+      await publishEvent(page, "account.updated", sequence, {
+        account: { ...unchecked, extra_charges } satisfies Common_Account,
+      });
+      await expect(cost).toHaveText(view.words.overageUnknown(unchecked.label));
+    }
+    expect(await view.changes()).toEqual([]);
+  },
+);
 
 test(
   "ADE-913 resolves a legacy saved role before first Start and sends the shown account",
@@ -7393,7 +7627,7 @@ test(
     } satisfies Common_Account;
     await publishEvent(page, "account.updated", 800, { account: renamed });
     await expect(start).toHaveAccessibleDescription(
-      `${view.words.startsOn(renamed.label, view.words.defaultAccount)} ${view.words.overageStart}`,
+      `${view.words.startsOn(renamed.label, view.words.defaultAccount)} ${view.words.overagePossible(renamed.label)}`,
     );
     await start.click();
     await expect
@@ -8326,6 +8560,61 @@ test.describe("ADE-1055 quota rounding", () => {
     await expect(target).toHaveCSS(property, color);
   }
 
+  test(
+    "ADE-1055 Limits shows a visible danger bar at one percent left",
+    {
+      annotation: {
+        type: "why-engines",
+        description:
+          "Both engines must render the minimum visible fill on a phone.",
+      },
+    },
+    async ({ page }) => {
+      const low: Common_Account = {
+        ...measured,
+        limits: {
+          source: "codex_app_server",
+          verdict: "room",
+          read_at: readAt,
+          windows: [{ ...week, used_percent: 99 }],
+        },
+      };
+      const accounts = [low, spent];
+      await page.clock.setFixedTime(new Date(readAt));
+      await open(
+        page,
+        "ru",
+        390,
+        {
+          ...scene,
+          accounts,
+          planOf: accounts,
+          usageLimits: usageFor(accounts),
+        },
+        "agents",
+      );
+      await page.goto("/?section=limits");
+      const row = (id: string) =>
+        page.locator(`.usage-account-summary[data-account="${id}"]`);
+      const remaining = row(low.id);
+      await expect(remaining.locator(".usage-percent")).toHaveText(
+        "осталось 1 %",
+      );
+      const fill = remaining.locator(".ov-bar-fill");
+      await expectTone(fill, "background-color", "var(--danger)");
+      const width = await fill.evaluate(
+        (element) => element.getBoundingClientRect().width,
+      );
+      expect(width, "the 1% fill is at least 4px wide").toBeGreaterThanOrEqual(
+        4,
+      );
+      await expect(row(spent.id).locator(".ov-bar-fill")).toHaveCSS(
+        "width",
+        "0px",
+      );
+    },
+  );
+
   test("ADE-1055 Limits has an empty danger bar and consistent warning colours @webkit", async ({
     page,
   }, info) => {
@@ -8428,6 +8717,379 @@ test.describe("ADE-1055 quota rounding", () => {
     await expectTone(spentWord, "color", "var(--danger)");
   });
 });
+
+test("ADE-1021 the plan has one Check when its automatic and move previews name the same account @webkit", async ({
+  page,
+}) => {
+  await addLateAnswers(page);
+  const now = Date.now();
+  const readAt = new Date(now).toISOString();
+  const resetsAt = new Date(now + 60 * 60 * 1000).toISOString();
+  const active = { ...own, kind: "subscription", overage: "none" } as const;
+  const spare = {
+    ...planned,
+    label: "Willow",
+    kind: "subscription",
+    overage: "unknown",
+    extra_charges: undefined,
+  } as const;
+  const blocked: Preview = {
+    ...preview(null, "resume"),
+    active: { account_id: active.id, client: active.client },
+    charge_check: { account_id: spare.id, remaining_percent: 90 },
+    reason: "metered",
+  };
+  await open(page, "en", 390, {
+    accounts: [active, spare],
+    planOf: [active, spare],
+    previews: { new: blocked, resume: blocked },
+    automaticPlan: {
+      ...preview(null, "start"),
+      automatic_accounts: [
+        { account_id: active.id, reason: null, charge_note: null },
+        { account_id: spare.id, reason: "metered", charge_note: "unchecked" },
+      ],
+    },
+    usageLimits: {
+      as_of: readAt,
+      fresh_ms: 600_000,
+      next_change_at: null,
+      accounts: [
+        {
+          account_id: active.id,
+          client: active.client,
+          label: active.label,
+          kind: active.kind,
+          is_default: true,
+          sign_in: "configured",
+          place: "bound",
+          projects: [
+            {
+              project_id: teamProject.id,
+              name: teamProject.name,
+              relations: ["bound", "allowed"],
+            },
+          ],
+          reading: {
+            state: "fresh",
+            source: "codex_app_server",
+            read_at: readAt,
+            completeness: "complete",
+            headline: "seven_day",
+            windows: [
+              {
+                name: "seven_day",
+                class: "week",
+                state: "current",
+                used_percent: 95,
+                reached: false,
+                resets_at: resetsAt,
+                window_minutes: 10_080,
+                ends_at: resetsAt,
+                ends_by: "reset",
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+  await page.goto(
+    `/?project=${teamProject.id}&tab=settings#project-account-plan`,
+  );
+  const plan = page.locator("#project-account-plan");
+  await expect(
+    plan.getByText(
+      "90% is left on “Willow”. adehq needs to check extra charges before moving there.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  const check = plan.getByRole("button", {
+    name: en.accounts.extraCharges.check,
+    exact: true,
+  });
+  await expect(check).toHaveCount(1);
+  await holdAnswers(page, "account.read_limits");
+  await check.click();
+  await answerIsLate(page);
+  await answerWith(page, "account.read_limits", {
+    account_id: spare.id,
+    reading: null,
+  } satisfies Result<"account.read_limits">);
+  await releaseAnswers(page);
+  await expect(
+    page
+      .getByRole("dialog")
+      .getByRole("group", { name: spare.label, exact: true }),
+  ).toBeVisible();
+  const reads = await page.evaluate(() =>
+    (
+      window as unknown as { ADE_CHARGE_READS: () => unknown[] }
+    ).ADE_CHARGE_READS(),
+  );
+  expect(reads).toEqual([{ account_id: spare.id }]);
+});
+
+// ADE-1021: one 390 px frame in each language for each answer to the same named check.
+for (const overage of ["possible", "none"] as const) {
+  for (const language of ["ru", "en"] as const) {
+    test(`ADE-1021 move notice after ${overage} ${language}`, async ({
+      page,
+    }, info) => {
+      await addLateAnswers(page);
+      const words = catalogs[language];
+      const checkedAt = new Date().toISOString();
+      const active: Common_Account = {
+        ...own,
+        label: "Juniper",
+        overage: "none",
+        limits: {
+          source: "codex_app_server",
+          verdict: "room",
+          read_at: checkedAt,
+          windows: [
+            {
+              name: "seven_day",
+              used_percent: 99,
+              resets_at: until,
+              window_minutes: 10_080,
+              reached: false,
+            },
+          ],
+        },
+      };
+      const spare: Common_Account = {
+        ...planned,
+        label: "Willow",
+        overage: "unknown",
+        extra_charges: undefined,
+      };
+      const binding = { account_id: active.id, client: active.client };
+      const blocked: Preview = {
+        ...preview(null, "resume"),
+        active: binding,
+        reason: "metered",
+        skipped: [{ account_id: spare.id, reason: "metered" }],
+        charge_check: { account_id: spare.id, remaining_percent: 90 },
+      };
+      const view = await open(page, language, 390, {
+        accounts: [active, spare],
+        planOf: [active, spare],
+        previews: { new: blocked, resume: blocked },
+      });
+      const notices = page.locator(".role-tab-limit");
+      const check = notices.getByRole("button", {
+        name: words.accounts.extraCharges.check,
+        exact: true,
+      });
+      await holdAnswers(page, "account.read_limits");
+      await check.click();
+      await answerIsLate(page);
+      await answerWith(page, "account.read_limits", {
+        account_id: spare.id,
+        reading: null,
+      } satisfies Result<"account.read_limits">);
+      await answerWith(page, "account.plan.preview", {
+        ...preview(overage === "none" ? spare : null, "resume"),
+        active: binding,
+        reason: overage === "possible" ? "metered" : null,
+        skipped:
+          overage === "possible"
+            ? [
+                {
+                  account_id: spare.id,
+                  reason: "metered",
+                  remaining_percent: 90,
+                },
+              ]
+            : [],
+      } satisfies Preview);
+      await publishEvent(page, "account.updated", 10, {
+        account: {
+          ...spare,
+          overage,
+          extra_charges: {
+            source: "codex_credits",
+            checked_at: checkedAt,
+            last_known: {
+              checked_at: checkedAt,
+              source: "codex_credits",
+              overage,
+            },
+          },
+        } satisfies Common_Account,
+      });
+      await releaseAnswers(page);
+      const dialog = page.getByRole("dialog");
+      await expect(
+        dialog.getByText(
+          overage === "possible"
+            ? words.accounts.extraCharges.creditsMayBeSpent(checkedAt)
+            : words.accounts.extraCharges.checked(checkedAt),
+        ),
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+
+      const line =
+        overage === "none"
+          ? language === "ru"
+            ? "Продолжится на «Willow»"
+            : "Continues on “Willow”"
+          : language === "ru"
+            ? "Лимит «Juniper» почти кончился. На «Willow» осталось 90 %, но возможна доплата."
+            : "The limit on “Juniper” is nearly used up. 90% is left on “Willow”, but extra charges are possible.";
+      const notice = notices.getByText(line, { exact: true });
+      await expect(notice).toBeInViewport({ ratio: 1 });
+      await expect(check).toHaveCount(0);
+      expect(await view.changes()).toEqual([]);
+      await shot(page, {
+        path: info.outputPath(`ade-1021-${language}-390-move-${overage}.png`),
+      });
+    });
+  }
+}
+
+function moveCheckReviewScene() {
+  const active: Common_Account = {
+    ...own,
+    label: "Juniper",
+    overage: "none",
+    limits: {
+      source: "codex_app_server",
+      verdict: "room",
+      read_at: new Date().toISOString(),
+      windows: [
+        {
+          name: "seven_day",
+          used_percent: 99,
+          resets_at: until,
+          window_minutes: 10_080,
+          reached: false,
+        },
+      ],
+    },
+  };
+  const spare: Common_Account = {
+    ...planned,
+    label: "Willow",
+    overage: "unknown",
+    extra_charges: undefined,
+  };
+  const blocked: Preview = {
+    ...preview(null, "resume"),
+    active: { account_id: active.id, client: active.client },
+    reason: "metered",
+    skipped: [{ account_id: spare.id, reason: "metered" }],
+    charge_check: { account_id: spare.id, remaining_percent: 90 },
+  };
+  return { active, spare, blocked };
+}
+
+test(
+  "ADE-1021 an expired program warning offers Check again for its measured spare",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The move notice and its Check button must return on desktop and phone.",
+    },
+  },
+  async ({ page }) => {
+    const { active, spare, blocked } = moveCheckReviewScene();
+    const checkedAt = new Date(Date.now() - 6 * 60_000).toISOString();
+    const stale: Common_Account = {
+      ...spare,
+      overage: "possible",
+      extra_charges: {
+        source: "codex_credits",
+        last_known: {
+          source: "codex_credits",
+          checked_at: checkedAt,
+          overage: "possible",
+        },
+      },
+    };
+    const fresh = {
+      ...stale,
+      extra_charges: {
+        ...stale.extra_charges,
+        checked_at: new Date().toISOString(),
+      },
+    };
+    await addLateAnswers(page);
+    await open(page, "en", 390, {
+      accounts: [active, fresh],
+      planOf: [active, fresh],
+      previews: { new: blocked, resume: blocked },
+    });
+    const notice = page.locator(".role-tab-limit");
+    const check = notice.getByRole("button", {
+      name: en.accounts.extraCharges.check,
+      exact: true,
+    });
+    await expect(page.locator(".role-tab-header")).toBeVisible();
+    await expect(check).toHaveCount(0);
+    await publishEvent(page, "account.updated", 10, { account: stale });
+    await expect(
+      notice.getByText(
+        `${en.core.launchAccount.currentLimitNearlyUsed(active.label)} ${en.core.launchAccount.moveChecksProgram(spare.label, "90%")}`,
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(check).toHaveCount(1);
+  },
+);
+
+test(
+  "ADE-1021 the move notice uses the running role's observed model",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The same model window determines the desktop and phone tab notice.",
+    },
+  },
+  async ({ page }) => {
+    const { active, spare, blocked } = moveCheckReviewScene();
+    const model = "gpt-5.6";
+    const source = terminals[0]!;
+    const agent = source.agent!;
+    const scoped: Common_Account = {
+      ...active,
+      limits: {
+        ...active.limits!,
+        windows: [{ ...active.limits!.windows[0]!, model }],
+      },
+    };
+    await open(page, "en", 390, {
+      accounts: [scoped, spare],
+      planOf: [scoped, spare],
+      previews: { new: blocked, resume: blocked },
+      terminal: {
+        ...source,
+        state: "running",
+        accounts: [resolvedLaunch(scoped, "explicit").binding],
+        agent: {
+          ...agent,
+          client: "codex",
+          state: "waiting_input",
+          model: null,
+          observed_model: model,
+          limit: null,
+        },
+      },
+    });
+    await expect(
+      page
+        .locator(".role-tab-limit")
+        .getByText(
+          `${en.core.launchAccount.currentLimitNearlyUsed(active.label)} ${en.core.launchAccount.moveChecksProgram(spare.label, "90%")}`,
+          { exact: true },
+        ),
+    ).toBeVisible();
+  },
+);
 
 const antigravitySubscription: Common_Account = {
   ...account("Antigravity Work", 8),

@@ -23,9 +23,9 @@ use super::operation::{
 use super::porcelain::status;
 use super::runner::git_failure;
 use super::{
-    Error, GitContext, GitRunner, PorcelainWorktree, RegistrationProbe, RepositoryIdentity,
-    RepositoryTurn, SubscriptionData, error, git, internal, now, platform_error,
-    read_git_worktrees, store_error, timestamp,
+    Error, GitContext, GitRunner, PorcelainWorktree, ReadGit, RegistrationProbe,
+    RepositoryIdentity, RepositoryTurn, SubscriptionData, error, git, internal, now,
+    platform_error, read_git_worktrees, store_error, timestamp,
 };
 
 /// Identify a registration candidate using the supervised Git runner (§4.3 step 4).
@@ -66,11 +66,22 @@ pub fn verify_identity(
     turn: &RepositoryTurn<'_>,
     project: &ProjectRecord,
 ) -> Result<RepositoryIdentity, Error> {
+    verify_identity_with(context, turn, project, &|cwd, args| {
+        git(context.runner, cwd, args)
+    })
+}
+
+pub(crate) fn verify_identity_with(
+    context: &GitContext<'_>,
+    turn: &RepositoryTurn<'_>,
+    project: &ProjectRecord,
+    read: &ReadGit<'_>,
+) -> Result<RepositoryIdentity, Error> {
     let mut project = live_project(context, &project.id)?.ok_or_else(internal)?;
     if !turn.matches(context.queue, &project.common_dir) {
         return Err(internal());
     }
-    read_identity(context, &project).or_else(|unfit| {
+    read_identity_with(context, &project, read).or_else(|unfit| {
         if let Some(state) = unfit.state {
             set_state(context, &mut project, state)?;
         }
@@ -126,6 +137,16 @@ fn read_identity(
     context: &GitContext<'_>,
     project: &ProjectRecord,
 ) -> Result<RepositoryIdentity, Unfit> {
+    read_identity_with(context, project, &|cwd, args| {
+        git(context.runner, cwd, args)
+    })
+}
+
+fn read_identity_with(
+    context: &GitContext<'_>,
+    project: &ProjectRecord,
+    read: &ReadGit<'_>,
+) -> Result<RepositoryIdentity, Unfit> {
     let unfit = |state, error| Unfit {
         state: Some(state),
         error,
@@ -144,13 +165,12 @@ fn read_identity(
     }
 
     // Ask for one path at a time since each path can contain newlines.
-    let top = git(
-        context.runner,
+    let top = read(
         cwd,
         &["rev-parse", "--path-format=absolute", "--show-toplevel"],
     )?;
     if top.exit_code() != Some(0) {
-        let bare = git(context.runner, cwd, &["rev-parse", "--is-bare-repository"])?;
+        let bare = read(cwd, &["rev-parse", "--is-bare-repository"])?;
         let no_repository =
             bare.exit_code() == Some(128) && bare.stderr_tail.contains("not a git repository");
         let is_bare = bare.exit_code() == Some(0)
@@ -168,7 +188,11 @@ fn read_identity(
         return Err(top.checked().err().unwrap_or_else(internal).into());
     }
     let top = canonical_from_git(paths, &top.stdout)?;
-    let common = rev_path(context.runner, cwd, "--git-common-dir")?;
+    let common = read(
+        cwd,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let common = canonical_from_git(paths, &common.checked()?)?;
     if top != project.canonical_path || common != project.common_dir {
         return Err(unfit(
             ProjectState::IdentityChanged,

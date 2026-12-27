@@ -870,7 +870,13 @@ impl Manager {
                     ..
                 } = &attempt
                     && self
-                        .recovery_waits_for_hold(service, store, episode, Vec::new())
+                        .recovery_waits_for_hold(
+                            service,
+                            store,
+                            episode,
+                            Vec::new(),
+                            &Default::default(),
+                        )
                         .is_err()
                 {
                     service.trace("recovery.hold_wait_failed");
@@ -931,6 +937,7 @@ impl Manager {
         store: &SharedStore,
         episode: &Episode,
         others: Vec<crate::wire::accounts::AccountMoveSkip>,
+        billing: &super::super::managed_plan::MoveBilling,
     ) -> Result<()> {
         use super::super::managed_plan::{Looked, held_skip, wait_for_account};
         let mut store = store.lock().expect("store poisoned");
@@ -952,7 +959,7 @@ impl Manager {
             episode.current_generation,
             &account.account_id,
             Looked::InRecovery,
-            skipped,
+            (skipped, billing),
         )
     }
 
@@ -1648,6 +1655,7 @@ impl Manager {
         let mut unanswered = None;
         let mut fetch = managed_package::Fetch::default();
         loop {
+            let mut billing = managed_plan::MoveBilling::new();
             let pick = match managed_plan::choose_after_reset(
                 service,
                 store,
@@ -1655,7 +1663,12 @@ impl Manager {
                 request.clone(),
                 review.clone(),
                 exact.location.cwd.as_path(),
-                (excluded.clone(), Some(asked.clone()), by_time.as_deref()),
+                (
+                    excluded.clone(),
+                    Some(asked.clone()),
+                    by_time.as_deref(),
+                    &mut billing,
+                ),
             ) {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
@@ -1673,7 +1686,7 @@ impl Manager {
                         &excluded,
                         skipped.clone(),
                     )?;
-                    self.recovery_waits_for_hold(service, store, episode, skipped)?;
+                    self.recovery_waits_for_hold(service, store, episode, skipped, &billing)?;
                     let silent = cause
                         .details
                         .get(ANTIGRAVITY_PROOF)

@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    git::{GitContext, GitRunner, RepositoryIdentity, run_git_read, verify_identity},
+    git::{GitContext, GitRunner, ReadGit, RepositoryIdentity, git, verify_identity},
     hosts::{HostError, Operation},
     store::ProjectRecord,
     supervisor::Service,
@@ -241,7 +241,7 @@ fn read(
         .bind("origin", remote.as_deref())
         .ok_or(HostError::Unsupported(Operation::ListRuns))?;
     let branch = git_value(
-        context.runner,
+        &|cwd, args| git(context.runner, cwd, args),
         path,
         &["symbolic-ref", "--quiet", "HEAD"],
         1,
@@ -263,13 +263,12 @@ fn branches_to_query<'a>(default_branch: Option<&'a str>, head: Option<&'a str>)
 }
 
 fn git_value(
-    git: &GitRunner,
+    read: &ReadGit<'_>,
     path: &Path,
     args: &[&str],
     missing: i64,
 ) -> Result<Option<String>, ()> {
-    let args = args.iter().map(|arg| (*arg).into()).collect::<Vec<_>>();
-    let output = run_git_read(git, path, &args).map_err(|_| ())?;
+    let output = read(path, args).map_err(|_| ())?;
     match output.exit_code() {
         Some(code) if code == missing => Ok(None),
         Some(0) => String::from_utf8(output.stdout)
@@ -280,7 +279,11 @@ fn git_value(
 }
 
 pub(crate) fn origin_url(runner: &GitRunner, path: &Path) -> Result<Option<String>, ()> {
-    git_value(runner, path, &["remote", "get-url", "origin"], 2)
+    origin_url_with(path, &|cwd, args| git(runner, cwd, args))
+}
+
+pub(crate) fn origin_url_with(path: &Path, read: &ReadGit<'_>) -> Result<Option<String>, ()> {
+    git_value(read, path, &["remote", "get-url", "origin"], 2)
 }
 
 #[cfg(test)]

@@ -70,10 +70,18 @@ fn hang_with_a_helper(home: &Path, hang: &Path) {
         }
     };
     if std::env::var_os(HELPER).is_some() {
+        if host_os() == HostOs::Windows {
+            let _ = record_fixture_identity(home, "helper", std::process::id());
+        }
         let life = std::fs::File::create(home.join("helper-life")).unwrap();
         life.lock().unwrap();
         wait();
         return;
+    }
+    if host_os() == HostOs::Windows
+        && let Some(parent) = record_fixture_identity(home, "program", std::process::id())
+    {
+        let _ = record_fixture_identity(home, "launcher", parent);
     }
     let life = std::fs::File::create(home.join("program-life")).unwrap();
     life.lock().unwrap();
@@ -643,13 +651,73 @@ async fn wait_for_hang(registry: &Registry) {
     assert!(matches!(hanging.transition, Some(Transition::Starting)));
 }
 
+fn record_fixture_identity(home: &Path, name: &str, pid: u32) -> Option<u32> {
+    let facts = ade_platform::process_facts(pid)?;
+    std::fs::write(
+        home.join(format!("{name}-identity")),
+        format!("{pid} {}", facts.start),
+    )
+    .ok()?;
+    Some(facts.parent)
+}
+
+fn fixture_liveness(home: &Path, name: &str) -> Option<(u32, u64, bool)> {
+    let identity = std::fs::read_to_string(home.join(format!("{name}-identity"))).ok()?;
+    let (pid, start) = identity.split_once(' ')?;
+    let pid = pid.parse().ok()?;
+    let start = start.parse().ok()?;
+    Some((pid, start, ade_platform::process_runs(pid, start)))
+}
+
+/// Runs only after the original assertion has observed a blocked program lock.
+async fn blocked_program_lock(home: &Path, stopped: &ManagedView) -> String {
+    let first_look = tokio::time::Instant::now();
+    let identities =
+        ["launcher", "program", "helper"].map(|name| (name, fixture_liveness(home, name)));
+    let life = home.join("program-life");
+    let deadline = first_look + Duration::from_secs(2);
+    let release = tokio::time::timeout_at(deadline, async {
+        while tokio::time::Instant::now() < deadline {
+            match std::fs::File::open(&life)
+                .map_err(std::fs::TryLockError::Error)
+                .and_then(|file| file.try_lock())
+            {
+                Ok(()) => return Ok(Some(first_look.elapsed())),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(error),
+            }
+        }
+        Ok(None)
+    })
+    .await;
+    let release = match release {
+        Ok(Ok(Some(elapsed))) => format!("first acquired after {elapsed:?}"),
+        Ok(Err(error)) => format!("recheck error: {error}"),
+        Ok(Ok(None)) | Err(_) => "no acquisition within 2 s".into(),
+    };
+    format!(
+        "program-life was blocked after the transition cleared: state={:?} failure={:?}; fixture identities (pid, start, live)={identities:?}; {release}",
+        stopped.process, stopped.failure,
+    )
+}
+
 /// Stops a hanging start, twice as two devices can, and checks that nothing is left of it.
 async fn stop_hanging(registry: &Registry, platform: &Platform) -> ManagedView {
     command(registry, platform, Action::StopManaged);
     command(registry, platform, Action::StopManaged);
     let stopped = wait_for(registry, |view| view.transition.is_none()).await;
     let home = registry.managed.as_ref().unwrap().home();
-    assert!(!alive(&home.join("program-life")));
+    if host_os() == HostOs::Windows {
+        assert!(
+            !alive(&home.join("program-life")),
+            "{}",
+            blocked_program_lock(&home, &stopped).await,
+        );
+    } else {
+        assert!(!alive(&home.join("program-life")));
+    }
     assert!(!alive(&home.join("helper-life")));
     assert_eq!(stopped.process, ProcessState::Stopped);
     assert_eq!(stopped.failure, None);

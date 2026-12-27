@@ -299,13 +299,10 @@ impl Service {
     /// payer. A launch takes it out of the environment, so the client has it from nowhere else. Only
     /// that it is named is read, never its value.
     fn token_in_settings(&self, row: &AccountRecord, cwd: &Path, env: &Environment) -> bool {
-        let shown = |whose| {
-            let env = &mut env.clone();
-            self.route_shown(row, cwd, env, CodexBilling::New, whose)
-        };
         row.account.client == AccountClient::ClaudeCode
-            && shown(Whose::AgentsOwn).is_ok()
-            && shown(Whose::Any).is_err()
+            && self.account_home(row).is_some_and(|home| {
+                super::billing_route::claude_names_only_a_token(self, &home, cwd, env)
+            })
     }
 
     /// Whether Claude Code signs in with a token there, by what it said last or by what is stored.
@@ -316,6 +313,19 @@ impl Service {
                 row.account.payer() == Payer::Token && !self.accounts.proofs.names_the_plan(row)
             }
         }
+    }
+
+    /// Whether the plan pays for no work there whatever the client says: by the kind of the account, or
+    /// by its settings, those of the project or the environment.
+    pub(crate) fn has_another_payer(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+    ) -> bool {
+        let env = &mut env.clone();
+        let shown = self.route_shown(row, cwd, env, CodexBilling::New, Whose::AgentsOwn);
+        row.account.has_no_plan() || matches!(shown, Err(NoPlan::Named(_)))
     }
 
     /// What the account, its settings, those of the project and the environment name in place of the
@@ -1115,7 +1125,7 @@ impl Service {
         let timeout = self.accounts.vendor_timeout;
         let live = super::codex::sign_in_at(&self.platform, row, cwd, timeout, now())?;
         if live.state != SignInState::Unknown {
-            self.client_told(row, &live);
+            self.client_told(row, &live, None);
         }
         Some(live)
     }
