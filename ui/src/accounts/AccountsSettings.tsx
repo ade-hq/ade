@@ -41,6 +41,7 @@ import { AccountImport } from "./AccountImport";
 import { canPickFolder } from "./folderPicker";
 import {
   askedAccounts,
+  chargeRecheckLine,
   creditBalance,
   programChargeLine,
   programChecksCharges,
@@ -1281,7 +1282,40 @@ function AccountItem(props: {
           </Show>
           <div>
             <dt>{text.facts.billing}</dt>
-            <dd>{billingText(account())}</dd>
+            <dd>
+              {billingText(account())}
+              <Show
+                when={
+                  canCheckCharges() &&
+                  programChecksCharges(account()) &&
+                  !refused()
+                }
+              >
+                <div class="account-billing-check">
+                  <Show when={programChargeLine(account())}>
+                    {(line) => <p aria-live="polite">{line()}</p>}
+                  </Show>
+                  <Show when={chargeRecheckLine(account())}>
+                    {(reason) => <p>{reason()}</p>}
+                  </Show>
+                  <Show when={creditBalance(account())}>
+                    {(balance) => <p>{balance()}</p>}
+                  </Show>
+                  <Show when={!chargesAfterSignIn()}>
+                    <button
+                      type="button"
+                      class="ov-button"
+                      aria-haspopup="dialog"
+                      onClick={() => setCheckingCharges(true)}
+                    >
+                      {account().extra_charges?.last_known
+                        ? text.extraCharges.checkAgain
+                        : text.extraCharges.check}
+                    </button>
+                  </Show>
+                </div>
+              </Show>
+            </dd>
           </div>
           <Show when={quota()}>
             {(reading) => (
@@ -1312,32 +1346,6 @@ function AccountItem(props: {
             <dd>{text.projection[account().projection]}</dd>
           </div>
         </dl>
-        <Show
-          when={
-            canCheckCharges() && programChecksCharges(account()) && !refused()
-          }
-        >
-          <div class="accounts-note">
-            <Show when={programChargeLine(account())}>
-              {(line) => <p aria-live="polite">{line()}</p>}
-            </Show>
-            <Show when={creditBalance(account())}>
-              {(balance) => <p>{balance()}</p>}
-            </Show>
-            <Show when={!chargesAfterSignIn()}>
-              <button
-                type="button"
-                class="ov-button"
-                aria-haspopup="dialog"
-                onClick={() => setCheckingCharges(true)}
-              >
-                {account().extra_charges?.last_known
-                  ? text.extraCharges.checkAgain
-                  : text.extraCharges.check}
-              </button>
-            </Show>
-          </div>
-        </Show>
         <Show when={generatorShown()}>
           <GeneratorChoices
             core={props.core}

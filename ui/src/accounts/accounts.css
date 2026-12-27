@@ -334,6 +334,22 @@
   margin: 0;
 }
 
+.account-billing-check {
+  display: grid;
+  flex-basis: 100%;
+  justify-items: start;
+  gap: var(--space-1);
+  margin-block-start: var(--space-1);
+}
+
+.account-billing-check p {
+  margin: 0;
+}
+
+.account-billing-check:empty {
+  display: none;
+}
+
 @media (min-width: 40rem) {
   .account-facts > div {
     grid-template-columns: 10rem minmax(0, 1fr);

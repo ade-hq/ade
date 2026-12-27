@@ -6539,6 +6539,14 @@ export const ru: typeof en = {
       startOn: (account: string) => `Запустить на «${account}»`,
       check: "Проверить",
       title: "Возможна ли доплата после лимита?",
+      titleForAccount: (account: string) =>
+        `Возможна ли доплата на «${account}» после лимита?`,
+      recheckReason: {
+        sign_in_changed: (account: string) =>
+          `Вход в «${account}» сменился, прежний ответ о доплате не действует.`,
+        plan_changed: (account: string) =>
+          `Тариф «${account}» сменился, прежний ответ о доплате не действует.`,
+      },
       lead: "Проверить не удалось, ответьте сами. Загляните в настройки каждого аккаунта.",
       noAutoMove: "Сам adehq сюда не перейдёт.",
       /** Not for a program that never shows who pays. */

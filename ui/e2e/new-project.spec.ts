@@ -2320,7 +2320,7 @@ test("@chromium the check of extra charges answers for the account and frees the
   const row = agentsPanel(page).getByRole("group", { name: "PM", exact: true });
   const check = row.getByRole("button", { name: "Проверить", exact: true });
   const dialog = page.getByRole("dialog", {
-    name: "Возможна ли доплата после лимита?",
+    name: "Возможна ли доплата на «Claude 1» после лимита?",
     exact: true,
   });
   await check.click();
