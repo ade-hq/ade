@@ -1864,7 +1864,23 @@ fn prepare(
     };
     let mut own_token = None;
     let refresh_until = std::time::Instant::now() + service.accounts.vendor_timeout;
-    for row in accounts {
+    for mut row in accounts {
+        if scan.refresh
+            && !matches!(scan.asker, Asker::Person)
+            && service.extra_charges_need_reading(&row)
+            && std::time::Instant::now() < refresh_until
+        {
+            let _ = service.read_limits_for_start(&row.account.id);
+            let Some(refreshed) = db
+                .lock()
+                .expect("store poisoned")
+                .account(&row.account.id)
+                .map_err(store_failure)?
+            else {
+                continue;
+            };
+            row = refreshed;
+        }
         let client = row.account.client;
         let args = ResolveArgs {
             client,

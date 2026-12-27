@@ -7,6 +7,7 @@ use super::{
 
 mod beside;
 mod brought_back;
+mod extra_usage;
 mod failback;
 mod goes_on;
 mod limit_move;
@@ -24,6 +25,8 @@ const MINUTE: i64 = 60_000;
 /// What the vendor answers to a reading without a turn, and how often it was asked.
 #[derive(Default)]
 struct Vendor {
+    /// Accounts for which a case replays the full captured reply with the charge switch set.
+    extra_usage: Mutex<HashMap<PathBuf, bool>>,
     five_hour: Mutex<Option<(u8, i64)>>,
     /// The folder of each question.
     asked: Mutex<Vec<PathBuf>>,
@@ -99,7 +102,16 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                     assert_eq!(request["request"]["subtype"], "get_usage");
                     let folder = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
                     let folder = folder.map(PathBuf::from).unwrap_or_default();
+                    let charges = double.extra_usage.lock().unwrap().get(&folder).copied();
                     double.asked.lock().unwrap().push(folder);
+                    if let Some(enabled) = charges {
+                        let limits = claude_answers::Limits::recorded(now());
+                        let (reply, kept) =
+                            super::extra_usage::recorded_claude_reply(limits, json!(enabled));
+                        claude_answers::keep(&ctx, kept);
+                        claude_answers::reply(&ctx, &request, reply);
+                        return;
+                    }
                     while double.silent.load(Ordering::SeqCst) {
                         if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {
                             return;

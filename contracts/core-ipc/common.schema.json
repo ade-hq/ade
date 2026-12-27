@@ -3820,6 +3820,7 @@
         "kind": { "$ref": "#/$defs/AccountKind" },
         "limit_ceiling_percent": { "description": "Subscription usage ceiling. Omitted for no ceiling or for another account kind (accounts.md 3.4).", "type": "integer", "minimum": 0, "maximum": 100 },
         "overage": { "$ref": "#/$defs/AccountOverage" },
+        "extra_charges": { "$ref": "#/$defs/ExtraCharges" },
         "home": { "$ref": "#/$defs/AccountHome" },
         "is_default": { "description": "At most one default account per client (1.6).", "type": "boolean" },
         "sign_in": { "$ref": "#/$defs/AccountSignIn" },
@@ -3882,9 +3883,24 @@
     "CodexCredits": {
       "type": "object",
       "properties": {
+        "has_credits": { "type": "boolean" },
         "balance": { "type": "number" },
         "unlimited": { "type": "boolean" }
       }
+    },
+    "CodexTopUp": {
+      "enum": ["off", "on", "dont_know"]
+    },
+    "ExtraCharges": {
+      "description": "Evidence and automatic purchase status for the account's effective overage.",
+      "type": "object",
+      "properties": {
+        "source": { "enum": ["person", "claude_usage", "codex_credits", "antigravity_settings"] },
+        "checked_at": { "$ref": "#/$defs/Timestamp" },
+        "ask_codex_top_up": { "type": "boolean" },
+        "codex_top_up": { "$ref": "#/$defs/CodexTopUp" }
+      },
+      "additionalProperties": false
     },
     "CodexResetGrants": {
       "type": "object",
@@ -4850,6 +4866,7 @@
         "kind": { "$ref": "#/$defs/AccountKind" },
         "limit_ceiling_percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
         "overage": { "$ref": "#/$defs/AccountOverage" },
+        "codex_top_up": { "$ref": "#/$defs/CodexTopUp" },
         "projection": { "enum": ["ade", "external", "none"] },
         "confirm_sole_writer": { "description": "As in account_register_args (2.5).", "type": "boolean" },
         "handover": { "$ref": "#/$defs/GeneratorHandover" }

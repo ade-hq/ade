@@ -675,12 +675,23 @@ impl Press {
         if gate::managed::entry(&self.plan.plan, id).is_none() {
             return Err(unusable(id, "outside_plan"));
         }
-        let row = {
-            let store = db.lock().expect("store poisoned");
-            store.account(id).map_err(store_failure)?
+        let read = || {
+            db.lock()
+                .expect("store poisoned")
+                .account(id)
+                .map_err(store_failure)
         };
+        let mut row = read()?;
         // An agent's press asks the client again below. Elsewhere what it named last counts.
         let asks = self.unpressed && !preview;
+        if asks
+            && row
+                .as_ref()
+                .is_some_and(|row| service.extra_charges_need_reading(row))
+        {
+            let _ = service.read_limits_for_start(id);
+            row = read()?;
+        }
         let key = |row: &AccountRecord| {
             row.account.payer() == Payer::Key || !asks && service.accounts.proofs.names_a_key(row)
         };

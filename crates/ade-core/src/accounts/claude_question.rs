@@ -714,6 +714,11 @@ impl Service {
         {
             return Ok(());
         }
+        let previous = current.account.overage;
+        let positive = answer
+            .asked_at
+            .filter(|_| answer.extra_usage == Some(true))
+            .map(|asked| super::extra_usage::Observation::claude(true, asked));
         let changed = match (answer.outcome, answer.read_at, answer.asked_at) {
             (Outcome::Reading(source, windows), Some(given), Some(asked_at)) => {
                 let kept = current.account.limits.clone();
@@ -721,15 +726,34 @@ impl Service {
                     .as_ref()
                     .and_then(|kept| parse_limit_timestamp(&kept.read_at))
                     .is_none_or(|kept| kept < given);
-                if ask == Ask::Beside && !newer {
+                if ask == Ask::Beside && !newer && positive.is_none() {
                     return Ok(());
                 }
                 // Numbers from the client's own copy: the service gave nothing new.
                 let old = (ask != Ask::Beside && at - given > PROOF_MS)
                     .then_some(UsageNoneWhy::ClaudeNoAnswer);
+                let evidence = answer.extra_usage.map(|enabled| {
+                    super::extra_usage::Observation::claude(enabled, given.min(asked_at))
+                });
                 if newer {
                     let reading = self.accounts.limits.reading(source, windows, true, given);
-                    store.save_limit_answer(&mut current, reading, old, asked_at, at)
+                    store.save_limit_answer_and_charges(
+                        &mut current,
+                        reading,
+                        old,
+                        (asked_at, at),
+                        evidence,
+                    )
+                } else if let Some(evidence) = evidence.filter(|_| positive.is_some())
+                    && let Some(kept) = kept.clone()
+                {
+                    store.save_limit_answer_and_charges(
+                        &mut current,
+                        kept,
+                        old,
+                        (asked_at, at),
+                        Some(evidence),
+                    )
                 } else {
                     store.save_claude_limits(&mut current, kept, old, at)
                 }
@@ -740,12 +764,16 @@ impl Service {
                 let kept = current.account.limits.clone();
                 store.save_claude_limits(&mut current, kept, Some(why), at)
             }
+            (Outcome::Unavailable(why), _, _) if positive.is_some() => {
+                store.save_claude_failure_and_charges(&mut current, why, at, positive)
+            }
             (Outcome::Unavailable(why) | Outcome::Block(why), _, _) if ask != Ask::Beside => {
                 store.save_claude_limit_failure(&mut current, why, at)
             }
             _ => return Ok(()),
         };
         if changed.map_err(store_error)? {
+            self.notify_extra_charges(previous, &current.account);
             self.publish_account(current, false);
         }
         Ok(())

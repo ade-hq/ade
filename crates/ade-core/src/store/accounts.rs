@@ -6,27 +6,34 @@ use super::{
     Change, Millis, Store, StoreError,
     account_plan::{self, AccountPlanMode, AccountPlanSource, EffectiveAccountPlan},
     entities::{
-        apply_changes, enum_text, from_json, from_text, optional_json, read_many, read_one, to_json,
+        apply_changes, enum_text, from_json, from_text, optional_json, optional_text, read_many,
+        read_one, to_json,
     },
 };
 use crate::{
-    accounts::ProfileRoleChoice,
+    accounts::{
+        ProfileRoleChoice,
+        extra_usage::{Observation, ProgramAnswer},
+    },
     supervisor::timestamp,
     usage::forecast,
     wire::{
         accounts::{
             Account, AccountBinding, AccountClient, AccountHome, AccountLimitReading,
-            AccountProjectSettings, AccountSignIn, HomeState, LimitSource, LimitVerdict,
-            OwnSkillsAgent, parse_limit_timestamp,
+            AccountOverage, AccountProjectSettings, AccountSignIn, HomeState, LimitSource,
+            LimitVerdict, OwnSkillsAgent, parse_limit_timestamp,
         },
         agents::{AdapterLimit, AdapterLimitKind},
         usage::UsageNoneWhy,
     },
 };
 
+pub use crate::accounts::extra_usage::Answers;
+
 #[derive(Debug, Clone)]
 pub struct AccountRecord {
     pub account: Account,
+    pub charges: Answers,
     pub limit_failure: Option<(UsageNoneWhy, Millis)>,
     pub canonical: CanonicalPath,
     pub file_id: FileId,
@@ -38,6 +45,11 @@ pub struct AccountRecord {
 }
 
 impl AccountRecord {
+    pub(crate) fn set_person_overage(&mut self, overage: AccountOverage) {
+        self.charges.set_person(&mut self.account, overage);
+        self.account.overage = overage;
+    }
+
     pub(crate) fn touch(&mut self, at: Millis) {
         self.updated_at = self.updated_at.max(at);
         self.account.updated_at = timestamp(self.updated_at);
@@ -63,6 +75,8 @@ struct StoredLimits {
     /// Start of the question that produced these numbers. Older rows have no such evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asked_at: Option<Millis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    extra_charges: Option<Observation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     failure: Option<UsageNoneWhy>,
     /// The build of adehq that stored the failure.
@@ -154,7 +168,7 @@ impl Store {
             &self.connection,
             &format!("{ACCOUNTS} WHERE {condition} ORDER BY a.created_at, a.id"),
             [],
-            account,
+            |row| account(row, self.account_reading_fresh_ms),
         )
     }
 
@@ -163,7 +177,7 @@ impl Store {
             &self.connection,
             &format!("{ACCOUNTS} WHERE a.id = ?1 AND a.removed_at IS NULL"),
             [id],
-            account,
+            |row| account(row, self.account_reading_fresh_ms),
         )
     }
 
@@ -207,7 +221,7 @@ impl Store {
         reading: Option<AccountLimitReading>,
         at: Millis,
     ) -> Result<bool, StoreError> {
-        self.save_limit_state(row, reading, None, None, at)
+        self.save_limit_state(row, reading, None, None, at, None)
     }
 
     /// The client gave no numbers. The last ones stay with their own time, also where it cannot be
@@ -218,6 +232,16 @@ impl Store {
         row: &mut AccountRecord,
         failure: UsageNoneWhy,
         at: Millis,
+    ) -> Result<bool, StoreError> {
+        self.save_claude_failure_and_charges(row, failure, at, None)
+    }
+
+    pub(crate) fn save_claude_failure_and_charges(
+        &mut self,
+        row: &mut AccountRecord,
+        failure: UsageNoneWhy,
+        at: Millis,
+        evidence: Option<Observation>,
     ) -> Result<bool, StoreError> {
         let passes = matches!(
             failure,
@@ -232,7 +256,7 @@ impl Store {
             row.account.limits.clone().filter(|reading| {
                 passes || plan && reading.source == LimitSource::ClaudeStatusline
             });
-        self.save_limit_state(row, reading, Some(failure), None, at)
+        self.save_limit_state(row, reading, Some(failure), None, at, evidence.map(Some))
     }
 
     /// `failure` beside a reading: the client gave these numbers, but nothing newer.
@@ -243,7 +267,7 @@ impl Store {
         failure: Option<UsageNoneWhy>,
         at: Millis,
     ) -> Result<bool, StoreError> {
-        self.save_limit_state(row, reading, failure, None, at)
+        self.save_limit_state(row, reading, failure, None, at, None)
     }
 
     pub(crate) fn save_limit_answer(
@@ -254,7 +278,25 @@ impl Store {
         asked_at: Millis,
         at: Millis,
     ) -> Result<bool, StoreError> {
-        self.save_limit_state(row, Some(reading), failure, Some(asked_at), at)
+        self.save_limit_state(row, Some(reading), failure, Some(asked_at), at, None)
+    }
+
+    pub(crate) fn save_limit_answer_and_charges(
+        &mut self,
+        row: &mut AccountRecord,
+        reading: AccountLimitReading,
+        failure: Option<UsageNoneWhy>,
+        (asked_at, at): (Millis, Millis),
+        observation: Option<Observation>,
+    ) -> Result<bool, StoreError> {
+        self.save_limit_state(
+            row,
+            Some(reading),
+            failure,
+            Some(asked_at),
+            at,
+            Some(observation),
+        )
     }
 
     fn limits_asked_at(&self, id: &str) -> Result<Option<Millis>, StoreError> {
@@ -343,12 +385,19 @@ impl Store {
         failure: Option<UsageNoneWhy>,
         asked_at: Option<Millis>,
         at: Millis,
+        program: Option<Option<Observation>>,
     ) -> Result<bool, StoreError> {
         if row.profile_retired || !self.account_can_observe(&row.account.id)? {
             return Ok(false);
         }
-        let changed =
-            row.account.limits != reading || row.limit_failure.map(|(why, _)| why) != failure;
+        let observation = program
+            .unwrap_or(row.charges.program)
+            .filter(|_| reading.is_some() || failure.is_some());
+        let contradicted = row.charges.contradicted
+            || observation.is_some_and(|one| one.answer == ProgramAnswer::Possible);
+        let changed = row.account.limits != reading
+            || row.limit_failure.map(|(why, _)| why) != failure
+            || row.charges.program != observation;
         if !changed && failure.is_none() {
             return Ok(false);
         }
@@ -384,6 +433,7 @@ impl Store {
             let stored = StoredLimits {
                 reading,
                 asked_at,
+                extra_charges: observation,
                 failure,
                 build,
                 numbered,
@@ -399,8 +449,9 @@ impl Store {
         }
         if changed {
             tx.execute(
-                "UPDATE accounts SET updated_at = MAX(updated_at, ?2) WHERE id = ?1",
-                params![id, at],
+                "UPDATE accounts SET updated_at = MAX(updated_at, ?2),
+                    extra_charge_contradicted = ?3 WHERE id = ?1",
+                params![id, at, contradicted],
             )?;
         }
         tx.commit()?;
@@ -409,6 +460,10 @@ impl Store {
         }
         row.account.limits = reading;
         row.limit_failure = failure.map(|why| (why, at));
+        row.charges.program = observation;
+        row.charges.contradicted = contradicted;
+        row.charges
+            .reconcile(&mut row.account, at, self.account_reading_fresh_ms);
         Ok(changed)
     }
 
@@ -424,9 +479,28 @@ impl Store {
         {
             return Ok(false);
         }
+        let changed_identity = row.account.sign_in.state != sign_in.state
+            || row.account.sign_in.method != sign_in.method
+            || row.account.sign_in.identity != sign_in.identity;
+        if changed_identity {
+            row.charges.reset_sign_in(&row.account);
+            row.charges
+                .reconcile(&mut row.account, at, self.account_reading_fresh_ms);
+        }
         row.account.sign_in = sign_in;
         row.touch(at);
-        put(&self.connection, row)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        put(&tx, row)?;
+        if changed_identity {
+            tx.execute(
+                "UPDATE account_readings SET reading = json_remove(reading, '$.extra_charges')
+                 WHERE account_id = ?1 AND json_type(reading, '$.extra_charges') IS NOT NULL",
+                [&row.account.id],
+            )?;
+        }
+        tx.commit()?;
         Ok(true)
     }
 
@@ -454,7 +528,7 @@ impl Store {
                      ORDER BY a.removed_at DESC, a.id DESC LIMIT 1"
             ),
             params![enum_text(client)?, home.as_str(), file_id.as_str()],
-            account,
+            |row| account(row, self.account_reading_fresh_ms),
         )
     }
 
@@ -850,7 +924,7 @@ pub(super) fn set_terminal_accounts(
     Ok(())
 }
 
-fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
+fn account(row: &Row<'_>, fresh_ms: i64) -> Result<AccountRecord, StoreError> {
     let client: AccountClient = from_text(row, "client")?;
     if client
         .stored_definition(row.get("adapter_version")?)
@@ -868,14 +942,16 @@ fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
         Some(why) => Some((why, row.get("read_at")?)),
         None => None,
     };
-    Ok(AccountRecord {
+    let person = from_text(row, "overage")?;
+    let mut record = AccountRecord {
         account: Account {
             id: row.get("id")?,
             client,
             label: row.get("label")?,
             kind: from_text(row, "kind")?,
             limit_ceiling_percent: row.get("limit_ceiling_percent")?,
-            overage: from_text(row, "overage")?,
+            overage: person,
+            extra_charges: None,
             home: AccountHome {
                 path: row.get("home_path")?,
                 canonical_path: Some(canonical.as_str().into()),
@@ -888,13 +964,20 @@ fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
             is_default: row.get("is_default")?,
             sign_in: from_json(row, "sign_in")?,
             limits: stored
+                .as_ref()
                 .filter(|stored| stored.failure.is_none() || !stored.reading.windows.is_empty())
-                .map(|stored| stored.reading),
+                .map(|stored| stored.reading.clone()),
             ceiling: None,
             projection: from_text(row, "projection")?,
             projection_state: None,
             created_at: timestamp(created_at),
             updated_at: timestamp(updated_at),
+        },
+        charges: Answers {
+            person: Some(person),
+            program: stored.and_then(|limits| limits.extra_charges),
+            codex_top_up: optional_text(row, "codex_top_up")?,
+            contradicted: row.get("extra_charge_contradicted")?,
         },
         limit_failure,
         canonical,
@@ -904,7 +987,11 @@ fn account(row: &Row<'_>) -> Result<AccountRecord, StoreError> {
         updated_at,
         removed_at: row.get("removed_at")?,
         profile_retired: row.get("profile_retired")?,
-    })
+    };
+    record
+        .charges
+        .reconcile(&mut record.account, crate::supervisor::now(), fresh_ms);
+    Ok(record)
 }
 
 pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), StoreError> {
@@ -913,8 +1000,9 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
         "INSERT INTO accounts
          (id, client, label, kind, overage, home_path, home_canonical, home_file_id,
           home_location, home_origin, is_default, projection, sole_writer_confirmed_at,
-          sign_in, created_at, updated_at, removed_at, limit_ceiling_percent, adapter_version, profile_retired)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
+          sign_in, created_at, updated_at, removed_at, limit_ceiling_percent, adapter_version, profile_retired,
+          codex_top_up, extra_charge_contradicted)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
          ON CONFLICT(id) DO UPDATE SET
           label = excluded.label, kind = excluded.kind, overage = excluded.overage,
           limit_ceiling_percent = excluded.limit_ceiling_percent,
@@ -923,16 +1011,19 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
           home_origin = excluded.home_origin, is_default = excluded.is_default,
           projection = excluded.projection, sole_writer_confirmed_at = excluded.sole_writer_confirmed_at,
           sign_in = excluded.sign_in, updated_at = excluded.updated_at, removed_at = excluded.removed_at,
-          profile_retired = excluded.profile_retired
+          profile_retired = excluded.profile_retired, codex_top_up = excluded.codex_top_up,
+          extra_charge_contradicted = excluded.extra_charge_contradicted
          WHERE accounts.profile_retired = 0 OR excluded.profile_retired = 1",
         params![
             account.id, enum_text(account.client)?, account.label, enum_text(account.kind)?,
-            enum_text(account.overage)?, account.home.path, row.canonical.as_str(),
+            enum_text(row.charges.person(account))?, account.home.path, row.canonical.as_str(),
             row.file_id.as_str(), enum_text(account.home.location)?, enum_text(account.home.origin)?,
             account.is_default, enum_text(account.projection)?, row.sole_writer_confirmed_at,
             to_json(&account.sign_in)?, row.created_at, row.updated_at, row.removed_at,
             account.limit_ceiling_percent, account.client.definition().adapter.version(),
             row.profile_retired,
+            row.charges.codex_top_up.map(enum_text).transpose()?,
+            row.charges.contradicted,
         ],
     )?;
     Ok(())

@@ -9,6 +9,7 @@ pub(crate) mod claude_usage;
 pub mod codex;
 pub(crate) mod departure;
 mod detection;
+pub(crate) mod extra_usage;
 pub(crate) mod gate;
 mod generator;
 mod generator_choices;
@@ -559,7 +560,7 @@ impl Service {
         row.account.projection = projection;
         row.sole_writer_confirmed_at =
             (origin == HomeOrigin::Adopted && projection == Projection::Ade).then_some(at);
-        row.account.overage = args.overage.unwrap_or(AccountOverage::Unknown);
+        row.set_person_overage(args.overage.unwrap_or(AccountOverage::Unknown));
         let registered = store.registered_accounts().map_err(store_error)?;
         row.account.is_default = !registered
             .iter()
@@ -670,7 +671,7 @@ impl Service {
         row.account.id = id;
         row.account.home.origin = HomeOrigin::Created;
         row.account.projection = Projection::Ade;
-        row.account.overage = args.overage.unwrap_or(AccountOverage::Unknown);
+        row.set_person_overage(args.overage.unwrap_or(AccountOverage::Unknown));
         row.account.is_default = !live.iter().any(|row| row.account.client == args.client)
             || args.make_default == Some(true);
         let previous = clear_previous(&live, &row, at);
@@ -759,6 +760,7 @@ impl Service {
             };
         }
         let original = row.account.clone();
+        let original_charges = row.charges.clone();
         if let Some(label) = &args.label {
             row.account.label.clone_from(label);
         }
@@ -786,18 +788,29 @@ impl Service {
             row.account.limit_ceiling_percent = None;
         }
         if let Some(overage) = args.overage {
-            row.account.overage = overage;
+            row.set_person_overage(overage);
+        }
+        if let Some(answer) = args.codex_top_up {
+            if row.account.client != AccountClient::Codex
+                || row.account.kind != crate::wire::accounts::AccountKind::Subscription
+            {
+                return Err(invalid("/args/codex_top_up", "not_a_codex_subscription"));
+            }
+            row.charges.codex_top_up = Some(answer);
         }
         // The owner's `none` does not outlast the setting that spends credits (1.4); with the
         // setting off the owner's word stands.
         if row.account.overage == AccountOverage::None && agy_usage::credits_on(&row) {
-            row.account.overage = AccountOverage::Possible;
+            row.set_person_overage(AccountOverage::Possible);
         }
+        row.charges
+            .reconcile(&mut row.account, at, self.accounts.limits.fresh_ms);
         if let Some(projection) = args.projection {
             row.account.projection = projection;
         }
         // A second handover of the same folder changes nothing in the row itself.
         if row.account != original
+            || row.charges != original_charges
             || row.sole_writer_confirmed_at != confirmation
             || adoption.is_some()
         {
@@ -1064,6 +1077,13 @@ impl Service {
         self.publish_account_snapshot(account, added)
     }
 
+    fn notify_extra_charges(&self, previous: AccountOverage, account: &Account) {
+        if previous != AccountOverage::Possible && account.overage == AccountOverage::Possible {
+            self.notifications
+                .extra_usage_enabled(self, &account.id, &account.label);
+        }
+    }
+
     fn show_home(
         &self,
         account: &mut Account,
@@ -1249,6 +1269,7 @@ fn new_account(
             kind,
             limit_ceiling_percent: None,
             overage: AccountOverage::Unknown,
+            extra_charges: None,
             home: AccountHome {
                 path: home.path,
                 canonical_path: Some(home.canonical.as_str().into()),
@@ -1267,6 +1288,7 @@ fn new_account(
             created_at: timestamp(at),
             updated_at: timestamp(at),
         },
+        charges: Default::default(),
         limit_failure: None,
         canonical: home.canonical,
         file_id: home.file_id,

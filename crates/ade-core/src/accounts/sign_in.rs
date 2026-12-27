@@ -418,6 +418,9 @@ impl Service {
                     row.limit_failure,
                     Some((UsageNoneWhy::ClaudePlanUnsupported, _))
                 );
+        if rebinds || changed && after != After::Registration {
+            row.charges.reset_sign_in(&row.account);
+        }
         row.account.sign_in = sign_in;
         // Evidence that credits can be spent past the plan (accounts.md 1.4). It also overrules an
         // owner's `none`: the file says the opposite of what that answer assumed.
@@ -426,7 +429,7 @@ impl Service {
             AccountOverage::Unknown | AccountOverage::None
         ) && agy_usage::credits_on(&row)
         {
-            row.account.overage = AccountOverage::Possible;
+            row.set_person_overage(AccountOverage::Possible);
         }
         self.require_account_home(&row)?;
         if client == AccountClient::Antigravity {
@@ -444,11 +447,13 @@ impl Service {
                     .save_account_limits(&mut row, None, at)
                     .map_err(store_error)?;
             }
-        } else if changed {
+        } else if changed || rebinds {
             store
                 .save_account_limits(&mut row, None, at)
                 .map_err(store_error)?;
         }
+        row.charges
+            .reconcile(&mut row.account, at, self.accounts.limits.fresh_ms);
         row.touch(now());
         store
             .change_accounts(&[Change::PutAccount(&row)])
@@ -895,6 +900,7 @@ mod tests {
                 kind: AccountKind::Subscription,
                 limit_ceiling_percent: None,
                 overage: AccountOverage::Unknown,
+                extra_charges: None,
                 home: AccountHome {
                     path: home.to_str().unwrap().into(),
                     canonical_path: Some(canonical.as_str().into()),
@@ -914,6 +920,7 @@ mod tests {
                 updated_at: timestamp(MARKED),
             },
             limit_failure: None,
+            charges: Default::default(),
             file_id: platform.paths.file_id(&home).unwrap(),
             canonical,
             sole_writer_confirmed_at: None,
