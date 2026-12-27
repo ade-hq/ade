@@ -1,4 +1,4 @@
-name: ADE-1010 no-default fixture
+name: ADE-1010 review rounds five and six
 on:
   push:
     branches: ["real/DXVSI/probe-ade-1010-core-mend"]
@@ -8,7 +8,7 @@ env:
   CARGO_INCREMENTAL: "1"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
-  DELIVERY: cd636755ab9078e1bd8afa8e40cbd6699bab03e3
+  DELIVERY: 744a5016fffc0fdac1c007a0d3e1218a3b336edd
 jobs:
   clippy:
     name: ADE-1010 Clippy
@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 6
       - run: |
           test "$(git rev-parse HEAD^2)" = "$DELIVERY"
           git diff --exit-code HEAD^2 HEAD -- crates ui docs contracts
@@ -51,7 +51,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 6
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -67,12 +67,86 @@ jobs:
           git diff --exit-code HEAD^2 HEAD -- crates ui docs contracts
           bun install --frozen-lockfile
           bun run build
-      - name: No-default fixture
+      - name: Reviewed cases and both complete window-close groups
+        run: bash scripts/ci/probe-ade-1010-rounds56.sh positive
+      - name: Controls for the reviewed cases
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: bash scripts/ci/probe-ade-1010-rounds56.sh controls
+  browser:
+    name: Historical limit warning (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      ENGINE: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - name: Prepare the exact delivery tree
+        id: prepare
         run: |
-          case=a_project_without_a_plan_offers_only_its_sole_eligible_full_account
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case" -- --nocapture | tee "$case.log"
-          test "$(grep -Ec "test .*::$case .* ok" "$case.log")" = 1
-          grep -F 'test result: ok. 1 passed; 0 failed;' "$case.log"
-      - name: No-default fallback control
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'Linux' }}
-        run: bash scripts/ci/probe-ade-1010-core.sh no-default
+          test "$(git rev-parse HEAD^2)" = "$DELIVERY"
+          git diff --exit-code HEAD^2 HEAD -- crates ui docs contracts
+          bun install --frozen-lockfile
+          bash scripts/browser-e2e.sh --pull-image
+          sed -i 's/{ tag: "@webkit" }/{}/' ui/e2e/full-limit.spec.ts
+          bun run build
+      - name: The historical warning and confirmed relaunch
+        run: |
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/full-limit.spec.ts --grep 'a stale undated full reading dates the charge warning' | tee positive.log
+          grep -F '1 passed' positive.log
+      - name: Capture the Russian and English warning on phone and desktop
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && matrix.engine == 'webkit' }}
+        run: |
+          cat > ui/e2e/probe-stale-undated-frames.spec.ts <<'TS'
+          import { test } from "@playwright/test";
+          import { openFullLimit } from "./support/full-limit";
+
+          for (const language of ["ru", "en"] as const) {
+            for (const width of [390, 1200]) {
+              test(`stale undated warning ${language} ${width}`, async ({ page }, info) => {
+                await openFullLimit(page, width, language, true, undefined, "global", "stale-undated");
+                await page.screenshot({
+                  path: info.outputPath(`stale-undated-${language}-${width}.png`),
+                });
+              });
+            }
+          }
+          TS
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/probe-stale-undated-frames.spec.ts | tee frames.log
+          grep -F '4 passed' frames.log
+      - name: Upload the four frames
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && matrix.engine == 'webkit' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1010-stale-undated-frames
+          path: artifacts/browser/**/stale-undated-*.png
+          if-no-files-found: error
+      - name: Without historical wording the assertion fails
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          git restore --source=da14fc47d -- ui/src/core/FullLimitConfirmation.tsx
+          bun run build
+          status=0
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/full-limit.spec.ts --grep 'a stale undated full reading dates the charge warning' > negative.log 2>&1 || status=$?
+          cat negative.log
+          test "$status" = 1
+          grep -F '1 failed' negative.log
+          grep -F 'Error: the warning dates the stale undated reading' negative.log

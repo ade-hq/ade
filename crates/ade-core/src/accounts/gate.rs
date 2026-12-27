@@ -704,25 +704,27 @@ fn asked_checks(
         found.retain(|check| check.kind != GateKind::VendorLimit);
         return Ok(found);
     }
-    if gates.offers_full_confirmation()
-        && full_confirmation_reading(service, row).is_some()
-        && let Some(held) = full_window_for_press(service, row, at)
-    {
-        let mut found = if duty::cannot_be_asked(row) {
-            checks_by(store, &judged(limits, row, at), plan, times, false)?
-        } else {
-            checks_by(store, row, plan, times, unread)?
-        };
-        found.retain(|check| check.kind != GateKind::VendorLimit);
-        // The person's share and ceiling take precedence over a vendor offer.
-        if !gates.confirms_full_reading(service, row) {
-            found.push(Check {
-                kind: GateKind::VendorLimit,
-                limit: 100,
-                gate: held,
-            });
+    if gates.offers_full_confirmation() && full_confirmation_reading(service, row).is_some() {
+        let held = full_window_for_press(service, row, at);
+        if held.is_some() || stale_undated_full(service, row, at) {
+            let mut found = if duty::cannot_be_asked(row) {
+                checks_by(store, &judged(limits, row, at), plan, times, false)?
+            } else {
+                checks_by(store, row, plan, times, unread)?
+            };
+            found.retain(|check| check.kind != GateKind::VendorLimit);
+            // The person's share and ceiling take precedence over a vendor offer.
+            if let Some(held) = held
+                && !gates.confirms_full_reading(service, row)
+            {
+                found.push(Check {
+                    kind: GateKind::VendorLimit,
+                    limit: 100,
+                    gate: held,
+                });
+            }
+            return Ok(found);
         }
-        return Ok(found);
     }
     if !duty::cannot_be_asked(row) {
         return checks_by(store, row, plan, times, unread);
@@ -763,21 +765,15 @@ pub(crate) fn used_up(row: &AccountRecord, at: i64) -> Option<AccountLimitGate> 
     full_window(row, at, true)
 }
 
-fn full_window_for_press(
-    service: &Service,
-    row: &AccountRecord,
-    at: i64,
-) -> Option<AccountLimitGate> {
-    let fresh = row
-        .account
+fn fresh_for_press(service: &Service, row: &AccountRecord, at: i64) -> bool {
+    row.account
         .limits
         .as_ref()
         .and_then(|reading| reading.age_ms(at))
-        .is_some_and(|age| age <= service.accounts.limits.fresh_ms);
-    full_window(row, at, fresh)
+        .is_some_and(|age| age <= service.accounts.limits.fresh_ms)
 }
 
-pub(crate) fn refresh_full_before_press(service: &Service, row: &AccountRecord, at: i64) -> bool {
+fn can_ask_limits(row: &AccountRecord) -> bool {
     !duty::cannot_be_asked(row)
         && row
             .account
@@ -786,6 +782,28 @@ pub(crate) fn refresh_full_before_press(service: &Service, row: &AccountRecord, 
             .capabilities
             .limit_probe
             .is_some()
+}
+
+/// Only a paid press needs an offer when nobody can refresh an old undated full sample.
+fn stale_undated_full(service: &Service, row: &AccountRecord, at: i64) -> bool {
+    !can_ask_limits(row)
+        && !fresh_for_press(service, row, at)
+        && full_window(row, at, false).is_none()
+        && used_up(row, at).is_some()
+}
+
+fn full_window_for_press(
+    service: &Service,
+    row: &AccountRecord,
+    at: i64,
+) -> Option<AccountLimitGate> {
+    let allow_undated =
+        fresh_for_press(service, row, at) || full_limit_may_charge(row) && !can_ask_limits(row);
+    full_window(row, at, allow_undated)
+}
+
+pub(crate) fn refresh_full_before_press(service: &Service, row: &AccountRecord, at: i64) -> bool {
+    can_ask_limits(row)
         && full_confirmation_reading(service, row).is_some_and(|reading| {
             reading
                 .age_ms(at)
@@ -995,8 +1013,6 @@ fn full_press_refusal(
     };
     let reason = if full_limit_key(service, row) {
         "billing_unverified"
-    } else if row.account.kind != AccountKind::Subscription {
-        "outside_plan"
     } else if row.account.is_metered()
         && !press.confirm_extra_charge
         && full_window_for_press(service, row, at).is_none()
@@ -1045,12 +1061,16 @@ fn says_unaskable(
         Some("vendor_limit_reached")
             if matches!(gates, Gates::Pressed | Gates::PressedAtFull(_)) =>
         {
+            let at = now();
             if let Some(reading) = full_confirmation_reading(service, row)
-                && full_window_for_press(service, row, now()).is_some()
+                && full_window_for_press(service, row, at).is_some()
             {
                 let mut confirmation = json!({"read_at": reading.read_at});
                 if full_limit_may_charge(row) {
                     confirmation["may_charge_extra"] = json!(true);
+                }
+                if stale_undated_full(service, row, at) {
+                    confirmation["stale_undated"] = json!(true);
                 }
                 refusal
                     .details
