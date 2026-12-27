@@ -1,0 +1,183 @@
+name: ADE-1010 project StartForm and account choice
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-1010-page"]
+permissions:
+  contents: read
+jobs:
+  browser:
+    name: StartForm and account choice (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      ENGINE: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - name: Exact source and project StartForm case
+        id: setup
+        run: |
+          test "$(git rev-parse HEAD^)" = 89ee6ae2e77fa7373699c7089800e90123907caa
+          git diff --exit-code HEAD^ HEAD -- crates ui docs contracts
+          bun install --frozen-lockfile
+          bash scripts/browser-e2e.sh --pull-image
+          spec=ui/e2e/start-account.spec.ts
+          sed -i '/^                features: \[/a\                  "confirm_full_limit",' "$spec"
+          cat >> "$spec" <<'TS'
+
+          test("Project StartForm stays during one pending press and cancels consent on Back", async ({ page }) => {
+            await addLateAnswers(page);
+            const view = await open(page, "en", 1200, {
+              previews: byPlan,
+              byClient: { claude_code: claudeByPlan },
+              models,
+              accounts: [own, planned, claude],
+              project: { ...teamProject, agent_mode: "single" },
+              roles: [],
+              terminal: terminals[1]!,
+              refusals: [{
+                code: "account_unusable",
+                details: {
+                  account_id: claude.id,
+                  client: "claude_code",
+                  reason: "vendor_limit_reached",
+                  confirm_full_limit: { read_at: "2026-12-27T07:00:00.000Z" },
+                },
+              }],
+            }, "agents");
+            const form = page.locator(".single-agent-start");
+            const account = form.getByRole("combobox", { name: en.terminal.single.account, exact: true });
+            await account.click();
+            await page.getByRole("option", { name: claude.label, exact: true }).click();
+            const start = form.locator('button[type="submit"]');
+            await expect(start).toBeEnabled();
+            await holdAnswers(page, "agent.start");
+            await start.dblclick();
+            await answerIsLate(page);
+            await expect(start, "the start form stays open while the request is pending").toBeVisible();
+            expect(await sentTimes(page, "agent.start")).toBe(1);
+            await releaseAnswers(page);
+            const dialog = page.getByRole("dialog", { name: en.core.launchAccount.fullLimit.full(claude.label) });
+            await expect(dialog).toBeVisible();
+            await page.evaluate(() => {
+              const project = location.href;
+              history.replaceState(null, "", "/");
+              history.pushState(null, "", project);
+            });
+            await page.goBack();
+            await expect(page).toHaveURL(new URL("/", page.url()).href);
+            await expect(dialog).toHaveCount(0);
+            await page.goForward();
+            await expect(page.locator("#project-title")).toBeVisible();
+            await expect(dialog).toHaveCount(0);
+            expect(await view.changed()).toEqual(["agent.start"]);
+          });
+          TS
+          bun run build
+      - name: One request from the form and no consent after Back
+        run: |
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/start-account.spec.ts --grep 'Project StartForm stays during one pending press' | tee positive.log
+          grep -F '1 passed' positive.log
+      - name: An account at its limit leaves the outgoing agent running
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.engine == 'chromium' }}
+        run: |
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/start-account.spec.ts --grep 'a full account refuses a fresh handover and keeps its account picker' | tee handover.log
+          grep -F '1 passed' handover.log
+      - name: Account choices with and without a plan
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.engine == 'webkit' }}
+        run: |
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/full-limit.spec.ts --grep 'two full accounts (offer the account picker|without a plan)' | tee choices.log
+          grep -F '2 passed' choices.log
+      - name: Eight localized frames at phone and desktop widths
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.engine == 'webkit' }}
+        run: |
+          mkdir -p artifacts/ade-1010-account-choice
+          cat > ui/e2e/ade-1010-account-choice-frames.spec.ts <<'TS'
+          import { resolve } from "node:path";
+          import { expect, test } from "@playwright/test";
+          import { openFullAccountChoice } from "./support/full-limit";
+
+          test.use({ timezoneId: "UTC" });
+
+          for (const planned of [true, false]) {
+            for (const language of ["ru", "en"] as const) {
+              for (const width of [390, 1200]) {
+                const name = `${planned ? "with-plan" : "no-plan"}-${language}-${width}`;
+                test(name, async ({ page }) => {
+                  const { refusal, hint, reset, words } = await openFullAccountChoice(
+                    page, width, language, planned,
+                  );
+                  await expect(refusal).toContainText(
+                    planned
+                      ? words.core.planRefused.limits(false, reset)
+                      : words.core.launchAccount.noPlanLimits(reset),
+                  );
+                  await expect(hint).toBeVisible();
+                  await expect(page.locator(".full-limit-dialog[open]")).toHaveCount(0);
+                  await refusal.scrollIntoViewIfNeeded();
+                  await page.screenshot({
+                    path: resolve("artifacts/ade-1010-account-choice", `${name}.png`),
+                    animations: "disabled",
+                  });
+                });
+              }
+            }
+          }
+          TS
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/ade-1010-account-choice-frames.spec.ts | tee frames.log
+          grep -F '8 passed' frames.log
+          test "$(find artifacts/ade-1010-account-choice -name '*.png' | wc -l)" -eq 8
+      - name: Red when a project without a plan uses the plan wording
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.engine == 'webkit' }}
+        run: |
+          path=ui/src/core/StartError.tsx
+          trap 'git restore -- "$path"' EXIT
+          sed -i 's/refusal.reason === "no_default"$/false/' "$path"
+          git diff --exit-code "$path" && exit 1
+          bun run build
+          result=0
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/full-limit.spec.ts --grep 'two full accounts without a plan' > no-plan-negative.log 2>&1 || result=$?
+          cat no-plan-negative.log
+          test "$result" -ne 0
+          grep -F '1 failed' no-plan-negative.log
+          grep -F 'No suitable account has enough limit left for a start right now.' no-plan-negative.log
+      - name: Red when submitting StartForm immediately leaves it
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          path=ui/src/core/SingleAgent.tsx
+          trap 'git restore -- "$path"' EXIT
+          sed -i 's/if (!resume \&\& !stayForConsent) props.onStarted?.();/if (!resume) props.onStarted?.();/' "$path"
+          git diff --exit-code "$path" && exit 1
+          bun run build
+          result=0
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/start-account.spec.ts --grep 'Project StartForm stays during one pending press' > negative.log 2>&1 || result=$?
+          cat negative.log
+          test "$result" -ne 0
+          grep -F '1 failed' negative.log
+          grep -F 'Error: the start form stays open while the request is pending' negative.log
+      - name: Save frames and browser evidence
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1010-page-${{ matrix.engine }}
+          path: |
+            artifacts/ade-1010-account-choice/
+            artifacts/browser/
+            *.log
