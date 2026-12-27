@@ -3,7 +3,7 @@ name: ADE-1066 letters
 # On the probe branch only, never merged.
 on:
   push:
-    branches: ["DXVSI/probe-ade-1066-lift"]
+    branches: ["DXVSI/probe-ade-1066-row"]
 
 permissions:
   contents: read

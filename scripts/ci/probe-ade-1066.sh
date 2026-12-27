@@ -93,7 +93,9 @@ wait-halves)
   change $C/pty/unread.rs '        // An open wait hands nothing over there either.
         return false;' '        let waits = &service.mail.waits;
         return waits.takes_notice_now(&adapter.binding.role_id, terminal, process.generation, task);'
-  half "a held wait counts as a reader" "$over=the row is silent"
+  half "a held wait counts as a reader" "$over=who reads a letter"
+  change $C/pty/unread.rs 'if !deaf && process.keeps_letters() =>' 'if !deaf && { let _ = process.keeps_letters(); false } =>'
+  half "a held wait counts as the one that wakes the agent" "$over=the row is silent"
   change $E '.filter(|end| !held || now < *end)' '.filter(|_| { let _ = held; true })'
   half "the command ends at its own end though it is held" "$past=past its own end"
   change $E '(left <= u128::from(wait_ms))' '(left <= u128::from(wait_ms) || left > 0)'

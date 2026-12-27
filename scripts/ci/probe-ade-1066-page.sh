@@ -36,7 +36,9 @@ PY
   browser --project=webkit --project=chromium ui/e2e/letters-held.spec.ts -g "$7"
   local fell on
   fell=$(plain | sed -nE 's/^ +([0-9]+) failed.*/\1/p' | tail -1)
-  on=$(plain | grep -E '^ +> +[0-9]+ [|]|^ +Error:' | grep -cF "$5")
+  # Words of a message stand in the error, and may stand in the quoted line too.
+  on=$(plain | grep -E '^ +Error:' | grep -cF "$5")
+  [ "$on" = 0 ] && on=$(plain | grep -E '^ +> +[0-9]+ [|]' | grep -cF "$5")
   echo "fell: ${fell:-0}, on the named words: $on"
   if [ "${fell:-0}" -ge "$6" ] && [ "$on" = "$fell" ]; then
     echo "HALF RED: ${fell} fell, all on the named words"
@@ -48,8 +50,10 @@ PY
 L=ui/src/core/LettersHeldLine.tsx
 half "the line has no stop" $L '          <RoleAction
             label={props.stop.label}' '          <RoleAction
-            label={`${props.stop.label}?`}' "the stop button on the line" 6 "offers to go on and to stop"
-half "the line does not say that letters wait" ui/src/core/letters-held.ts 'return `${why()} ${text.wait}`;' 'return why();' "toHaveText(text[kind])" 6 "offers to go on and to stop"
-half "the press names nothing that was shown" $L 'terminal_id: terminal.id, id }' 'terminal_id: terminal.id, id: "" }' "toContainEqual" 6 "offers to go on and to stop"
+            label={`${props.stop.label}?`}' "the stop button on the line" 8 "offers to go on and to stop"
+half "the line does not say that letters wait" ui/src/core/letters-held.ts 'return `${why()} ${text.wait}`;' 'return why();' "toHaveText(text[kind])" 8 "offers to go on and to stop"
+half "the press names nothing that was shown" $L 'terminal_id: terminal.id, id }' 'terminal_id: terminal.id, id: "" }' "toContainEqual" 8 "offers to go on and to stop"
 half "a refused press says nothing" $L 'setFailed(id);' 'setFailed(undefined);' "toContainText(words.ru.failed)" 1 "a refused press"
+half "a held Enter goes on pressing" $L '            element.addEventListener("keydown", dropRepeatedEnter, true);' '            void dropRepeatedEnter;' "a press for another payer" 1 "a held Enter"
+half "a press answers for whoever pays at its end" $L 'const other = seen !== undefined && seen !== id;' 'const other = false;' "a press for another payer" 1 "a held Space"
 exit "$failed"
