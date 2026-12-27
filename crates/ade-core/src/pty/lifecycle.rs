@@ -1882,11 +1882,20 @@ impl Manager {
                 let store = &store;
                 let stopped = &stopped;
                 scope.spawn(move || {
+                    // A watcher can hold the lifecycle fence while waiting for the store.
+                    // Start native close on the current generation before waiting for it.
+                    let closing = session.running().map(|process| {
+                        let end = stop_generation(&process, self.grace);
+                        (process, end)
+                    });
                     let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
                     if let Some(process) = session.running() {
                         let generation = process.generation;
-                        // Give each process its native close before taking the store lock.
-                        let end = stop_generation(&process, self.grace);
+                        let end = match closing {
+                            Some((closed, end)) if Arc::ptr_eq(&closed, &process) => end,
+                            // An operation already in flight may have published a successor.
+                            _ => stop_generation(&process, self.grace),
+                        };
                         if self
                             .finalize_stopped(
                                 service,
@@ -2369,6 +2378,11 @@ fn watch(service: Arc<Service>, store: SharedStore, session: Arc<Session>, proce
                         .as_ref()
                         .is_some_and(|(deadline, _)| time >= *deadline || session.ring.is_closed())
                 {
+                    // The shutdown worker may have closed this process while this watcher
+                    // was waiting for the store. Let it save the orderly end and drain.
+                    if service.pty.check_stopping().is_err() {
+                        return None;
+                    }
                     let status = exit.map(|(_, status)| status);
                     let sign_in_account = process.sign_in_account.clone();
                     let sign_in_status = status.clone();
