@@ -2184,8 +2184,10 @@ async fn stands_at_limit(
         (adapter(core, terminal)?["binding"]["state"] == "at_limit").then_some(())
     })
     .await;
-    let payload = json!({"session_id":launch.session, "prompt_id":"fixture-limit",
-        "rate_limits":{"five_hour":{"used_percentage":100, "resets_at":reset / 1000}}});
+    // Without a prompt id the line is no new answer: the account's reading keeps its room, and no
+    // gate ends the session before the press.
+    let window = json!({"used_percentage":100, "resets_at":reset / 1000});
+    let payload = json!({"session_id":launch.session, "rate_limits":{"five_hour":window}});
     peer.send(&json!({"t":"ntf","op":"adapter.report","args":{
         "terminal_id":terminal["id"], "generation":terminal["generation"],
         "source":"claude_statusline", "event":null, "payload":payload,
