@@ -37,15 +37,7 @@ async fn an_unresumable_session_restarts_fresh_and_tells_the_pm() {
 
     // Keep the readable conversation and verified session ID, but give the old
     // adapter the program-version refusal that prevents an exact resume.
-    {
-        let shared = core.service().store_handle().unwrap();
-        let mut store = shared.lock().unwrap();
-        let id = terminal["id"].as_str().unwrap();
-        let generation = terminal["generation"].as_u64().unwrap();
-        let mut adapter = store.claude_generation(id, generation).unwrap().unwrap();
-        adapter.binding.notes.push(AdapterNote::UnsupportedVersion);
-        store.save_claude(id, &adapter).unwrap();
-    }
+    mark_unresumable(&core, terminal);
     let record = transcript(&source);
     let original = fs::read(&record).unwrap();
     drop(initial);
@@ -256,4 +248,106 @@ fn pm_letter(core: &Core, worker: &Value, pm: &Value) -> String {
             |row| row.get(0),
         )
         .expect("the recovered worker's letter reached the PM")
+}
+
+fn mark_unresumable(core: &Core, terminal: &Value) {
+    let shared = core.service().store_handle().unwrap();
+    let mut store = shared.lock().unwrap();
+    let id = terminal["id"].as_str().unwrap();
+    let generation = terminal["generation"].as_u64().unwrap();
+    let mut adapter = store.claude_generation(id, generation).unwrap().unwrap();
+    adapter.binding.notes.push(AdapterNote::UnsupportedVersion);
+    store.save_claude(id, &adapter).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_missing_at_the_first_handover_read_is_named() {
+    unreadable_conversation(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_conversation_missing_at_the_second_handover_read_is_named() {
+    unreadable_conversation(true).await;
+}
+
+async fn unreadable_conversation(between_reads: bool) {
+    let mut core = recovery_core();
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (pm, _) = core
+        .launch(&mut owner, &pair.project, &pair.first.id, "pm", "pm")
+        .await;
+    let (worker, source) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let terminal = &worker["terminal"];
+    let initial = verified_claude(&core, terminal, &source, false).await;
+    reboot_policy(&mut owner, &worker).await;
+    mark_unresumable(&core, terminal);
+    let record = transcript(&source);
+    let original = fs::read(&record).unwrap();
+    let parked = core.root.path().join("old-conversation.jsonl");
+    let checks = if between_reads {
+        let record = record.clone();
+        let parked = parked.clone();
+        // The first guard has accepted the transcript when the pack checks Git ignore.
+        pack_git_on_check(&core, true, move || {
+            fs::rename(&record, &parked).expect("hide the record between the two reads");
+        })
+    } else {
+        fs::rename(&record, &parked).unwrap();
+        pack_git(&core, true)
+    };
+    drop(initial);
+    drop(owner);
+    core.restart();
+
+    let mut owner = core.owner().await;
+    let last = wait_recovery(&mut owner, &pair.project, &worker, "failed").await;
+    let expected = "handover_transcript_unavailable";
+    assert_eq!(
+        last["reason"], expected,
+        "the unreadable conversation must be named in the recovery outcome"
+    );
+    assert_eq!(
+        checks.load(Ordering::Acquire),
+        if between_reads { 1 } else { 0 }
+    );
+    let role = worker["role"]["id"].as_str().unwrap();
+    let episode = core
+        .service()
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .episode_of(role, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(episode.attempts, 0);
+    assert_no_launch(&core);
+    assert!(terminal_generation(&core, terminal, 2).is_none());
+    let response = owner
+        .req("role.recovery.history", json!({"role_id": role}))
+        .await;
+    assert!(
+        ok(&response)["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["kind"] == "failed" && entry["reason"] == expected)
+    );
+    assert_eq!(
+        pm_letter(&core, &worker, &pm),
+        "worker: Not recovered: the previous conversation could not be read. Restart the agent with a new session."
+    );
+    assert!(!record.exists());
+    assert_eq!(fs::read(&parked).unwrap(), original);
+    fs::rename(&parked, &record).unwrap();
+    assert_eq!(fs::read(record).unwrap(), original);
 }

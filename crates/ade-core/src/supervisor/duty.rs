@@ -24,7 +24,7 @@ use super::{
 use crate::{
     accounts::{claude_usage, departure, extra_usage::RecoveryWait, gate, limits},
     ipc::{control::grants::check_role_mutation, receipts::Receipt},
-    notifications::{Language, recovery_words, successor_charge_words},
+    notifications::{Language, recovery_words, successor_charge_words, unreadable_conversation},
     pick::CAPACITY_BLOCK_MS,
     pty::{
         ANTIGRAVITY_PROOF, EXTRA_CHARGES_UNANSWERED, RecoveryAttempt as Attempt, SESSION_OPEN,
@@ -2836,6 +2836,11 @@ fn outcome_text(
             "{title} was not started again after the limit reset: the one try failed. {}",
             after_one_try(store, episode, to, role.as_ref())?
         ),
+        _ if episode.reason.as_deref()
+            == Some(RecoveryEndReason::HandoverTranscriptUnavailable.code()) =>
+        {
+            format!("{title}: {}", unreadable_conversation(Language::English))
+        }
         _ => failed_recovery_letter(
             title,
             episode.cause,

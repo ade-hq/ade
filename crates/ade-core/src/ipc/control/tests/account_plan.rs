@@ -2442,6 +2442,14 @@ async fn a_later_window_with_room_does_not_prove_the_departure_reset() {
 }
 
 fn pack_git(core: &Core, allow: bool) -> Arc<AtomicUsize> {
+    pack_git_on_check(core, allow, || {})
+}
+
+fn pack_git_on_check(
+    core: &Core,
+    allow: bool,
+    on_check: impl Fn() + Send + Sync + 'static,
+) -> Arc<AtomicUsize> {
     let checks = Arc::new(AtomicUsize::new(0));
     let observed = checks.clone();
     let project = core.root.path().canonicalize().unwrap().join("team");
@@ -2455,6 +2463,7 @@ fn pack_git(core: &Core, allow: bool) -> Arc<AtomicUsize> {
                 Some("origin") => "https://github.com/example/team.git\n".into(),
                 _ if args.iter().any(|arg| arg == "check-ignore") => {
                     observed.fetch_add(1, Ordering::AcqRel);
+                    on_check();
                     ctx.exit(if allow { 0 } else { 1 });
                     return;
                 }

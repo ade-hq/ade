@@ -8595,6 +8595,8 @@ export const en = {
         binding_changed: "the session changed",
         not_resumable: "the session cannot be resumed",
         unsupported_resume: "the agent program cannot resume this session",
+        handover_transcript_unavailable:
+          "the previous conversation could not be read",
         no_account: "the role has no account",
         account_policy: "the account is not allowed here",
         account_removed: "the account was removed",
@@ -8650,6 +8652,8 @@ export const en = {
         withContext:
           "A new session was started and given the context. The previous one is kept.",
       },
+      unreadableConversation:
+        "Not recovered: the previous conversation could not be read. Restart the agent with a new session.",
       freshAfterBilling: {
         withContext:
           "The previous conversation was not continued: it could not be confirmed that a subscription pays for it. A new session was started and given the context. The previous one is kept.",

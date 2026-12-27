@@ -66,6 +66,7 @@ reasons! {
         BindingChanged => "binding_changed",
         NotResumable => "not_resumable",
         UnsupportedResume => "unsupported_resume",
+        HandoverTranscriptUnavailable => "handover_transcript_unavailable",
         NoAccount => "no_account",
         AccountPolicy => "account_policy",
         AccountRemoved => "account_removed",

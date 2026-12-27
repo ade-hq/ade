@@ -459,3 +459,30 @@ test("fresh recovery explains the verified handover in the tab and settings", as
     flush();
   }
 });
+
+test("the stopped tab and recovery settings name the unreadable conversation", async () => {
+  const { language, setLanguage } = await import("../strings");
+  const previous = language();
+  const own = ended("failed", "handover_transcript_unavailable");
+  try {
+    for (const [locale, expected] of [
+      [
+        "en",
+        "Not recovered: the previous conversation could not be read. Restart the agent with a new session.",
+      ],
+      [
+        "ru",
+        "Не восстановлен: прежний разговор не удалось прочитать. Перезапустите агента с новой сессией.",
+      ],
+    ] as const) {
+      setLanguage(locale);
+      flush();
+      const back = comesBack(stopped, own)!;
+      expect(comesBackNote(back)).toBe(expected);
+      expect(recoveryStatus(own)).toBe(expected);
+    }
+  } finally {
+    setLanguage(previous);
+    flush();
+  }
+});

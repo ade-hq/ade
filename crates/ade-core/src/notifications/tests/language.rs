@@ -587,6 +587,16 @@ fn a_failed_recovery_gives_the_reason_in_the_words_of_the_window_and_never_a_cod
             failed(Some(code), bare);
             continue;
         }
+        if *code == "handover_transcript_unavailable" {
+            failed(
+                Some(code),
+                [
+                    "Not recovered: the previous conversation could not be read. Restart the agent with a new session.",
+                    "Не восстановлен: прежний разговор не удалось прочитать. Перезапустите агента с новой сессией.",
+                ],
+            );
+            continue;
+        }
         let (en_end, ru_end) = if matches!(*code, "not_resumable" | "unsupported_resume") {
             (
                 "Restart the agent with a new session.",

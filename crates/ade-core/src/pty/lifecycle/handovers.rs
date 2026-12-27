@@ -26,7 +26,7 @@ use crate::{
 use super::{roles::*, *};
 use crate::pty::input::handover_conflict;
 use crate::pty::standing::by_core;
-use crate::supervisor::recovery_reason::{FreshAfterBilling, RecoveryLaunch};
+use crate::supervisor::recovery_reason::{FreshAfterBilling, RecoveryEndReason, RecoveryLaunch};
 
 const GENERATION_NOTE: &str = "handover-note.md";
 const STATE_NOTE: &str = "note.md";
@@ -1807,7 +1807,7 @@ fn missing_conversation() -> Failure {
         ErrorCode::MoveNotSupported,
         "The outgoing conversation could not be read for handover",
         false,
-        json!({"reason": "handover_transcript_unavailable"}),
+        json!({"reason": RecoveryEndReason::HandoverTranscriptUnavailable.code()}),
     )
 }
 

@@ -124,6 +124,15 @@ impl Attempt {
         }
     }
 
+    fn with_unreadable_conversation(self, unreadable: bool) -> Self {
+        match self {
+            Self::GiveUp(
+                RecoveryEndReason::NotResumable | RecoveryEndReason::UnsupportedResume,
+            ) if unreadable => Self::GiveUp(RecoveryEndReason::HandoverTranscriptUnavailable),
+            other => other,
+        }
+    }
+
     /// Another account offers nothing before its model has capacity, and `self` is what the own
     /// one says: a wait for the earlier of the two. A hold keeps its reason whichever that is,
     /// because its lift wakes the wait; a reading wakes its own.
@@ -497,6 +506,8 @@ struct Timed {
     answers: std::collections::BTreeMap<(String, bool), TimedAnswer>,
     /// The account that was left gave no answer, so it is left out of this look.
     left_silent: bool,
+    /// A handover could not read the previous conversation before admitting a launch.
+    transcript_unavailable: bool,
 }
 
 /// What this attempt has asked and heard so far.
@@ -1263,7 +1274,7 @@ impl Manager {
             );
             let own = match other {
                 Some(other) => otherwise.or_overloaded(other),
-                None => otherwise,
+                None => otherwise.with_unreadable_conversation(timed.transcript_unavailable),
             };
             let planned = |id: &str| {
                 plan.as_ref().is_some_and(|plan| {
@@ -2175,6 +2186,9 @@ impl Manager {
             } else if codex_rights::unanswered(&cause) {
                 unanswered = unanswered.or_else(|| Some(("busy", exact.source.clone())));
             }
+            timed.transcript_unavailable |=
+                cause.details.get("reason").and_then(|value| value.as_str())
+                    == Some(RecoveryEndReason::HandoverTranscriptUnavailable.code());
             // One held since the choice stays in the plan, so the next choice names its hold.
             if !managed_plan::held_since_choice(&cause) {
                 excluded.insert(account.account.id);
@@ -2912,6 +2926,49 @@ fn name(value: RecoveryAuthority) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreadable_conversation_keeps_a_billing_refusal() {
+        let result =
+            Attempt::GiveUp(RecoveryEndReason::BillingRoute).with_unreadable_conversation(true);
+        assert!(matches!(
+            result,
+            Attempt::GiveUp(RecoveryEndReason::BillingRoute)
+        ));
+    }
+
+    #[test]
+    fn an_unreadable_conversation_keeps_the_sign_in_wait() {
+        let result = Attempt::Wait {
+            reason: "sign_in",
+            until: None,
+            evidence: false,
+            account: Some("own".into()),
+        }
+        .with_unreadable_conversation(true);
+        assert!(matches!(
+            result,
+            Attempt::Wait {
+                reason: "sign_in",
+                until: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn an_unreadable_conversation_keeps_the_announced_limit_reset() {
+        let result = Attempt::Wait {
+            reason: "limit",
+            until: Some(250),
+            evidence: true,
+            account: Some("other".into()),
+        }
+        .with_unreadable_conversation(true);
+        assert!(matches!(result, Attempt::Wait {
+            reason: "limit", until: Some(250), evidence: true, account: Some(account),
+        } if account == "other"));
+    }
 
     /// Event: the start of a recovery is refused before any try is made. Each final refusal ends the
     /// recovery with a word that the person can read, also one that became true since the last look.

@@ -274,6 +274,8 @@ export function comesBackNote(
     default: {
       if (back.kind === "failed" && back.successorCharges)
         return successorChargeNote(back.successorCharges);
+      if (back.reason === "handover_transcript_unavailable")
+        return words.unreadableConversation;
       if (back.reason === "extra_charges_unchecked")
         return words.comesBack.chargesUnchecked;
       if (back.reason === "client_not_installed") {
