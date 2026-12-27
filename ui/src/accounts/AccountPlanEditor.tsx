@@ -1133,6 +1133,15 @@ export function AccountPlanEditor(props: {
       <Show when={asking()}>
         <ExtraChargesDialog
           actions={props.actions}
+          unverifiedAntigravity={automaticAccounts()?.some(
+            (row) =>
+              row.charge_note === "payer_unseen" &&
+              accounts().some(
+                (account) =>
+                  account.id === row.account_id &&
+                  account.client === "antigravity",
+              ),
+          )}
           onClose={() => setAsking(false)}
         />
       </Show>

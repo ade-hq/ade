@@ -271,7 +271,7 @@ export function AccountChoiceRow(props: {
     if (askedAccounts([account()]).length > 0) {
       if (account().overage === "possible") return words.possible;
       if (signedInByToken(account())) return words.byToken;
-      if (payerUnseen(account()))
+      if (account().client !== "antigravity" && payerUnseen(account()))
         return words.payerUnseen(strings.accounts.clients[account().client]);
       if (account().overage === "unknown") return uncheckedChargeLine();
     }

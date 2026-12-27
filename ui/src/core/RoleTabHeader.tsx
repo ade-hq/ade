@@ -116,6 +116,7 @@ import {
   unfinished,
 } from "./handover";
 import {
+  antigravityCloudWarning,
   accountName,
   changedAccount,
   createLaunchPreview,
@@ -553,6 +554,7 @@ export function RoleTabHeader(props: {
   const [moveTo, setMoveTo] = createSignal("");
   const moveToId = createUniqueId();
   const confirmNoteId = createUniqueId();
+  const confirmCloudId = createUniqueId();
   // ADE-58 N2: an action that stops a working agent asks first. The question
   // stays bound to the role and generation it was asked about: if another
   // connection restarted the agent meanwhile, «Да» sends nothing (B1).
@@ -565,6 +567,7 @@ export function RoleTabHeader(props: {
     /** The account it starts on, in a project with a plan. */
     account?: string;
     checksCharges?: () => boolean;
+    accountId?: string;
   }>();
   const [confirmedCharge, setConfirmedCharge] = createSignal(false);
   const chargeProgress = createChargeProgress(
@@ -589,6 +592,7 @@ export function RoleTabHeader(props: {
       warning?: string,
       account?: string,
       checksCharges?: () => boolean,
+      accountId?: string,
     ) =>
     () => {
       setRestarted(false);
@@ -604,6 +608,7 @@ export function RoleTabHeader(props: {
         warning,
         account,
         checksCharges,
+        accountId,
       });
       onSettled(() => focusQuietly(confirmButton));
     };
@@ -694,6 +699,15 @@ export function RoleTabHeader(props: {
   };
   // The move form's notices, over its button.
   const press = createPress();
+  const confirmCloudWarning = press.hold(() => {
+    const id = pending()?.accountId;
+    return antigravityCloudWarning(
+      props.controls
+        .accounts()
+        ?.list()
+        .find((account) => account.id === id),
+    );
+  });
   const losesLine = press.hold(() => props.terminal.unsent_line);
   const moveUnverified = () => !moveBilling()?.verified;
   const billingUnverified = press.hold(moveUnverified);
@@ -1317,7 +1331,7 @@ export function RoleTabHeader(props: {
       const resolution = legacyVisible()
         ? resolutions[session].shown()
         : undefined;
-      const request = (at: RoleTarget) => ({
+      const request = (at: RoleTarget): Args<"agent.relaunch"> => ({
         ...at,
         session,
         ...shownNow(session, resolution),
@@ -1368,6 +1382,7 @@ export function RoleTabHeader(props: {
           undefined,
           account,
           () => Boolean(chargeAccount()),
+          shown.account_id ?? shown.expect_account_id,
         ),
       );
     };
@@ -1641,7 +1656,14 @@ export function RoleTabHeader(props: {
       return;
     }
     if (request.interrupts)
-      guarded(strings.handover.submit, send, undefined, request.accountLine)();
+      guarded(
+        strings.handover.submit,
+        send,
+        undefined,
+        request.accountLine,
+        undefined,
+        request.args.account_id ?? request.args.expect_account_id,
+      )();
     else send(target());
   };
   const openMenu = () => {
@@ -2204,6 +2226,7 @@ export function RoleTabHeader(props: {
           class="core-confirm"
           role="group"
           aria-label={text.confirmRunning}
+          onPointerDown={press.begin}
           // ADE-621: its answer takes the focus while the key that asked can still be down.
           ref={(element) =>
             element.addEventListener("keydown", dropRepeatedEnter, true)
@@ -2221,11 +2244,22 @@ export function RoleTabHeader(props: {
                 : text.confirmDetail(action().label))}
           </p>
           <Show when={action().account}>{(line) => <p>{line()}</p>}</Show>
+          <Show when={confirmCloudWarning()}>
+            {(line) => (
+              <p id={confirmCloudId} class="role-launch-cost">
+                {line()}
+              </p>
+            )}
+          </Show>
           <button
             type="button"
             class="danger"
             ref={(element) => (confirmButton = element)}
-            aria-describedby={confirmNoteId}
+            aria-describedby={
+              confirmCloudWarning()
+                ? `${confirmNoteId} ${confirmCloudId}`
+                : confirmNoteId
+            }
             disabled={Boolean(busyReason())}
             onClick={() => confirm(action())}
           >

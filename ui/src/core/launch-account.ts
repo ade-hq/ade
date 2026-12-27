@@ -168,12 +168,17 @@ export function launchCostHint(
   return accountCostHint(account);
 }
 
+export const antigravityCloudWarning = (account: Common_Account | undefined) =>
+  account?.client === "antigravity" && account.antigravity_google_cloud
+    ? strings.core.antigravityRoute.warning
+    : undefined;
+
 export function accountCostHint(
   account: Common_Account | undefined,
 ): string | undefined {
   if (!account) return undefined;
-  if (account.antigravity_google_cloud)
-    return strings.core.antigravityRoute.warning;
+  const cloud = antigravityCloudWarning(account);
+  if (cloud) return cloud;
   const billing = paidBilling(account);
   if (billing === "paid") return text.paidStart;
   if (billing === "unknown") return text.maybePaidStart;

@@ -104,6 +104,7 @@ import {
   useControlActions,
 } from "./ApprovalRows";
 import {
+  antigravityCloudWarning,
   accountName,
   accountOptions,
   describeAccountLimit,
@@ -671,6 +672,14 @@ function HandAgent(props: {
   createEffect(offered, (now) => draft.offer(now));
   const pending = () => draft.pending(offered());
   const press = createPress();
+  const adoptionWarning = press.hold(() =>
+    antigravityCloudWarning(
+      props.controls
+        .accounts()
+        ?.list()
+        .find((account) => account.id === pending()?.account_id),
+    ),
+  );
   const options = heldModelOptions(
     createModelOptions(props.controls.accounts, () => {
       const defaults = pending();
@@ -782,18 +791,8 @@ function HandAgent(props: {
                   <span>{live.confirmStop}</span>
                 </label>
                 <p class="muted">{live.confirmStopHint}</p>
-                <Show
-                  when={
-                    props.controls
-                      .accounts()
-                      ?.list()
-                      .find((account) => account.id === defaults().account_id)
-                      ?.antigravity_google_cloud
-                  }
-                >
-                  <p class="role-launch-cost">
-                    {strings.core.antigravityRoute.warning}
-                  </p>
+                <Show when={adoptionWarning()}>
+                  {(line) => <p class="role-launch-cost">{line()}</p>}
                 </Show>
                 <HooksQuestion live={options} />
                 <div class="core-form-actions">
@@ -1460,7 +1459,7 @@ export function StartForm(props: {
       ? text.launchOrderAccount(start.label)
       : text.launchOrder;
   };
-  const launchAccount = () => {
+  const launchWarning = press.hold(() => {
     if (local()) return;
     const resume = past.resume();
     const order = resolved();
@@ -1468,12 +1467,14 @@ export function StartForm(props: {
       ? (past.destination() ?? resume.account_id)
       : account() ||
         shownPlanned() ||
-        (order?.kind === "account" ? order.id : undefined);
-    return props.controls
-      .accounts()
-      ?.list()
-      .find((row) => row.id === id);
-  };
+        (!planned() && order?.kind === "account" ? order.id : undefined);
+    return antigravityCloudWarning(
+      props.controls
+        .accounts()
+        ?.list()
+        .find((row) => row.id === id),
+    );
+  });
   /** What stops the default start before the core is asked. */
   const blocked = () => {
     if (local() || selection()?.managed) return undefined;
@@ -1869,10 +1870,8 @@ export function StartForm(props: {
         <Show when={!local()}>
           <PastSessions picker={past} disabled={busy()} />
         </Show>
-        <Show when={launchAccount()?.antigravity_google_cloud}>
-          <p class="role-launch-cost">
-            {strings.core.antigravityRoute.warning}
-          </p>
+        <Show when={launchWarning()}>
+          {(line) => <p class="role-launch-cost">{line()}</p>}
         </Show>
         <div class="core-form-actions">
           <button

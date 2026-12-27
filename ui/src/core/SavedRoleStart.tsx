@@ -33,7 +33,12 @@ import {
   signedIn,
 } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
-import { accountName, chargeCheckHint, isSlowed } from "./launch-account";
+import {
+  accountName,
+  antigravityCloudWarning,
+  chargeCheckHint,
+  isSlowed,
+} from "./launch-account";
 import {
   describeResolution,
   hasBinding,
@@ -451,6 +456,17 @@ export function SavedRoleStart(props: {
       model().trim() || props.role.model,
     ),
   );
+  const cloudWarning = props.hold(() => {
+    if (legacyWords()?.cost) return;
+    const id = charged()?.start?.id ?? ready()?.id ?? launch.account();
+    return antigravityCloudWarning(
+      controls
+        .accounts()
+        ?.list()
+        .find((account) => account.id === id),
+    );
+  });
+  const cloudWarningId = createUniqueId();
   const accountHintId = createUniqueId();
   function openSetup() {
     setSetup(true);
@@ -560,6 +576,13 @@ export function SavedRoleStart(props: {
               <p class="muted" id={chargedId}>
                 {found().line}
               </p>
+              <Show when={cloudWarning()}>
+                {(line) => (
+                  <p id={cloudWarningId} class="role-launch-cost">
+                    {line()}
+                  </p>
+                )}
+              </Show>
               <div class="wizard-problem-actions">
                 <Show when={found().start}>
                   {(account) => (
@@ -568,7 +591,11 @@ export function SavedRoleStart(props: {
                       type="button"
                       class="ov-button"
                       disabled={controls.busy() || unchosen()}
-                      aria-describedby={chargedId}
+                      aria-describedby={
+                        cloudWarning()
+                          ? `${chargedId} ${cloudWarningId}`
+                          : chargedId
+                      }
                       onClick={() =>
                         launch.start(
                           account().id,
@@ -672,6 +699,13 @@ export function SavedRoleStart(props: {
                 );
               }}
             </Show>
+            <Show when={cloudWarning()}>
+              {(line) => (
+                <p id={cloudWarningId} class="role-launch-cost">
+                  {line()}
+                </p>
+              )}
+            </Show>
             <button
               ref={actionRef}
               type="button"
@@ -687,6 +721,7 @@ export function SavedRoleStart(props: {
               aria-describedby={
                 [
                   legacyWords() ? accountHintId : undefined,
+                  cloudWarning() ? cloudWarningId : undefined,
                   chargeHint() && !chargeProgress.active()
                     ? accountHintId
                     : undefined,

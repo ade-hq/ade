@@ -7906,6 +7906,162 @@ for (const kind of ["new role", "project agent"] as const)
     },
   );
 
+for (const kind of ["new role", "project agent"] as const)
+  test(
+    `ADE-1023 the ${kind} shows Google Cloud when the active account changes`,
+    { tag: "@nightly-webkit" },
+    async ({ page }) => {
+      const agy = { ...antigravitySubscription, is_default: true };
+      const form = await openPlanForm(page, kind, "ru", {
+        also: agy,
+        unplanned: true,
+        previews: {
+          new: preview(null, "start"),
+          resume: preview(null, "resume"),
+        },
+        resolveAntigravity: resolvedLaunch(agy, "client_default"),
+      });
+      await form.pick(form.client, "Antigravity");
+      const warning = page.getByText(ru.core.antigravityRoute.warning, {
+        exact: true,
+      });
+      await expect(form.start).toBeEnabled();
+      await expect(warning).toHaveCount(0);
+      await publishEvent(page, "account.updated", 800, {
+        account: { ...agy, antigravity_google_cloud: true },
+      });
+      await expect(warning).toBeVisible();
+      await form.pick(form.client, "Codex");
+      await expect(warning).toHaveCount(0);
+    },
+  );
+
+test(
+  "ADE-1023 a waiting role warns only for the picked Google Cloud account",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const google = {
+      ...antigravitySubscription,
+      antigravity_google_cloud: true,
+    };
+    const usual = {
+      ...antigravitySubscription,
+      id: chosen.id,
+      label: "Antigravity Home",
+      overage: "none" as const,
+    };
+    const role = { ...upperRole, client: google.client };
+    const view = await open(
+      page,
+      "ru",
+      800,
+      {
+        accounts: [usual, google],
+        roles: [role],
+        planOf: [usual, google],
+        previews: {
+          new: preview(usual, "start"),
+          resume: preview(usual, "resume"),
+        },
+        resolves: true,
+        unusable: {},
+      },
+      "agents",
+    );
+    const { row } = waitingRow(page, "ru", role);
+    const account = row.getByRole("combobox", {
+      name: ru.wizard.core.pickAccount,
+      exact: true,
+    });
+    const warning = row.getByText(ru.core.antigravityRoute.warning, {
+      exact: true,
+    });
+    await expect(warning).toHaveCount(0);
+    await account.click();
+    await page.getByRole("option", { name: google.label, exact: true }).click();
+    await expect(warning).toBeVisible();
+    await account.click();
+    await page.getByRole("option", { name: usual.label, exact: true }).click();
+    await expect(warning).toHaveCount(0);
+    expect(await view.changed()).toEqual([]);
+  },
+);
+
+test(
+  "ADE-1023 Replace warns for a Google Cloud account in the project plan",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const google = {
+      ...antigravitySubscription,
+      antigravity_google_cloud: true,
+    };
+    const usual = {
+      ...antigravitySubscription,
+      id: chosen.id,
+      label: "Antigravity Home",
+    };
+    const view = await open(page, "ru", 800, {
+      accounts: [own, google, usual],
+      planOf: [own, google, usual],
+      previews: byPlan,
+    });
+    await view.openMenu();
+    await view.menu
+      .getByRole("button", { name: view.handover.menu, exact: true })
+      .click();
+    const panel = page.locator(".handover-panel");
+    const warning = panel.getByText(ru.core.antigravityRoute.warning, {
+      exact: true,
+    });
+    await expect(warning).toHaveCount(0);
+    await panel
+      .getByRole("combobox", { name: view.handover.client, exact: true })
+      .click();
+    await page.getByRole("option", { name: "Antigravity" }).click();
+    const field = panel.getByRole("combobox", {
+      name: view.handover.account,
+      exact: true,
+    });
+    await field.click();
+    await page.getByRole("option", { name: google.label, exact: true }).click();
+    await expect(warning).toBeVisible();
+    await field.click();
+    await page.getByRole("option", { name: usual.label, exact: true }).click();
+    await expect(warning).toHaveCount(0);
+    expect(await view.changed()).toEqual([]);
+  },
+);
+
+test(
+  "ADE-1023 the palette restart question warns about the Google Cloud account",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const google = {
+      ...antigravitySubscription,
+      antigravity_google_cloud: true,
+    };
+    const view = await open(page, "en", 800, {
+      accounts: [own, google],
+      planOf: [own, google],
+      previews: {
+        new: preview(google, "start"),
+        resume: preview(own, "resume"),
+      },
+    });
+    await page.keyboard.press("Control+K");
+    const palette = page.getByRole("dialog", { name: en.shell.palette.title });
+    const label = en.actions.labels.roleRestart;
+    await palette.getByRole("combobox").fill(label);
+    await palette.getByRole("option", { name: label, exact: true }).click();
+    await expect(
+      page
+        .locator(".core-confirm")
+        .getByText(en.core.antigravityRoute.warning, { exact: true }),
+    ).toBeVisible();
+    expect(await view.relaunches()).toEqual([]);
+  },
+);
+
 test(
   "ADE-1023 a late Google Cloud warning stays above Start without moving it during a press",
   { tag: "@nightly-webkit" },
@@ -7997,6 +8153,9 @@ test(
         });
         await check.click();
         const dialog = page.getByRole("dialog", { name: text.title });
+        await expect(dialog).not.toContainText(
+          catalogs[language].accounts.choice.unseen("Antigravity"),
+        );
         const answers = dialog.getByRole("group", {
           name: agy.label,
           exact: true,

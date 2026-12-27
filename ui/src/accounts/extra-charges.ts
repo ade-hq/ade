@@ -99,13 +99,14 @@ export const signedInByToken = ({ client, kind, sign_in }: Common_Account) =>
   sign_in.state !== "signed_out" &&
   sign_in.method === "oauth_token";
 
-/** An Antigravity subscription depends on this account's own reading. */
+/** Whether the account still lacks payer evidence for the plan's local estimate. */
 export const payerUnseen = ({
   client,
   extra_charges,
 }: Pick<Common_Account, "client" | "extra_charges">) =>
   client === "antigravity"
-    ? extra_charges?.source !== "antigravity_settings"
+    ? extra_charges?.source !== "person" &&
+      extra_charges?.source !== "antigravity_settings"
     : !clientFacts[client].payerShown;
 
 /** One account that the core passed over, with the first reason against it. */

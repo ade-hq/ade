@@ -59,6 +59,7 @@ import {
 import { ManagedLaunchNotice } from "./RoleTabHeader";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
+  antigravityCloudWarning,
   accountName,
   accountOptions,
   describeAccountLimit,
@@ -440,9 +441,7 @@ export function CoreRoleForm(props: {
       .accounts()
       ?.list()
       .find((row) => row.id === id);
-    return account?.antigravity_google_cloud
-      ? strings.core.antigravityRoute.warning
-      : undefined;
+    return antigravityCloudWarning(account);
   });
   // ADE-550: what «Как у клиента» means for the start that a press would make.
   const clientPrompts = press.hold(

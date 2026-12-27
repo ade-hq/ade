@@ -215,6 +215,7 @@ export const pickable = (account: Common_Account) =>
   !paidByKey(account) &&
   !payerUnseen(account) &&
   !account.antigravity_google_cloud &&
+  (account.client !== "antigravity" || account.sign_in.state === "signed_in") &&
   account.limit_ceiling_percent !== 0 &&
   account.home.state === "ok" &&
   !account.home.changed &&
