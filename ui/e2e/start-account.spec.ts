@@ -9287,11 +9287,15 @@ test(
     const label = en.actions.labels.roleRestart;
     await palette.getByRole("combobox").fill(label);
     await palette.getByRole("option", { name: label, exact: true }).click();
+    const question = page.locator(".core-confirm");
     await expect(
-      page
-        .locator(".core-confirm")
-        .getByText(en.core.antigravityRoute.warning, { exact: true }),
+      question.getByText(en.core.antigravityRoute.warning, { exact: true }),
     ).toBeVisible();
+    await expect(
+      question.getByRole("button", { name: view.role.cancel, exact: true }),
+    ).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(question).toHaveCount(0);
     expect(await view.relaunches()).toEqual([]);
   },
 );
@@ -9416,6 +9420,14 @@ test(
       question.getByText(ru.core.antigravityRoute.warning, { exact: true }),
     ).toBeVisible();
     await expect(confirm).toBeEnabled();
+    await publishEvent(page, "account.updated", 800, {
+      account: { ...googleCloudRestart, antigravity_google_cloud: false },
+    });
+    await expect(
+      question.getByText(ru.core.antigravityRoute.warning, { exact: true }),
+    ).toHaveCount(0);
+    await expect(confirm).toBeEnabled();
+    expect(await view.relaunches()).toEqual([]);
   },
 );
 
@@ -9510,6 +9522,39 @@ test(
     const notice = (await warning.boundingBox())!;
     const button = (await form.start.boundingBox())!;
     expect(notice.y + notice.height).toBeLessThanOrEqual(button.y);
+  },
+);
+
+test(
+  "ADE-1023 an unplanned waiting Antigravity role can check unanswered charges",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const agy = antigravitySubscription;
+    const role = { ...upperRole, client: agy.client };
+    const text = ru.accounts.extraCharges;
+    await open(
+      page,
+      "ru",
+      800,
+      {
+        accounts: [agy],
+        roles: [role],
+        previews: byPlan,
+        unplanned: true,
+        resolves: true,
+        resolveAntigravity: resolvedLaunch(agy, "role"),
+      },
+      "agents",
+    );
+    const card = waitingRow(page, "ru", role).row.locator(".saved-role-start");
+    await expect(
+      card.getByText(ru.core.launchAccount.overageUnknown(agy.label), {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await card.getByRole("button", { name: text.check, exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: text.title });
+    await expect(dialog.getByRole("group", { name: agy.label })).toBeVisible();
   },
 );
 

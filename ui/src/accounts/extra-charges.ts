@@ -113,7 +113,7 @@ export const payerUnseen = ({
 const canCheckCharges = (account: Common_Account) =>
   account.sign_in.state === "signed_in" &&
   !paidBilling(account) &&
-  !payerUnseen(account) &&
+  (account.client === "antigravity" || !payerUnseen(account)) &&
   !signedInByToken(account) &&
   askedAccounts([account]).length > 0;
 

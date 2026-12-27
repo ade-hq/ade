@@ -145,6 +145,7 @@ import {
   createLegacyResolution,
   describeResolution,
   hasBinding,
+  liveResolution,
   resolutionCostAccount,
   resolutionLine,
   type ResolveLaunch,
@@ -642,7 +643,11 @@ export function RoleTabHeader(props: {
         accountId,
         resolve,
       });
-      onSettled(() => focusQuietly(resolve ? confirmCancel : confirmButton));
+      onSettled(() =>
+        focusQuietly(
+          resolve || confirmCloudWarning() ? confirmCancel : confirmButton,
+        ),
+      );
     };
   const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
     if (props.controls.busy()) return;
@@ -771,7 +776,7 @@ export function RoleTabHeader(props: {
     const named = confirmationAccount();
     return antigravityCloudWarning(
       named
-        ? named.resolution.account
+        ? liveResolution(named.resolution, actions).account
         : actions
             ?.list()
             .find((account) => account.id === pending()?.accountId),
