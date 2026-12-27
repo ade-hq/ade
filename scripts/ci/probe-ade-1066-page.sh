@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Probe for the line of held letters (ADE-1066), on its own branch only.
+set -uo pipefail
+failed=0
+mkdir -p frames
+plain() { sed -E 's/\x1b\[[0-9;]*m//g' run.log; }
+browser() {
+  bun run e2e:browser --retries=0 --reporter=list "$@" > run.log 2>&1
+  local status=$?
+  echo "exit $status"
+  plain | grep -aE "^ +(✓|✘|x|ok|-) |^ +[0-9]+ (passed|failed|skipped)|Error:|^ +Expected|^ +Received|^ +> +[0-9]+ [|]" | cut -c1-600 | head -160
+  return $status
+}
+echo "=== UNIT"
+CI=1 bun run test:ui src/core src/waiting src/ipc || failed=1
+echo "=== THE FILE"
+browser --project=webkit --project=chromium ui/e2e/letters-held.spec.ts || failed=1
+echo "=== THE NEIGHBOURS"
+browser --project=webkit --project=chromium ui/e2e/limit-reset.spec.ts ui/e2e/limit-room.spec.ts ui/e2e/payer-unknown.spec.ts ui/e2e/agent-hook-status.spec.ts || failed=1
+find . -path ./node_modules -prune -o -path ./frames -prune -o -name 'letters-held-*.png' -print | while read -r shot; do
+  case $shot in *webkit*) by=webkit ;; *) by=chromium ;; esac
+  cp "$shot" "frames/$by-$(basename "$shot")"
+done
+ls frames
+# half <what> <file> <old> <new> <words of the failure> <at least> <which>: every case that falls falls on these words.
+half() {
+  python3 - "$2" "$3" "$4" <<'PY' || exit 1
+import sys
+name, old, new = sys.argv[1:]
+text = open(name, encoding="utf8").read()
+assert text.count(old) == 1, (text.count(old), old)
+open(name, "w", encoding="utf8").write(text.replace(old, new))
+PY
+  echo "=== HALF $1"; git diff -U0 -- ui/src | grep '^[-+@]'
+  bun run build > build.log 2>&1 || { tail -30 build.log; exit 1; }
+  browser --project=webkit --project=chromium ui/e2e/letters-held.spec.ts -g "$7"
+  local fell on
+  fell=$(plain | sed -nE 's/^ +([0-9]+) failed.*/\1/p' | tail -1)
+  on=$(plain | grep -E '^ +> +[0-9]+ [|]|^ +Error:' | grep -cF "$5")
+  echo "fell: ${fell:-0}, on the named words: $on"
+  if [ "${fell:-0}" -ge "$6" ] && [ "$on" = "$fell" ]; then
+    echo "HALF RED: ${fell} fell, all on the named words"
+  else
+    echo "HALF PROVES NOTHING"; failed=1
+  fi
+  git checkout -q HEAD -- ui/src
+}
+L=ui/src/core/LettersHeldLine.tsx
+half "the line has no stop" $L '          <RoleAction
+            label={props.stop.label}' '          <RoleAction
+            label={`${props.stop.label}?`}' "the stop button on the line" 6 "offers to go on and to stop"
+half "the line does not say that letters wait" ui/src/core/letters-held.ts 'return `${why()} ${text.wait}`;' 'return why();' "toHaveText(text[kind])" 6 "offers to go on and to stop"
+half "the press names nothing that was shown" $L 'terminal_id: terminal.id, id }' 'terminal_id: terminal.id, id: "" }' "toContainEqual" 6 "offers to go on and to stop"
+half "a refused press says nothing" $L 'setFailed(id);' 'setFailed(undefined);' "toContainText(words.ru.failed)" 1 "a refused press"
+exit "$failed"
