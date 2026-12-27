@@ -3,6 +3,7 @@ import type { Result } from "../src/ipc/wire";
 import type {
   Common_AdapterRole,
   Common_Project,
+  Common_TaskMail,
   Common_Terminal,
 } from "../src/ipc/wire.generated";
 import {
@@ -172,8 +173,39 @@ function bridge(setup: Setup) {
               : setup.reader === "agent.question"
                 ? { name: "terminal.updated", data: { terminal: terminals[0] } }
                 : {
-                    name: "strictness.updated",
-                    data: { project_id: project.id },
+                    // The card refreshes its read receipts when the core
+                    // updates a role's notice. The waiting list reads the
+                    // provider state on a separate strictness.updated event.
+                    name: "mail.updated",
+                    data: {
+                      message: {
+                        id: project.id,
+                        project_id: project.id,
+                        task_id: null,
+                        origin: { installation_id: epoch },
+                        from: { kind: "core" },
+                        to: { kind: "role", role_id: roles[0]!.id },
+                        kind: "notice",
+                        notice: {
+                          event: "strictness_changed",
+                          n: null,
+                          assignment_id: null,
+                          receipt_id: null,
+                        },
+                        text: "The project's review step changed.",
+                        reply_to: null,
+                        sent_at: project.added_at,
+                        delivery: {
+                          state: "queued",
+                          reach: "waiting",
+                          deliveries: 0,
+                          delivered_at: null,
+                          acked_at: null,
+                          nudge: null,
+                          failed: null,
+                        },
+                      } satisfies Common_TaskMail,
+                    },
                   };
           send({ t: "evt", sub, ev, ...change });
         }
@@ -383,7 +415,7 @@ function bridge(setup: Setup) {
                 {
                   id: project.id,
                   project_id: project.id,
-                  topics: [],
+                  topics: ["product"],
                   title: `Decision revision ${revision}`,
                   words: "Use the latest decision.",
                   date: project.added_at.slice(0, 10),
