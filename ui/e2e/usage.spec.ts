@@ -4556,9 +4556,9 @@ test(
     await expect
       .soft(card.getByText("Работают сейчас", { exact: true }))
       .toBeVisible();
-    await expect
-      .soft(rows.first().getByText("осталось", { exact: true }))
-      .toBeVisible();
+    const firstLimit = rows.first().locator(".ov-limit-note");
+    await expect.soft(firstLimit).toHaveText(/^исчерпан, сброс /);
+    await expect.soft(firstLimit).toBeVisible();
     await expect
       .soft(card.getByText("Другие аккаунты", { exact: true }))
       .toBeHidden();
@@ -5007,11 +5007,13 @@ test(
           .getByText("По умолчанию", { exact: true }),
       )
       .toHaveCount(0);
+    const spent = rows.filter({ hasText: claude.label });
     await expect
-      .soft(
-        rows.filter({ hasText: claude.label }).locator(".ov-limit-window-name"),
-      )
-      .toHaveText("Неделя, осталось");
+      .soft(spent.locator(".ov-limit-window-name"))
+      .toHaveText("Неделя");
+    await expect
+      .soft(spent.locator(".ov-limit-note"))
+      .toHaveText(/^исчерпан, сброс /);
   },
 );
 

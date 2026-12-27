@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      ADE_PRODUCT_HEAD: e7624067574ad8cc8ebb30c13876a7dc7c2f0300
+      ADE_PRODUCT_HEAD: a4e99a58b988d56a480a4831789471386ae50a1a
       ADE_CONTAINER_ENGINE: docker
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

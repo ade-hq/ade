@@ -7,7 +7,7 @@ import { Show, createMemo, createSignal, onCleanup } from "solid-js";
 import { quotaRemaining } from "../i18n/quota";
 import type { Common_UsageForecast } from "../ipc/wire.generated";
 import { strings } from "../strings";
-import { RiskForecast } from "../usage/Forecast";
+import { RiskForecast, riskForecastDetail } from "../usage/Forecast";
 import { ringLevel, ringLine, type Ring } from "./limit-rings";
 import { noValue } from "./parts";
 
@@ -56,32 +56,38 @@ export function LimitRing(
     const shown = line();
     return shown?.kind === "words" ? shown.text : null;
   };
-  const risk = () =>
-    left() && props.forecast?.verdict === "runs_out_before_reset"
-      ? props.forecast
-      : undefined;
+  const risk = createMemo(() => {
+    const forecast = props.forecast;
+    if (!left() || forecast?.verdict !== "runs_out_before_reset") return;
+    return {
+      forecast,
+      description: riskForecastDetail(forecast, props.resetsAt),
+    };
+  });
   const amount = () => strings.quota.amount(filled(), "short");
-  const words = (parts: readonly (string | null)[]) =>
-    strings.usage.list(parts.filter((part) => part !== null));
-  const leftLabel = () => (
-    <small class="ov-limit-left" aria-hidden="true">
-      {strings.overview.limits.leftLabel}
-    </small>
-  );
-  return (
-    <div
-      class="ov-limit-window"
-      data-level={ringLevel(reached(), props.percent)}
-      data-reached={reached() ? "" : undefined}
-      title={words([
+  const label = () =>
+    strings.usage.list(
+      [
         props.name,
         amount() === null ? null : strings.quota.left(filled()),
         note(),
         props.end,
-      ])}
+      ].filter((part) => part !== null),
+    );
+  const leftLabel = () => (
+    <small class="ov-limit-left">{strings.overview.limits.leftLabel}</small>
+  );
+  return (
+    <div
+      class="ov-limit-window"
+      role="img"
+      aria-label={label()}
+      aria-description={risk()?.description}
+      data-level={ringLevel(reached(), props.percent)}
+      data-reached={reached() ? "" : undefined}
     >
       {/* The window is the box the ring measures itself by (overview.css). */}
-      <div class="ov-limit-ring">
+      <div class="ov-limit-ring" aria-hidden="true" title={label()}>
         <span class="ov-limit-window-caption">
           <span class="ov-limit-window-name">
             {props.name}
@@ -111,13 +117,9 @@ export function LimitRing(
           <span
             class="ov-limit-value"
             data-full={filled() === 100 || filled() < 1 ? "" : undefined}
-            aria-hidden={amount() !== null ? "true" : undefined}
           >
             {amount() ?? (reached() ? null : noValue)}
           </span>
-          <Show when={amount()}>
-            <span class="visually-hidden">{strings.quota.left(filled())}</span>
-          </Show>
         </span>
         <Show
           when={risk()}
@@ -133,17 +135,17 @@ export function LimitRing(
               {(time) => (
                 <span class="ov-limit-reset">
                   <ResetMark />
-                  <span aria-hidden="true">{time()}</span>
-                  <span class="visually-hidden">
-                    {words([note(), props.end])}
-                  </span>
+                  <span>{time()}</span>
                 </span>
               )}
             </Show>
           }
         >
           {(forecast) => (
-            <RiskForecast forecast={forecast()} resetsAt={props.resetsAt} />
+            <RiskForecast
+              forecast={forecast().forecast}
+              description={forecast().description}
+            />
           )}
         </Show>
       </div>

@@ -352,6 +352,7 @@ export function WindowValue(props: {
     const value = view().percent;
     return value === null ? null : quotaRemaining(value, props.window.reached);
   };
+  const fill = () => remaining() ?? 0;
   const forecast = () =>
     (props.summary || props.detail) && !props.paced
       ? props.window.forecast
@@ -370,13 +371,15 @@ export function WindowValue(props: {
     ].filter((part) => part !== null);
   return (
     <span class="usage-window" data-muted={props.muted ? "" : undefined}>
-      <Show when={remaining()}>
-        {(value) => (
-          <span class="usage-window-value">
-            <Bar value={value()} tone={usageTone(100 - value())} />
-            <span class="usage-percent">{strings.quota.left(value())}</span>
-          </span>
-        )}
+      <Show when={remaining() !== null}>
+        <span class="usage-window-value">
+          <Bar value={fill()} tone={usageTone(100 - fill())} />
+          <Show when={remaining()}>
+            {(value) => (
+              <span class="usage-percent">{strings.quota.left(value())}</span>
+            )}
+          </Show>
+        </span>
       </Show>
       <Show when={said().length > 0}>
         <span class="usage-window-text">{text.list(said())}</span>
