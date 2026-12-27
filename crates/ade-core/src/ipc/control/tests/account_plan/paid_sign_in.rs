@@ -314,6 +314,26 @@ fn questions(account: &Account) -> usize {
     fs::read(account.home.join(QUESTIONS)).map_or(0, |asked| asked.len())
 }
 
+/// In the account's folder: its client hangs when it is asked who pays, for as long as this is there.
+const HANGS: &str = "hangs-when-asked";
+
+/// Whether the client may answer now. It may not once somebody has ended it.
+fn gets_to_answer(ctx: &ProcCtx, home: &str) -> bool {
+    let Some(home) = ctx.environment().get(OsStr::new(home)) else {
+        return true;
+    };
+    let mark = Path::new(home).join(HANGS);
+    while mark.exists() {
+        if matches!(
+            ctx.next_event(false, Duration::from_millis(20)),
+            Ok(Event::Signal(_)) | Err(_)
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
 /// A Claude whose sign-in is `answer`.
 fn fake_claude(core: &mut Core, answer: Answer) {
     let (send, launches) = mpsc::channel();
@@ -337,6 +357,10 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                     // Its limits name the plan too, but only this says who pays, and numbers of the
                     // last minute spare the question for the limits.
                     count_question(&ctx, "CLAUDE_CONFIG_DIR");
+                    if !gets_to_answer(&ctx, "CLAUDE_CONFIG_DIR") {
+                        ctx.exit(2);
+                        return;
+                    }
                     let Some(method) =
                         told.filter(|method| !["silent", OLD_NUMBERS].contains(method))
                     else {
@@ -406,6 +430,10 @@ fn codex_that_says(core: &Core, answer: Answer) -> mpsc::Receiver<Launch> {
     fake_codex_with_requests(core, move |ctx, method| {
         if method == "account/read" {
             count_question(ctx, "CODEX_HOME");
+            if !gets_to_answer(ctx, "CODEX_HOME") {
+                ctx.exit(1);
+                return;
+            }
         }
         let asked = matches!(method, "account/read" | "account/rateLimits/read");
         if asked && answer.lock().unwrap().is_none() {

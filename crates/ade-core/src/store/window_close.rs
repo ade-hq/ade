@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::wire::{
     agents::{AccountClient, AdapterLimit, AdapterSession},
     common::Uuid7,
-    session::{CloseBehavior, RestoreEntry},
+    session::{CloseBehavior, RestoreEntry, RestoreOutcome},
 };
 
 use super::{Store, StoreError, entities::sqlite_integer};
@@ -133,8 +133,8 @@ impl Store {
         Ok(())
     }
 
-    /// Takes one agent off the list of those that wait, and adds its line to the summary. After a
-    /// summary that the person has dismissed a new one begins.
+    /// Takes one agent off the list of those that wait, and puts its line in the place of the one that
+    /// said so. After a summary that the person has dismissed a new one begins.
     pub(crate) fn settle_restore(
         &self,
         settled: &RestoreRole,
@@ -151,21 +151,57 @@ impl Store {
             "UPDATE window_close SET restore_list = ?1 WHERE singleton = 1",
             [still_waiting(waiting)?],
         )?;
+        let shown = self.restore_summary()?;
         if let Some(line) = line {
             self.keep_restore_limit(line)?;
-            let mut summary = self.restore_summary()?.unwrap_or_default();
-            summary.push(line.clone());
-            transaction.execute(
-                "UPDATE window_close SET restore_summary = ?1, summary_dismissed = 0 WHERE singleton = 1",
-                [serde_json::to_string(&summary)?],
-            )?;
+        }
+        if line.is_some() || shown.is_some() {
+            let mut summary = shown.unwrap_or_default();
+            let place = summary
+                .iter()
+                .position(|one| one.terminal_id == settled.terminal_id);
+            match (place, line) {
+                (Some(place), Some(line)) => summary[place] = line.clone(),
+                (Some(place), None) => {
+                    summary.remove(place);
+                }
+                (None, Some(line)) => summary.push(line.clone()),
+                (None, None) => {}
+            }
+            self.save_restore_summary(&summary)?;
         }
         transaction.commit()?;
         Ok(())
     }
 
+    /// Says of the agents that still wait that their clients are silent. Whether a line has changed.
+    pub(crate) fn tell_silent_payers(&self) -> Result<bool, StoreError> {
+        let Some(mut summary) = self.restore_summary()? else {
+            return Ok(false);
+        };
+        let mut told = false;
+        for line in &mut summary {
+            if line.outcome == RestoreOutcome::CheckingPayer {
+                line.outcome = RestoreOutcome::PayerSilent;
+                told = true;
+            }
+        }
+        if told {
+            self.save_restore_summary(&summary)?;
+        }
+        Ok(told)
+    }
+
+    fn save_restore_summary(&self, summary: &[RestoreEntry]) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE window_close SET restore_summary = ?1, summary_dismissed = 0 WHERE singleton = 1",
+            [(!summary.is_empty()).then(|| serde_json::to_string(summary)).transpose()?],
+        )?;
+        Ok(())
+    }
+
     fn keep_restore_limit(&self, entry: &RestoreEntry) -> Result<(), StoreError> {
-        if let crate::wire::session::RestoreOutcome::WaitingLimit { resets_at } = &entry.outcome {
+        if let RestoreOutcome::WaitingLimit { resets_at } = &entry.outcome {
             self.connection.execute(
                 "INSERT INTO window_restore_limits (terminal_id, generation, resets_at)
                  VALUES (?1, ?2, ?3)

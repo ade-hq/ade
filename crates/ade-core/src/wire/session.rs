@@ -295,10 +295,16 @@ pub struct SetCloseBehaviorArgs {
 pub enum RestoreOutcome {
     Continued,
     Interrupted,
-    WaitingLimit { resets_at: Option<String> },
+    WaitingLimit {
+        resets_at: Option<String>,
+    },
     StartedNew,
     Removed,
     Unavailable,
+    /// The agent comes back by itself once its client says that the plan pays.
+    CheckingPayer,
+    /// The same, and the client has said nothing for so long that the person is told.
+    PayerSilent,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

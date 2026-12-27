@@ -4328,7 +4328,9 @@ export type Session_RestoreEntry = {
     | "waiting_limit"
     | "started_new"
     | "removed"
-    | "unavailable";
+    | "unavailable"
+    | "checking_payer"
+    | "payer_silent";
   resets_at?: Common_Timestamp | null;
 };
 

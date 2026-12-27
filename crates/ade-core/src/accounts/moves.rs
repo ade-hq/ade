@@ -133,6 +133,11 @@ pub(crate) fn no_answer(refusal: &crate::wire::common::Error<ErrorCode>) -> bool
     refusal.details.contains_key(UNANSWERED)
 }
 
+/// Whether `check_own_payer` goes by what is stored of this account, since nobody can ask its client.
+pub(crate) fn judged_as_stored(row: &AccountRecord) -> bool {
+    crate::supervisor::duty::cannot_be_asked(row) && !claude_usage::told_since_refused(row)
+}
+
 /// Where the next step for this account would ask nobody and go by what is stored, although its
 /// client has just been asked: whether that one said nothing.
 pub(crate) fn asked_alone(refusal: &crate::wire::common::Error<ErrorCode>) -> Option<bool> {
@@ -758,7 +763,7 @@ impl Service {
         billing: BillingCheck<'_>,
         whose: Whose,
     ) -> Result<()> {
-        if crate::supervisor::duty::cannot_be_asked(row) && !claude_usage::told_since_refused(row) {
+        if judged_as_stored(row) {
             self.route_stands(row, cwd, billing, whose)
                 .map_err(|cause| left_out(row, cause))?;
             // Another road can have asked, and reading its answer asks nobody.

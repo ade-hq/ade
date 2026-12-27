@@ -209,9 +209,6 @@ pub(crate) struct Service {
     pub(crate) recovery: duty::Duty,
     /// The agents of a reopened window whose client has to say first who pays (core-ipc 4.10).
     reopened: Mutex<window_close::Reopened>,
-    reopened_looked: Condvar,
-    /// The opening asks for the first look at them.
-    reopening: tokio::sync::Notify,
     /// The automatic pass over the folders of finished tasks (core-ipc 4.4.9).
     cleanup: Arc<cleanup::Cleanup>,
     environment_reload: Mutex<()>,
@@ -382,8 +379,6 @@ impl Service {
             unit_kind,
             recovery: duty::Duty::default(),
             reopened: Mutex::default(),
-            reopened_looked: Condvar::new(),
-            reopening: tokio::sync::Notify::new(),
             cleanup: Arc::default(),
             environment_reload: Mutex::new(()),
             state: Mutex::new(state),
@@ -695,7 +690,6 @@ impl Service {
                 if self.restore_window_close(&store, false).is_err() {
                     self.trace("window_close.restore_failed");
                 }
-                self.first_answers(&store);
                 // The window-close result is settled; the recovery writer
                 // reconciles before Ready and launches only after it.
                 let reconciled = duty::reconcile(self, &store);
@@ -1320,7 +1314,8 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     );
     recovery_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let [records, lan, folders, projections] = std::array::from_fn(|_| Timer::default());
-    let [mail, limits, blocks, duties, reopened] = std::array::from_fn(|_| Timer::default());
+    let [mail, limits, blocks, duties] = std::array::from_fn(|_| Timer::default());
+    let [reopened, reopened_rows] = std::array::from_fn(|_| Timer::default());
     let accept_pause = ACCEPT_PAUSE;
     #[cfg(test)]
     let accept_pause = service.accept_pause.get().copied().unwrap_or(accept_pause);
@@ -1409,9 +1404,6 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             _ = mail_tick.tick() => {
                 mail.pass(&mut clients, &service, Service::mail_tick);
             }
-            () = service.reopening.notified(), if !initialized => {
-                reopened.pass(&mut clients, &service, Service::reopened_tick);
-            }
             _ = recovery_tick.tick(), if initialized => {
                 // Each on a thread of its own: a vendor's reader can take seconds.
                 limits.pass(&mut clients, &service, |service| service.pty.look_at_limits(service));
@@ -1421,6 +1413,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
                 });
                 duties.pass(&mut clients, &service, duty::tick);
                 reopened.pass(&mut clients, &service, Service::reopened_tick);
+                reopened_rows.pass(&mut clients, &service, Service::reopened_rows_tick);
             }
             _ = clients.join_next(), if !clients.is_empty() => {}
         }

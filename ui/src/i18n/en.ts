@@ -295,6 +295,7 @@ export const en = {
       waiting_limit,
       started_new,
       skipped,
+      checking,
     }: RestoreCounts) => {
       const total = continued + interrupted + waiting_limit + started_new;
       const parts = [
@@ -304,6 +305,7 @@ export const en = {
           `${numbers.format(waiting_limit)} waiting for a limit reset`,
         started_new && `${numbers.format(started_new)} started anew`,
         skipped && `${numbers.format(skipped)} skipped`,
+        checking && `${numbers.format(checking)} being checked`,
       ].filter(Boolean);
       return `Restored ${numbers.format(total)} ${total === 1 ? "agent" : "agents"}${parts.length ? `: ${parts.join(", ")}` : ""}`;
     },
@@ -324,6 +326,8 @@ export const en = {
       `Started a new session: ${appName} cannot resume sessions with this version of ${client}`,
     removed: "Role or project removed",
     unavailable: "Could not restore the session",
+    checkingPayer: "Checking who pays",
+    payerSilent: (client: string) => `${client} did not say who pays`,
     dismissSummary: "Dismiss summary",
     dismissDialog: "Close",
     closeAnyway: "Close anyway",
