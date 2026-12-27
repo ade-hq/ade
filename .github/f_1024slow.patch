@@ -80,7 +80,7 @@ index eaa8719a4..e93f64cbd 100644
  }
 diff --git a/crates/ade-core/src/store/slow.rs b/crates/ade-core/src/store/slow.rs
 new file mode 100644
-index 000000000..b84347a06
+index 000000000..7804077ae
 --- /dev/null
 +++ b/crates/ade-core/src/store/slow.rs
 @@ -0,0 +1,341 @@
@@ -279,7 +279,7 @@ index 000000000..b84347a06
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
-+    use crate::usage::fixture::Fixture;
++    use crate::{store::Store, usage::fixture::Fixture};
 +
 +    fn log_of(run: impl FnOnce()) -> String {
 +        let file = tempfile::NamedTempFile::new().unwrap();

@@ -1,3 +1,285 @@
+diff --git a/crates/ade-core/src/agents/claude/carry.rs b/crates/ade-core/src/agents/claude/carry.rs
+index 17b84cc2f..9c033a304 100644
+--- a/crates/ade-core/src/agents/claude/carry.rs
++++ b/crates/ade-core/src/agents/claude/carry.rs
+@@ -9,6 +9,7 @@ use std::{
+     fs::{self, File},
+     io::{self, Read, Write},
+     path::{Path, PathBuf},
++    time::SystemTime,
+ };
+ 
+ use sha2::{Digest, Sha256};
+@@ -23,6 +24,8 @@ pub enum CarryError {
+     Missing,
+     /// The target home would hold two different files for the session.
+     Conflict,
++    /// The session's file, or the one that the target already had, is not as it was copied.
++    Changed,
+     Io(io::Error),
+ }
+ 
+@@ -45,6 +48,28 @@ pub struct Carried {
+ pub struct Route {
+     pub source: PathBuf,
+     pub target: PathBuf,
++    /// The file that the target already had, as it was before it was compared.
++    held: Option<Seen>,
++}
++
++/// A file as it stood at one look. A client only appends to its transcript.
++#[derive(Debug, Clone, PartialEq, Eq)]
++struct Seen {
++    bytes: u64,
++    modified: SystemTime,
++}
++
++impl Seen {
++    fn at(path: &Path) -> io::Result<Option<Self>> {
++        match fs::metadata(path) {
++            Ok(file) => Ok(Some(Self {
++                bytes: file.len(),
++                modified: file.modified()?,
++            })),
++            Err(cause) if cause.kind() == io::ErrorKind::NotFound => Ok(None),
++            Err(cause) => Err(cause),
++        }
++    }
+ }
+ 
+ /// The read-only part of a carry: find the source and decide the target, and
+@@ -60,6 +85,7 @@ pub fn route(source_home: &Path, target_home: &Path, id: &str) -> Result<Route,
+         .map_err(|_| CarryError::Missing)?
+         .to_owned();
+     let target = target_home.join("projects").join(relative);
++    let held = Seen::at(&target)?;
+     match Transcript::find(target_home, id) {
+         Ok(None) => {}
+         Ok(Some(found)) if found.path == target => {
+@@ -69,55 +95,120 @@ pub fn route(source_home: &Path, target_home: &Path, id: &str) -> Result<Route,
+         }
+         Ok(Some(_)) | Err(_) => return Err(CarryError::Conflict),
+     }
+-    Ok(Route { source, target })
++    Ok(Route {
++        source,
++        target,
++        held,
++    })
+ }
+ 
+ /// Copy the transcript and report what the target now holds. A target that
+ /// already holds the same bytes, or a prefix of them, is replaced atomically.
+ pub fn carry(route: &Route) -> Result<Carried, CarryError> {
++    stage(route)?.place()
++}
++
++/// A whole copy that lies beside its target under a name that no client reads. It goes when it is
++/// dropped before it is put in place.
++pub struct Staged {
++    route: Route,
++    staging: PathBuf,
++    /// The source before the copy began.
++    copied: Option<Seen>,
++    bytes: u64,
++    sha256: String,
++    /// The folder of the project was made for this copy.
++    made_folder: bool,
++    placed: bool,
++}
++
++impl Drop for Staged {
++    fn drop(&mut self) {
++        if self.placed {
++            return;
++        }
++        let _ = fs::remove_file(&self.staging);
++        if self.made_folder
++            && let Some(folder) = self.staging.parent()
++        {
++            // Only an empty one goes.
++            let _ = fs::remove_dir(folder);
++        }
++    }
++}
++
++impl Staged {
++    /// Whether the disk gives back what was copied. It reads the whole copy.
++    pub fn verified(&self) -> io::Result<bool> {
++        Ok(digest(&self.staging)? == (self.bytes, self.sha256.clone()))
++    }
++
++    /// Whether both files are still as they were copied and compared: two looks at the disk, which
++    /// read no file.
++    pub fn check(&self) -> Result<(), CarryError> {
++        let source = Seen::at(&self.route.source)?;
++        if source != self.copied
++            || source.is_none_or(|source| source.bytes != self.bytes)
++            || Seen::at(&self.route.target)? != self.route.held
++        {
++            return Err(CarryError::Changed);
++        }
++        Ok(())
++    }
++
++    /// The copy becomes the target's file.
++    pub fn place(mut self) -> Result<Carried, CarryError> {
++        fs::rename(&self.staging, &self.route.target)?;
++        self.placed = true;
++        Ok(Carried {
++            path: self.route.target.canonicalize()?,
++            bytes: self.bytes,
++            sha256: std::mem::take(&mut self.sha256),
++        })
++    }
++}
++
++/// Copy the transcript to the disk beside its target. Two starts of one session can do so at once,
++/// so each copy has a name of its own.
++pub fn stage(route: &Route) -> Result<Staged, CarryError> {
+     let parent = route.target.parent().ok_or(CarryError::Missing)?;
++    let made_folder = !parent.exists();
+     fs::create_dir_all(parent)?;
+     let mut name = route
+         .target
+         .file_name()
+         .ok_or(CarryError::Missing)?
+         .to_owned();
+-    name.push(".ade-carry");
+-    let staging = parent.join(name);
++    name.push(format!(".{}.ade-carry", uuid::Uuid::now_v7()));
++    let copied = Seen::at(&route.source)?;
+     let mut source = File::open(&route.source)?;
+-    let mut copy = File::create(&staging)?;
++    let mut staged = Staged {
++        route: route.clone(),
++        staging: parent.join(name),
++        copied,
++        bytes: 0,
++        sha256: String::new(),
++        made_folder,
++        placed: false,
++    };
++    let mut copy = File::create_new(&staged.staging)?;
+     let mut hasher = Sha256::new();
+-    let mut bytes = 0_u64;
+     let mut buffer = vec![0; CHUNK];
+-    let written = (|| -> io::Result<()> {
+-        loop {
+-            let read = source.read(&mut buffer)?;
+-            if read == 0 {
+-                break;
+-            }
+-            hasher.update(&buffer[..read]);
+-            copy.write_all(&buffer[..read])?;
+-            bytes += read as u64;
++    loop {
++        let read = source.read(&mut buffer)?;
++        if read == 0 {
++            break;
+         }
+-        copy.sync_all()
+-    })();
+-    if let Err(cause) = written {
+-        let _ = fs::remove_file(&staging);
+-        return Err(cause.into());
++        hasher.update(&buffer[..read]);
++        copy.write_all(&buffer[..read])?;
++        staged.bytes += read as u64;
+     }
+-    drop(copy);
++    copy.sync_all()?;
+     // The target keeps the source's mode, as a copy of a transcript should.
+-    fs::set_permissions(&staging, source.metadata()?.permissions())?;
+-    if let Err(cause) = fs::rename(&staging, &route.target) {
+-        let _ = fs::remove_file(&staging);
+-        return Err(cause.into());
+-    }
+-    let path = route.target.canonicalize()?;
+-    Ok(Carried {
+-        path,
+-        bytes,
+-        sha256: hex(&hasher.finalize()),
+-    })
++    drop(copy);
++    fs::set_permissions(&staged.staging, source.metadata()?.permissions())?;
++    staged.sha256 = hex(&hasher.finalize());
++    Ok(staged)
+ }
+ 
+ /// The length and SHA-256 of the whole file.
+@@ -237,6 +328,71 @@ mod tests {
+         ));
+     }
+ 
++    /// Every file under the home.
++    fn files(home: &Path) -> Vec<PathBuf> {
++        let folders = fs::read_dir(home.join("projects")).unwrap();
++        folders
++            .flat_map(|folder| fs::read_dir(folder.unwrap().path()).unwrap())
++            .map(|file| file.unwrap().path())
++            .collect()
++    }
++
++    #[test]
++    fn a_staged_copy_shows_only_once_it_is_placed_and_leaves_nothing_when_it_is_dropped() {
++        let root = tempfile::tempdir().unwrap();
++        let (from, to) = (home(root.path(), "from"), root.path().join("to"));
++        fs::create_dir_all(to.join("projects")).unwrap();
++        put(&from, b"one\ntwo\n");
++        let route = route(&from, &to, ID).unwrap();
++        let (first, second) = (stage(&route).unwrap(), stage(&route).unwrap());
++        assert!(Transcript::find(&to, ID).unwrap().is_none());
++        assert_eq!(files(&to).len(), 2);
++        assert!(first.verified().unwrap() && second.verified().unwrap());
++        first.check().unwrap();
++        first.place().unwrap();
++        assert!(matches!(second.check(), Err(CarryError::Changed)));
++        drop(second);
++        assert_eq!(files(&to), [route.target.clone()]);
++        assert_eq!(fs::read(&route.target).unwrap(), b"one\ntwo\n");
++
++        fs::remove_dir_all(to.join("projects/work")).unwrap();
++        let route = super::route(&from, &to, ID).unwrap();
++        drop(stage(&route).unwrap());
++        assert!(!to.join("projects/work").exists());
++    }
++
++    #[test]
++    fn a_copy_is_refused_where_either_file_has_changed_since() {
++        let root = tempfile::tempdir().unwrap();
++        let (from, to) = (home(root.path(), "from"), home(root.path(), "to"));
++        let source = put(&from, b"one\ntwo\n");
++        let earlier = put(&to, b"one\n");
++        let staged = || stage(&route(&from, &to, ID).unwrap()).unwrap();
++        let changed = |staged: &Staged| matches!(staged.check(), Err(CarryError::Changed));
++
++        let copy = staged();
++        assert!(!changed(&copy));
++        fs::write(&source, b"one\ntwo\nthree\n").unwrap();
++        assert!(changed(&copy));
++        drop(copy);
++
++        let copy = staged();
++        fs::write(&earlier, b"one\ntwo\n").unwrap();
++        assert!(changed(&copy));
++        drop(copy);
++
++        // The same length at another time.
++        let copy = staged();
++        let file = File::options().write(true).open(&source).unwrap();
++        file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
++        assert!(changed(&copy));
++        drop(copy);
++
++        let copy = staged();
++        fs::remove_file(&source).unwrap();
++        assert!(changed(&copy));
++    }
++
+     #[test]
+     fn refuses_a_copy_under_another_project_folder_and_a_missing_source() {
+         let root = tempfile::tempdir().unwrap();
 diff --git a/crates/ade-core/src/ipc/control/tests.rs b/crates/ade-core/src/ipc/control/tests.rs
 index cefc49ddd..0c869a347 100644
 --- a/crates/ade-core/src/ipc/control/tests.rs
@@ -200,6 +482,155 @@ index 000000000..4a534e446
 +    for (at, step) in steps {
 +        let step: String = step.chars().take(2_500).collect();
 +        println!("  {:+} ms {step}", at - zero);
++    }
++}
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/past_sessions.rs b/crates/ade-core/src/ipc/control/tests/account_plan/past_sessions.rs
+index 10ce0a751..be9eb8e7d 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/past_sessions.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/past_sessions.rs
+@@ -1,4 +1,5 @@
+ //! Continue a hand-started conversation through the owner's real start operations.
++mod changed_meanwhile;
+ mod one_process;
+ 
+ use super::*;
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/past_sessions/changed_meanwhile.rs b/crates/ade-core/src/ipc/control/tests/account_plan/past_sessions/changed_meanwhile.rs
+new file mode 100644
+index 000000000..2c601b77d
+--- /dev/null
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/past_sessions/changed_meanwhile.rs
+@@ -0,0 +1,133 @@
++//! A conversation goes on under another account, and copying it takes its time
++//! (docs/contracts/past-sessions.md). The rest of adehq goes on meanwhile, and a conversation that
++//! somebody continues in that time is not started from half of it.
++use std::io::Write as _;
++
++use super::*;
++
++struct Scene {
++    core: Core,
++    owner: Client,
++    pair: Pair,
++    source: Value,
++    file: PathBuf,
++    target: PathBuf,
++}
++
++impl Scene {
++    async fn new() -> Self {
++        let core = Core::start(FakeContainment::Cgroup);
++        let mut owner = core.owner().await;
++        let pair = Pair::claude(&core, &mut owner, false).await;
++        let (source, file) = past(&core, &pair.first.home, Some(&pair.first.id));
++        let target = file.strip_prefix(&pair.first.home).unwrap();
++        let target = pair.second.home.join(target);
++        Self {
++            core,
++            owner,
++            pair,
++            source,
++            file,
++            target,
++        }
++    }
++
++    /// The person starts the conversation on the second account, as an agent or in a terminal.
++    fn start(&self, agent: bool) -> (&'static str, Value) {
++        let (project, account) = (&self.pair.project, &self.pair.second.id);
++        if agent {
++            let role = json!({"key": "worker", "title": "Worker"});
++            let args = json!({"project_id": project, "role": role, "client": "claude_code",
++                "account_id": account, "resume_past": self.source});
++            ("agent.start", args)
++        } else {
++            let cwd = json!({"kind": "project", "project_id": project});
++            let args = json!({"cwd": cwd, "resume_past": self.source,
++                "target_account_id": account});
++            ("terminal.create", args)
++        }
++    }
++
++    /// Starts it and lets `meanwhile` happen once the conversation is copied. Another window is
++    /// answered in that time.
++    async fn starts(&mut self, agent: bool, meanwhile: impl FnOnce(&Self)) -> Value {
++        let id = self.source["session_id"].as_str().unwrap();
++        let gate = self.core.service().pty.park_copy_of(id);
++        let (op, args) = self.start(agent);
++        let mut person = self.core.owner().await;
++        let pressed = tokio::spawn(async move { person.mutation(op, args, Uuid::now_v7()).await });
++        let parked = gate.parks_within(BOUND);
++        let roles = json!({"project_id": self.pair.project});
++        let other = self.owner.req("role.list", roles);
++        let other = tokio::time::timeout(Duration::from_secs(5), other).await;
++        meanwhile(self);
++        gate.open();
++        let answer = pressed.await.unwrap();
++        assert!(parked, "nothing was copied: {answer}");
++        ok(&other.expect("another window waits for the copy"));
++        answer
++    }
++
++    /// No copy, and nothing of one, is left in the second account's folder.
++    fn leftovers(&self) -> Vec<PathBuf> {
++        let folder = fs::read_dir(self.target.parent().unwrap());
++        let files = folder.into_iter().flatten();
++        files.map(|file| file.unwrap().path()).collect()
++    }
++}
++
++fn goes_on(file: &std::path::Path) {
++    let mut file = fs::OpenOptions::new().append(true).open(file).unwrap();
++    writeln!(file, r#"{{"type":"user","message":"one more line"}}"#).unwrap();
++}
++
++/// Event: Claude Code goes on with the conversation outside adehq while it is copied.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_conversation_that_goes_on_while_it_is_copied_starts_nothing_and_is_taken_whole_next_time()
++ {
++    for agent in [true, false] {
++        let mut scene = Scene::new().await;
++        let refused = scene.starts(agent, |scene| goes_on(&scene.file)).await;
++        assert_eq!(refused["error"]["code"], "not_resumable", "{refused}");
++        assert_eq!(
++            refused["error"]["details"]["reason"], "changed",
++            "{refused}"
++        );
++        assert_no_launch(&scene.core);
++        assert_eq!(scene.leftovers(), [] as [PathBuf; 0], "agent {agent}");
++
++        let started = scene.starts(agent, |_| ()).await;
++        ok(&started);
++        let launch = last_launch(&scene.core);
++        assert_home(&launch, &scene.pair.second);
++        assert_eq!(scene.source["session_id"], launch.session);
++        assert_eq!(scene.leftovers(), [scene.target.clone()]);
++        let whole = fs::read(&scene.file).unwrap();
++        assert_eq!(fs::read(&scene.target).unwrap(), whole);
++        assert_eq!(whole.iter().filter(|byte| **byte == b'\n').count(), 2);
++    }
++}
++
++/// Event: the second account has an earlier copy, and somebody goes on with that one meanwhile.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_copy_that_somebody_continues_meanwhile_is_not_replaced() {
++    for agent in [true, false] {
++        let mut scene = Scene::new().await;
++        fs::create_dir_all(scene.target.parent().unwrap()).unwrap();
++        fs::copy(&scene.file, &scene.target).unwrap();
++        // The list goes by the newer of the two files, which stays the first account's.
++        let earlier = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
++        let copy = fs::OpenOptions::new().write(true).open(&scene.target);
++        copy.unwrap().set_modified(earlier).unwrap();
++        goes_on(&scene.file);
++        let refused = scene.starts(agent, |scene| goes_on(&scene.target)).await;
++        assert_eq!(
++            refused["error"]["details"]["reason"], "changed",
++            "{refused}"
++        );
++        assert_no_launch(&scene.core);
++        assert_eq!(scene.leftovers(), [scene.target.clone()], "agent {agent}");
++        let kept = fs::read_to_string(&scene.target).unwrap();
++        assert_eq!(kept.matches("one more line").count(), 1);
 +    }
 +}
 diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in.rs
@@ -549,6 +980,32 @@ index 000000000..20b0ecf8f
 +    starts_once(&team, &role, &work).await;
 +    ok(&pressed.await.unwrap());
 +}
+diff --git a/crates/ade-core/src/pty/lifecycle.rs b/crates/ade-core/src/pty/lifecycle.rs
+index d6856f744..6c6b0f27f 100644
+--- a/crates/ade-core/src/pty/lifecycle.rs
++++ b/crates/ade-core/src/pty/lifecycle.rs
+@@ -428,6 +428,12 @@ impl Manager {
+         }
+         let progress = progress("spawning");
+         let generation = spawning(service, &row, Some(&receipt));
++        // The copy of a long conversation takes its time, and nobody waits for the store meanwhile.
++        let staged = if let Accounts::Past(selection) = &start.accounts {
++            selection.stage_for_shell(service, store)
++        } else {
++            None
++        };
+         {
+             let mut store = store.lock().expect("store poisoned");
+             if let Some(result) = receipt.check(&*store)? {
+@@ -477,7 +483,7 @@ impl Manager {
+             }
+             let bindings = service.apply_bindings(&store, &mut spec.env, bindings, signing_in)?;
+             if let Accounts::Past(selection) = &start.accounts {
+-                selection.check_shell(service, &store, &row, &mut spec.env)?;
++                selection.check_shell(service, &store, &row, &mut spec.env, staged)?;
+             } else if let Some(session) = saved_session(&row.shell) {
+                 // A tab that starts again keeps its arguments, and another tab or an agent can have
+                 // its session by now.
 diff --git a/crates/ade-core/src/pty/lifecycle/gates.rs b/crates/ade-core/src/pty/lifecycle/gates.rs
 index 93e47a8f3..1beb396de 100644
 --- a/crates/ade-core/src/pty/lifecycle/gates.rs
@@ -716,7 +1173,7 @@ index 651f2a82b..2b5fd6034 100644
          .find_map(|skip| skip.unanswered.as_ref())
          .map(|unanswered| unanswered.client);
 diff --git a/crates/ade-core/src/pty/lifecycle/moves.rs b/crates/ade-core/src/pty/lifecycle/moves.rs
-index ce678664c..1f4392ec0 100644
+index ce678664c..657ba3c27 100644
 --- a/crates/ade-core/src/pty/lifecycle/moves.rs
 +++ b/crates/ade-core/src/pty/lifecycle/moves.rs
 @@ -717,11 +717,19 @@ impl Manager {
@@ -810,6 +1267,130 @@ index ce678664c..1f4392ec0 100644
          Ok(Verify::File(Expected {
              path: carried.path,
              bytes: carried.bytes,
+@@ -3374,6 +3396,7 @@ pub(super) fn carry_failure(cause: carry::CarryError) -> Failure {
+     match cause {
+         carry::CarryError::Missing => not_resumable("missing"),
+         carry::CarryError::Conflict => unsupported("history_conflict"),
++        carry::CarryError::Changed => not_resumable("changed"),
+         carry::CarryError::Io(_) => internal(),
+     }
+ }
+diff --git a/crates/ade-core/src/pty/lifecycle/past.rs b/crates/ade-core/src/pty/lifecycle/past.rs
+index 9aa94a70b..d46ca4e2f 100644
+--- a/crates/ade-core/src/pty/lifecycle/past.rs
++++ b/crates/ade-core/src/pty/lifecycle/past.rs
+@@ -455,19 +455,42 @@ impl Selection {
+         self.moving() && self.binding.client == AccountClient::ClaudeCode
+     }
+ 
+-    pub(super) fn copy_history(&self, target: &Path) -> Result<()> {
++    /// The copy that a start on another account needs, whole and beside its place. It takes as long
++    /// as the disk needs, so the caller has no lock of the store.
++    pub(super) fn stage_history(&self, target: &Path) -> Result<carry::Staged> {
+         let origin = &self.origin;
+         let route = carry::route(&origin.root, target, &origin.row.session_id)
+             .map_err(moves::carry_failure)?;
+         if route.source != origin.path {
+             return Err(not_resumable("missing"));
+         }
+-        let carried = carry::carry(&route).map_err(moves::carry_failure)?;
+-        if carry::digest(&carried.path).map_err(|_| internal())? != (carried.bytes, carried.sha256)
+-        {
++        let staged = carry::stage(&route).map_err(moves::carry_failure)?;
++        if !staged.verified().map_err(|_| internal())? {
+             return Err(moves::unsupported("history_conflict"));
+         }
+-        Ok(())
++        Ok(staged)
++    }
++
++    /// The copy is made, and the start has not taken the store yet.
++    #[cfg(test)]
++    pub(super) fn pass_copied(&self, service: &Service) {
++        let id = &self.origin.row.session_id;
++        service.pty.pass_gate(&format!("{id}/copied"));
++    }
++
++    /// The same for a plain terminal. An account that is gone is refused by the checks of the start.
++    pub(super) fn stage_for_shell(
++        &self,
++        service: &Service,
++        store: &SharedStore,
++    ) -> Option<Result<carry::Staged>> {
++        let id = self.account_id.as_ref().filter(|_| self.carries_file())?;
++        let account = store.lock().expect("store poisoned").account(id);
++        let home = service.account_home(&account.ok()??)?;
++        let staged = self.stage_history(&home);
++        #[cfg(test)]
++        self.pass_copied(service);
++        Some(staged)
+     }
+ 
+     pub(super) fn prepare(
+@@ -532,6 +555,14 @@ impl Selection {
+     }
+ }
+ 
++/// Puts the copy in its place once the start has passed its checks under the lock of the store, or
++/// refuses it where somebody has gone on with the conversation since.
++pub(super) fn place(staged: carry::Staged) -> Result<()> {
++    staged.check().map_err(moves::carry_failure)?;
++    staged.place().map_err(moves::carry_failure)?;
++    Ok(())
++}
++
+ pub(super) fn project_mode(store: &Store, project: &str) -> Result<AdapterAgentMode> {
+     store
+         .agent_mode(project)
+@@ -668,6 +699,7 @@ impl Selection {
+         store: &Store,
+         row: &TerminalRecord,
+         env: &mut Environment,
++        staged: Option<Result<carry::Staged>>,
+     ) -> Result<()> {
+         self.check(service, store)?;
+         if project_mode(store, row.project_id.as_deref().ok_or_else(internal)?)?
+@@ -706,8 +738,7 @@ impl Selection {
+                 return Err(refusal);
+             }
+             if self.carries_file() {
+-                let target = service.account_home(&account).ok_or_else(internal)?;
+-                self.copy_history(&target)?;
++                place(staged.ok_or_else(internal)??)?;
+             }
+         } else if let Some(name) = self.binding.client.home_variable() {
+             env.remove(OsStr::new(name));
+diff --git a/crates/ade-core/src/pty/lifecycle/roles.rs b/crates/ade-core/src/pty/lifecycle/roles.rs
+index bb30bab4d..71f044bac 100644
+--- a/crates/ade-core/src/pty/lifecycle/roles.rs
++++ b/crates/ade-core/src/pty/lifecycle/roles.rs
+@@ -3070,6 +3070,15 @@ impl Manager {
+         let unless_banned;
+         // A relaunch, a move and a handover have kept their choice where they were admitted.
+         let admits = !admitted && handover.is_none();
++        // The copy of a long conversation takes its time, and nobody waits for the store meanwhile.
++        // What went wrong with it is told in its turn, after the checks.
++        let staged = (past.as_ref())
++            .filter(|selection| selection.carries_file())
++            .map(|selection| selection.stage_history(&plan.generation.home));
++        #[cfg(test)]
++        if let Some(selection) = &past {
++            selection.pass_copied(service);
++        }
+         {
+             let mut store = store.lock().expect("store poisoned");
+             if service.window_close_pending() {
+@@ -3195,8 +3204,8 @@ impl Manager {
+                     .map_err(store_failure)?
+                     .map(|(episode, row)| (episode, vec![row])),
+             };
+-            if let Some(selection) = past.as_ref().filter(|s| s.carries_file()) {
+-                selection.copy_history(&plan.generation.home)?;
++            if let Some(staged) = staged {
++                past::place(staged?)?;
+             }
+             let checked = if let Some(approval) = &approval {
+                 if admitted {
 diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
 index 078d21239..4f4290a7a 100644
 --- a/crates/ade-core/src/pty/mod.rs
@@ -833,10 +1414,10 @@ index 078d21239..4f4290a7a 100644
          // The project's terminal history when the emulator starts (core-ipc 5.1, 24.1).
          let history = self.history(row.project_id.as_deref());
 diff --git a/crates/ade-core/src/pty/standing.rs b/crates/ade-core/src/pty/standing.rs
-index 5657d1ed5..2ba122531 100644
+index 5657d1ed5..6a18436e0 100644
 --- a/crates/ade-core/src/pty/standing.rs
 +++ b/crates/ade-core/src/pty/standing.rs
-@@ -1136,6 +1136,16 @@ impl Manager {
+@@ -1136,6 +1136,22 @@ impl Manager {
          self.park(&format!("{terminal}/left-out"))
      }
  
@@ -848,6 +1429,12 @@ index 5657d1ed5..2ba122531 100644
 +    /// Holds a move between its copy of the conversation and its start.
 +    pub(crate) fn park_carried_of(&self, terminal: &str) -> Arc<Gate> {
 +        self.park(&format!("{terminal}/carried"))
++    }
++
++    /// Holds a start on another account once this conversation is copied, before the copy is put in
++    /// its place.
++    pub(crate) fn park_copy_of(&self, conversation: &str) -> Arc<Gate> {
++        self.park(&format!("{conversation}/copied"))
 +    }
 +
      fn park(&self, id: &str) -> Arc<Gate> {
@@ -871,3 +1458,26 @@ index e81f61cc1..4287ac055 100644
  
  The stored record keeps `until`, and what the core shows of it follows the plan: while the project does not move its agents, or its plan no longer has that account, the skip has no `until` and nothing is promised. The tab and the task change as the plan is saved. Moves that are on again before that time bring the try after all, but not for an account with `unanswered`: the core's next look takes its stored `until` away, and that wait is over.
  
+diff --git a/docs/contracts/past-sessions.md b/docs/contracts/past-sessions.md
+index 56fa28fbf..7e73a2732 100644
+--- a/docs/contracts/past-sessions.md
++++ b/docs/contracts/past-sessions.md
+@@ -59,7 +59,9 @@ an expected id only. The adapter still verifies the launched generation by
+ Both paths are owner/phone only. Omit the target to stay in the source home
+ even when the plan recommends another. No history moves in that case.
+ An explicit change uses [accounts section 5.5](accounts.md#55-history-per-client-what-a-move-carries-and-the-sharing-research).
+-Claude Code copies one file and verifies the copy after the start gates pass and before launch. Codex and
++Claude Code copies one file beside its place and verifies the copy before the
++start takes the store. After the start gates pass, the copy is put in its place, unless either
++file has changed since: that start is refused, and the next one copies anew. Codex and
+ Qwen require shared history on both ends. The form offers no move from a
+ plain Codex or Qwen home and explains that the session can continue only
+ on the account that holds its history. A failed start never deletes history.
+@@ -74,6 +76,7 @@ picker, use the error code and `details.reason` unless the table names
+ | --- | --- | --- |
+ | `permission_denied` | `owner_only` | Only the owner and paired phone can list or start past sessions. |
+ | `not_resumable` | `missing` | The selected copy, checkout or session is no longer available or uniquely identifiable. Refresh the list. |
++| `not_resumable` | `changed` | Somebody went on with the conversation, in the source or on the target, while a start on another account was copying it. Nothing is started or replaced. Start again. |
+ | `not_resumable` | `lease_held` | An ADE terminal holds the session or an earlier process may still be running. `details.terminal` names a plain terminal that has it open ([adapters I4](adapters.md#12-invariants-no-dead-tabs)). |
+ | `not_resumable` | `outside_authority` | An outside launcher owns recovery for this session. |
+ | `move_not_supported` | `plain_home` | Codex or Qwen history is unavailable on the other account. Continue on the source. |
