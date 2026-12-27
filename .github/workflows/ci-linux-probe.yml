@@ -7,15 +7,8 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ci-linux-probe-${{ github.ref }}
-  cancel-in-progress: false
-
 env:
   PRODUCT_SHA: db4302ddb0469666a836cb6b715d7583a6f56253
-  WORKLOAD: phone
-  PLAYWRIGHT_PROJECT: webkit
-  PROBE_SHARD: ""
   ADE_PLAYWRIGHT_CONTAINER: "1"
   ADE_CONTAINER_ENGINE: docker
   LIBGL_ALWAYS_SOFTWARE: "1"
@@ -23,92 +16,95 @@ env:
 
 jobs:
   owned-a:
-    name: Owned page probe (${{ matrix.cache }})
+    name: Owned focused WebKit
     if: >-
       github.repository == 'ade-hq/ade' &&
       github.event_name == 'push' &&
-      github.event.repository.full_name == 'ade-hq/ade'
+      github.event.repository.full_name == 'ade-hq/ade' &&
+      github.run_attempt == 1
     runs-on:
       group: ci-linux
       labels: ci-linux-probe-a
+    permissions:
+      actions: read
+      contents: read
     timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        cache: [github, sealed]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - name: Wait for the controller grant
+        id: grant
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/page-probe-route.py wait
+      - name: Download the controller grant
+        if: steps.grant.outputs.controller != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: page-probe-grant
+          path: route-grant
+          run-id: ${{ steps.grant.outputs.controller }}
+          github-token: ${{ github.token }}
+      - name: Verify the controller grant
+        if: steps.grant.outputs.controller != ''
+        id: admitted
+        env:
+          CONTROLLER: ${{ steps.grant.outputs.controller }}
+        run: |
+          python3 scripts/ci/page-probe-route.py verify "$CONTROLLER"
+          echo 'workload=true' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.admitted.outputs.workload == 'true'
+        with:
           ref: ${{ env.PRODUCT_SHA }}
+          path: product
           persist-credentials: false
       - name: Verify checked-out revision
-        shell: bash
-        run: |
-          test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
-          test "$(nproc)" -eq 4
+        if: steps.admitted.outputs.workload == 'true'
+        working-directory: product
+        run: test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.admitted.outputs.workload == 'true'
         with:
           node-version: "24.23.0"
           package-manager-cache: false
       - name: Install pinned Bun
-        shell: bash
+        if: steps.admitted.outputs.workload == 'true'
+        working-directory: product
         run: bash scripts/ci/hosted-setup.sh bun
-      - name: Copy sealed Bun download cache
-        if: matrix.cache == 'sealed'
-        id: seed
-        shell: bash
-        run: |
-          if [[ $(uname -m) == x86_64 && -x /usr/local/bin/bun && -x /usr/local/lib/ci-guest/use-seed.sh ]] &&
-            [[ $(bun --version) == "$(/usr/local/bin/bun --version)" ]]; then
-            /usr/local/lib/ci-guest/use-seed.sh bun
-          else
-            echo 'Bun dependency seed: miss'
-            echo 'hit=false' >> "$GITHUB_OUTPUT"
-          fi
       - name: Restore the Bun download cache
-        if: steps.seed.outputs.hit != 'true'
-        id: github-cache
+        if: steps.admitted.outputs.workload == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: bun-${{ runner.os }}-${{ hashFiles('product/bun.lock') }}
       - name: Install locked dependencies
+        if: steps.admitted.outputs.workload == 'true'
+        working-directory: product
         run: bun install --frozen-lockfile
       - name: Build web assets
-        if: env.WORKLOAD == 'browser'
+        if: steps.admitted.outputs.workload == 'true'
+        working-directory: product
         run: bun run build
-      - name: Check the pinned Playwright image
-        shell: bash
-        run: |
-          image=mcr.microsoft.com/playwright@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
-          grep -Fx "image=$image" scripts/browser-e2e.sh >/dev/null
-          if docker image inspect "$image" >/dev/null 2>&1; then
-            echo 'Pinned Playwright image: present'
-          else
-            echo 'Pinned Playwright image: downloading'
-            bash scripts/browser-e2e.sh --pull-image
-          fi
-      - name: Run browser e2e
-        if: env.WORKLOAD == 'browser'
-        timeout-minutes: ${{ env.PLAYWRIGHT_PROJECT == 'chromium' && 9 || 15 }}
-        shell: bash
+      - name: Prepare pinned Playwright image
+        if: steps.admitted.outputs.workload == 'true'
+        working-directory: product
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run focused WebKit case
+        if: steps.admitted.outputs.workload == 'true'
+        working-directory: product
         env:
           ADE_BROWSER_TIMINGS: "1"
           ADE_BROWSER_NIGHT: "false"
         run: |
-          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers="$(nproc)" --shard="$PROBE_SHARD"
-      - name: Build phone wasm and run phone e2e through a local relay
-        if: env.WORKLOAD == 'phone'
-        timeout-minutes: ${{ env.PLAYWRIGHT_PROJECT == 'chromium' && 14 || 18 }}
-        shell: bash
-        run: |
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-phone-target"
-          bun run e2e:phone "$PLAYWRIGHT_PROJECT"
-      - name: Upload page screenshots and timings
-        if: always()
+          bun run e2e:browser ui/e2e/role-tab.spec.ts --project=webkit --workers=4 \
+            --grep 'project accounts can be ordered and saved at 390px'
+      - name: Upload focused WebKit screenshots and timings
+        if: always() && steps.admitted.outputs.workload == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: page-${{ env.WORKLOAD }}-${{ env.PLAYWRIGHT_PROJECT }}-${{ matrix.cache }}-attempt-${{ github.run_attempt }}
-          path: artifacts/
+          name: focused-webkit-attempt-${{ github.run_attempt }}
+          path: product/artifacts/
           if-no-files-found: ignore
           retention-days: 7

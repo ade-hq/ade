@@ -1,0 +1,107 @@
+name: Focused page probe fallback
+
+on:
+  push:
+    branches: ["real/ci-linux-probe-10"]
+
+permissions:
+  contents: read
+
+env:
+  PRODUCT_SHA: db4302ddb0469666a836cb6b715d7583a6f56253
+  ADE_PLAYWRIGHT_CONTAINER: "1"
+  ADE_CONTAINER_ENGINE: docker
+  LIBGL_ALWAYS_SOFTWARE: "1"
+  WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+
+jobs:
+  route:
+    name: Select the focused WebKit runner
+    if: >-
+      github.repository == 'ade-hq/ade' &&
+      github.event_name == 'push' &&
+      github.event.repository.full_name == 'ade-hq/ade' &&
+      github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      contents: read
+    timeout-minutes: 25
+    outputs:
+      route: ${{ steps.route.outputs.route }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select a runner by the three-minute deadline
+        id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/page-probe-route.py select
+      - name: Grant the assigned owned workload
+        if: steps.route.outputs.route == 'owned'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: page-probe-grant
+          path: page-probe-grant.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Report the selected owned result
+        if: steps.route.outputs.route == 'owned'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPANION: ${{ steps.route.outputs.companion }}
+        run: python3 scripts/ci/page-probe-route.py result "$COMPANION"
+
+  focused-webkit:
+    name: Focused WebKit on GitHub
+    needs: route
+    if: needs.route.outputs.route == 'hosted'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          path: product
+          persist-credentials: false
+      - name: Verify checked-out revision
+        working-directory: product
+        run: test "$(git rev-parse HEAD)" = "$PRODUCT_SHA"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        working-directory: product
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('product/bun.lock') }}
+      - name: Install locked dependencies
+        working-directory: product
+        run: bun install --frozen-lockfile
+      - name: Build web assets
+        working-directory: product
+        run: bun run build
+      - name: Prepare pinned Playwright image
+        working-directory: product
+        run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run focused WebKit case
+        working-directory: product
+        env:
+          ADE_BROWSER_TIMINGS: "1"
+          ADE_BROWSER_NIGHT: "false"
+        run: |
+          bun run e2e:browser ui/e2e/role-tab.spec.ts --project=webkit --workers=4 \
+            --grep 'project accounts can be ordered and saved at 390px'
+      - name: Upload focused WebKit screenshots and timings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: focused-webkit-attempt-${{ github.run_attempt }}
+          path: product/artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
