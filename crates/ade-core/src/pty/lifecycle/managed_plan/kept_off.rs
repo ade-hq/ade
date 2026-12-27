@@ -3,7 +3,7 @@
 //! reads once which account it is and what to do. After another version is installed the core tries
 //! again by itself.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::*;
 use crate::{
@@ -16,6 +16,8 @@ use crate::{
 /// What the history of a recovery says of an account that the person was told of.
 const KEY: &str = "billing_route_unknown";
 const VERSION: &str = "client_version";
+
+pub(in crate::pty::lifecycle) type NamedKeys = BTreeMap<String, AccountClient>;
 
 #[derive(Default)]
 pub(in crate::pty) struct KeptOff {
@@ -32,15 +34,15 @@ pub(in crate::pty::lifecycle) fn named_keys(
     from: &str,
     left_out: &BTreeSet<String>,
     skipped: &[AccountMoveSkip],
-) -> Result<BTreeSet<String>> {
+) -> Result<NamedKeys> {
     let refused = (skipped.iter())
         .filter(|skip| skip.reason == MoveSkipReason::BillingRouteUnknown)
         .map(|skip| &skip.account_id);
-    let mut keys = BTreeSet::new();
+    let mut keys = BTreeMap::new();
     for id in left_out.iter().chain(refused).filter(|id| *id != from) {
         let row = store.account(id).map_err(store_failure)?;
-        if row.is_some_and(|row| service.accounts.proofs.names_a_key(&row)) {
-            keys.insert(id.clone());
+        if let Some(row) = row.filter(|row| service.accounts.proofs.names_a_key(row)) {
+            keys.insert(id.clone(), row.account.client);
         }
     }
     Ok(keys)
@@ -53,12 +55,12 @@ pub(in crate::pty::lifecycle) fn tell(
     store: &Store,
     role: &AdapterRole,
     (terminal, generation): (&str, u64),
-    keys: &BTreeSet<String>,
+    keys: &NamedKeys,
     skipped: &[AccountMoveSkip],
 ) -> Result<()> {
     let versions =
         (skipped.iter()).filter_map(|skip| Some((&skip.account_id, Some(skip.client_version?))));
-    let kept: Vec<_> = keys.iter().map(|id| (id, None)).chain(versions).collect();
+    let kept: Vec<_> = keys.keys().map(|id| (id, None)).chain(versions).collect();
     if kept.is_empty() {
         return Ok(());
     }
@@ -121,7 +123,7 @@ pub(in crate::pty::lifecycle) fn tell_in_recovery(
     let told = store.told_in_episode(episode).map_err(store_failure)?;
     let told =
         |id: &str, why: &str| (told.iter()).any(|(account, reason)| account == id && reason == why);
-    keys.retain(|id| !told(id, KEY));
+    keys.retain(|id, _| !told(id, KEY));
     skipped.retain(|skip| !told(&skip.account_id, VERSION));
     let row = |id: &String, why: &str| {
         let mut row = HistoryRow::of(episode, RecoveryHistoryKind::Waiting, now());
@@ -129,7 +131,7 @@ pub(in crate::pty::lifecycle) fn tell_in_recovery(
         row.reason = Some(why.into());
         row
     };
-    let rows: Vec<_> = (keys.iter().map(|id| row(id, KEY)))
+    let rows: Vec<_> = (keys.keys().map(|id| row(id, KEY)))
         .chain(skipped.iter().map(|skip| row(&skip.account_id, VERSION)))
         .collect();
     if rows.is_empty() {

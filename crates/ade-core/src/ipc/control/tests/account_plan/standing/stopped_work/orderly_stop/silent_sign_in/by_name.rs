@@ -135,6 +135,126 @@ async fn extra_charges_that_nobody_ruled_out_are_no_news() {
     an_account_that_costs_money(Other::ExtraCharges, "metered", 0).await;
 }
 
+const MAIL_KEY: &str = "The agent did not move to another account: Claude Code runs on an API key \
+    there, and the key would pay. Only the person can start it there.";
+const MAIL_POSSIBLE: &str = "Extra charges beyond the subscription are possible here.";
+const MAIL_UNCHECKED: &str =
+    "Nobody has checked whether this account can charge extra after the limit.";
+const MAIL_FULL: &str = "Its limit is used up and no other account has room.";
+
+fn set_overage(core: &Core, account: &Account, overage: &str) {
+    assert_eq!(
+        core.db()
+            .execute(
+                "UPDATE accounts SET overage = ?2 WHERE id = ?1",
+                params![account.id, overage],
+            )
+            .unwrap(),
+        1
+    );
+}
+
+async fn stop_letter(team: &Team, work: &Work) -> String {
+    at_its_limit(team);
+    is_stopped(team, work).await;
+    let record = work.ended(&team.core);
+    assert_eq!(record["reason"], "no_account", "{record}");
+    assert_eq!(record["goes_on"], Value::Null, "{record}");
+    assert_no_launch(&team.core);
+    let mut told = work.told(&team.core);
+    assert_eq!(told.len(), 1, "{told:?}");
+    told.remove(0).1
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_letter_names_the_key_on_the_only_spare() {
+    let (team, _, work) = works().await;
+    client_says(&team.pair.second, "api_key");
+    let mail = stop_letter(&team, &work).await;
+    assert!(
+        mail.contains(MAIL_KEY),
+        "the spare's key must be named: {mail}"
+    );
+    assert!(!mail.contains(MAIL_FULL), "{mail}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_letter_names_possible_extra_charges() {
+    let (team, _, work) = works().await;
+    under_lock(&team.core, || {
+        set_overage(&team.core, &team.pair.second, "possible")
+    });
+    let mail = stop_letter(&team, &work).await;
+    assert!(
+        mail.contains(MAIL_POSSIBLE),
+        "possible extra charges must be named: {mail}"
+    );
+    assert!(!mail.contains(MAIL_FULL), "{mail}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_letter_names_unchecked_extra_charges() {
+    let (team, _, work) = works().await;
+    under_lock(&team.core, || {
+        set_overage(&team.core, &team.pair.second, "unknown")
+    });
+    let mail = stop_letter(&team, &work).await;
+    assert!(
+        mail.contains(MAIL_UNCHECKED),
+        "unchecked extra charges must be named: {mail}"
+    );
+    assert!(!mail.contains(MAIL_FULL), "{mail}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_letter_names_each_spare_with_its_own_reason() {
+    let (mut team, _, work) = works().await;
+    let third = Account::register(
+        &team.core,
+        &mut team.owner,
+        "third",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let accounts = [&team.pair.first, &team.pair.second, &third].map(|one| (one, None));
+    plan(&team.core, &team.pair.project, &accounts, &[], true);
+    under_lock(&team.core, || {
+        third.reading(&team.core, 20, now() + HOUR);
+        set_overage(&team.core, &team.pair.second, "possible");
+        set_overage(&team.core, &third, "unknown");
+    });
+    let mail = stop_letter(&team, &work).await;
+    assert!(
+        mail.contains("No other account can take it by itself."),
+        "the mixed decision: {mail}"
+    );
+    assert!(
+        mail.lines()
+            .any(|line| line == format!("second: {MAIL_POSSIBLE}")),
+        "{mail}"
+    );
+    assert!(
+        mail.lines()
+            .any(|line| line == format!("third: {MAIL_UNCHECKED}")),
+        "{mail}"
+    );
+    assert!(!mail.contains(MAIL_FULL), "{mail}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_letter_still_says_when_all_accounts_are_full() {
+    let (team, _, work) = works().await;
+    under_lock(&team.core, || {
+        team.pair.second.reading(&team.core, 100, now() + HOUR)
+    });
+    let mail = stop_letter(&team, &work).await;
+    assert!(
+        mail.contains(MAIL_FULL),
+        "the full accounts must still be named: {mail}"
+    );
+}
+
 /// When the recovery looked at the accounts last.
 fn looked(team: &Team) -> i64 {
     let looked = "SELECT coalesce(max(checked_at), 0) FROM recovery_episodes

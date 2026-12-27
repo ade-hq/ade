@@ -14,7 +14,7 @@ use crate::{
         Selection, Snapshot,
     },
     store::{
-        AccountRecord, AccountStay, TerminalRecord,
+        AccountRecord, AccountStay, MoveLetter, MoveSkipBilling, TerminalRecord,
         account_plan::{AccountPlan, AccountPlanSource, EffectiveAccountPlan},
     },
     supervisor::duty,
@@ -1153,6 +1153,51 @@ pub(super) fn needing_person(
     Ok(accounts.into_iter().map(|row| row.account.id).collect())
 }
 
+pub(super) use crate::store::MoveBilling;
+
+/// Accounts of the programs the chooser ranked, including accounts it left out on a retry.
+pub(super) fn ranked_spares(
+    plan: &AccountPlan,
+    source: &str,
+    error: &super::Failure,
+) -> Option<Vec<String>> {
+    if error
+        .details
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+        != Some(pick::NO_ELIGIBLE_OPTION)
+    {
+        return None;
+    }
+    let clients = error
+        .details
+        .get("candidates")?
+        .as_array()?
+        .iter()
+        .map(|row| serde_json::from_value::<AccountClient>(row["client"].clone()).ok())
+        .collect::<Option<BTreeSet<_>>>()?;
+    if clients.is_empty() {
+        return None;
+    }
+    let primary = plan
+        .allowed
+        .iter()
+        .map(|row| (&row.account.account_id, row.account.client));
+    let overflow = plan
+        .overflow
+        .iter()
+        .map(|row| (&row.account_id, row.client));
+    Some(
+        primary
+            .chain(overflow)
+            .filter_map(|(id, client)| {
+                (id != source && client.is_some_and(|client| clients.contains(&client)))
+                    .then_some(id.clone())
+            })
+            .collect(),
+    )
+}
+
 /// `waited`: the accounts whose kept reserve has just ended, which this try is for.
 pub(super) fn move_skips(
     error: &super::Failure,
@@ -1389,7 +1434,7 @@ pub(super) fn wait_for_account(
     generation: u64,
     account: &str,
     looked: Looked,
-    skipped: Vec<AccountMoveSkip>,
+    (skipped, billing): (Vec<AccountMoveSkip>, &MoveBilling),
 ) -> Result<()> {
     use crate::wire::{events::SubscriptionData, terminals::State};
     let row = super::roles::role_terminal(store, role)?;
@@ -1398,7 +1443,7 @@ pub(super) fn wait_for_account(
     }
     if let Some(block) = store.active_move_block(&row.id).map_err(store_failure)? {
         let tried = matches!(looked, Looked::AtStop(_));
-        return look_again(service, store, row, block, skipped, tried);
+        return look_again(service, store, row, block, skipped, billing, tried);
     }
     let evidence = match (waits_for(&skipped), looked) {
         // A recovery that looks for an account says by itself what it waits for.
@@ -1435,15 +1480,19 @@ pub(super) fn wait_for_account(
         skipped,
         created_at: crate::supervisor::timestamp(at),
     };
+    let letter = MoveLetter {
+        billing: billing.clone(),
+        ..MoveLetter::default()
+    };
     store
-        .record_move_block(&block, &role.id, at)
+        .record_move_block_with_letter(&block, &role.id, at, &letter)
         .map_err(store_failure)?;
     crate::tasks::ended::no_account(
         service,
         store,
         &role.id,
         (&row.id, generation),
-        Some(&block),
+        crate::tasks::ended::MoveDecision::Waiting(&block, &letter),
         false,
         at,
     )?;
@@ -1469,13 +1518,23 @@ fn look_again(
     row: TerminalRecord,
     mut block: AccountMoveBlocked,
     skipped: Vec<AccountMoveSkip>,
+    billing: &MoveBilling,
     tried: bool,
 ) -> Result<()> {
     if !(block.skipped.iter().chain(&skipped)).any(gives_a_try) {
         return Ok(());
     }
     let before = block.skipped.clone();
+    let (_, mut letter) = store
+        .move_block_for_letter(&block.block_id)
+        .map_err(store_failure)?
+        .ok_or_else(super::internal)?;
+    let before_billing = letter.billing.clone();
     for skip in skipped {
+        letter.billing.remove(&skip.account_id);
+        if let Some(why) = billing.get(&skip.account_id) {
+            letter.billing.insert(skip.account_id.clone(), *why);
+        }
         let known = (block.skipped.iter_mut()).find(|known| known.account_id == skip.account_id);
         match known {
             Some(known) => *known = skip,
@@ -1495,11 +1554,11 @@ fn look_again(
             }
         }
     }
-    if block.skipped == before {
+    if block.skipped == before && letter.billing == before_billing {
         return Ok(());
     }
     store
-        .update_move_block_skips(&block)
+        .update_move_block_with_letter(&block, &letter)
         .map_err(store_failure)?;
     crate::tasks::ended::account_follows(service, store, &row.id);
     service.pty.publish_updated(service, store, row)
@@ -1514,6 +1573,7 @@ pub(super) fn still_blocked(
     row: &TerminalRecord,
     waited: &BTreeSet<String>,
     skipped: &[AccountMoveSkip],
+    billing: &MoveBilling,
 ) -> Result<bool> {
     let standing = store.active_move_block(&row.id).map_err(store_failure)?;
     let Some(block) = standing.filter(|block| {
@@ -1524,7 +1584,15 @@ pub(super) fn still_blocked(
     }) else {
         return Ok(false);
     };
-    look_again(service, store, row.clone(), block, skipped.to_vec(), true)?;
+    look_again(
+        service,
+        store,
+        row.clone(),
+        block,
+        skipped.to_vec(),
+        billing,
+        true,
+    )?;
     Ok(true)
 }
 
@@ -1775,9 +1843,9 @@ pub(super) fn choose(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (excluded, asked): (BTreeSet<String>, Option<Asked>),
+    (excluded, asked, billing): (BTreeSet<String>, Option<Asked>, &mut MoveBilling),
 ) -> Result<Pick> {
-    let choice = (excluded, asked, None);
+    let choice = (excluded, asked, None, billing);
     choose_after_reset(service, db, plan, request, review, cwd, choice)
 }
 
@@ -1808,7 +1876,7 @@ pub(super) fn choose_asked(
         request,
         review,
         cwd,
-        (scan, Some(asked), Some(pressed)),
+        (scan, Some(asked), Some(pressed), None),
     )
 }
 
@@ -1821,19 +1889,23 @@ pub(super) fn choose_after_reset(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (excluded, asked, proven): (BTreeSet<String>, Option<Asked>, Option<&str>),
+    (excluded, asked, proven, billing): (
+        BTreeSet<String>,
+        Option<Asked>,
+        Option<&str>,
+        &mut MoveBilling,
+    ),
 ) -> Result<Pick> {
-    let scan = Scan {
-        excluded,
-        refresh: true,
-        passive_catalogue: false,
-        own: None,
-        proven: proven.map(str::to_owned),
-        asker: Asker::Core,
-        new_agent: false,
-        new_project: false,
-    };
-    choose_with(service, db, plan, request, review, cwd, (scan, asked, None))
+    let scan = Scan::for_core(excluded, proven);
+    choose_with(
+        service,
+        db,
+        plan,
+        request,
+        review,
+        cwd,
+        (scan, asked, None, Some(billing)),
+    )
 }
 
 fn choose_with(
@@ -1843,7 +1915,12 @@ fn choose_with(
     request: pick::Request,
     review: Option<pick::ReviewInput>,
     cwd: &Path,
-    (mut scan, asked, mut pressed): (Scan, Option<Asked>, Option<&mut PressedCharges>),
+    (mut scan, asked, mut pressed, billing): (
+        Scan,
+        Option<Asked>,
+        Option<&mut PressedCharges>,
+        Option<&mut MoveBilling>,
+    ),
 ) -> Result<Pick> {
     let own = scan.own.take();
     let proven = scan.proven.take();
@@ -1933,6 +2010,9 @@ fn choose_with(
             })
         }
         pick::Outcome::Refused { .. } => {
+            if let Some(billing) = billing {
+                record_move_billing(&store, decision, billing);
+            }
             history::refused(service, &mut store, &criteria, &made);
             let chosen = criteria.request.chosen_client();
             let mut failure = no_room(decision, chosen, own.as_ref());
@@ -2008,6 +2088,42 @@ fn pressed_target(
     Ok(None)
 }
 
+/// Save the billing facts under the same store lock that supplied the decision.
+fn record_move_billing(store: &Store, decision: &Decision, billing: &mut MoveBilling) {
+    let accounts: BTreeSet<_> = decision
+        .candidates
+        .iter()
+        .filter_map(|candidate| {
+            candidate.account_id.as_deref().filter(|_| {
+                candidate
+                    .blockers
+                    .iter()
+                    .any(|one| matches!(one.reason, "metered" | "billing_unverified"))
+            })
+        })
+        .collect();
+    for id in accounts {
+        if let Some(why) = move_skip_billing(store, id) {
+            billing.insert(id.into(), why);
+        }
+    }
+}
+
+pub(super) fn move_skip_billing(store: &Store, id: &str) -> Option<MoveSkipBilling> {
+    let account = store.account(id).ok().flatten()?.account;
+    if account.kind == AccountKind::ApiKey || account.payer() == Payer::Key {
+        Some(MoveSkipBilling::Key(account.client))
+    } else if account.kind == AccountKind::Subscription {
+        match account.overage {
+            AccountOverage::Possible => Some(MoveSkipBilling::PossibleOverage),
+            AccountOverage::Unknown => Some(MoveSkipBilling::UncheckedOverage),
+            AccountOverage::None => None,
+        }
+    } else {
+        None
+    }
+}
+
 /// Who asks for a start that names no account. What adehq starts by itself takes only an account
 /// with known room.
 #[derive(Clone, PartialEq, Eq)]
@@ -2073,6 +2189,21 @@ struct Scan {
     new_agent: bool,
     /// The project is not made yet, so it has no folder and no accounts of its own.
     new_project: bool,
+}
+
+impl Scan {
+    fn for_core(excluded: BTreeSet<String>, proven: Option<&str>) -> Self {
+        Self {
+            excluded,
+            refresh: true,
+            passive_catalogue: false,
+            own: None,
+            proven: proven.map(str::to_owned),
+            asker: Asker::Core,
+            new_agent: false,
+            new_project: false,
+        }
+    }
 }
 
 /// The session's own account, which has no room. The choice of another one leaves it out, so a
