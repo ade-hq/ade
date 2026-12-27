@@ -1504,6 +1504,7 @@ impl Manager {
             unanswered,
             chose_again,
             end_told,
+            updated,
         } = apart.unwrap_or_default();
         let left_out = excluded.clone();
         let (row, role, adapter, source, project, session, resume, restored, managed) = {
@@ -1875,6 +1876,7 @@ impl Manager {
                                         unanswered,
                                         chose_again,
                                         end_told,
+                                        updated,
                                     }),
                                 )?;
                                 return Ok(JsonObject::new());
@@ -2013,6 +2015,7 @@ impl Manager {
                             unanswered,
                             chose_again,
                             end_told,
+                            updated,
                         };
                         (key, apart)
                     }),
@@ -2137,6 +2140,7 @@ impl Manager {
                         unanswered,
                         chose_again: true,
                         end_told,
+                        updated,
                     };
                     let again = automatic.map(|key| (key, apart));
                     return self.move_from_prompt(
