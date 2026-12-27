@@ -960,15 +960,19 @@ export function RoleTabHeader(props: {
   // The limit that stopped the role is over and only the person starts it. An account
   // that has reached its next limit since still refuses the start, and its line says so.
   const ownStart = () => {
+    const stop = agent().gate_stop;
+    const goesOn = props.terminal.limit_goes_on;
+    // The account's facts are read for such a stop alone, not in every tab.
+    if (!stop || goesOn !== false) return null;
     const account = currentAccount();
     const planned = accountPlan.enabled()
       ? accountPlan.preview.result()?.limits
       : undefined;
     const signIn = readingAccount()?.sign_in.state;
     return ownStartLine({
-      stop: agent().gate_stop,
+      stop,
       now: clock(),
-      goesOn: props.terminal.limit_goes_on,
+      goesOn,
       room: props.terminal.limit_room,
       lifted: props.terminal.bound_lifted,
       gates: gates(),
