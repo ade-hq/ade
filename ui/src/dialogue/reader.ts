@@ -9,6 +9,7 @@ import type {
   Common_dialogue_configure_codex_args,
 } from "../ipc/wire.generated";
 import { createChangeEffect } from "../on-change";
+import { createPacer } from "../usage/refresh";
 import { createFeed } from "./feed";
 
 /** Items the newest page and each older page ask for at least. */
@@ -86,8 +87,8 @@ export function createDialogue(input: {
   let session: string | undefined;
   let start = 0;
   let end = 0;
-  let following = false;
-  let again = false;
+  let reads: ReturnType<typeof createPacer> | undefined;
+  let newest = false;
   let started = false;
 
   async function load(client: CoreClient, id: string, token: number) {
@@ -117,7 +118,7 @@ export function createDialogue(input: {
       showLatest(true);
       feed.reset(result.items ?? []);
       showState({ phase: "ready" });
-      if (result.more) void follow();
+      if (result.more) void reads?.poke();
     } catch (problem) {
       if (token !== epoch) return;
       // The terminal exists, but the core has no adapter record for its generation.
@@ -136,18 +137,16 @@ export function createDialogue(input: {
   /** Starts over from the newest page. */
   function reload() {
     const client = untrack(input.client);
-    const id = untrack(input.terminalId);
     epoch += 1;
     session = undefined;
-    following = false;
-    again = false;
     showAsking(false);
     if (!client) {
       showState({ phase: "loading" });
       return;
     }
     if (phase === "failed") showState({ phase: "loading" });
-    void load(client, id, epoch);
+    newest = true;
+    void reads?.poke();
   }
 
   async function configureCodex(
@@ -173,49 +172,33 @@ export function createDialogue(input: {
   }
 
   async function follow() {
-    if (following) {
-      again = true;
-      return;
-    }
     const client = untrack(input.client);
     const id = untrack(input.terminalId);
     const token = epoch;
     if (!client || !onLatest || session === undefined) return;
-    following = true;
     try {
-      do {
-        again = false;
-        for (;;) {
-          const result = await client.request("dialogue.read", {
-            terminal_id: id,
-            after: end,
-            limit: FOLLOW_PAGE,
-          });
-          if (token !== epoch) return;
-          if (result.state === "unavailable" || result.session_id !== session) {
-            following = false;
-            reload();
-            return;
-          }
-          feed.append(result.items ?? []);
-          end = result.end ?? end;
-          // Page by page, so a long catch-up never holds more than the cap and one
-          // page: while the owner reads above the end, the newest overflow is
-          // dropped and the view offers the way back to the latest.
-          settle();
-          if (!onLatest || !result.more) break;
+      for (;;) {
+        const result = await client.request("dialogue.read", {
+          terminal_id: id,
+          after: end,
+          limit: FOLLOW_PAGE,
+        });
+        if (token !== epoch) return;
+        if (result.state === "unavailable" || result.session_id !== session) {
+          reload();
+          return;
         }
-      } while (again && onLatest && token === epoch);
+        feed.append(result.items ?? []);
+        end = result.end ?? end;
+        // Read page by page. While the owner is above the end, drop the
+        // newest overflow and offer the way back to the latest.
+        settle();
+        if (!onLatest || !result.more) break;
+      }
     } catch (problem) {
       if (token !== epoch) return;
-      if (expired(problem)) {
-        following = false;
-        reload();
-        return;
-      }
+      if (expired(problem)) reload();
       // The next growth or change of the agent reads again.
-    } finally {
-      if (token === epoch) following = false;
     }
   }
 
@@ -299,9 +282,20 @@ export function createDialogue(input: {
 
   // A new client or tab starts over.
   createChangeEffect(
-    () => [input.client(), input.terminalId()],
-    () => {
+    () => [input.client(), input.terminalId()] as const,
+    ([client, id]) => {
+      reads?.stop();
+      reads = client
+        ? createPacer(0, async () => {
+            if (newest) {
+              newest = false;
+              await load(client, id, epoch);
+            } else if (onLatest) await follow();
+            else await probe();
+          })
+        : undefined;
       started = true;
+      showState({ phase: "loading" });
       reload();
     },
   );
@@ -312,7 +306,7 @@ export function createDialogue(input: {
     () => {
       if (!started) return;
       if (phase === "ready") {
-        if (onLatest) void follow();
+        if (onLatest) void reads?.poke();
       } else if (
         phase === "empty" ||
         (phase === "unavailable" &&
@@ -344,13 +338,13 @@ export function createDialogue(input: {
     () => {
       if (!started) return;
       if (phase === "ready") {
-        if (onLatest) void follow();
-        else void probe();
+        void reads?.poke();
       } else if (phase !== "loading") reload();
     },
   );
   onCleanup(() => {
     epoch += 1;
+    reads?.stop();
   });
 
   return {

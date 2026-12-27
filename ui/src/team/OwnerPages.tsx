@@ -24,6 +24,7 @@ import { roleStateLabel } from "../core/RoleTabHeader";
 import { headlineNotes, headlineRun } from "../overview/CiCard";
 import { en } from "../i18n/en";
 import { strings } from "../strings";
+import { createPacer } from "../usage/refresh";
 import { OwnerPagesImport } from "./OwnerPagesImport";
 import {
   ProposalCard,
@@ -553,30 +554,55 @@ function ProjectStatus(props: {
   const [state, setState] = createSignal<Status>();
   const [failed, setFailed] = createSignal(false);
   const [retry, setRetry] = createSignal(0);
+  let current:
+    | {
+        client: CoreClient;
+        project: string;
+        reads: ReturnType<typeof createPacer>;
+      }
+    | undefined;
+  onCleanup(() => {
+    current?.reads.stop();
+    current = undefined;
+  });
   createEffect(
-    () => [props.client(), props.version(), retry()] as const,
-    ([client]) => {
-      let active = true;
-      const args = { project_id: props.project };
-      void Promise.all([
-        client.request("role.list", args),
-        client.request("terminal.list", args),
-        client.welcome.features.includes("project_run")
-          ? client.request("project.run.show", args)
-          : undefined,
-        client.request("project.ci", args),
-      ])
-        .then(([roles, terminals, run, ci]) => {
-          if (!active) return;
-          setState({ roles, terminals, run, ci });
+    () => [props.client(), props.project, props.version(), retry()] as const,
+    ([client, project]) => {
+      if (current?.client === client && current.project === project) {
+        void current.reads.poke();
+        return;
+      }
+      current?.reads.stop();
+      const args = { project_id: project };
+      const reads = createPacer(200, async () => {
+        // A failed read must not start the next batch while its siblings are
+        // still answering.
+        const [roles, terminals, run, ci] = await Promise.allSettled([
+          client.request("role.list", args),
+          client.request("terminal.list", args),
+          client.welcome.features.includes("project_run")
+            ? client.request("project.run.show", args)
+            : undefined,
+          client.request("project.ci", args),
+        ]);
+        if (current?.reads !== reads) return;
+        if (
+          roles.status === "fulfilled" &&
+          terminals.status === "fulfilled" &&
+          run.status === "fulfilled" &&
+          ci.status === "fulfilled"
+        ) {
+          setState({
+            roles: roles.value,
+            terminals: terminals.value,
+            run: run.value,
+            ci: ci.value,
+          });
           setFailed(false);
-        })
-        .catch(() => {
-          if (active) setFailed(true);
-        });
-      onCleanup(() => {
-        active = false;
+        } else setFailed(true);
       });
+      current = { client, project, reads };
+      void reads.poke();
     },
   );
   const roles = () =>

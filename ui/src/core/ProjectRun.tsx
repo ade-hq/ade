@@ -22,6 +22,7 @@ import type {
 import { createChangeEffect } from "../on-change";
 import { PlayIcon, TerminalIcon } from "../shell/icons";
 import { language, strings } from "../strings";
+import { createPacer } from "../usage/refresh";
 import { ErrorMessage, createAction, createAnswerView } from "./parts";
 import "./project-run.css";
 
@@ -56,7 +57,7 @@ export function createProjectRun(
       setBindFeedback(undefined);
     },
   );
-  let refreshCount = 0;
+  let runReads: ReturnType<typeof createPacer> | undefined;
   let receivedSnapshot = false;
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   function dismissResult() {
@@ -64,14 +65,25 @@ export function createProjectRun(
     setNoticeRunId(undefined);
   }
 
-  async function refresh(client = connection()) {
-    if (!client) return;
-    const request = ++refreshCount;
-    try {
-      const result = await client.request("project.run.show", {
-        project_id: projectId,
-      });
-      if (connection() === client && request === refreshCount) {
+  function refresh() {
+    return runReads?.poke();
+  }
+  // Project updates can reevaluate active() without changing the connection.
+  const activeClient = createMemo(() =>
+    active() ? core.terminalClient() : undefined,
+  );
+  createEffect(activeClient, (client) => {
+    if (!client?.welcome.features.includes("project_run")) {
+      setConnection(undefined);
+      return;
+    }
+    setConnection(client);
+    const reads = createPacer(200, async () => {
+      try {
+        const result = await client.request("project.run.show", {
+          project_id: projectId,
+        });
+        if (runReads !== reads) return;
         const previous = state()?.run;
         const run = result.run;
         // The first snapshot is history. Delivery updates to one result also
@@ -89,42 +101,31 @@ export function createProjectRun(
         receivedSnapshot = true;
         setState(result);
         setFresh(true);
+      } catch {
+        // Keep the last view for a transient reconnect.
       }
-    } catch {
-      // Keep the last view for a transient reconnect.
-    }
-  }
-  // Project updates can reevaluate active() without changing the connection.
-  const activeClient = createMemo(() =>
-    active() ? core.terminalClient() : undefined,
-  );
-  createEffect(activeClient, (client) => {
-    if (!client?.welcome.features.includes("project_run")) {
-      setConnection(undefined);
-      return;
-    }
-    setConnection(client);
+    });
+    runReads = reads;
     const cancel = client.onEvent((event) => {
       if (!("ev" in event)) return;
       switch (event.name) {
         case "project.updated":
-          if (event.data?.project.id === projectId) void refresh(client);
+          if (event.data?.project.id === projectId) void reads.poke();
           break;
         case "terminal.updated":
         case "terminal.added":
-          if (event.data?.terminal.project_id === projectId)
-            void refresh(client);
+          if (event.data?.terminal.project_id === projectId) void reads.poke();
           break;
         case "mail.updated":
-          if (event.data?.message.project_id === projectId)
-            void refresh(client);
+          if (event.data?.message.project_id === projectId) void reads.poke();
           break;
       }
     });
-    void refresh(client);
+    void reads.poke();
     return () => {
       cancel();
-      refreshCount += 1;
+      runReads = undefined;
+      reads.stop();
       receivedSnapshot = false;
       setFresh(false);
       dismissResult();
