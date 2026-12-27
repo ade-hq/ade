@@ -1,0 +1,118 @@
+name: Stopped agent restart notice proof
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-997-stopped-tab
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  core:
+    name: Linux Clippy and stopped agent cases
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun and native test dependencies
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Restore Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build the web assets used by the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Clippy with warnings denied
+        id: clippy
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Keep Linux test files in memory
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Stopped work, recovery and account event cases
+        run: |
+          cargo test --locked -p ade-core --lib --features test-loopback,sandbox -- \
+            standing::stopped_work::no_account:: standing::stopped_work::own_stops:: \
+            standing::restart:: account_plan::holds:: account_plan::kept_reserve:: \
+            paid_sign_in::unpressed::remembered:: \
+            account_plan::unread_wait::a_reader_that_does_not_know_the_reason_gets_the_tab_without_the_wait \
+            --test-threads=4
+      - name: Red halves at the three update assertions
+        if: steps.clippy.outcome == 'success' && !cancelled()
+        shell: bash
+        run: |
+          git apply --reverse --unidiff-zero scripts/ci/ade-997-stop-follow-control.patch
+          cases=(
+            the_limit_tab_follows_recovery_being_turned_off
+            the_limit_tab_follows_changed_terms_and_ignores_the_same_reading
+            the_limit_tab_follows_a_successor_without_a_retry_date
+          )
+          assertions=(
+            "switching off an armed recovery sends the stopped tab once"
+            "possible overage sends the stopped tab once"
+            "switching on moves sends the stopped tab with its known successor"
+          )
+          for index in "${!cases[@]}"; do
+            test_name="${cases[$index]}"
+            log="$RUNNER_TEMP/$test_name.log"
+            if cargo test --locked -p ade-core --lib --features test-loopback,sandbox "$test_name" -- --nocapture 2>&1 | tee "$log"; then
+              echo "The control unexpectedly passed: $test_name"
+              exit 1
+            fi
+            grep -F 'test result: FAILED. 0 passed; 1 failed;' "$log"
+            grep -F "no_account::$test_name' panicked at " "$log" | grep -F 'stopped_work/no_account.rs:'
+            grep -F "${assertions[$index]}" "$log"
+          done
+
+  frames:
+    name: Linux WebKit frames and notice unit cases
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build the UI and prepare WebKit
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Notice unit cases
+        run: bun run test:ui ui/src/accounts/gates.test.ts
+      - name: Capture the manual restart sentence
+        run: |
+          bun run e2e:browser --project=webkit --workers=4 --retries=0 --reporter=list \
+            --grep 'ADE-997 stopped frame:' --output=artifacts/stopped-frames ui/e2e/kept-reserve.spec.ts
+      - name: Upload the stopped-tab frames
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-997-stopped-frames-webkit
+          path: artifacts/stopped-frames/**/ade-997-stopped-*.png
+          retention-days: 7

@@ -402,3 +402,57 @@ test.describe("an agent whose other account keeps its reserve", () => {
     });
   }
 });
+
+test.describe("ADE-997 stopped-agent frames", () => {
+  test.use({ timezoneId: "UTC" });
+
+  for (const language of ["ru", "en"] as const) {
+    for (const width of [390, 800, 1200]) {
+      for (const dated of [true, false]) {
+        const state = dated ? "dated" : "undated";
+        const name = `ade-997-stopped-${language}-${width}-${state}`;
+        test(`ADE-997 stopped frame: ${name}`, async ({ page }, info) => {
+          await page.setViewportSize({
+            width,
+            height: width === 390 ? 844 : 900,
+          });
+          const gate = {
+            ...gates.limit,
+            resets_at: dated ? gates.limit.resets_at : null,
+          };
+          const tab = waitingTab(language, gate, { reason: "slowed" });
+          delete tab.waits;
+          delete tab.account_move_blocked;
+          tab.limit_goes_on = false;
+          await open(page, language, tab);
+          await page.goto(
+            `/?project=${teamId}&tab=terminals&terminal=${workerTerminal}`,
+          );
+
+          const sentence =
+            language === "ru"
+              ? dated
+                ? "adehq сам не продолжит: запустите агента после сброса."
+                : "adehq сам не продолжит: запустите агента, когда лимит освободится."
+              : dated
+                ? "adehq will not go on by itself: start the agent after the reset."
+                : "adehq will not go on by itself: start the agent when the limit is free.";
+          const notice = page
+            .locator(".role-tab-gate")
+            .filter({ hasText: sentence });
+          await expect(notice).toBeVisible();
+          await notice.scrollIntoViewIfNeeded();
+          await expectShown(notice, sentence);
+          expect(
+            await page.evaluate(() => document.documentElement.scrollWidth),
+          ).toBeLessThanOrEqual(width);
+          await page.evaluate(() => document.fonts.ready.then(() => undefined));
+          await shot(page, {
+            path: info.outputPath(`${name}.png`),
+            animations: "disabled",
+          });
+        });
+      }
+    }
+  }
+});

@@ -1,0 +1,276 @@
+diff --git a/crates/ade-core/src/accounts/claude_question.rs b/crates/ade-core/src/accounts/claude_question.rs
+index 350a209cd..bcc9ede05 100644
+--- a/crates/ade-core/src/accounts/claude_question.rs
++++ b/crates/ade-core/src/accounts/claude_question.rs
+@@ -688,0 +689 @@ impl Service {
++            let limit_billing = crate::tasks::ended::limit_billing(&current);
+@@ -695 +696 @@ impl Service {
+-            self.publish_account(current, false);
++            self.publish_account_with_limit_answer(&store, current, limit_billing);
+diff --git a/crates/ade-core/src/accounts/limits.rs b/crates/ade-core/src/accounts/limits.rs
+index 38b9eeb57..bb8c3a4b6 100644
+--- a/crates/ade-core/src/accounts/limits.rs
++++ b/crates/ade-core/src/accounts/limits.rs
+@@ -585,0 +586 @@ impl Service {
++        let limit_billing = crate::tasks::ended::limit_billing(&row);
+@@ -588 +589 @@ impl Service {
+-            self.publish_account(row, false);
++            self.publish_account_with_limit_answer(store, row, limit_billing);
+diff --git a/crates/ade-core/src/accounts/mod.rs b/crates/ade-core/src/accounts/mod.rs
+index fa9643155..e098aa5aa 100644
+--- a/crates/ade-core/src/accounts/mod.rs
++++ b/crates/ade-core/src/accounts/mod.rs
+@@ -761,0 +762 @@ impl Service {
++        let limit_billing = crate::tasks::ended::limit_billing(&row);
+@@ -823 +824 @@ impl Service {
+-            let mut account = self.publish_account(row, false);
++            let mut account = self.publish_account_with_limit_answer(&store, row, limit_billing);
+@@ -1053,0 +1055,13 @@ impl Service {
++    fn publish_account_with_limit_answer(
++        &self,
++        store: &Store,
++        row: AccountRecord,
++        before: Option<bool>,
++    ) -> Account {
++        let after = crate::tasks::ended::limit_billing(&row);
++        let account = self.publish_account(row, false);
++        self.pty
++            .follow_limit_billing(self, store, &account.id, before, after);
++        account
++    }
++
+diff --git a/crates/ade-core/src/accounts/moves.rs b/crates/ade-core/src/accounts/moves.rs
+index 1bf875b30..6ebae449c 100644
+--- a/crates/ade-core/src/accounts/moves.rs
++++ b/crates/ade-core/src/accounts/moves.rs
+@@ -924,0 +925 @@ impl Service {
++        let limit_billing = crate::tasks::ended::limit_billing(&current);
+@@ -931 +932 @@ impl Service {
+-            self.publish_account(current, false);
++            self.publish_account_with_limit_answer(&store, current, limit_billing);
+diff --git a/crates/ade-core/src/accounts/sign_in.rs b/crates/ade-core/src/accounts/sign_in.rs
+index 9a4386e7d..cd23fc8df 100644
+--- a/crates/ade-core/src/accounts/sign_in.rs
++++ b/crates/ade-core/src/accounts/sign_in.rs
+@@ -420,0 +421 @@ impl Service {
++        let limit_billing = crate::tasks::ended::limit_billing(&row);
+@@ -460 +461 @@ impl Service {
+-            account: self.publish_account(row, false),
++            account: self.publish_account_with_limit_answer(&store, row, limit_billing),
+diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan.rs b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+index 90c63a8cc..cb661e28d 100644
+--- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
++++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+@@ -1458 +1458,6 @@ fn publish_waits(service: &Service, store: &Store, project: &str) -> Result<()>
+-    for reason in [MoveSkipReason::Slowed, MoveSkipReason::ReadingUnknown] {
++    let mut published = BTreeSet::new();
++    for reason in [
++        MoveSkipReason::Slowed,
++        MoveSkipReason::ReadingUnknown,
++        MoveSkipReason::ModelOverloaded,
++    ] {
+@@ -1461,3 +1466,18 @@ fn publish_waits(service: &Service, store: &Store, project: &str) -> Result<()>
+-            if row.project_id.as_deref() == Some(project)
+-                && (block.skipped.iter()).any(|skip| skip.reason == reason && skip.until.is_some())
+-            {
++            if row.project_id.as_deref() != Some(project) || published.contains(&row.id) {
++                continue;
++            }
++            let timed = block
++                .skipped
++                .iter()
++                .any(|skip| skip.reason == reason && skip.until.is_some());
++            let limit_retry = (reason == MoveSkipReason::ModelOverloaded && timed
++                || block
++                    .skipped
++                    .iter()
++                    .any(|skip| skip.reason == reason && skip.client_version.is_some()))
++                && service
++                    .pty
++                    .stopped_limit_view(service, store, &row)?
++                    .is_some();
++            if (reason != MoveSkipReason::ModelOverloaded && timed) || limit_retry {
++                published.insert(row.id.clone());
+diff --git a/crates/ade-core/src/pty/lifecycle/roles/recovery.rs b/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
+index beafd8ba3..2082a8c22 100644
+--- a/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
++++ b/crates/ade-core/src/pty/lifecycle/roles/recovery.rs
+@@ -2455,0 +2456,8 @@ impl Manager {
++            let stopped = role.terminal_id.as_deref().and_then(|id| {
++                let row = store.terminal(id).ok().flatten()?;
++                let before = self
++                    .stopped_limit_view(service, &store, &row)
++                    .ok()
++                    .flatten()?;
++                Some((row, before.limit_goes_on))
++            });
+@@ -2477,0 +2486,14 @@ impl Manager {
++            if let Some((row, before)) = stopped {
++                let send = || -> Result<()> {
++                    if self
++                        .stopped_limit_view(service, &store, &row)?
++                        .is_some_and(|view| view.limit_goes_on != before)
++                    {
++                        self.publish_updated(service, &store, row)?;
++                    }
++                    Ok(())
++                };
++                if send().is_err() {
++                    service.trace("recovery.limit_notice_follow_failed");
++                }
++            }
+diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
+index 4204c1a7a..5d7508b57 100644
+--- a/crates/ade-core/src/pty/mod.rs
++++ b/crates/ade-core/src/pty/mod.rs
+@@ -1802,0 +1803,67 @@ impl Manager {
++    fn stopped_limit_view(
++        &self,
++        service: &Service,
++        store: &Store,
++        row: &TerminalRecord,
++    ) -> Result<Option<Terminal>> {
++        if row.closed_at.is_some() || !matches!(row.state, State::Exited | State::Lost) {
++            return Ok(None);
++        }
++        let view = self.load_view(service, store, row.clone())?;
++        let vendor_limit =
++            view.agent.as_ref().is_some_and(|agent| {
++                agent.binding.gate_stop.as_ref().is_some_and(|stop| {
++                    stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
++                })
++            });
++        Ok(vendor_limit.then_some(view))
++    }
++
++    pub(crate) fn follow_limit_billing(
++        &self,
++        service: &Service,
++        store: &Store,
++        account: &str,
++        before: Option<bool>,
++        after: Option<bool>,
++    ) {
++        if before == after {
++            return;
++        }
++        let changed = || -> Result<()> {
++            for row in store
++                .stopped_terminals_on_account(account)
++                .map_err(store_failure)?
++            {
++                let Some(agent) = store
++                    .claude_generation(&row.id, row.generation)
++                    .map_err(store_failure)?
++                else {
++                    continue;
++                };
++                if !agent.binding.gate_stop.as_ref().is_some_and(|stop| {
++                    stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
++                }) {
++                    continue;
++                }
++                let block = store.active_move_block(&row.id).map_err(store_failure)?;
++                if crate::tasks::ended::limit_billing_changes_answer(
++                    store,
++                    &agent.binding.role_id,
++                    &row.id,
++                    block.as_ref(),
++                    before,
++                    after,
++                )
++                .map_err(store_failure)?
++                {
++                    self.publish_updated(service, store, row)?;
++                }
++            }
++            Ok(())
++        };
++        if changed().is_err() {
++            service.trace("account.limit_notice_follow_failed");
++        }
++    }
++
+diff --git a/crates/ade-core/src/store/entities.rs b/crates/ade-core/src/store/entities.rs
+index 86ded55b9..e0042b0c9 100644
+--- a/crates/ade-core/src/store/entities.rs
++++ b/crates/ade-core/src/store/entities.rs
+@@ -251,0 +252,16 @@ impl Store {
++
++    pub(crate) fn stopped_terminals_on_account(
++        &self,
++        account: &str,
++    ) -> Result<Vec<TerminalRecord>, StoreError> {
++        read_many(
++            &self.connection,
++            "SELECT t.* FROM terminals t JOIN generations g
++             ON g.terminal_id = t.id AND g.n = t.generation
++             WHERE t.closed_at IS NULL AND t.state IN ('exited', 'lost')
++               AND json_extract(g.launch, '$.account_id') = ?1
++             ORDER BY t.id",
++            [account],
++            terminal,
++        )
++    }
+diff --git a/crates/ade-core/src/tasks/ended.rs b/crates/ade-core/src/tasks/ended.rs
+index 8b5ca9280..77a932153 100644
+--- a/crates/ade-core/src/tasks/ended.rs
++++ b/crates/ade-core/src/tasks/ended.rs
+@@ -39 +39,3 @@ use way_on::WayOn;
+-pub(crate) use way_on::{account_follows, limit_goes_on};
++pub(crate) use way_on::{
++    account_follows, limit_billing, limit_billing_changes_answer, limit_goes_on,
++};
+diff --git a/crates/ade-core/src/tasks/ended/way_on.rs b/crates/ade-core/src/tasks/ended/way_on.rs
+index fa6d3e9a2..c94b94510 100644
+--- a/crates/ade-core/src/tasks/ended/way_on.rs
++++ b/crates/ade-core/src/tasks/ended/way_on.rs
+@@ -150,0 +151,10 @@ impl WayOn {
++
++    fn limit_answer(&self, billing: Option<bool>) -> Option<bool> {
++        if self.tries_move {
++            Some(true)
++        } else if !self.goes_on || billing == Some(false) {
++            (!self.move_unanswered).then_some(false)
++        } else {
++            billing
++        }
++    }
+@@ -163,5 +173,2 @@ pub(crate) fn limit_goes_on(
+-    if way.tries_move {
+-        return Ok(Some(true));
+-    }
+-    if !way.goes_on {
+-        return Ok((!way.move_unanswered).then_some(false));
++    if way.tries_move || !way.goes_on {
++        return Ok(way.limit_answer(None));
+@@ -171,0 +179,4 @@ pub(crate) fn limit_goes_on(
++    Ok(way.limit_answer(limit_billing(&account)))
++}
++
++pub(crate) fn limit_billing(account: &crate::store::AccountRecord) -> Option<bool> {
+@@ -174 +185 @@ pub(crate) fn limit_goes_on(
+-    if crate::accounts::moves::metered_refusal(&account).is_some()
++    if crate::accounts::moves::metered_refusal(account).is_some()
+@@ -177 +188 @@ pub(crate) fn limit_goes_on(
+-        return Ok((!way.move_unanswered).then_some(false));
++        return Some(false);
+@@ -180,4 +191,14 @@ pub(crate) fn limit_goes_on(
+-    Ok(
+-        (account.payer() != Payer::Untold && account.sign_in.state == SignInState::SignedIn)
+-            .then_some(true),
+-    )
++    (account.payer() != Payer::Untold && account.sign_in.state == SignInState::SignedIn)
++        .then_some(true)
++}
++
++pub(crate) fn limit_billing_changes_answer(
++    store: &Store,
++    role: &str,
++    terminal: &str,
++    block: Option<&AccountMoveBlocked>,
++    before: Option<bool>,
++    after: Option<bool>,
++) -> Result<bool, StoreError> {
++    let way = WayOn::of(store, role, terminal, block)?;
++    Ok(way.limit_answer(before) != way.limit_answer(after))
