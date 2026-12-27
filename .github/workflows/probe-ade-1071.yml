@@ -1,4 +1,4 @@
-name: ADE-1071 stopped-tab journal
+name: ADE-1071 stopped-tab order
 on:
   push:
     branches: ["DXVSI/probe-ade-1071-limit-tab"]
@@ -6,24 +6,22 @@ permissions:
   contents: read
 jobs:
   trace:
-    name: Stopped-tab journal (${{ matrix.lane }})
+    name: Stopped-tab order (${{ matrix.order }})
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        lane: [1, 2]
+        order: [update-first, read-first]
     env:
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
       CARGO_TERM_COLOR: never
     steps:
-      - name: Bound the probe
-        run: echo "ADE_1071_STOP=$(($(date +%s) + 18 * 60))" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -31,8 +29,8 @@ jobs:
       - run: node scripts/check-public.mjs
       - name: Verify the base and unchanged case
         run: |
-          test "$(git rev-parse HEAD^^)" = b940b8120e67ba497728bfdbc05dcadea9e14695
-          git diff --exit-code HEAD^^ HEAD -- crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
+          test "$(git rev-parse HEAD~3)" = b940b8120e67ba497728bfdbc05dcadea9e14695
+          git diff --exit-code HEAD~3 HEAD -- crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/no_account.rs
       - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - name: Build the web assets embedded by the core
         run: |
@@ -46,11 +44,13 @@ jobs:
           binary=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "ade_core" and .profile.test and .executable != null) | .executable' cargo-artifacts.jsonl)
           test -x "$binary"
           echo "ADE_1071_BINARY=$binary" >> "$GITHUB_ENV"
-      - name: Repeat the original case
-        run: python3 scripts/ci/probe-ade-1071.py "$ADE_1071_BINARY" "$ADE_1071_STOP" artifacts/ade-1071
+      - name: Order the second update against the original assertion
+        env:
+          ADE_1071_ORDER: ${{ matrix.order }}
+        run: python3 scripts/ci/probe-ade-1071.py "$ADE_1071_BINARY" artifacts/ade-1071
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: ade-1071-journal-${{ matrix.lane }}
+          name: ade-1071-order-${{ matrix.order }}
           path: artifacts/ade-1071/
           if-no-files-found: warn

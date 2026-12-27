@@ -1,11 +1,10 @@
-"""Repeat the unchanged stopped-tab case and retain comparable journal traces."""
+"""Order two genuine updates against the unchanged stopped-tab assertion."""
 
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
-import time
 
 CASE = (
     "ipc::control::tests::account_plan::standing::stopped_work::no_account::"
@@ -65,65 +64,64 @@ def journal(output):
     return result
 
 
-def repeat(binary, stop, folder):
+def exercise(binary, folder):
+    order = os.environ["ADE_1071_ORDER"]
     folder.mkdir(parents=True, exist_ok=True)
-    counts = {"passing": 0, "duplicate": 0, "unexpected": 0}
-    with (folder / "rounds.tsv").open("w", encoding="utf-8") as index:
-        index.write("round\tresult\tworker_updates\n")
-        round_no = 0
-        while stop - time.time() > 5:
-            round_no += 1
-            env = dict(os.environ, ADE_1071_TRACE="1")
-            try:
-                run = subprocess.run(
-                    [binary, CASE, "--exact", "--nocapture"],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    env=env,
-                    timeout=min(60, stop - time.time()),
-                    check=False,
-                )
-                output = run.stdout
-                if run.returncode == 0 and "1 passed; 0 failed;" in output:
-                    result = "passing"
-                elif (
-                    run.returncode == 101
-                    and ASSERTION in output
-                    and "left: [Bool(true), Bool(true)]" in output
-                    and "right: [Bool(true)]" in output
-                ):
-                    result = "duplicate"
-                else:
-                    result = "unexpected"
-            except subprocess.TimeoutExpired as exc:
-                output = (exc.stdout or b"").decode("utf-8", errors="replace")
-                result = "unexpected"
-            trace = []
-            if result != "unexpected":
-                try:
-                    trace = journal(output)
-                except (ValueError, KeyError) as exc:
-                    output += f"\nTrace parsing failed: {exc}\n"
-                    result = "unexpected"
-            counts[result] += 1
-            updates = sum(event["name"] == "terminal.updated" for event in trace)
-            print(f"Round {round_no}: {result}, {updates} worker updates", flush=True)
-            index.write(f"{round_no}\t{result}\t{updates}\n")
-            index.flush()
-            if counts[result] == 1:
-                (folder / f"{result}.log").write_text(output, encoding="utf-8")
-                for line in output.splitlines():
-                    if ASSERTION in line or "Trace parsing failed:" in line:
-                        print(line, flush=True)
-                diff = "".join(json.dumps(event) + "\n" for event in trace)
-                (folder / f"{result}.diff.jsonl").write_text(diff, encoding="utf-8")
-                print(diff, end="", flush=True)
-            if counts["passing"] and counts["duplicate"]:
-                break
-    print(json.dumps(counts), flush=True)
-    return int(not (counts["passing"] or counts["duplicate"]) or counts["unexpected"] > 0)
+    run = subprocess.run(
+        [binary, CASE, "--exact", "--nocapture"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=dict(os.environ, ADE_1071_TRACE="1"),
+        timeout=60,
+        check=False,
+    )
+    output = run.stdout
+    (folder / "case.log").write_text(output, encoding="utf-8")
+    for line in output.splitlines():
+        if not line.startswith(PREFIX):
+            print(line, flush=True)
+    trace = journal(output)
+    diff = "".join(json.dumps(event) + "\n" for event in trace)
+    (folder / "case.diff.jsonl").write_text(diff, encoding="utf-8")
+    print(diff, end="", flush=True)
+
+    before = next(
+        event["ev"]
+        for event in trace
+        if event["limit_goes_on"] is True
+        and event["caller"].endswith("/managed_plan.rs:1282")
+    )
+    after = next(
+        event["ev"]
+        for event in trace
+        if event["ev"] > before
+        and event["limit_goes_on"] is True
+        and event["caller"].endswith("/managed_plan.rs:1510")
+        and any(
+            change["path"] == "/account_move_blocked/skipped"
+            and any(skip.get("client_version") == "too_old" for skip in change["after"])
+            for change in event["changes"]
+        )
+    )
+    assert f"ADE1071_ORDER replay from update {before}" in output
+    if order == "update-first":
+        assert run.returncode == 101
+        assert "no_account.rs:876:5:" in output and ASSERTION in output
+        assert "left: [Bool(true), Bool(true)]" in output
+        assert "right: [Bool(true)]" in output
+        print(f"Updates {before} and {after} before the read: intended failure at :876.")
+    else:
+        assert order == "read-first"
+        assert run.returncode == 0 and "1 passed; 0 failed;" in output
+        assert f"ADE1071_ORDER hold before reply: {after}" in output
+        assert any(
+            line.startswith("ADE1071_ORDER release after reply ")
+            and line.endswith(f": {after}")
+            for line in output.splitlines()
+        )
+        print(f"Update {before} before the read, {after} after its reply: case passed.")
 
 
 if __name__ == "__main__":
-    raise SystemExit(repeat(sys.argv[1], float(sys.argv[2]), Path(sys.argv[3])))
+    exercise(sys.argv[1], Path(sys.argv[2]))

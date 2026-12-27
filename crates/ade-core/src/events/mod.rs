@@ -59,6 +59,7 @@ impl StoppedLimitView {
     }
 }
 
+#[cfg_attr(test, derive(Clone))]
 struct Entry {
     ev: Seq,
     at: Instant,
@@ -169,6 +170,10 @@ struct Outbox {
     inflight: HashSet<u32>,
     next_sub: u32,
     subscriptions: BTreeMap<u32, Subscription>,
+    #[cfg(test)]
+    probe_hold_limit: bool,
+    #[cfg(test)]
+    probe_held_limits: Vec<(u32, Entry)>,
 }
 
 pub(crate) enum Output {
@@ -523,6 +528,11 @@ impl Hub {
             ));
         }
         outbox.push(Output::Response { id, text, written }, &self.limits);
+        #[cfg(test)]
+        for (sub, entry) in std::mem::take(&mut outbox.probe_held_limits) {
+            eprintln!("ADE1071_ORDER release after reply {id}: {}", entry.ev);
+            outbox.event(sub, &entry, &self.epoch, &self.limits);
+        }
         too_large
     }
 
@@ -668,6 +678,22 @@ impl Hub {
                 })
                 .collect();
             for sub in matches {
+                #[cfg(test)]
+                if outbox.probe_hold_limit
+                    && only_limit_change
+                    && let TerminalUpdated { terminal } = &entry.data
+                    && terminal.limit_goes_on == Some(true)
+                    && terminal.account_move_blocked.as_ref().is_some_and(|block| {
+                        block
+                            .skipped
+                            .iter()
+                            .any(|skip| skip.client_version.is_some())
+                    })
+                {
+                    eprintln!("ADE1071_ORDER hold before reply: {}", entry.ev);
+                    outbox.probe_held_limits.push((sub, entry.clone()));
+                    continue;
+                }
                 outbox.event(sub, &entry, &self.epoch, &self.limits);
             }
         }
@@ -726,6 +752,31 @@ impl Hub {
         self.evict(&mut state, Instant::now());
         let head = state.head;
         let start = args.cursor.as_ref().map_or(head, |cursor| cursor.ev);
+        // The exact-case probe replays the real first update, which the live
+        // subscription in this fixture opens too late to see.
+        #[cfg(test)]
+        let probe_order = std::env::var("ADE_1071_ORDER").ok();
+        #[cfg(test)]
+        let probe_replay = probe_order.as_ref().and_then(|_| {
+            if args.cursor.is_some() || args.topics.as_slice() != [Topic::Terminals] {
+                return None;
+            }
+            state.journal.iter().rfind(|entry| {
+                matches!(&entry.data, SubscriptionData::TerminalUpdated { terminal }
+                if terminal.limit_goes_on == Some(true)
+                && terminal.account_move_blocked.as_ref().is_some_and(|block| {
+                    block.skipped.iter().any(|skip| skip.until.is_some())
+                }))
+            })
+        });
+        #[cfg(test)]
+        let start = probe_replay.map_or(start, |entry| {
+            eprintln!("ADE1071_ORDER replay from update {}", entry.ev);
+            entry.ev - 1
+        });
+        #[cfg(test)]
+        let probe_hold_limit =
+            probe_replay.is_some() && probe_order.as_deref() == Some("read-first");
         if args
             .cursor
             .as_ref()
@@ -781,6 +832,10 @@ impl Hub {
             return Ok(());
         }
         outbox.next_sub = sub;
+        #[cfg(test)]
+        {
+            outbox.probe_hold_limit = probe_hold_limit;
+        }
         let filter = Subscription {
             agents: outbox.agents,
             accounts: outbox.accounts,
