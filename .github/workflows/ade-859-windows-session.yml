@@ -1,0 +1,31 @@
+name: ADE-859 Windows interactive session probe
+
+on:
+  push:
+    branches: ["DXVSI/probe-ade-859-windows-session"]
+
+permissions:
+  contents: read
+
+jobs:
+  logoff:
+    name: Observe WM_ENDSESSION at a real logoff
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node scripts/check-public.mjs
+      - name: Build the existing platform fixture
+        run: cargo build --locked -p ade-platform --bin ade-platform-fixture
+      - name: Open a loopback-only session and log off its test user
+        shell: pwsh
+        run: ./scripts/ci/probes/ade-859-windows-session.ps1 -Fixture ./target/debug/ade-platform-fixture.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-859-windows-session
+          path: ${{ runner.temp }}/ade-859-diagnostics/
+          if-no-files-found: ignore
