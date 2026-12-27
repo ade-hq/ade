@@ -112,10 +112,7 @@ pub(super) fn recover(service: &Service, store: &Mutex<Store>) -> Result<(), Sto
         }
     }
     service.clean_account_key_entries(store)?;
-    let accounts = store.lock().expect("store poisoned").accounts()?;
-    for row in accounts.into_iter().filter(|row| row.account.key.is_some()) {
-        service.refresh_account_key(store, &row.account.id)?;
-    }
+    service.refresh_startup_keys(store)?;
     Ok(())
 }
 

@@ -7,10 +7,14 @@ mod service_helpers;
 use std::{
     ffi::OsStr,
     fs,
-    io::{BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Write},
     net::TcpListener,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -19,10 +23,11 @@ use ade_core::supervisor::run_with_account_key_vendor;
 use ade_platform::{
     BaseEnvironment, Environment, Interaction, IpcStream, Platform, PlatformError, SecretKey,
     SecretList, SecretStore, SecretStoreState, SecretValue, ShellInfo, Shells,
-    fake::{FakeConfig, FakeHandle, platform},
+    fake::{FakeConfig, FakeHandle, PromptAnswer, platform},
 };
 use serde_json::{Value, json};
 use service_helpers::{Core, hello};
+use tracing::level_filters::LevelFilter;
 use url::Url;
 use uuid::Uuid;
 
@@ -191,6 +196,7 @@ struct HoldDeletion {
     store: Arc<dyn SecretStore>,
     held: Mutex<Option<SecretKey>>,
     wait: Option<(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>)>,
+    reads: AtomicUsize,
 }
 
 impl SecretStore for HoldDeletion {
@@ -203,6 +209,9 @@ impl SecretStore for HoldDeletion {
         key: &SecretKey,
         interaction: Interaction,
     ) -> Result<Option<SecretValue>, PlatformError> {
+        if key.account.starts_with("account-key:") {
+            self.reads.fetch_add(1, Ordering::Relaxed);
+        }
         self.store.get(key, interaction)
     }
 
@@ -245,6 +254,7 @@ fn replacement_does_not_succeed_until_the_previous_entry_is_deleted() {
         store: platform.secrets.clone(),
         held: Mutex::new(None),
         wait: None,
+        reads: AtomicUsize::new(0),
     });
     platform.secrets = store.clone();
     let (mut core, _, mut stream) = serve(platform, machine, &vendor);
@@ -319,6 +329,7 @@ fn a_waiting_key_store_leaves_the_project_list_available() {
         store: platform.secrets.clone(),
         held: Mutex::new(None),
         wait: Some((entered, Mutex::new(release))),
+        reads: AtomicUsize::new(0),
     });
     platform.secrets = store.clone();
     let (mut core, _, mut removing) = serve(platform, machine, &vendor);
@@ -351,6 +362,306 @@ fn a_waiting_key_store_leaves_the_project_list_available() {
         elapsed < Duration::from_secs(2),
         "project.list waited for the system key store"
     );
+}
+
+#[derive(Clone, Default)]
+struct WireLog(Arc<Mutex<Vec<u8>>>);
+
+impl Write for WireLog {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_cancelled_save_leaves_no_submitted_key_and_the_previous_key_still_works() {
+    let log = WireLog::default();
+    let writer = log.clone();
+    tracing::subscriber::set_global_default(ade_core::log::subscriber(
+        LevelFilter::TRACE,
+        move || writer.clone(),
+    ))
+    .unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let old = synthetic_key();
+    let new_account = synthetic_key();
+    let replacement = synthetic_key();
+    let vendor = Vendor::start(vec![
+        (&new_account, 200),
+        (&old, 200),
+        (&replacement, 200),
+        (&old, 200),
+    ]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    machine.set_faults(|faults| faults.secrets.prompt = PromptAnswer::Dismiss);
+    machine.lock_secrets(true);
+    let refused_add = write(
+        &core,
+        &mut *stream,
+        "account.key_add",
+        Uuid::now_v7(),
+        json!({"client": "claude_code", "key": new_account}),
+    );
+    assert_eq!(refused_add["error"]["details"]["reason"], "store_locked");
+    machine.lock_secrets(false);
+    let vault = machine.another_instance().secrets;
+    let owned_entries = || {
+        vault
+            .list(Interaction::NotAllowed)
+            .unwrap()
+            .keys
+            .into_iter()
+            .filter(|name| name.account.starts_with("account-key:"))
+            .collect::<Vec<_>>()
+    };
+    assert!(owned_entries().is_empty());
+    let listed = core.request(
+        &mut *stream,
+        3,
+        "account.list",
+        json!({"client": "claude_code"}),
+    );
+    assert!(listed["result"]["accounts"].as_array().unwrap().is_empty());
+
+    let (old_op, id) = add(&core, &mut *stream, &old);
+    machine.lock_secrets(true);
+    let refused_replace = write(
+        &core,
+        &mut *stream,
+        "account.key_replace",
+        Uuid::now_v7(),
+        json!({"account_id": id, "key": replacement}),
+    );
+    assert_eq!(
+        refused_replace["error"]["details"]["reason"],
+        "store_locked"
+    );
+    machine.lock_secrets(false);
+    let name = SecretKey {
+        account: format!("account-key:{}:{old_op}", id.as_str().unwrap()),
+    };
+    assert_eq!(owned_entries(), [name]);
+    let checked = core.request(
+        &mut *stream,
+        4,
+        "account.key_check",
+        json!({"account_id": id}),
+    );
+    assert_eq!(
+        checked["result"]["key"]["state"], "stored",
+        "the original key must still check"
+    );
+    let database = core.client.paths.dirs().state.join("ade.sqlite3");
+    core.stop(&mut *stream);
+    vendor.finish();
+
+    let captured = log.0.lock().unwrap();
+    let saved = fs::read(database).unwrap();
+    for unsaved in [&new_account, &replacement] {
+        for bytes in [captured.as_slice(), saved.as_slice()] {
+            assert!(
+                !bytes
+                    .windows(unsaved.len())
+                    .any(|part| part == unsaved.as_bytes()),
+                "the cancelled save left the submitted key in a log or the store"
+            );
+        }
+    }
+    let log = String::from_utf8_lossy(&captured);
+    assert!(log.contains("account.key_add") && log.contains("account.key_replace"));
+}
+
+#[test]
+fn a_cancelled_delete_keeps_the_account_and_its_key() {
+    let root = tempfile::tempdir().unwrap();
+    let stand_in = synthetic_key();
+    let vendor = Vendor::start(vec![(&stand_in, 200)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let (op, id) = add(&core, &mut *stream, &stand_in);
+    machine.set_faults(|faults| faults.secrets.prompt = PromptAnswer::Dismiss);
+    machine.lock_secrets(true);
+    for operation in ["account.key_remove", "account.remove"] {
+        let refused = write(
+            &core,
+            &mut *stream,
+            operation,
+            Uuid::now_v7(),
+            json!({"account_id": id}),
+        );
+        assert_eq!(refused["error"]["details"]["reason"], "store_locked");
+        let list = core.request(
+            &mut *stream,
+            3,
+            "account.list",
+            json!({"client": "claude_code"}),
+        );
+        assert_eq!(
+            list["result"]["accounts"][0]["id"], id,
+            "a cancelled deletion must keep the account"
+        );
+    }
+    machine.lock_secrets(false);
+    let slot = SecretKey {
+        account: format!("account-key:{}:{op}", id.as_str().unwrap()),
+    };
+    assert!(
+        machine
+            .another_instance()
+            .secrets
+            .get(&slot, Interaction::NotAllowed)
+            .unwrap()
+            .is_some()
+    );
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn deletion_refusal_names_the_first_key_holder_and_counts_the_rest() {
+    let root = tempfile::tempdir().unwrap();
+    let stand_in = synthetic_key();
+    let vendor = Vendor::start(vec![(&stand_in, 200)]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+    let (_, id) = add(&core, &mut *stream, &stand_in);
+    let database = core.client.paths.dirs().state.join("ade.sqlite3");
+    let connection = Connection::open(database).unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO projects
+               (id,key,name,path,canonical_path,file_id,common_dir,common_dir_file_id,state,added_at,updated_at)
+             VALUES ('p','project','Project','/fixture/project','/fixture/project',
+                     '12:1','/fixture/project/.git','12:2','ok',1,1);
+             INSERT INTO roles (id,project_id,key,title,client,state,created_at,updated_at)
+             VALUES ('r','p','worker','Worker','claude_code','running',1,1);
+             INSERT INTO terminals
+               (id,project_id,role_id,title_user,cwd,cwd_canonical,shell_program,shell_args,env_names,
+                cols,rows,state,generation,position,created_at,updated_at)
+             VALUES ('t1','p','r','Agent tab','/fixture/project','/fixture/project','sh','[]','[]',
+                     80,24,'running',1,0,1,1),
+                    ('t2','p',NULL,'Shell tab','/fixture/project','/fixture/project','sh','[]','[]',
+                     80,24,'running',1,1,1,1);",
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO terminal_accounts (terminal_id, client, account_id, resolved_by)
+             VALUES ('t1','claude_code',?1,'role'),('t2','claude_code',?1,'explicit')",
+            [id.as_str().unwrap()],
+        )
+        .unwrap();
+    for operation in ["account.key_remove", "account.remove"] {
+        let refused = write(
+            &core,
+            &mut *stream,
+            operation,
+            Uuid::now_v7(),
+            json!({"account_id": id}),
+        );
+        assert_eq!(refused["error"]["code"], "account_unusable");
+        assert_eq!(
+            refused["error"]["details"],
+            json!({
+                "account_id": id,
+                "reason": "key_in_use",
+                "holder": {"kind": "role", "name": "Worker", "project": "Project"},
+                "other_holders": 1
+            }),
+            "only the first holder's name and the count belong in the refusal"
+        );
+    }
+    connection
+        .execute("UPDATE terminals SET state = 'exited' WHERE id = 't1'", [])
+        .unwrap();
+    let refused = write(
+        &core,
+        &mut *stream,
+        "account.key_remove",
+        Uuid::now_v7(),
+        json!({"account_id": id}),
+    );
+    assert_eq!(
+        refused["error"]["details"]["holder"],
+        json!({"kind": "terminal", "name": "Shell tab"})
+    );
+    assert_eq!(refused["error"]["details"]["other_holders"], 0);
+    connection
+        .execute("UPDATE terminals SET title_user = NULL WHERE id = 't2'", [])
+        .unwrap();
+    let refused = write(
+        &core,
+        &mut *stream,
+        "account.key_remove",
+        Uuid::now_v7(),
+        json!({"account_id": id}),
+    );
+    assert_eq!(refused["error"]["details"]["reason"], "key_in_use");
+    assert_eq!(
+        refused["error"]["details"]["holder"],
+        serde_json::Value::Null
+    );
+    drop(connection);
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn a_locked_store_is_asked_once_on_startup_for_all_owned_keys() {
+    let root = tempfile::tempdir().unwrap();
+    let first = synthetic_key();
+    let second = synthetic_key();
+    let vendor = Vendor::start(vec![(&first, 200), (&second, 200)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let _ = add(&core, &mut *stream, &first);
+    let (_, id) = add(&core, &mut *stream, &second);
+    core.stop(&mut *stream);
+    drop(core);
+    machine.lock_secrets(true);
+    let mut platform = machine.another_instance();
+    let store = Arc::new(HoldDeletion {
+        store: platform.secrets.clone(),
+        held: Mutex::new(None),
+        wait: None,
+        reads: AtomicUsize::new(0),
+    });
+    platform.secrets = store.clone();
+    let (mut restarted, machine, mut stream) = serve(platform, machine, &vendor);
+    let listed = restarted.request(
+        &mut *stream,
+        3,
+        "account.list",
+        json!({"client": "claude_code"}),
+    );
+    let accounts = listed["result"]["accounts"].as_array().unwrap();
+    assert_eq!(accounts.len(), 2);
+    assert!(
+        accounts
+            .iter()
+            .all(|account| account["key"]["state"] == "locked")
+    );
+    assert_eq!(
+        store.reads.load(Ordering::Relaxed),
+        1,
+        "startup must stop on the first locked key"
+    );
+    let start = restarted.request(
+        &mut *stream,
+        4,
+        "account.resolve",
+        json!({"client": "claude_code", "account_id": id}),
+    );
+    assert_eq!(start["error"]["details"]["reason"], "key_locked");
+    assert_eq!(
+        machine.prompts_shown(),
+        0,
+        "no key check for startup or resolution may prompt"
+    );
+    restarted.stop(&mut *stream);
+    vendor.finish();
 }
 
 #[test]

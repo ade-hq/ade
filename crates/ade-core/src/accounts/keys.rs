@@ -34,6 +34,32 @@ use crate::{
 
 const RETIRING_KEY: &str = "retiring_previous_key";
 
+pub(super) fn require_idle_key(store: &Store, id: &str) -> Result<()> {
+    let terminals = store.account_live_terminals(id).map_err(store_error)?;
+    let Some(terminal) = terminals.first() else {
+        return Ok(());
+    };
+    let (is_role, names) = store.account_terminal_name(terminal).map_err(store_error)?;
+    let holder = match (is_role, names.name, names.project) {
+        (true, Some(name), Some(project)) => {
+            json!({"kind": "role", "name": name, "project": project})
+        }
+        (false, Some(name), _) => json!({"kind": "terminal", "name": name}),
+        _ => serde_json::Value::Null,
+    };
+    Err(error(
+        ErrorCode::AccountUnusable,
+        "A terminal still uses this key",
+        false,
+        json!({
+            "account_id": id,
+            "reason": "key_in_use",
+            "holder": holder,
+            "other_holders": terminals.len() - 1
+        }),
+    ))
+}
+
 #[derive(Deserialize, Serialize)]
 struct KeyReplacement {
     previous_slot: Option<Uuid>,
@@ -97,6 +123,7 @@ impl Service {
                 .seen
                 .get(&row.account.id)
             && key.slot == Some(*slot)
+            && *state != AccountKeyState::Stored
         {
             key.state = *state;
         }
@@ -156,12 +183,7 @@ impl Service {
             }
             access.seen.get(id).copied()
         };
-        let state = match self.read_owned_key(id, Some(slot), Interaction::NotAllowed) {
-            Ok(Some(_)) => key.state,
-            Ok(None) => AccountKeyState::Missing,
-            Err(KeyStoreError::Rejected) => AccountKeyState::Rejected,
-            Err(KeyStoreError::Locked | KeyStoreError::Unavailable) => AccountKeyState::Locked,
-        };
+        let state = self.probe_key_access(id, slot);
         let store = store.lock().expect("store poisoned");
         if store.account(id)?.and_then(|row| row.account.key).as_ref() == Some(&key) {
             let mut access = self
@@ -174,6 +196,41 @@ impl Service {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn refresh_startup_keys(
+        &self,
+        store: &Mutex<Store>,
+    ) -> std::result::Result<(), StoreError> {
+        let accounts = store.lock().expect("store poisoned").accounts()?;
+        let mut locked = false;
+        for row in accounts {
+            let Some(key) = row
+                .account
+                .key
+                .filter(|key| key.state != AccountKeyState::Missing)
+            else {
+                continue;
+            };
+            let Some(slot) = key.slot else { continue };
+            let state = if locked {
+                AccountKeyState::Locked
+            } else {
+                self.probe_key_access(&row.account.id, slot)
+            };
+            locked |= state == AccountKeyState::Locked;
+            self.remember_key_access(&row.account.id, slot, state);
+        }
+        Ok(())
+    }
+
+    fn probe_key_access(&self, id: &str, slot: Uuid) -> AccountKeyState {
+        match self.read_owned_key(id, Some(slot), Interaction::NotAllowed) {
+            Ok(Some(_)) => AccountKeyState::Stored,
+            Ok(None) => AccountKeyState::Missing,
+            Err(KeyStoreError::Rejected) => AccountKeyState::Rejected,
+            Err(KeyStoreError::Locked | KeyStoreError::Unavailable) => AccountKeyState::Locked,
+        }
     }
 
     pub(crate) fn key_for_launch(&self, row: &AccountRecord) -> Result<SecretValue> {
@@ -534,16 +591,6 @@ impl Service {
         let handle = self.store_handle().ok_or_else(internal)?;
         let receipt = scoped(receipt, id);
         let progress = progress();
-        let require_idle = |store: &Store| -> Result<()> {
-            if !store
-                .account_live_terminals(id)
-                .map_err(store_error)?
-                .is_empty()
-            {
-                return Err(unusable(id, "key_in_use"));
-            }
-            Ok(())
-        };
         let (row, _removal) = {
             let mut store = handle.lock().expect("store poisoned");
             let _pass = self
@@ -555,7 +602,7 @@ impl Service {
                 return Ok(replayed);
             }
             let row = get_key_account(&store, id)?;
-            require_idle(&store)?;
+            require_idle_key(&store, id)?;
             if let Some(replayed) = receipt.admit(&mut store, &progress, &[])? {
                 return Ok(replayed);
             }
@@ -564,7 +611,7 @@ impl Service {
         let deleted = self.delete_owned_key_entries(&row);
         let mut store = handle.lock().expect("store poisoned");
         let mut row = match deleted.and_then(|()| {
-            require_idle(&store)?;
+            require_idle_key(&store, id)?;
             get_key_account(&store, id)
         }) {
             Ok(row) => row,

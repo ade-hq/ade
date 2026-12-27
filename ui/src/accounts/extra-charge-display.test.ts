@@ -1,3 +1,4 @@
+import { flush } from "solid-js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type {
   Common_Account,
@@ -7,8 +8,12 @@ import { language, setLanguage, strings } from "../strings";
 import { programChargeLine } from "./extra-charges";
 
 const priorLanguage = language();
-beforeEach(() => setLanguage("en"));
-afterEach(() => setLanguage(priorLanguage));
+const useLanguage = (value: typeof priorLanguage) => {
+  setLanguage(value);
+  flush();
+};
+beforeEach(() => useLanguage("en"));
+afterEach(() => useLanguage(priorLanguage));
 
 const checkedAt = new Date(2025, 11, 17, 14, 5).toISOString();
 const account = (
@@ -76,7 +81,7 @@ test("a failed check keeps the last answer and its time and says that the check 
 });
 
 test("the Russian line distinguishes a failed check from the last answer", () => {
-  setLanguage("ru");
+  useLanguage("ru");
   expect(
     programChargeLine(
       account({
@@ -94,7 +99,7 @@ test("the Russian line distinguishes a failed check from the last answer", () =>
 test.each(["en", "ru"] as const)(
   "%s puts a preposition before today's time and the date first on another day",
   (locale) => {
-    setLanguage(locale);
+    useLanguage(locale);
     const today = new Date();
     today.setHours(14, 5, 0, 0);
     const isoToday = today.toISOString();

@@ -112,6 +112,11 @@ fn changed(service: &Service) -> AccountRecord {
     row.account.overage = AccountOverage::Possible;
     row.account.projection = Projection::Ade;
     row.file_id = different_id();
+    row.charges.reconcile(
+        &mut row.account,
+        now(),
+        crate::accounts::extra_usage::DEFAULT_FRESH_MS,
+    );
     store_row(service, &row);
     row
 }

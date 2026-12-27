@@ -700,21 +700,30 @@ impl Store {
     pub(crate) fn account_live_agents(&self, id: &str) -> Result<Vec<OwnSkillsAgent>, StoreError> {
         self.account_live_terminals(id)?
             .iter()
-            .map(|terminal| {
-                Ok(self.connection.query_row(
-                    "SELECT COALESCE(r.legacy_title, r.title, t.title_user) AS name, p.name AS project
-                     FROM terminals t LEFT JOIN roles r ON r.id = t.role_id
-                     LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ?1",
-                    [terminal],
-                    |row| {
-                        Ok(OwnSkillsAgent {
-                            name: row.get("name")?,
-                            project: row.get("project")?,
-                        })
-                    },
-                )?)
-            })
+            .map(|terminal| self.account_terminal_name(terminal).map(|(_, name)| name))
             .collect()
+    }
+
+    pub(crate) fn account_terminal_name(
+        &self,
+        terminal: &str,
+    ) -> Result<(bool, OwnSkillsAgent), StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT COALESCE(r.legacy_title, r.title, t.title_user) AS name, p.name AS project,
+                    t.role_id IS NOT NULL AS is_role
+             FROM terminals t LEFT JOIN roles r ON r.id = t.role_id
+             LEFT JOIN projects p ON p.id = t.project_id WHERE t.id = ?1",
+            [terminal],
+            |row| {
+                Ok((
+                    row.get("is_role")?,
+                    OwnSkillsAgent {
+                        name: row.get("name")?,
+                        project: row.get("project")?,
+                    },
+                ))
+            },
+        )?)
     }
 
     pub(crate) fn history_session_account(

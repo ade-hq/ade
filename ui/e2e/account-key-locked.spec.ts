@@ -1,0 +1,211 @@
+import { expect, test, type Page } from "@playwright/test";
+import { accounts, addControlCore, keyAccount } from "./support/control-core";
+
+type KeyOperation = "account.key_add" | "account.key_remove";
+
+type Refusal = { code: "key_unusable" | "account_unusable"; details: object };
+
+async function refuseKeyOperation(
+  page: Page,
+  operation: KeyOperation,
+  refusal: Refusal,
+) {
+  await page.addInitScript(
+    ({ operation, refusal }) => {
+      type Bridge = {
+        invoke: (command: string, args: unknown) => Promise<unknown>;
+        transformCallback: (callback: (frame: unknown) => void) => number;
+      };
+      const decoder = new TextDecoder();
+      const encoder = new TextEncoder();
+      let requestId: number | undefined;
+      let bridge: Bridge | undefined;
+      const existing = (window as unknown as { __TAURI_INTERNALS__?: Bridge })
+        .__TAURI_INTERNALS__;
+      localStorage.setItem("ade.ui.language.v1", "en");
+      Object.defineProperty(window, "__TAURI_INTERNALS__", {
+        configurable: true,
+        get: () => bridge,
+        set: (source: Bridge) => {
+          bridge = {
+            ...source,
+            invoke(command, args) {
+              if (command === "core_send") {
+                const frame = JSON.parse(
+                  decoder.decode((args as Uint8Array).subarray(1)),
+                ) as { op?: string; id: number };
+                if (frame.op === operation) requestId = frame.id;
+              }
+              return source.invoke(command, args);
+            },
+            transformCallback(callback) {
+              return source.transformCallback((raw) => {
+                const envelope = raw as { index: number; message: Uint8Array };
+                if (envelope.message?.[0] === 0) {
+                  const frame = JSON.parse(
+                    decoder.decode(envelope.message.subarray(1)),
+                  ) as { t: string; id: number; ev: number };
+                  if (frame.t === "res" && frame.id === requestId) {
+                    const body = encoder.encode(
+                      JSON.stringify({
+                        t: "res",
+                        id: frame.id,
+                        ev: frame.ev,
+                        ok: false,
+                        error: {
+                          code: refusal.code,
+                          message: "The key operation was refused.",
+                          admitted: false,
+                          retryable: true,
+                          details: refusal.details,
+                        },
+                      }),
+                    );
+                    const message = new Uint8Array(body.length + 1);
+                    message.set(body, 1);
+                    callback({ index: envelope.index, message });
+                    return;
+                  }
+                }
+                callback(raw);
+              });
+            },
+          };
+        },
+      });
+      if (existing) Object.assign(window, { __TAURI_INTERNALS__: existing });
+    },
+    { operation, refusal },
+  );
+}
+
+const fixture = accounts.find(({ id }) => id === keyAccount)!;
+const label = "Work OpenAI API";
+
+async function openAccounts(
+  page: Page,
+  operation: KeyOperation,
+  refusal: Refusal = {
+    code: "key_unusable",
+    details: { reason: "store_locked" },
+  },
+) {
+  await refuseKeyOperation(page, operation, refusal);
+  await addControlCore(page, {
+    available: true,
+    approvals: [],
+    sessions: [],
+    consents: [],
+    accounts:
+      operation === "account.key_add"
+        ? []
+        : [
+            {
+              ...fixture,
+              label,
+              key: {
+                state: "stored",
+                added_at: fixture.updated_at,
+                checked_at: fixture.updated_at,
+              },
+            },
+          ],
+    clients: [
+      {
+        client: "codex",
+        installed: true,
+        program: "/usr/bin/codex",
+        version: "0.180.0",
+        home_variable: null,
+        default_home: "~/.codex",
+        multi_account: true,
+        checked_at: fixture.updated_at,
+      },
+    ],
+  });
+  await page.goto("/?section=settings&settings=accounts");
+  return page.locator('[data-client="codex"]');
+}
+
+test("closing a rejected key form clears the submitted value", async ({
+  page,
+}) => {
+  const client = await openAccounts(page, "account.key_add");
+  const open = async () => {
+    const add = client.getByRole("button", {
+      name: "Add API key",
+      exact: true,
+    });
+    if (!(await add.isVisible())) {
+      await client.getByRole("button", { name: "Add a Codex account" }).click();
+    }
+    await add.click();
+  };
+  await open();
+  const field = client.getByLabel("Key", { exact: true });
+  await expect(field).toBeVisible();
+  const input = await field.elementHandle();
+  await input.evaluate((element) => {
+    const field = element as HTMLInputElement;
+    field.value = crypto.randomUUID();
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await client.getByRole("button", { name: "Check", exact: true }).click();
+  await expect(client.getByRole("alert")).toContainText(
+    "The key was not saved: the key store is locked.",
+  );
+  await expect(
+    client.getByRole("button", { name: "Retry", exact: true }),
+  ).toBeVisible();
+  await client.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(field).toHaveCount(0);
+  expect(
+    await input.evaluate(
+      (element) => (element as HTMLInputElement).value === "",
+    ),
+  ).toBe(true);
+  await open();
+  await expect(field).toHaveValue("");
+});
+
+test("a rejected key deletion keeps the account and shows retry", async ({
+  page,
+}) => {
+  const client = await openAccounts(page, "account.key_remove");
+  const details = client.getByRole("button", { name: `Details: ${label}` });
+  await details.click();
+  const key = client.getByRole("region", { name: "Key", exact: true });
+  await key.getByRole("button", { name: "Delete key", exact: true }).click();
+  const confirmation = key.getByRole("form", { name: "Delete key" });
+  await confirmation.getByRole("button", { name: "Delete key" }).click();
+  await expect(key.getByRole("alert")).toContainText(
+    "The key was not deleted: the key store is locked.",
+  );
+  await expect(
+    confirmation.getByRole("button", { name: "Retry" }),
+  ).toBeVisible();
+  await expect(details).toBeVisible();
+  await confirmation.getByRole("button", { name: "Cancel" }).click();
+  await expect(key.getByRole("button", { name: "Delete key" })).toBeVisible();
+});
+
+test("the delete refusal names who is using the key", async ({ page }) => {
+  const client = await openAccounts(page, "account.key_remove", {
+    code: "account_unusable",
+    details: {
+      reason: "key_in_use",
+      holder: { kind: "role", name: "Planner", project: "Studio" },
+      other_holders: 1,
+    },
+  });
+  await client.getByRole("button", { name: `Details: ${label}` }).click();
+  const key = client.getByRole("region", { name: "Key", exact: true });
+  await key.getByRole("button", { name: "Delete key", exact: true }).click();
+  await key
+    .getByRole("form", { name: "Delete key" })
+    .getByRole("button", { name: "Delete key" })
+    .click();
+  await expect(key.getByRole("alert")).toContainText(
+    "Planner, Studio is working on this key, along with 1 more. Stop the agents or close the terminals and try again.",
+  );
+});

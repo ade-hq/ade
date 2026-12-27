@@ -6,6 +6,7 @@ import type { Result } from "../ipc/wire";
 import type { Common_Account } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { AddKey, KeyFacts, keyVendorInfo, type KeyClient } from "./AddKey";
+import { accountErrorText } from "./errors";
 
 const text = strings.accounts.keys;
 
@@ -21,6 +22,7 @@ export function KeyControls(props: {
   const [confirmRemove, setConfirmRemove] = createSignal(false);
   const [removing, setRemoving] = createSignal(false);
   const [checked, setChecked] = createSignal(false);
+  const [waitingForUnlock, setWaitingForUnlock] = createSignal(false);
   const retry = () => {
     const error = action.error();
     return (
@@ -65,6 +67,8 @@ export function KeyControls(props: {
   async function check() {
     const connected = props.core.terminalClient();
     if (!connected || action.running()) return;
+    setWaitingForUnlock(props.account.key?.state === "locked" || retry());
+    setRemoving(false);
     setChecked(false);
     if (
       await action.run(() =>
@@ -81,6 +85,7 @@ export function KeyControls(props: {
   async function remove() {
     const connected = props.core.terminalClient();
     if (!connected || action.running()) return;
+    setWaitingForUnlock(props.account.key?.state === "locked" || retry());
     setRemoving(true);
     const operation = prepareOperation("account.key_remove", {
       account_id: props.account.id,
@@ -94,7 +99,6 @@ export function KeyControls(props: {
       setConfirmRemove(false);
       props.onChanged();
     }
-    setRemoving(false);
   }
 
   return (
@@ -154,6 +158,7 @@ export function KeyControls(props: {
               core={props.core}
               client={props.client}
               accountId={props.account.id}
+              storeLocked={key().state === "locked" || retry()}
               onChanged={props.onChanged}
               onClose={() => setReplace(false)}
             />
@@ -200,7 +205,7 @@ export function KeyControls(props: {
             action={action}
             what={removing() ? text.removing : text.checking}
           />
-          <Show when={action.running()}>
+          <Show when={action.running() && waitingForUnlock()}>
             <p>{text.unlockPrompt}</p>
           </Show>
           <Show when={action.error()}>
@@ -209,14 +214,15 @@ export function KeyControls(props: {
                 error={error()}
                 lineOnly
                 texts={(code, details) => {
-                  if (code !== "key_unusable") return undefined;
+                  if (code !== "key_unusable")
+                    return accountErrorText(code, details);
                   switch (details.reason) {
                     case "rejected":
                       return text.rejected(vendor.name);
                     case "no_permission":
                       return text.noPermission;
                     case "store_locked":
-                      return text.locked;
+                      return removing() ? text.notDeleted : text.notRead;
                     case "store_unavailable":
                       return text.unavailable;
                     default:

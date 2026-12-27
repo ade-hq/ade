@@ -114,6 +114,7 @@ fn send_claude_reply(ctx: &ProcCtx, request: &Value, reply: ClaudeReply) {
     let limits = claude_answers::Limits::recorded(now());
     let (mut answer, kept) = match &reply {
         ClaudeReply::Enabled(value) => recorded_claude_reply(limits, value.clone()),
+        ClaudeReply::Organisation => recorded_claude_reply(limits, json!(false)),
         _ => limits.told(),
     };
     let body = &mut answer["response"]["response"];

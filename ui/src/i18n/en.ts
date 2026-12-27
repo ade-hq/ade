@@ -1088,7 +1088,7 @@ export const en = {
       signed_out: "The account is signed out",
       expired: "The account's sign-in has expired",
       key_missing: "The key is missing on this device.",
-      key_locked: "Unlock the system password store to use this key.",
+      key_locked: "The key was not read: the key store is locked.",
       key_removing: "Wait for key removal to finish.",
       key_rejected: "The vendor rejected this key.",
       key_spending_off: "Set a spending limit before starting on this key.",
@@ -6379,7 +6379,7 @@ export const en = {
       openKeys: "Open the keys page",
       billing: "Work on a key is billed separately from your subscription.",
       storage:
-        "adehq keeps the key in this system’s password store. It is never in adehq’s logs or backups.",
+        "adehq keeps the key in the system key store. It is never in adehq’s logs or backups.",
       check: "Check",
       checkAgain: "Check again",
       checkStatus: "Check status",
@@ -6389,13 +6389,13 @@ export const en = {
       chip: {
         stored: "Key checked",
         missing: "Key missing",
-        locked: "Store locked",
+        locked: "Key store locked",
         rejected: "Key rejected",
       },
       state: {
         stored: "Key checked",
         missing: "No key here. Paste it again.",
-        locked: "The system password store is locked.",
+        locked: "The key store is locked.",
         rejected: "The vendor rejected the key.",
       },
       pasteAgain: "Paste the key again",
@@ -6405,7 +6405,7 @@ export const en = {
       removeNote: (vendor: string) =>
         `This deletes the key from adehq. The key still works until you delete it in the ${vendor} console.`,
       checking: "Checking the key…",
-      unlockPrompt: "Unlock the key store in the system window.",
+      unlockPrompt: "Unlock the key store in the system’s window.",
       readOnlyCheck:
         "The check only reads the list of models and starts no agent.",
       cancel: "Cancel",
@@ -6433,9 +6433,20 @@ export const en = {
       noPermission: "This key does not have permission to list models.",
       silent: (vendor: string) =>
         `${vendor} did not answer within 10 seconds. The key is not saved and is still in the field.`,
-      locked: "The key could not be read because the key store is locked.",
-      unavailable:
-        "The system password store is unavailable. Enable it and try again.",
+      notRead: "The key was not read: the key store is locked.",
+      notSaved: "The key was not saved: the key store is locked.",
+      notDeleted: "The key was not deleted: the key store is locked.",
+      inUse:
+        "This key is in use. Stop the agent or close the terminal and try again.",
+      inUseRole: (role: string, project: string, others: number) =>
+        others
+          ? `${role}, ${project} is working on this key, along with ${numbers.format(others)} more. Stop the agents or close the terminals and try again.`
+          : `${role}, ${project} is working on this key. Stop it and try again.`,
+      inUseTerminal: (tab: string, others: number) =>
+        others
+          ? `The key is open in the ${tab} tab and in ${numbers.format(others)} more sessions. Stop the agents or close the terminals and try again.`
+          : `The key is open in the ${tab} tab. Close the terminal and try again.`,
+      unavailable: "The key store is unavailable. Enable it and try again.",
       insecure:
         "Add the key in adehq on your computer. Over the home network it would travel unencrypted.",
       interrupted:
@@ -8527,7 +8538,7 @@ export const en = {
         account_removed: "the account was removed",
         key_spending_off: "the key needs a spending limit",
         key_missing: "the key is missing on this device",
-        key_locked: "the system password store is locked",
+        key_locked: "the key store is locked",
         key_rejected: "the vendor rejected the key",
         metered: "work on this account can cost money",
         sign_in: "the account needs a sign-in",

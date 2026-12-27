@@ -571,7 +571,11 @@ impl Service {
             }
             _ => {}
         }
-        if asks != Asks::Nothing && !request.by_hand && self.extra_charges_need_reading(&row) {
+        if asks != Asks::Nothing
+            && !request.by_hand
+            && (request.client != AccountClient::ClaudeCode || !non_metered(&row))
+            && self.extra_charges_need_reading(&row)
+        {
             let _ = self.read_limits_for_start(id);
             row = get(&handle.lock().expect("store poisoned"), id)?;
         }

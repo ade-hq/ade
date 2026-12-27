@@ -12,6 +12,28 @@ export function accountErrorText(
   details: Parameters<ErrorTexts>[1],
   program?: string,
 ): ReturnType<ErrorTexts> {
+  if (code === "account_unusable" && details.reason === "key_in_use") {
+    const holder = details.holder;
+    const others =
+      typeof details.other_holders === "number" ? details.other_holders : 0;
+    if (
+      holder &&
+      typeof holder === "object" &&
+      "name" in holder &&
+      typeof holder.name === "string" &&
+      "kind" in holder
+    ) {
+      if (holder.kind === "terminal")
+        return text.keys.inUseTerminal(holder.name, others);
+      if (
+        holder.kind === "role" &&
+        "project" in holder &&
+        typeof holder.project === "string"
+      )
+        return text.keys.inUseRole(holder.name, holder.project, others);
+    }
+    return text.keys.inUse;
+  }
   if (code === "invalid_argument" && details.reason === "not_measured")
     return text.unmeasured.notSet;
   if (code === "invalid_argument" && details.reason === "home_fixed")

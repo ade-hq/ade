@@ -857,7 +857,19 @@ function AccountItem(props: {
     await action.run(() => props.actions.setDefault(account().id), "shown");
   }
 
+  const [unlockForRemoval, setUnlockForRemoval] = createSignal(false);
+  const lockedRemoval = () => {
+    const error = action.error();
+    return (
+      account().key &&
+      activity() === "removing" &&
+      error instanceof CoreError &&
+      error.payload.details.reason === "store_locked"
+    );
+  };
+
   async function remove() {
+    setUnlockForRemoval(account().key?.state === "locked" || !!lockedRemoval());
     setConfirming(false);
     answer.pressed();
     setActivity("removing");
@@ -962,9 +974,18 @@ function AccountItem(props: {
         <>
           <ErrorMessage
             error={error()}
-            texts={accountErrorText}
+            texts={(code, details) =>
+              lockedRemoval()
+                ? text.keys.notDeleted
+                : accountErrorText(code, details)
+            }
             place={answer.place}
           />
+          <Show when={lockedRemoval()}>
+            <button type="button" onClick={() => void remove()}>
+              {text.keys.retry}
+            </button>
+          </Show>
           <Show when={installFix(error(), account().client)}>
             {(fix) => (
               <a
@@ -1445,6 +1466,13 @@ function AccountItem(props: {
         </div>
       </Show>
       <Progress action={action} what={text[activity()]} />
+      <Show
+        when={
+          action.running() && activity() === "removing" && unlockForRemoval()
+        }
+      >
+        <p>{text.keys.unlockPrompt}</p>
+      </Show>
       {refusal()}
       <Show when={props.core.terminalClient()} keyed>
         {(connected) => (

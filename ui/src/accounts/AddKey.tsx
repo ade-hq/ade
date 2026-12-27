@@ -88,6 +88,7 @@ export function AddKey(props: {
   core: CoreActions;
   client: KeyClient;
   accountId?: string;
+  storeLocked?: boolean;
   onChanged: () => void;
   onClose: () => void;
 }) {
@@ -95,6 +96,7 @@ export function AddKey(props: {
   const [ready, setReady] = createSignal(false);
   const [checking, setChecking] = createSignal(false);
   const [failure, setFailure] = createSignal<string>();
+  const [lastStoreLocked, setLastStoreLocked] = createSignal(false);
   const [answer, setAnswer] = createSignal<Answer>();
   const [pending, setPending] = createSignal(false);
   const [settled, setSettled] = createSignal(false);
@@ -153,6 +155,7 @@ export function AddKey(props: {
       } else if (cause instanceof CoreError) {
         opId = undefined;
         const reason = cause.payload.details.reason;
+        setLastStoreLocked(reason === "store_locked");
         setFailure(typeof reason === "string" ? reason : "interrupted");
       } else {
         if (!(cause instanceof RequestLost)) opId = undefined;
@@ -181,6 +184,7 @@ export function AddKey(props: {
         const reason = operation.error?.details.reason;
         opId = undefined;
         setPending(false);
+        setLastStoreLocked(reason === "store_locked");
         setFailure(typeof reason === "string" ? reason : "interrupted");
       }
     } catch {
@@ -199,7 +203,7 @@ export function AddKey(props: {
       case "vendor_silent":
         return text.silent(vendor.name);
       case "store_locked":
-        return text.locked;
+        return text.notSaved;
       case "store_unavailable":
         return text.unavailable;
       case "insecure_channel":
@@ -301,7 +305,9 @@ export function AddKey(props: {
           <Show when={checking()}>
             <p role="status">{text.checking}</p>
             <p class="muted">{text.readOnlyCheck}</p>
-            <p>{text.unlockPrompt}</p>
+            <Show when={props.storeLocked || lastStoreLocked()}>
+              <p>{text.unlockPrompt}</p>
+            </Show>
           </Show>
           <Show when={failure()}>
             <p role="alert">{failureText()}</p>
