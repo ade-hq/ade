@@ -5761,6 +5761,16 @@ export const en = {
     list: (parts: readonly string[]) => parts.join(", "),
     moment: (time: string) => moment(time),
     limits: {
+      accountsTitle: "Accounts",
+      periodSpend: "Spend for the period",
+      liveForecast: "Current limits and forecast",
+      currentWithMonth:
+        "Limits and forecasts are current. The period only changes spend.",
+      countedThroughAde: "Spend counts only work through adehq.",
+      noRecordedSpend: "No spend recorded for this period",
+      spendDetails: "Spend by model, role and task kind",
+      matrixTotalsNote:
+        "The matrix total can also include spend from removed accounts and spend without an account.",
       observations: {
         codexCredits: "Codex credits",
         fullResets: "Full resets",
@@ -5793,6 +5803,11 @@ export const en = {
         lasts_until_reset: "Lasts until reset",
         runs_out_before_reset: "Runs out before reset",
         not_enough_data: "Forecast: not enough data",
+        short: {
+          lasts_until_reset: "Lasts until reset",
+          runs_out_before_reset: "Runs out early",
+          not_enough_data: "Not enough data",
+        },
         riskShort: (time: string | null) =>
           time ? `runs out ${at(time)}` : "runs out before reset",
         pace: (rate: number, minutes: number) =>
@@ -5836,6 +5851,8 @@ export const en = {
       reading: "reading…",
       read: "Refresh",
       readLabel: (account: string) => `Refresh limits: ${account}`,
+      agyOpenForRefresh:
+        "No limits. Check that agy is installed and signed in. Open the account, then select Refresh.",
       usedLabel: "used",
       readFailed: "Could not read this account's limits.",
       qwenOpen: "Open Qwen window",

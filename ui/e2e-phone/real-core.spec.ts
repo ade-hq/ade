@@ -251,12 +251,10 @@ PhoneStream.prototype.receive_frame = async function (limit) {
       }
       const menu = page.getByRole("button", { name: text.menu, exact: true });
       await menu.click({ timeout: 20_000 });
-      await page
-        .getByRole("link", { name: text.resources, exact: true })
-        .click();
+      await page.getByRole("link", { name: text.limits, exact: true }).click();
       expect(welcomes[0], "the shell welcome lacks usage").toBeDefined();
       expect(welcomes[0]).not.toContain("usage");
-      const spend = page.locator('[data-usage="spend"] .usage-answer');
+      const spend = page.locator(".usage-period-ledger .usage-answer");
       await expect(
         spend,
         "paired phone renders the usage.spend reply",
@@ -265,8 +263,9 @@ PhoneStream.prototype.receive_frame = async function (limit) {
       await page.screenshot({
         path: info.outputPath(`phone-usage-${locale}-390.png`),
       });
+      await menu.click();
       await page
-        .getByRole("button", { name: text.models, exact: true })
+        .getByRole("link", { name: text.resources, exact: true })
         .click();
       await expect(
         page.locator('[data-usage="models"] .usage-answer'),
@@ -275,7 +274,7 @@ PhoneStream.prototype.receive_frame = async function (limit) {
       await menu.click();
       await page.getByRole("link", { name: text.limits, exact: true }).click();
       await expect(
-        page.locator('[data-usage="limits"] .usage-answer'),
+        page.locator('[data-usage="limits"] > .usage-answer'),
         "paired phone renders the usage.limits reply",
       ).toBeVisible();
 
@@ -284,7 +283,7 @@ PhoneStream.prototype.receive_frame = async function (limit) {
       if (locale === "en" && info.project.name === "webkit") {
         await menu.click();
         await page
-          .getByRole("link", { name: text.resources, exact: true })
+          .getByRole("link", { name: text.limits, exact: true })
           .click();
         await expect(spend).toBeVisible();
         for (const width of [1024, 1200, 1440]) {

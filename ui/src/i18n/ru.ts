@@ -5809,6 +5809,16 @@ export const ru: typeof en = {
     list: (parts: readonly string[]) => parts.join(", "),
     moment: (time: string) => moment(time),
     limits: {
+      accountsTitle: "Аккаунты",
+      periodSpend: "Расход за период",
+      liveForecast: "Лимиты сейчас и прогноз",
+      currentWithMonth:
+        "Лимиты и прогноз показаны на сейчас, период меняет только расход.",
+      countedThroughAde: "В расходе учитывается только работа через adehq.",
+      noRecordedSpend: "Записей о расходе за этот период нет",
+      spendDetails: "Расход по моделям, ролям и видам задач",
+      matrixTotalsNote:
+        "В итог матрицы также может входить расход удалённых аккаунтов и расход без аккаунта.",
       observations: {
         codexCredits: "Кредиты Codex",
         fullResets: "Полные сбросы",
@@ -5841,6 +5851,11 @@ export const ru: typeof en = {
         lasts_until_reset: "Хватит до сброса",
         runs_out_before_reset: "Исчерпается до сброса",
         not_enough_data: "Прогноз: мало данных",
+        short: {
+          lasts_until_reset: "Хватит до сброса",
+          runs_out_before_reset: "Кончится раньше",
+          not_enough_data: "Мало данных",
+        },
         riskShort: (time: string | null) =>
           time ? `кончится ${at(time)}` : "кончится до сброса",
         pace: (rate: number, minutes: number) =>
@@ -5884,6 +5899,8 @@ export const ru: typeof en = {
       reading: "читаю…",
       read: "Обновить",
       readLabel: (account: string) => `Обновить лимиты: ${account}`,
+      agyOpenForRefresh:
+        "Лимитов нет. Проверьте установку agy и вход. Откройте аккаунт и нажмите «Обновить».",
       usedLabel: "занято",
       readFailed: "Не удалось прочитать лимиты этого аккаунта.",
       qwenOpen: "Открыть окно Qwen",

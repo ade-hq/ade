@@ -28,6 +28,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
           team: "Агенты",
           terminals: "Терминалы",
           modelRanking: "Рейтинг моделей",
+          emptySpend: "Расхода нет",
           settings: "Настройки",
           pm: "PM",
           holder: "Сейчас у",
@@ -40,6 +41,7 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
           team: "Agents",
           terminals: "Terminals",
           modelRanking: "Model ranking",
+          emptySpend: "No usage",
           settings: "Settings",
           pm: "PM",
           holder: "Currently with",
@@ -566,20 +568,19 @@ globalThis.ADE_E2E_DISPLAY_PASS = async ({
     `[data-account]:has([title="${longAccount}"])`,
     { scroll: true },
   );
-  await open("resources");
   await requireView(".usage [data-usage-row]");
-  await capture("full-spend", '.usage[data-usage="spend"]');
+  await capture("full-spend", ".usage-period-ledger .usage-answer");
   usageScope(null, "matrix");
   await requireView(".usage-matrix tbody tr");
-  await capture("worst-spend", '.usage[data-usage="spend"]');
+  await capture("worst-spend", ".usage-period-ledger");
   usageScope(fixture.emptyId);
   await requireText(".usage-scope", fixture.empty);
-  await capture("empty-spend", '.usage[data-usage="spend"] .section-empty', {
+  await requireText(".usage-period-ledger .usage-answer p", labels.emptySpend);
+  await capture("empty-spend", ".usage-period-ledger .usage-answer", {
     scroll: true,
   });
-  (
-    await requireText(".usage-resource-choice button", labels.modelRanking)
-  ).click();
+  await open("resources");
+  usageScope(fixture.emptyId);
   await capture("empty-models", '.usage[data-usage="models"] .section-empty', {
     scroll: true,
   });

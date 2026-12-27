@@ -1497,6 +1497,15 @@
     all(`tr[data-${kind}]`, usageView() ?? document).find(
       (row) => shown(row) && text(row.querySelector(".usage-name")) === name,
     );
+  const usageLink = async (label) => {
+    (
+      await until(label, () =>
+        all("a", usageView() ?? document).find(
+          (link) => shown(link) && text(link) === label,
+        ),
+      )
+    ).click();
+  };
   const usageChoice = (group) =>
     all(".usage-choice", usageView() ?? document).find(
       (item) => item.getAttribute("aria-label") === group,
@@ -1564,7 +1573,8 @@
     await check(
       "«Расход» has the single agent's tokens by project",
       async () => {
-        await open("resources");
+        await open("limits");
+        await usageLink("Расход по моделям, ролям и видам задач");
         await until("beta in «Расход»", () => usageRow("row", "beta"));
         await press("30 д", usageChoice("Период"));
         await press("По моделям", usageChoice("Разбивка"));
@@ -1585,7 +1595,7 @@
       },
     );
     await check("«Рейтинг моделей» and «Нагрузка» open", async () => {
-      await press("Рейтинг моделей", usageChoice("Что показать"));
+      await usageLink("Рейтинг моделей");
       await until(`${usageModel} in «Рейтинг моделей»`, () =>
         usageRow("model", usageModel),
       );
@@ -1617,6 +1627,7 @@
           : null,
       );
       await press("24 ч", usageChoice("Период"));
+      await usageLink("Расход по моделям, ролям и видам задач");
       await press("По ролям", usageChoice("Разбивка"));
       await until("a role of beta", () =>
         usageView()?.querySelector('tr[data-row^="role:"]'),
@@ -1625,7 +1636,7 @@
     await check(
       "«Рейтинг моделей» keeps the scope and the period",
       async () => {
-        await press("Рейтинг моделей", usageChoice("Что показать"));
+        await usageLink("Рейтинг моделей");
         await until(`${usageModel} of beta`, () =>
           usageRow("model", usageModel),
         );
@@ -1679,7 +1690,12 @@
         const wanted = [search, "Рейтинг моделей", "24 ч", "beta"];
         if (found.join() !== wanted.join())
           throw new Error(`after the reload: ${found.join(", ")}`);
-        await press("Расход", usageChoice("Что показать"));
+        const spend = new URL(location.href);
+        spend.searchParams.set("section", "limits");
+        spend.searchParams.delete("view");
+        spend.searchParams.set("by", "role");
+        history.pushState(null, "", spend);
+        window.dispatchEvent(new PopStateEvent("popstate"));
         await until("a role of beta again", () =>
           usageView()?.querySelector('tr[data-row^="role:"]'),
         );
