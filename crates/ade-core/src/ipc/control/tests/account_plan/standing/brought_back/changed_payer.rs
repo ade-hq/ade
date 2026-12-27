@@ -45,7 +45,9 @@ pub(super) async fn some_looks() {
 }
 
 async fn person_writes(owner: &mut Client, role: &Role, text: &str) {
-    let message = json!({"kind": "submit", "id": Uuid::now_v7().to_string(), "text": text});
+    // The core takes only a random id here.
+    let id = "8d3f2f1e-4c5b-4a6d-9e7f-0a1b2c3d4e01";
+    let message = json!({"kind": "submit", "id": id, "text": text});
     let args = json!({"terminal_id": role.terminal["id"],
         "expect_generation": role.terminal["generation"], "action": message});
     ok(&owner.req("dialogue.turn", args).await);
