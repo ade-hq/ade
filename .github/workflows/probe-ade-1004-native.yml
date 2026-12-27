@@ -1,0 +1,77 @@
+name: ADE-1004 reopened window on Windows and macOS
+
+# On the probe branch only, never merged. The same cases are green on Linux.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1004-next-native"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  native:
+    name: Probe ${{ matrix.system }}
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {system: Windows, runner: windows-2025}
+          - {system: macOS, runner: macos-15}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Put the files of the Windows tests on drive D
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Run the cases of the reopened window
+        timeout-minutes: 50
+        run: |
+          failed=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --no-fail-fast --lib -- \
+            unpressed::reopened:: account_plan::window_close:: the_restore_of_the_window_looks \
+            the_restored_summary_says store::closing:: a_close_beside_a_silent_client \
+            an_answer_after_the_passes an_answer_too_late_for_a_stop a_question_that_stays_silent a_stop_waits_for_a_question \
+            a_late_client_answer_during_an_orderly_stop --nocapture || failed=1
+          echo "=== the window's side"
+          cargo test --locked -p ade-desktop -- bridge window_close ade_971 || failed=1
+          echo "=== the core's lifetime"
+          cargo test --locked -p ade-platform --no-fail-fast -- lifetime instance guard_phases ade_971 || failed=1
+          exit "$failed"
