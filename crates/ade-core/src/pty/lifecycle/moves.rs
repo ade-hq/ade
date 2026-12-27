@@ -3418,6 +3418,7 @@ pub(super) fn carry_failure(cause: carry::CarryError) -> Failure {
     match cause {
         carry::CarryError::Missing => not_resumable("missing"),
         carry::CarryError::Conflict => unsupported("history_conflict"),
+        carry::CarryError::Changed => not_resumable("changed"),
         carry::CarryError::Io(_) => internal(),
     }
 }
