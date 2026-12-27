@@ -56,6 +56,45 @@ async fn terms(
         .cloned()
 }
 
+fn restart_with_environment(core: &mut Core, entries: &[(&str, &str)]) {
+    assert_eq!(core.lifetime.stop(BOUND).unwrap(), Stopped::Graceful);
+    core.thread.take().unwrap().join().unwrap().unwrap();
+    let bin = core.root.path().canonicalize().unwrap().join("bin");
+    let mut platform = core.machine.another_instance();
+    let mut env = platform.shells.base_environment(false).unwrap().env;
+    for (name, value) in entries {
+        env.set(*name, *value);
+    }
+    platform.shells = Arc::new(FixtureShells {
+        delegate: platform.shells,
+        git: Some((bin.join("git"), env)),
+        refresh_pause: None,
+    });
+    let (service, thread) = Core::serve(
+        platform,
+        &bin,
+        core.program_files.as_deref(),
+        core.without_program_files,
+        None,
+    );
+    core.service = service;
+    core.thread = Some(thread);
+}
+
+async fn start_role(owner: &mut Client, project: &str, account: &Account, key: &str) -> Value {
+    owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":project, "role":{"key":key,"title":key},
+                "client":account.client, "account_id":account.id, "cwd":{"kind":"project"},
+                "control":{"set":"worker"},
+            }),
+            Uuid::now_v7(),
+        )
+        .await
+}
+
 fn stand_in(
     core: &Core,
     program: PathBuf,
@@ -90,6 +129,233 @@ fn own_tab(response: &Value, account: &Account) -> Value {
         "{terminal}"
     );
     terminal.clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_and_codex_subscription_roles_and_tabs_remove_the_shell_key() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    restart_with_environment(
+        &mut core,
+        &[
+            ("ANTHROPIC_API_KEY", "fixture-placeholder"),
+            ("CODEX_API_KEY", "fixture-placeholder"),
+        ],
+    );
+    let mut owner = owner(&core).await;
+    let project = core.project("team");
+    for (client, version, variable, key) in [
+        (
+            AccountClient::ClaudeCode,
+            "2.1.341 (Claude Code)\n",
+            "ANTHROPIC_API_KEY",
+            "claude",
+        ),
+        (
+            AccountClient::Codex,
+            "codex-cli 0.177.0\n",
+            "CODEX_API_KEY",
+            "codex",
+        ),
+    ] {
+        let launches = stand_in(
+            &core,
+            core.root.path().join("bin").join(client.program()),
+            version,
+        );
+        let account = Account::register(&core, &mut owner, key, client, false).await;
+        account.reading(&core, 20, now() + FIVE_HOURS);
+        let preview = terms(&mut owner, &project, client, &account.id)
+            .await
+            .unwrap();
+        assert!(preview["route"].is_null(), "{preview}");
+        assert_ne!(preview["payer"], "key", "{preview}");
+        own_tab(
+            &start(&mut owner, &project, client, &account.id, None).await,
+            &account,
+        );
+        let (terminal_env, _) = launches.recv_timeout(BOUND).unwrap();
+        assert!(terminal_env.get(OsStr::new(variable)).is_none());
+        let role = start_role(&mut owner, &project, &account, key).await;
+        assert_account(ok(&role), &account);
+        let (role_env, _) = launches.recv_timeout(BOUND).unwrap();
+        assert!(role_env.get(OsStr::new(variable)).is_none());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn qwen_subscription_roles_and_tabs_override_a_different_provider_in_settings() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = owner(&core).await;
+    let project = core.project("team");
+    let client = AccountClient::QwenCode;
+    let launches = stand_in(&core, core.root.path().join("bin/qwen"), "0.16.0\n");
+    let account = Account::register(&core, &mut owner, "qwen", client, false).await;
+    fs::write(
+        account.home.join("settings.json"),
+        r#"{"security":{"auth":{"selectedType":"openai"}}}"#,
+    )
+    .unwrap();
+    own_tab(
+        &start(&mut owner, &project, client, &account.id, None).await,
+        &account,
+    );
+    let tab = launches.recv_timeout(BOUND).unwrap();
+    let role = start_role(&mut owner, &project, &account, "qwen").await;
+    assert_account(ok(&role), &account);
+    let role = launches.recv_timeout(BOUND).unwrap();
+    for (environment, args) in [tab, role] {
+        assert_eq!(
+            environment.get(OsStr::new("QWEN_HOME")),
+            Some(account.home.as_os_str())
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--auth-type", "qwen-subscription"]),
+            "{args:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_subscription_roles_and_tabs_override_the_owner_payer() {
+    use crate::agents::antigravity::KEY_AND_ADC_VARIABLES;
+
+    let mut core = Core::start(FakeContainment::Cgroup);
+    let entries: Vec<_> = KEY_AND_ADC_VARIABLES
+        .iter()
+        .map(|name| (*name, "fixture-placeholder"))
+        .collect();
+    restart_with_environment(&mut core, &entries);
+    let mut owner = owner(&core).await;
+    let project = core.project("team");
+    let (account, _, _) = agy(&core, &mut owner).await;
+    fs::write(
+        account.home.join("settings.json"),
+        r#"{"modelProvider":"other-provider"}"#,
+    )
+    .unwrap();
+    let owner_home = core.service().platform.paths.home().to_owned();
+    let cloud = owner_home.join(".gemini/config");
+    fs::create_dir_all(&cloud).unwrap();
+    fs::write(
+        cloud.join("config.json"),
+        r#"{"userSettings":{"enableAdc":true}}"#,
+    )
+    .unwrap();
+    let program = core.root.path().join("bin/agy");
+    let (send, launches) = mpsc::channel();
+    let version = Arc::new(AtomicBool::new(true));
+    let supported = version.clone();
+    core.machine.register_program(
+        &program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                let answer: &[u8] = if supported.load(Ordering::Acquire) {
+                    b"1.5.32\n"
+                } else {
+                    b"1.0.0\n"
+                };
+                ctx.write_out(answer).unwrap();
+            } else if ctx
+                .environment()
+                .get(OsStr::new("ADE_TERMINAL_ID"))
+                .is_some()
+            {
+                send.send((ctx.environment().clone(), args)).unwrap();
+            }
+        }),
+    );
+    account.reading(&core, 20, now() + FIVE_HOURS);
+    owner.req("account.detect", json!({})).await;
+    wait("Antigravity's detected version", || {
+        core.service().observed_client_version(account.client)
+    })
+    .await;
+    let preview = terms(&mut owner, &project, account.client, &account.id)
+        .await
+        .unwrap();
+    assert_eq!(preview["payer"], "unknown", "{preview}");
+    own_tab(
+        &start(&mut owner, &project, account.client, &account.id, None).await,
+        &account,
+    );
+    let tab = launches.recv_timeout(BOUND).unwrap();
+    let role = start_role(&mut owner, &project, &account, "agy").await;
+    assert_account(ok(&role), &account);
+    let role = launches.recv_timeout(BOUND).unwrap();
+    for (environment, args) in [tab, role] {
+        for name in KEY_AND_ADC_VARIABLES {
+            assert!(environment.get(OsStr::new(name)).is_none(), "{name}");
+        }
+        let settings = args
+            .windows(2)
+            .find(|pair| pair[0] == "--settings")
+            .unwrap();
+        let settings: Value = serde_json::from_slice(&fs::read(&settings[1]).unwrap()).unwrap();
+        assert_eq!(settings["modelProvider"], "");
+    }
+    version.store(false, Ordering::Release);
+    let tab = owner
+        .mutation(
+            "terminal.create",
+            json!({
+                "cwd":{"kind":"project", "project_id":project},
+                "agent":{"client":account.client,"account_id":account.id,"terms":preview},
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(tab["error"]["details"]["reason"], "billing_route", "{tab}");
+    let role = start_role(&mut owner, &project, &account, "agy-old").await;
+    assert_eq!(
+        role["error"]["details"]["reason"], "billing_route",
+        "{role}"
+    );
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_tab_discloses_its_own_api_address_and_overage() {
+    let mut core = Core::start(FakeContainment::Cgroup);
+    let address = "https://api.example.invalid/v1";
+    restart_with_environment(&mut core, &[("OPENAI_BASE_URL", address)]);
+    let mut owner = owner(&core).await;
+    let project = core.project("team");
+    let client = AccountClient::Codex;
+    let launches = fake_codex(&core);
+    let account = Account::register(&core, &mut owner, "codex", client, false).await;
+    account.reading(&core, 20, now() + FIVE_HOURS);
+    let updated = owner
+        .mutation(
+            "account.update",
+            json!({"account_id":account.id,"overage":"possible"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(ok(&updated)["account"]["overage"], "possible");
+    let terms = terms(&mut owner, &project, client, &account.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        terms,
+        json!({
+            "payer":"unknown", "overage":"possible", "route":{"kind":"way","variable":"OPENAI_BASE_URL"}
+        })
+    );
+    own_tab(
+        &start(&mut owner, &project, client, &account.id, None).await,
+        &account,
+    );
+    let tab = launches.recv_timeout(BOUND).unwrap();
+    let role = start_role(&mut owner, &project, &account, "codex").await;
+    assert_account(ok(&role), &account);
+    let role = launches.recv_timeout(BOUND).unwrap();
+    for launch in [tab, role] {
+        assert_eq!(
+            launch.env.get(OsStr::new("OPENAI_BASE_URL")),
+            Some(OsStr::new(address))
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -341,7 +607,8 @@ async fn without_a_project_plan_a_full_claude_account_starts_a_tab_and_a_role() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_separate_opencode_tab_requires_its_model_and_reuses_its_account() {
-    let core = Core::start(FakeContainment::Cgroup);
+    let mut core = Core::start(FakeContainment::Cgroup);
+    restart_with_environment(&mut core, &[("OPENCODE_CONFIG_CONTENT", " ")]);
     let mut owner = owner(&core).await;
     let project = core.project("team");
     let client = AccountClient::OpenCode2;
@@ -375,6 +642,14 @@ async fn a_separate_opencode_tab_requires_its_model_and_reuses_its_account() {
             env.get(OsStr::new("XDG_CONFIG_HOME")),
             Some(selected.home.join("config").as_os_str())
         );
+        let settings: Value = serde_json::from_str(
+            env.get(OsStr::new("OPENCODE_CONFIG_CONTENT"))
+                .unwrap()
+                .to_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(settings["model"], MODEL);
     };
     check_launch();
     let id = tab["id"].as_str().unwrap();
