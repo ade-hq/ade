@@ -1,0 +1,58 @@
+diff --git a/crates/ade-core/src/accounts/claude_question.rs b/crates/ade-core/src/accounts/claude_question.rs
+index 6bd2d4b40..25fc65722 100644
+--- a/crates/ade-core/src/accounts/claude_question.rs
++++ b/crates/ade-core/src/accounts/claude_question.rs
+@@ -141,7 +141,7 @@ pub(super) fn still_lost(stored: &AccountSignIn, told: AccountSignIn) -> Account
+ /// of a session replaces the stored numbers, but it takes away no proof of the sign-in.
+ pub(crate) struct Proofs {
+     /// Since when this run of the core knows what the clients say. What they named before is
+-    /// forgotten, so numbers that are older prove nothing.
++    /// forgotten, so numbers that are older do not say who pays.
+     since: i64,
+     given: Mutex<HashMap<String, (FileId, i64)>>,
+     logins: Mutex<HashMap<String, (FileId, i64)>>,
+@@ -307,14 +307,22 @@ impl Service {
+         let stored = row.account.limits.as_ref().is_some_and(|reading| {
+             reading.source == LimitSource::ClaudeUsageControl
+                 && reading.age_ms(now()).is_some_and(|age| age <= PROOF_MS)
+-                && parse_limit_timestamp(&reading.read_at)
+-                    .is_some_and(|read| read >= self.accounts.proofs.since)
+         });
+         row.limit_failure.is_none()
+             && row.account.sign_in.state == SignInState::SignedIn
+             && (stored || self.accounts.proofs.given(row).is_some())
+     }
+ 
++    /// The same for a start before which nobody asks who pays: what the client named before this run
++    /// of the core is forgotten, so older numbers do not speak for it.
++    fn proves_who_pays(&self, row: &AccountRecord) -> bool {
++        let since = self.accounts.proofs.since;
++        let read_now = row.account.limits.as_ref().is_some_and(|reading| {
++            parse_limit_timestamp(&reading.read_at).is_some_and(|read| read >= since)
++        });
++        self.claude_proved(row) && (read_now || self.accounts.proofs.given(row).is_some())
++    }
++
+     /// The right to run Claude Code in the folder of `row`. `None` when a client of the core is
+     /// still there after the time a reading may take.
+     pub(super) fn claude_turn(&self, row: &AccountRecord) -> Option<Turn> {
+@@ -781,7 +789,7 @@ impl Service {
+         // the next one would say the same.
+         let told = |row: &AccountRecord| {
+             start == Start::Again
+-                && (self.claude_proved(row) || self.accounts.answers.read(row, |_| ()).is_some())
++                && (self.proves_who_pays(row) || self.accounts.answers.read(row, |_| ()).is_some())
+         };
+         if told(row) {
+             return Ok(Live::SignIn(by_answer(now())));
+@@ -802,7 +810,9 @@ impl Service {
+         if current.file_id == row.file_id && told(&current) {
+             return Ok(Live::SignIn(by_answer(now())));
+         }
+-        let asked = if current.file_id == row.file_id && self.claude_proved(&current) {
++        // These starts ask below who is signed in, so numbers from before this run serve them too.
++        let fresh = start != Start::Again && self.claude_proved(&current);
++        let asked = if current.file_id == row.file_id && fresh {
+             Asked::Said(Some(Said::Fresh), Some(turn))
+         } else {
+             self.ask_claude(row, turn, Ask::Beside, Models::NotAsked)?

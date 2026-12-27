@@ -1,0 +1,28 @@
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/missing_package.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/missing_package.rs
+@@ -70,7 +70,24 @@
+     account: &Account,
+     (terminal, before): (&Value, &Launch),
+ ) {
+-    let next = dialogue.launch();
++    let come = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dialogue.launch()));
++    let next = come.unwrap_or_else(|cause| {
++        for (what, sql) in [
++            ("episode", "SELECT json_array(state, wait_reason, attempts) FROM recovery_episodes"),
++            ("history", "SELECT json_array(kind, reason, account_id) FROM recovery_history ORDER BY seq"),
++            ("reading", "SELECT json_array(account_id, read_at, json_extract(reading, '$.verdict')) FROM account_readings"),
++            ("blocked", "SELECT skipped FROM account_move_blocks"),
++        ] {
++            let db = core.db();
++            let mut rows = db.prepare(sql).unwrap();
++            let rows = rows.query_map([], |row| row.get::<_, String>(0)).unwrap();
++            for row in rows {
++                println!("WHY {what}: {}", row.unwrap());
++            }
++        }
++        println!("WHY the other account is {}", account.id);
++        std::panic::resume_unwind(cause)
++    });
+     assert_resume(&next, account, before);
+     let terminal = json!({"id": terminal["id"], "generation": 2});
+     let _peer = verified_claude(core, &terminal, &next, true).await;
