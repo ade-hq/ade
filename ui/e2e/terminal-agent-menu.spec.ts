@@ -339,6 +339,28 @@ test("the OpenCode tab waits for the person's model", async ({ page }) => {
     ]);
 });
 
+test("Enter cancels a paid terminal restart and returns focus to the tab actions", async ({
+  page,
+}) => {
+  await openMenu(page, { width: 1200, key: true, restart: true });
+  await page.keyboard.press("Escape");
+  const actions = page
+    .locator(".terminal-standalone-menu")
+    .getByRole("button", { name: "More actions", exact: true });
+  await actions.click();
+  await page.getByRole("button", { name: "Start again", exact: true }).click();
+
+  const dialog = page.getByRole("dialog", { name: "Codex" });
+  const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeHidden();
+  await expect(actions).toBeFocused();
+  expect(await controlRequests(page)).not.toContainEqual(
+    expect.objectContaining({ op: "terminal.respawn" }),
+  );
+});
+
 test("the stopped tab and command palette ask again when its saved account reports a key", async ({
   page,
 }) => {
@@ -366,6 +388,9 @@ test("the stopped tab and command palette ask again when its saved account repor
     .click();
   await expect(dialog.getByText(/work costs money/)).toBeVisible();
   expect(await restarts()).toEqual([]);
+  await expect(
+    dialog.getByRole("button", { name: "Cancel", exact: true }),
+  ).toBeFocused();
   await dialog
     .getByRole("button", { name: "Start again", exact: true })
     .click();

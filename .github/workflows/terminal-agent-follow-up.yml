@@ -1,4 +1,4 @@
-name: ADE-1003 launch focus and account copy
+name: ADE-1003 paid terminal restart focus
 
 on:
   push:
@@ -39,7 +39,7 @@ jobs:
       - name: Use the pre-fix dialog for the regression control
         if: matrix.scene == 'prior-focus'
         run: |
-          git restore --source=a6d7ed8171c446b709e597e1a3f8260c3f45cd71 --             ui/src/core/PastSessions.tsx             ui/src/core/ProjectTerminals.tsx             ui/src/core/TerminalAgentPrompt.tsx
+          git restore --source=6c661921a3f8b4dea9455a05c2108bcb278f60b3 -- ui/src/core/ProjectTerminals.tsx ui/src/core/TerminalAgentPrompt.tsx
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.23.0"
@@ -59,7 +59,7 @@ jobs:
         if: matrix.scene == 'prior-focus'
         run: |
           output="$RUNNER_TEMP/terminal-agent-focus-red.log"
-          if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts             --grep 'Enter cancels a fresh paid key launch and returns focus to the terminal menu trigger' |& tee "$output"; then
+          if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=list ui/e2e/terminal-agent-menu.spec.ts             --grep 'Enter cancels a paid terminal restart and returns focus to the tab actions' |& tee "$output"; then
             echo "The previous launch dialog passed the Cancel focus assertion"
             exit 1
           fi
