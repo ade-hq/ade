@@ -15,6 +15,7 @@ export function TerminalAgentPrompt(props: {
   start: (model?: string) => Promise<boolean> | undefined;
   operationError: () => JSX.Element;
   close: () => void;
+  restoreFocus?: () => void;
 }) {
   const heading = createUniqueId();
   const [model, setModel] = createSignal("");
@@ -34,6 +35,12 @@ export function TerminalAgentPrompt(props: {
     (!props.needsModel ||
       /^[a-z\d][\w.:@+[\]-]*\/[\w.:/@+[\]-]+$/i.test(model().trim())) &&
     !props.controls.busy();
+  const paidFresh = () => props.restoreFocus && props.choices.confirmKey;
+  const cancel = () => {
+    const restore = paidFresh() && props.restoreFocus;
+    props.close();
+    if (restore) restore();
+  };
   let dialog: HTMLDialogElement | undefined;
   onSettled(() => {
     if (dialog?.isConnected) dialog.showModal();
@@ -43,7 +50,7 @@ export function TerminalAgentPrompt(props: {
       class="core-dialog terminal-session-dialog"
       aria-labelledby={heading}
       ref={(element) => (dialog = element)}
-      onCancel={props.close}
+      onCancel={cancel}
     >
       <form
         class="core-form"
@@ -71,7 +78,12 @@ export function TerminalAgentPrompt(props: {
           <button type="submit" class="primary" disabled={!ready()}>
             {props.label}
           </button>
-          <button type="button" class="quiet" onClick={props.close}>
+          <button
+            type="button"
+            class="quiet"
+            autofocus={Boolean(paidFresh())}
+            onClick={cancel}
+          >
             {strings.terminal.role.cancel}
           </button>
         </div>
