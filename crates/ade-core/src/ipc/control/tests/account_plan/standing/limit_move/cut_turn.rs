@@ -266,6 +266,27 @@ async fn look_for_return(core: &Core, project: &str) {
         .unwrap();
 }
 
+async fn print_return_delay(owner: &mut Client, project: &str, terminal: &Value, phase: &str) {
+    let response = owner
+        .req("terminal.list", json!({"project_id":project}))
+        .await;
+    let tab = ok(&response)["terminals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tab| tab["id"] == terminal["id"])
+        .unwrap();
+    let delay = &tab["account_return_delay"];
+    let visible = delay["show_at"]
+        .as_str()
+        .and_then(parse_limit_timestamp)
+        .is_some_and(|show_at| show_at <= now());
+    eprintln!(
+        "ADE744 {phase} generation={} visible={visible} account_return_delay={delay}",
+        tab["generation"]
+    );
+}
+
 async fn pack_and_return(observed: Option<&str>, restart: Option<RebootTurn>) {
     let mut core = if restart.is_some() {
         Core::start_fixture(
@@ -589,6 +610,10 @@ async fn pack_and_return(observed: Option<&str>, restart: Option<RebootTurn>) {
             assert!(terminal_generation(&core, &terminal, 3).is_some());
         }
         under_lock(&core, || window_ends(&core, &pair.first, &started, 1));
+        if turn == RebootTurn::Finished {
+            look_for_return(&core, &pair.project).await;
+            print_return_delay(&mut owner, &pair.project, &terminal, "first eligible look").await;
+        }
         if matches!(
             turn,
             RebootTurn::PlanOff | RebootTurn::Typed | RebootTurn::Stopped
@@ -647,6 +672,10 @@ async fn pack_and_return(observed: Option<&str>, restart: Option<RebootTurn>) {
     assert_ne!(returned.session, launched.session);
     let returned_tab = json!({"id":terminal["id"],"generation":return_generation});
     let mut peer = verified_claude(&core, &returned_tab, &returned, false).await;
+    if restart == Some(RebootTurn::Finished) {
+        let mut owner = core.owner().await;
+        print_return_delay(&mut owner, &pair.project, &returned_tab, "after return").await;
+    }
     idle(&core, &mut peer, &returned_tab, &returned).await;
     if restart.is_some() {
         look_for_return(&core, &pair.project).await;
