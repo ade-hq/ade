@@ -1156,6 +1156,7 @@ impl Press {
                     },
                     self.asked.clone(),
                     (!preview).then_some(&mut pressed),
+                    None,
                 ),
             ) {
                 Ok(pick) => pick,
@@ -1347,7 +1348,7 @@ pub(in crate::pty::lifecycle) fn again(
         request,
         review,
         cwd,
-        (scan, None, asked.then_some(&mut pressed)),
+        (scan, None, asked.then_some(&mut pressed), None),
     )
     .map(Some)
 }

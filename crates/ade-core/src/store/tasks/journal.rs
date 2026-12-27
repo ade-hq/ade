@@ -37,6 +37,8 @@ pub struct TaskMutation {
     pub(crate) events: Vec<TaskJournalEntry>,
     pub(crate) notices: Vec<Notice>,
     pub(crate) board_ranks: Vec<(String, u32, Millis)>,
+    /// The recorded explanation for a WorkerEnded event whose move found no account.
+    pub(crate) move_refusal: Option<String>,
 }
 
 #[derive(Debug)]
@@ -228,6 +230,16 @@ pub(in crate::store) fn apply(
             &task.summary.project_id,
             entry,
         )?;
+        if entry.kind == TaskEventKind::WorkerEnded
+            && let Some(refusal) = &mutation.move_refusal
+        {
+            // Keep the decision with this stop, including stops with no move block. It is
+            // private to the journal and is not part of the task IPC.
+            connection.execute(
+                "UPDATE task_events SET data = json_set(data, '$.move_refusal', ?2) WHERE n = ?1",
+                params![integer(sequence)?, refusal],
+            )?;
+        }
         for notice in mutation
             .notices
             .iter()
@@ -801,7 +813,9 @@ pub(in crate::store) fn end_generation(
                 ended: &ended,
                 since: at,
                 overloaded: false,
+                move_refusal: None,
                 review,
+                failed_start: None,
             }
             .text();
             notice.event = TaskNoticeEvent::WorkerStopped;

@@ -419,6 +419,45 @@ impl Store {
         )?)
     }
 
+    pub(crate) fn stop_move_refusal(
+        &self,
+        task: &str,
+        assignment: &str,
+        stop: &TaskWorkerEnded,
+    ) -> Result<Option<String>, StoreError> {
+        read_one(
+            &self.connection,
+            "SELECT json_extract(data, '$.move_refusal') FROM task_events
+             WHERE task_id = ?1 AND kind = 'worker_ended'
+                 AND json_extract(data, '$.assignment_id') = ?2
+                 AND json_extract(data, '$.worker_ended.reason') = ?3
+                 AND json_extract(data, '$.worker_ended.at') = ?4
+                 AND json_extract(data, '$.move_refusal') IS NOT NULL
+             ORDER BY n DESC LIMIT 1",
+            params![task, assignment, enum_text(stop.reason)?, stop.at],
+            |row| Ok(row.get(0)?),
+        )
+    }
+
+    pub(crate) fn told_same_stop(
+        &self,
+        task: &str,
+        assignment: &str,
+        stop: &TaskWorkerEnded,
+        text: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM task_events e JOIN messages m
+                 ON m.task_id = e.task_id AND json_extract(m.notice, '$.n') = e.n
+             WHERE e.task_id = ?1 AND e.kind = 'worker_ended'
+                 AND json_extract(e.data, '$.assignment_id') = ?2
+                 AND json_extract(e.data, '$.worker_ended.reason') = ?3
+                 AND json_extract(e.data, '$.worker_ended.at') = ?4 AND m.text = ?5)",
+            params![task, assignment, enum_text(stop.reason)?, stop.at, text],
+            |row| row.get(0),
+        )?)
+    }
+
     pub(crate) fn latest_task_event(&self, task_id: &str) -> Result<Option<TaskEvent>, StoreError> {
         read_one(
             &self.connection,
