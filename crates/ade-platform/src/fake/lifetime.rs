@@ -131,12 +131,14 @@ impl FakeLifetime {
             }
             holder
         };
+        let asked = Instant::now();
         world.notify();
         let guard = world.lock();
         let (state, released) = world.wait_until(guard, Some(Instant::now() + budget), |s| {
             s.core.lock.is_none_or(|(h, _)| h != holder)
         });
         drop(state);
+        crate::probe78::waited(&self.inst.root, asked, budget, released);
         Some((holder, released))
     }
 

@@ -1829,6 +1829,7 @@ impl Manager {
                 let store = &store;
                 scope.spawn(move || {
                     let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
+                    crate::supervisor::probe78(service, "a terminal: lock won");
                     // recovery.md: the orderly drain's intent, saved before
                     // the process ends, for the next start to consume once. A
                     // window close is the owner's stop: its restore plan decides.
@@ -1866,6 +1867,7 @@ impl Manager {
                     {
                         service.trace("terminal.stop_failed");
                     }
+                    crate::supervisor::probe78(service, "a terminal: ended");
                     let final_seq = session.ring.head();
                     session.lock_streams().end(
                         &service.hub,
@@ -1877,7 +1879,9 @@ impl Manager {
         });
         // A move's thread ends at its next step, with nothing written: the
         // next start settles the move (accounts.md 5.4).
+        crate::supervisor::probe78(service, "moves: waiting");
         self.join_moves();
+        crate::supervisor::probe78(service, "moves: ended");
     }
 }
 

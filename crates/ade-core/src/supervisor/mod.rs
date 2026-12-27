@@ -1183,9 +1183,12 @@ pub(crate) fn run_service(
         #[cfg(feature = "test-loopback")]
         loopback: loopback.zip(sockets),
     };
+    let probe_folder = service.platform.paths.dirs().data.clone();
     let result = runtime.block_on(supervise(service, io));
+    ade_platform::probe78::step(&probe_folder, "supervise returned");
     // Dropping a Tokio runtime waits without a deadline for blocking tasks.
     runtime.shutdown_background();
+    ade_platform::probe78::step(&probe_folder, "runtime shut down");
     result
 }
 
@@ -1248,9 +1251,14 @@ async fn accept_local(
 /// lock, each to wait for that program in its turn, and a person's request behind them. What a
 /// pass that did not start would have done is still owed to the next one.
 #[derive(Default)]
+pub(crate) fn probe78(service: &Service, step: impl Into<String>) {
+    ade_platform::probe78::step(&service.platform.paths.dirs().data, step);
+}
+
 struct Timer(Arc<tokio::sync::Mutex<()>>);
 
 impl Timer {
+    #[track_caller]
     fn pass(
         &self,
         clients: &mut JoinSet<()>,
@@ -1262,9 +1270,18 @@ impl Timer {
             return;
         };
         let service = service.clone();
+        let line = std::panic::Location::caller().line();
         clients.spawn_blocking(move || {
             let _running = running;
+            let began = Instant::now();
             work(&service);
+            let took = began.elapsed().as_millis();
+            if took > 1_000 {
+                probe78(
+                    &service,
+                    format!("the pass of line {line} ended after {took} ms"),
+                );
+            }
         });
     }
 }
@@ -1414,8 +1431,10 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     };
 
     let asked_to_stop = Instant::now();
+    probe78(&service, "stop seen");
     // No client starts in an account's folder any more. One that runs there ends by itself.
     service.accounts.folders.begin_stop();
+    probe78(&service, "account folders told");
     stop_daily.store(true, Ordering::Relaxed);
     daily_backup.abort_all();
     machine.abort();
@@ -1431,16 +1450,20 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     service.set_state(CoreState::Stopping, None, None);
     service.lan.shutdown();
     let remote = service.remote.shutdown();
+    probe78(&service, "lan down, remote told");
     service.pty.begin_stop();
+    probe78(&service, "terminals told (begin_stop)");
     service.meetings.stop();
     // A running installer is stopped, and its staged script removed, before the process ends.
     service.accounts.installs.begin_stop();
+    probe78(&service, "meetings and installs told");
     let stopped = tokio::time::timeout(SHUTDOWN_BUDGET, async {
         let stopping = service.clone();
         let notified = tokio::task::spawn_blocking(move || {
             let phase = stopping.guard.set_phase(InstancePhase::Stopping);
             let notify = stopping.platform.lifetime.notify_stopping();
             stopping.trace("core.stopping");
+            probe78(&stopping, "phase and notice written");
             phase.and(notify).map_err(StartError::platform)
         })
         .await
@@ -1455,12 +1478,16 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         if drained.is_err() {
             service.trace("requests.drain_timeout");
         }
+        probe78(&service, "requests drained");
         let stopping = service.clone();
         tokio::task::spawn_blocking(move || {
+            probe78(&stopping, "terminals: stopping");
             stopping.pty.stop_all(&stopping);
+            probe78(&stopping, "terminals: stopped");
             if stopping.commit_window_close().is_err() {
                 stopping.trace("window_close.commit_failed");
             }
+            probe78(&stopping, "window close committed");
         })
         .await
         .map_err(|_| StartError::internal())?;
@@ -1472,6 +1499,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             tokio::time::timeout(INSTALL_STOP_BOUND, service.meetings.wait_idle()),
         );
         let idle = idle.map_err(|_| StartError::internal())?;
+        probe78(&service, "installs and meetings idle");
         if !idle {
             service.trace("account.install.stop_timeout");
         }
@@ -1487,7 +1515,9 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             while clients.join_next().await.is_some() {}
         })
         .await;
+        probe78(&service, "approvals told, connections given 1 s");
         clients.shutdown().await;
+        probe78(&service, "tasks ended (clients.shutdown)");
         if let Some(endpoint) = remote {
             let _ = tokio::time::timeout(crate::remote::CLOSE_BOUND, endpoint.close()).await;
         }
@@ -1495,11 +1525,13 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
         // Terminal and client shutdown can proceed while a backup finishes its
         // current filesystem operation. The store stays open until it joins.
         while daily_backup.join_next().await.is_some() {}
+        probe78(&service, "remote closed, backup ended");
         let closing = service.clone();
         tokio::task::spawn_blocking(move || {
             drop(io);
             drop(closing.store.write().expect("store slot poisoned").take());
             closing.trace("store.closed");
+            probe78(&closing, "store closed");
             closing.platform.trace.flush(Duration::from_secs(2));
         })
         .await
@@ -1511,6 +1543,17 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     let folders = service.accounts.folders.clone();
     let left = ACCOUNT_CLIENT_STOP_BOUND.saturating_sub(asked_to_stop.elapsed());
     let ended = tokio::task::spawn_blocking(move || folders.wait_idle(left)).await;
+    probe78(
+        &service,
+        format!(
+            "the clients of the folders: ended {:?}",
+            ended.as_ref().ok()
+        ),
+    );
+    probe78(
+        &service,
+        format!("holders of the service {}", Arc::strong_count(&service)),
+    );
     if !ended.unwrap_or(false) {
         service.trace("account.client_stop_timeout");
         service.platform.trace.flush(Duration::from_secs(1));

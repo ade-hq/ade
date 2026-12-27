@@ -1,0 +1,96 @@
+name: ADE probe 78 stops
+
+# On the probe branch only, never merged.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-78-stops"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  loopback:
+    name: Windows loopback (${{ matrix.run }} of 3)
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Restore the Bun download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build web assets
+        run: bun run build
+      - name: Put the files of the Windows tests on drive D
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+          printf '%s\n' 'ADE_PROBE_STOPS=D:\t\stops.txt' >> "$GITHUB_ENV"
+          mkdir -p out
+      - name: Rust loopback
+        timeout-minutes: 50
+        run: |
+          set +e
+          bun run test:rust:loopback --no-fail-fast 2>&1 | tee -i out/3-loopback.log
+          code="${PIPESTATUS[0]}"
+          echo "$code" > out/3-loopback.exit
+          exit "$code"
+      - name: Stops over three seconds and the red cases
+        if: always()
+        run: |
+          cp "$(cygpath -u 'D:\t\stops.txt')" out/stops.txt 2>/dev/null || echo "no stop of a core took over three seconds" > out/stops.txt
+          echo "== stops over three seconds, longest first"
+          awk -F'|' '/^STOP/ { split($3, w, " "); printf "%d\t%s\n", w[2], $0 }' out/stops.txt | sort -rn | cut -f2- | sed -n 1,60p
+          echo "== counted: $(grep -c '^STOP' out/stops.txt) stops over three seconds, $(grep -c 'released false' out/stops.txt) not released in the bound"
+          echo "== stops not released, and what they did later"
+          grep -E '^LATER|released false' out/stops.txt || echo none
+          echo "== the programs' results"
+          grep -aE '^test result|^error' out/3-loopback.log || echo "no result"
+          echo "== red cases"
+          grep -aE '^test .* \.\.\. FAILED' out/3-loopback.log | tr -d '\r' || echo none
+          echo "== what they said"
+          grep -aE -A2 "^thread '.*panicked at" out/3-loopback.log | cut -c1-600 | sed -n 1,80p || echo none
+          echo "== the known list names"
+          grep -v '^#' scripts/ci/windows/known-failures.txt | grep . || echo none
+      - name: Upload the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stops-${{ matrix.run }}
+          path: out/
+          retention-days: 7

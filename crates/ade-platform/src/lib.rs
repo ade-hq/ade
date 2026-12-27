@@ -26,6 +26,7 @@ pub mod fixture_fs;
 mod host;
 mod log_file;
 pub mod portable;
+pub mod probe78;
 pub mod project_folders;
 pub mod trace;
 pub mod types;
