@@ -781,7 +781,8 @@ impl Manager {
         open_wait::note_wait(service, store, &mut state, report)?;
         let verified = state.binding.session.verification == AdapterVerification::Verified;
         if accepted && verified {
-            key_sign_in::observe(store, &mut state, report, at)?;
+            let new_prompt = state.last_prompt_submit != before.last_prompt_submit;
+            key_sign_in::observe(store, &mut state, report, at, new_prompt)?;
         }
         let effects = state.take_effects();
         // A long prompt cuts its report down to the name, and the line went out all the same.
@@ -816,7 +817,9 @@ impl Manager {
                 return Ok(ClaudeReport::DisplayOnly);
             }
             store.save_claude(&report.terminal_id, &state)?;
-            if before.key_sign_in_refusal != state.key_sign_in_refusal {
+            if before.key_sign_in_refusal.as_ref().map(|reason| reason.at)
+                != state.key_sign_in_refusal.as_ref().map(|reason| reason.at)
+            {
                 key_sign_in::changed(service, store, process, &state);
             }
             if state.binding != before.binding

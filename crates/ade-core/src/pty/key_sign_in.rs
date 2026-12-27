@@ -21,6 +21,7 @@ pub(super) fn observe(
     adapter: &mut Generation,
     report: &ReportArgs,
     at: i64,
+    new_prompt: bool,
 ) -> Result<(), StoreError> {
     if !adapter.uses_owned_key
         || report.source != AdapterReportSource::ClaudeHook
@@ -28,6 +29,8 @@ pub(super) fn observe(
     {
         return Ok(());
     }
+    let field = |name| report.payload.get(name).and_then(serde_json::Value::as_str);
+    let prompt = field("prompt_id").filter(|id| !id.is_empty());
     match report.event.as_deref() {
         Some("StopFailure")
             if report
@@ -40,9 +43,33 @@ pub(super) fn observe(
                 adapter.key_sign_in_refusal = Some(KeySignInRefusal {
                     account_id: account.account_id,
                     at,
+                    retry_prompt: None,
                 });
                 adapter.owned_key_succeeded = false;
             }
+        }
+        Some("UserPromptSubmit") if new_prompt => {
+            if let Some(refusal) = &mut adapter.key_sign_in_refusal {
+                refusal.retry_prompt = prompt.filter(|_| at > refusal.at).map(str::to_owned);
+            }
+        }
+        Some("StopFailure" | "Interrupt") => {
+            if let Some(refusal) = &mut adapter.key_sign_in_refusal
+                && prompt == refusal.retry_prompt.as_deref()
+            {
+                refusal.retry_prompt = None;
+            }
+        }
+        Some("PostToolUse")
+            if prompt.is_some()
+                && field("agent_id").is_none()
+                && adapter
+                    .key_sign_in_refusal
+                    .as_ref()
+                    .is_some_and(|refusal| prompt == refusal.retry_prompt.as_deref()) =>
+        {
+            adapter.owned_key_succeeded = true;
+            adapter.key_sign_in_refusal = None;
         }
         Some("Stop") => {
             adapter.owned_key_succeeded = true;

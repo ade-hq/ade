@@ -404,6 +404,9 @@ fn transcript_path(report: &ReportArgs) -> Option<PathBuf> {
 pub(crate) struct KeySignInRefusal {
     pub(crate) account_id: String,
     pub(crate) at: i64,
+    /// The client ID of a new prompt admitted after this failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) retry_prompt: Option<String>,
 }
 
 impl Generation {
