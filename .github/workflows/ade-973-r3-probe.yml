@@ -1,0 +1,112 @@
+name: ADE-973 opening status-only idle rows
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-973-r3
+
+permissions:
+  contents: read
+
+env:
+  ADE_FIXED_HEAD: eb764bd7feaa2c92cd7a5693c80589f5dcf80d0d
+  ADE_BASE_HEAD: 25d57e3a74811fce4cd968e11e7b1b289bd87604
+  ADE_PLAYWRIGHT_CONTAINER: "1"
+  ADE_CONTAINER_ENGINE: docker
+
+jobs:
+  web:
+    name: Linux ${{ matrix.engine }} web cases
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux packages and Bun
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - name: Build the reviewed product revision
+        id: build
+        run: |
+          git switch --detach "$ADE_FIXED_HEAD"
+          git log -1 --format='%H %s'
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Web unit cases
+        if: matrix.engine == 'chromium'
+        run: bun run test:ui --reporter=verbose
+      - name: Team and usage cases
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          ADE_ENGINE: ${{ matrix.engine }}
+        run: |
+          bun run e2e:browser --project="$ADE_ENGINE" --workers="$(nproc)" --retries=0 --reporter=list \
+            ui/e2e/team.spec.ts ui/e2e/usage.spec.ts
+
+  evidence:
+    name: Linux old rule controls and opened frame
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux packages and Bun
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - name: Prepare the fixed and old rules
+        id: prepare
+        run: |
+          git diff --binary "$ADE_FIXED_HEAD" HEAD -- ui/e2e/ade-973-r3-frame.spec.ts ui/src/data/demo-usage.ts > "$RUNNER_TEMP/ade-973-r3-frame.patch"
+          cp scripts/ci/ade-973-r3-verify.mjs "$RUNNER_TEMP/"
+          git switch --detach "$ADE_FIXED_HEAD"
+          git log -1 --format='%H %s'
+          bun install --frozen-lockfile
+          bash scripts/browser-e2e.sh --pull-image
+          mkdir -p ade-973-r3-evidence
+      - name: Old rule fails the two new assertions
+        shell: bash
+        run: |
+          git restore --source "$ADE_BASE_HEAD" -- ui/src/overview/models-placement.ts
+          set +e
+          bun run test:ui ui/src/overview/expense-placement.test.ts --reporter=verbose --bail=0 \
+            --testNamePattern='opening status-only idle rows|opening the limits list never reduces' \
+            2>&1 | tee ade-973-r3-evidence/old-rule.log
+          status=${PIPESTATUS[0]}
+          set -e
+          git restore --source "$ADE_FIXED_HEAD" -- ui/src/overview/models-placement.ts
+          node "$RUNNER_TEMP/ade-973-r3-verify.mjs" ade-973-r3-evidence/old-rule.log "$status"
+      - name: Russian 1200px frame
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        shell: bash
+        run: |
+          git apply "$RUNNER_TEMP/ade-973-r3-frame.patch"
+          bun run build
+          bun run e2e:browser --project=chromium --retries=0 --reporter=list \
+            ui/e2e/ade-973-r3-frame.spec.ts 2>&1 | tee ade-973-r3-evidence/frame.log
+          find artifacts/browser -name 'ru-1200-three-working-status-only-idle-open.png' \
+            -exec cp {} ade-973-r3-evidence/ \;
+      - name: Save the frame and red controls
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-973-r3-evidence
+          path: ade-973-r3-evidence/
+          if-no-files-found: error
+          retention-days: 7

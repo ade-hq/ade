@@ -588,7 +588,52 @@ export function createDemoUsageSource(
     watchLimits(scope) {
       const [busy, setBusy] = createSignal<string | null>(null);
       return {
-        ...settled(scope, ({ projectId }) => limits(projectId)),
+        ...settled(scope, ({ projectId }): LimitsResult => {
+          const result = limits(projectId);
+          if (
+            projectId !== "demo-lotos" ||
+            !new URLSearchParams(location.search).has("ade973_status_only_idle")
+          )
+            return result;
+          const sample = result.accounts.find(
+            ({ label }) => label === "claude-1",
+          );
+          if (!sample || !("windows" in sample.reading)) return result;
+          const reading = {
+            ...sample.reading,
+            windows: sample.reading.windows
+              .filter(
+                ({ class: kind }) => kind === "five_hour" || kind === "week",
+              )
+              .map((window) => ({
+                ...window,
+                forecast: { verdict: "not_enough_data" as const },
+              })),
+          };
+          return {
+            ...result,
+            accounts: Array.from({ length: 4 }, (_, index): LimitsAccount => {
+              const working = index < 3;
+              return {
+                ...sample,
+                account_id: `probe-ade-973-account-${index + 1}`,
+                label: `Account ${index + 1}`,
+                is_default: false,
+                reading: working
+                  ? reading
+                  : { state: "none", why: "no_reading" },
+                place: working ? "bound" : "used",
+                projects: [
+                  {
+                    project_id: projectId,
+                    name: "Lotos",
+                    relations: working ? ["bound", "used"] : ["used"],
+                  },
+                ],
+              };
+            }),
+          };
+        }),
         reading: (id) => busy() === id,
         readFailed: () => false,
         // The demo has no client to ask: it only shows how a read looks.
