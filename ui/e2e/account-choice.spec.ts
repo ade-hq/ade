@@ -1141,6 +1141,19 @@ async function otherWindow(page: Page, size?: Scene["size"]) {
   await spare.getByRole("button", { name: words.setLimit }).click();
   const height = () =>
     spare.evaluate((one) => one.getBoundingClientRect().height);
+  /** The space under the lowest thing in the row. */
+  const under = () =>
+    spare.evaluate((one) =>
+      Math.round(
+        one.getBoundingClientRect().bottom -
+          Math.max(
+            ...[...one.querySelectorAll("*")].map(
+              (part) => part.getBoundingClientRect().bottom,
+            ),
+          ),
+      ),
+    );
+  const space = await under();
   // The account's own ceiling does not change with the draft, and the lines keep their places.
   const ceiling = ru.accounts.gate.ceilingReached(80, later(90));
   // Looked at in every frame from before the press, so a line that is gone for a moment is seen too.
@@ -1185,6 +1198,8 @@ async function otherWindow(page: Page, size?: Scene["size"]) {
     spare,
     height,
     before,
+    under,
+    space,
     places,
     stood,
     answer: [
@@ -1209,16 +1224,17 @@ test("@chromium an edited limit shows no older answer, and its row does not jump
   page,
 }) => {
   // On a phone the older answer takes more lines than what stands there meanwhile.
-  const { spare, height, before, places, stood, answer } = await otherWindow(
-    page,
-    { width: 390, height: 844 },
-  );
+  const { spare, height, before, under, space, places, stood, answer } =
+    await otherWindow(page, { width: 390, height: 844 });
   await expect.poll(async () => (await seen(page)).waiting).toBe(1);
   await expect(spare).not.toContainText("израсходовано больше");
   expect(await height()).toBeGreaterThanOrEqual(before);
   expect(await places()).toEqual(stood);
+  expect(await under()).toBeGreaterThan(space);
   await event(page, "preview-answers", answer);
   await expect(spare).toContainText(overFiveHours);
+  // The height was held for the time of the question only.
+  await expect.poll(under).toBe(space);
 });
 
 test("@chromium an answer about the accounts of before is not shown for those of now", async ({
