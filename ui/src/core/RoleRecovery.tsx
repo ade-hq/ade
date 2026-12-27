@@ -38,7 +38,11 @@ export function recoveryStatus(
   if (recovery.state !== "idle") {
     // A reason that has no words here is never shown: the state alone says it.
     const waiting =
-      recovery.state === "waiting" ? recoveryWaitsFor(recovery) : undefined;
+      recovery.state === "waiting"
+        ? recoveryWaitsFor(recovery, client)
+        : undefined;
+    if (waiting && recovery.waiting === "extra_charges_unanswered")
+      return waiting;
     const parts = [
       waiting ?? t.states[recovery.state],
       recovery.next_check_at ? t.nextCheck(recovery.next_check_at) : null,

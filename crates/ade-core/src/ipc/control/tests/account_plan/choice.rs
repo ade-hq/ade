@@ -1643,6 +1643,30 @@ async fn a_full_handover_target_without_a_plan_is_refused_before_the_stop() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relaunch_naming_another_full_account_leaves_the_agent_running() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let role = Working::start(&core, &mut owner, &pair.project, None, &pair.first).await;
+    remove_plan(&core, &pair.project);
+    let read = now();
+    pair.second.reading_at(&core, 100, read + HOUR, read);
+
+    let refused = role
+        .relaunch(
+            &mut owner,
+            1,
+            json!({"account_id":pair.second.id, "wait_ms":0}),
+        )
+        .await;
+    let details = &refused["error"]["details"];
+    assert_eq!(details["reason"], "vendor_limit_reached", "{refused}");
+    assert_eq!(details["account_id"], pair.second.id, "{refused}");
+    assert_eq!(refused["error"]["admitted"], false, "{refused}");
+    role.assert_untouched(&core, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_implicit_move_cannot_use_full_consent_from_a_resume() {
     let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
     let mut owner = core.owner().await;

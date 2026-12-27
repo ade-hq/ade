@@ -12,6 +12,7 @@ use crate::{
 };
 
 mod before_stop;
+mod charge_preview;
 mod extra_usage;
 
 /// What Claude Code reported in its own scenes at a limit (tests/fixtures/claude/README.md).
@@ -804,6 +805,115 @@ async fn an_agent_is_moved_from_its_limit_only_while_the_project_moves_its_agent
     assert_resume(&next, &pair.second, &role.launch);
     let _peer = arrives(&core, &role, &next).await;
     let shown = json!({"from_account_id": pair.first.id, "resets_at": timestamp(reset)});
+    assert_eq!(shown_move(&mut owner, &pair, &role).await, shown);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn all_connected_subscriptions_applies_to_an_agent_already_working() {
+    let core = looks_often("");
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+    let mut role = worker(&core, &mut owner, &pair, "worker").await;
+    let turn = "already-working";
+    role.reports(
+        "UserPromptSubmit",
+        json!({"prompt_id":turn, "prompt":"Read the project"}),
+    )
+    .await;
+    wait("the worker's current turn", || {
+        (role.state(&core) == "running").then_some(())
+    })
+    .await;
+
+    let features: Vec<_> = FEATURES
+        .iter()
+        .copied()
+        .chain(["account_plan", "account_plan_all"])
+        .collect();
+    let mut editor = core.hello(core.owner_pid, None, &features).await.0;
+    let query = json!({"project_id":pair.project});
+    let current = editor.req("account.plan.get", query).await;
+    let args = json!({
+        "project_id":pair.project,
+        "revision":ok(&current)["revision"],
+        "plan":{"accounts":"all", "auto_move":true, "allowed":[], "overflow":[]},
+    });
+    ok(&editor.req("account.plan.set", args).await);
+    assert_eq!(role.state(&core), "running");
+
+    let reset = in_an_hour();
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":pair.second.id, "overage":"unknown"}),
+        )
+        .await);
+    let query = json!({"project_id":pair.project, "role_id":role.id});
+    pair.second.reading(&core, 10, reset);
+    let preview = editor.req("account.plan.preview", query.clone()).await;
+    assert_eq!(
+        ok(&preview)["charge_check"],
+        json!({"account_id":pair.second.id, "remaining_percent":90.0}),
+        "{preview}"
+    );
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":pair.second.id, "overage":"possible"}),
+        )
+        .await);
+    let preview = editor.req("account.plan.preview", query.clone()).await;
+    assert!(ok(&preview).get("charge_check").is_none(), "{preview}");
+    assert!(ok(&preview)["next"].is_null(), "{preview}");
+    assert!(
+        ok(&preview)["skipped"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({
+                "account_id": pair.second.id,
+                "reason": "metered",
+                "remaining_percent": 90.0
+            })),
+        "{preview}"
+    );
+    pair.second.reading(&core, 100, reset);
+    let preview = editor.req("account.plan.preview", query.clone()).await;
+    assert!(ok(&preview).get("charge_check").is_none(), "{preview}");
+    assert!(ok(&preview)["next"].is_null(), "{preview}");
+    assert!(
+        ok(&preview)["skipped"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|skipped| skipped.get("remaining_percent").is_none()),
+        "{preview}"
+    );
+    pair.second.reading(&core, 10, reset);
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":pair.second.id, "overage":"none"}),
+        )
+        .await);
+    let preview = editor.req("account.plan.preview", query).await;
+    assert!(ok(&preview).get("charge_check").is_none(), "{preview}");
+    assert_eq!(ok(&preview)["next"]["account_id"], pair.second.id);
+
+    role.reports(
+        "StopFailure",
+        json!({"prompt_id":turn, "error":"rate_limit"}),
+    )
+    .await;
+    wait("the same turn stops at its limit", || {
+        (limit_stop(&core, &role)["prompt"] == turn).then_some(())
+    })
+    .await;
+    shows_full(&mut role, turn, reset).await;
+    let next = last_launch(&core);
+    assert_resume(&next, &pair.second, &role.launch);
+    let _peer = arrives(&core, &role, &next).await;
+    let shown = json!({"from_account_id":pair.first.id, "resets_at":timestamp(reset)});
     assert_eq!(shown_move(&mut owner, &pair, &role).await, shown);
 }
 

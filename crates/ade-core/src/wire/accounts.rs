@@ -426,6 +426,10 @@ impl PaidElsewhere {
         }
     }
 
+    pub(crate) fn is_unnamed(&self) -> bool {
+        !self.is_key() && self.path.is_none() && self.variable.is_none()
+    }
+
     /// Something hides who pays, and there is no file or variable to name for it.
     pub(crate) fn unnamed() -> Self {
         Self {
@@ -770,6 +774,19 @@ pub struct UnansweredSignIn {
     pub client: AccountClient,
     /// When the client was silent for the first time.
     pub since: Timestamp,
+    /// The question under way. The store alone keeps it, and nobody else is told.
+    #[serde(skip)]
+    pub(crate) asking: Option<SignInQuestion>,
+}
+
+/// A question that has been put and has no answer yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SignInQuestion {
+    /// The running core that puts it (`instance_id`). In the record of another core it was cut off.
+    pub(crate) core: String,
+    /// It stands in for one that was cut off before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) repeats: bool,
 }
 
 impl AccountMoveSkip {

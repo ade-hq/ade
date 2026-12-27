@@ -15,6 +15,7 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useRoleAccountPlan } from "../accounts/AccountPlanStatus";
+import { ChargeNoticeScope } from "../accounts/ChargeNoticeScope";
 import { ClientName } from "../clients/ClientMark";
 import { HooksQuestion } from "../clients/HooksQuestion";
 import { createModelOptions, heldModelOptions } from "../clients/ModelPicker";
@@ -1311,7 +1312,7 @@ export function CoreRoster(props: {
       </li>
     );
   };
-  return (
+  const content = () => (
     <section class="team-section" aria-labelledby={titleId}>
       <div class="team-section-head">
         <h3 id={titleId} tabindex="-1" data-view-title>
@@ -1507,4 +1508,5 @@ export function CoreRoster(props: {
       </Show>
     </section>
   );
+  return <ChargeNoticeScope>{content()}</ChargeNoticeScope>;
 }

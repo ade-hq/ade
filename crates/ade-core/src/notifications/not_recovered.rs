@@ -2,10 +2,50 @@
 
 use std::{borrow::Cow, sync::Arc};
 
-use super::{Language, Notifications, client_name};
-use crate::{supervisor::Service, wire::agents::AccountClient};
+use super::{Asks, Language, Notifications, client_name};
+use crate::{remote, supervisor::Service, wire::accounts::Account, wire::agents::AccountClient};
 
 impl Notifications {
+    pub(crate) fn recovery_waiting_for_charges(
+        &self,
+        service: &Arc<Service>,
+        account: &Account,
+        count: usize,
+        single: Option<(&str, &str)>,
+        (terminal, project): (&str, &str),
+    ) {
+        service.trace("notifications.recovery_waiting_for_charges");
+        let language = Language::chosen(service);
+        let program = client_name(account.client);
+        let account = &account.label;
+        let title = match (single, language) {
+            (Some((agent, project)), _) => format!("{agent}, {project}"),
+            (None, Language::English) => format!("Agents waiting: {count}"),
+            (None, Language::Russian) => format!("Агенты ждут: {count}"),
+        };
+        let text = match language {
+            Language::English => {
+                let agents = if count == 1 { "agent" } else { "agents" };
+                format!(
+                    "{program} has not said for half an hour whether “{account}” has extra charges. adehq will ask again, or start the {agents} yourself."
+                )
+            }
+            Language::Russian => {
+                format!(
+                    "{program} полчаса не отвечает, есть ли доплата на «{account}». adehq спросит ещё, или запустите сами."
+                )
+            }
+        };
+        let (_, label) = Asks::TurnEnded.words(language);
+        self.deliver_labelled(
+            service,
+            (title, text),
+            service.remote.terminal_link(terminal, project),
+            label,
+            Some(remote::terminal_address(terminal, project)),
+        );
+    }
+
     /// The names are `None` where the record cannot be read. The link opens the role's tab.
     pub(crate) fn recovery_failed(
         &self,
@@ -23,6 +63,14 @@ impl Notifications {
         let missing_program = reason == Some("client_not_installed");
         let needs_new_session = matches!(reason, Some("not_resumable" | "unsupported_resume"));
         let (unnamed, text) = match language {
+            Language::English if reason == Some("extra_charges_unchecked") => (
+                "A role",
+                format!("Not recovered{why}. Start the agent yourself."),
+            ),
+            Language::Russian if reason == Some("extra_charges_unchecked") => (
+                "Роль",
+                format!("Не восстановлен{why}. Запустите агента сами."),
+            ),
             Language::English => (
                 "A role",
                 if missing_program {
@@ -138,6 +186,10 @@ pub(crate) fn words(
         "metered" => (
             "work on this account can cost money",
             "работа на этом аккаунте может стоить денег",
+        ),
+        "extra_charges_unchecked" => (
+            "could not check whether there are extra charges",
+            "не удалось проверить, возможна ли доплата",
         ),
         "sign_in" => ("the account needs a sign-in", "аккаунту нужен вход"),
         "checkout" => ("the worktree is gone", "рабочей копии больше нет"),

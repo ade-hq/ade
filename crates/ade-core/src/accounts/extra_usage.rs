@@ -126,6 +126,22 @@ impl SignInScope {
 pub(crate) struct Evidence {
     pub(crate) program: Option<Observation>,
     sign_in: Option<SignInScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recovery_wait: Option<RecoveryWait>,
+}
+
+/// One retry schedule for all recoveries on this account and sign-in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RecoveryWait {
+    pub(crate) home: ade_platform::CanonicalPath,
+    pub(crate) file_id: ade_platform::FileId,
+    pub(crate) started_at: i64,
+    pub(crate) asked_at: i64,
+    pub(crate) next_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) floor_until: Option<i64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) notified: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -225,6 +241,7 @@ impl Answers {
         self.codex_top_up = None;
         self.contradicted = false;
         self.evidence.program = None;
+        self.evidence.recovery_wait = None;
     }
 
     fn program_overage(&self, answer: ProgramAnswer) -> Option<AccountOverage> {

@@ -11,8 +11,9 @@ use chrono::DateTime;
 use serde::Deserialize;
 
 use super::{
-    Result, agy_usage, claude_question, codex, detection, get, invalid, new_account, store_error,
-    unusable,
+    Result, agy_usage, claude_question, codex, detection, get, invalid, new_account,
+    sign_in_mark::Mark,
+    store_error, unusable,
     whole_run::{self, Output, Run, Turn},
 };
 use crate::{
@@ -520,7 +521,7 @@ impl Service {
                     .as_ref()
                     .filter(|live| live.state != SignInState::Unknown)
                 {
-                    self.client_told(row, live);
+                    self.client_told(row, live, None);
                 }
                 told
             }
@@ -634,7 +635,7 @@ impl Service {
         turn: Turn,
         until: Instant,
     ) -> Option<AccountSignIn> {
-        let at = now();
+        let (at, mark) = (now(), self.sign_in_mark(row));
         let output = match self.claude_status_command(row, cwd) {
             None => None,
             Some(spec) => {
@@ -656,14 +657,20 @@ impl Service {
         };
         let told = output.and_then(|output| self.told_by_status(row, at, show_who, &output));
         if let Some(live) = &told {
-            self.client_told(row, live);
+            self.client_told(row, live, Some(mark));
         }
         Some(told.unwrap_or_else(|| unknown(at)))
     }
 
-    /// Remembers the answer. The windows get the account where it shows another payer now.
-    pub(super) fn client_told(&self, row: &AccountRecord, live: &AccountSignIn) {
-        if !self.accounts.proofs.told(row, live) {
+    /// Remembers the answer, and for Claude Code how the sign-in looked before the question. The
+    /// windows get the account where it shows another payer now.
+    pub(super) fn client_told(
+        &self,
+        row: &AccountRecord,
+        live: &AccountSignIn,
+        mark: Option<Mark>,
+    ) {
+        if !self.accounts.proofs.told(row, live, mark) {
             return;
         }
         let Some(store) = self.store_handle() else {

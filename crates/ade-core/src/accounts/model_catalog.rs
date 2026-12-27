@@ -981,7 +981,7 @@ impl Service {
             .expect("store poisoned")
             .has_live_claude_account(id)
             .map_err(super::store_error)?;
-        let (_, asked) = self.claude_reading(id, live, true, &mut None)?;
+        let (_, asked) = self.claude_reading(id, live, true)?;
         let after = read();
         let mut result = self.read_model_catalog_passive(selection)?;
         if after == before

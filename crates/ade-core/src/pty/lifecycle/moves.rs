@@ -28,7 +28,10 @@ use crate::{
     claude::{Confirmation, Generation, StartSource, Transcript, carry},
     homes::codex_process::Recorded,
     notifications::Stopped,
-    store::{CarriedFile, Departure, MoveRecord},
+    store::{
+        CarriedFile, Departure, MoveBilling, MoveCoverage, MoveLetter, MoveRecord, MoveSkipBilling,
+    },
+    tasks::ended::MoveDecision,
     wire::{
         accounts::{
             AccountBinding, AccountLimitReading, AccountMoveBlocked, AccountMoveEvidence,
@@ -345,6 +348,17 @@ pub(crate) fn paid_elsewhere(
     service.paid_elsewhere(row, session, cwd, &env)
 }
 
+/// Whether the client need not be asked before a turn on the agent's own account, since the plan does
+/// not pay there whatever it says. As `paid_elsewhere`, it asks nobody and does not take the store.
+pub(in crate::pty) fn has_another_payer(
+    service: &Service,
+    row: &crate::store::AccountRecord,
+    cwd: &Path,
+) -> bool {
+    billing_environment(service, row.account.client)
+        .map_or(true, |env| service.has_another_payer(row, cwd, &env))
+}
+
 /// Whether a move by hand to `target` is known to be paid by its subscription: what the form
 /// shows before the press, and what the admission compares with it.
 fn billing_by_hand(
@@ -387,7 +401,12 @@ fn unproven_payer(account: &str, refusal: Failure) -> Failure {
     }
 }
 
-fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
+fn skip_for(
+    store: &Store,
+    account_id: String,
+    error: &Failure,
+    billing: &mut MoveBilling,
+) -> AccountMoveSkip {
     let reason = match error.code {
         ErrorCode::MeteredTarget if no_plan_pays(error) => MoveSkipReason::BillingRouteUnknown,
         ErrorCode::MeteredTarget => MoveSkipReason::Metered,
@@ -418,10 +437,45 @@ fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
         .get("until")
         .filter(|_| reason == MoveSkipReason::AccountHeld)
         .and_then(|until| until.as_str().map(str::to_owned));
+    billing.remove(&account_id);
+    if error.code == ErrorCode::MeteredTarget
+        && let Some(reason) = managed_plan::move_skip_billing(store, &account_id)
+    {
+        billing.insert(account_id.clone(), reason);
+    }
     AccountMoveSkip {
         account_id,
         reason,
         until,
+        unanswered: None,
+        asked: None,
+        client_version: None,
+        unread_since: None,
+    }
+}
+
+/// A refusal is complete only when the choice ran and covers every spare the agent can use.
+fn move_coverage(spares: Option<&[String]>, skips: &[AccountMoveSkip]) -> MoveCoverage {
+    let Some(spares) = spares else {
+        return MoveCoverage::Unknown;
+    };
+    if spares.is_empty() {
+        MoveCoverage::NoSpare
+    } else if spares
+        .iter()
+        .all(|id| skips.iter().any(|skip| &skip.account_id == id))
+    {
+        MoveCoverage::Weighed
+    } else {
+        MoveCoverage::Unknown
+    }
+}
+
+fn unavailable_skip(account_id: String) -> AccountMoveSkip {
+    AccountMoveSkip {
+        account_id,
+        reason: MoveSkipReason::Unavailable,
+        until: None,
         unanswered: None,
         asked: None,
         client_version: None,
@@ -748,7 +802,10 @@ impl Manager {
         if at_limit {
             excluded.insert(source.account_id.clone());
         }
-        excluded.extend(managed_plan::needing_person(service, store, &plan)?);
+        let trust_pending: BTreeSet<_> = managed_plan::needing_person(service, store, &plan)?
+            .into_iter()
+            .collect();
+        excluded.extend(trust_pending.iter().cloned());
         let (kind, review) = managed_plan::active_route(store, &role)?;
         let (asked, mut request) = {
             let db = store.lock().expect("store poisoned");
@@ -771,6 +828,8 @@ impl Manager {
         // Left out after the choice, since the client did not say who is signed in. `true`: it gets
         // no more than one further question.
         let mut silent = BTreeMap::new();
+        let mut refused: BTreeMap<String, AccountMoveSkip> = BTreeMap::new();
+        let mut billing_reasons = MoveBilling::new();
         loop {
             let pick = match managed_plan::choose(
                 service,
@@ -779,7 +838,7 @@ impl Manager {
                 request.clone(),
                 review.clone(),
                 row.cwd_canonical.as_path(),
-                (excluded.clone(), Some(asked.clone())),
+                (excluded.clone(), Some(asked.clone()), &mut billing_reasons),
             ) {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount && !at_limit => {
@@ -797,6 +856,9 @@ impl Manager {
                     }
                     return Ok(false);
                 }
+                // The stop of the core cut this try off, so what a client did not say by now is no
+                // silence. The record keeps who asked and when, and the next core asks once more.
+                Err(cause) if at_limit && self.check_stopping().is_err() => return Err(cause),
                 Err(cause) => {
                     let mut skipped = Vec::new();
                     managed_plan::move_skips(&cause, &excluded, &waited, &mut skipped);
@@ -820,10 +882,15 @@ impl Manager {
                     let keys = managed_plan::kept_off::named_keys(
                         service, &db, from, &excluded, &skipped,
                     )?;
+                    billing_reasons.extend(
+                        keys.iter()
+                            .map(|(id, client)| (id.clone(), MoveSkipBilling::Key(*client))),
+                    );
                     if at_limit {
                         let tab = (terminal_id, generation);
                         managed_plan::kept_off::tell(service, &db, &role, tab, &keys, &skipped)?;
                     }
+                    let core = service.status_data().core.instance_id;
                     let over = at_limit
                         && managed_plan::silence::mark(
                             &db,
@@ -831,16 +898,59 @@ impl Manager {
                             (terminal_id, generation),
                             silent,
                             &keys,
-                            (&left_out, end_told),
+                            (&left_out, end_told, core.as_str()),
                             &mut skipped,
                         )?;
                     if over {
                         managed_plan::silence::end(
-                            service, &mut db, &role, generation, from, skipped,
+                            service,
+                            &mut db,
+                            &role,
+                            generation,
+                            from,
+                            (skipped, &billing_reasons),
                         )?;
                         return Err(cause);
                     }
                     let waits = waits || managed_plan::waits_for(&skipped).is_some();
+                    let spares = managed_plan::ranked_spares(&plan.plan, from, &cause);
+                    let final_skips = (used_up && !waits).then(|| {
+                        let mut final_skips = skipped.clone();
+                        // A target already tried can be excluded from the final choice. Its key
+                        // is known if the person was told, even if the last choice had no row.
+                        for id in excluded.iter().filter(planned) {
+                            if id == from || final_skips.iter().any(|skip| &skip.account_id == id) {
+                                continue;
+                            }
+                            let named_key = keys.contains_key(id);
+                            if let Some(mut skip) = refused.remove(id) {
+                                if named_key {
+                                    skip.reason = MoveSkipReason::BillingRouteUnknown;
+                                }
+                                final_skips.push(skip);
+                                continue;
+                            }
+                            final_skips.push(AccountMoveSkip {
+                                account_id: id.clone(),
+                                reason: if named_key {
+                                    MoveSkipReason::BillingRouteUnknown
+                                } else if trust_pending.contains(id) {
+                                    MoveSkipReason::CodexTrustPending
+                                } else {
+                                    MoveSkipReason::Unavailable
+                                },
+                                until: None,
+                                unanswered: None,
+                                asked: None,
+                                client_version: None,
+                                unread_since: None,
+                            });
+                        }
+                        if let Some(spares) = &spares {
+                            final_skips.retain(|skip| spares.contains(&skip.account_id));
+                        }
+                        final_skips
+                    });
                     managed_plan::wait_for_account(
                         service,
                         &mut db,
@@ -848,17 +958,21 @@ impl Manager {
                         generation,
                         from,
                         managed_plan::Looked::AtStop(None),
-                        skipped,
+                        (skipped, &billing_reasons),
                     )?;
                     // Without a hold, an overloaded model or a kept reserve the stopped agent has
                     // no wait that could tell it.
-                    if used_up && !waits {
+                    if let Some(skipped) = &final_skips {
+                        let letter = MoveLetter {
+                            coverage: Some(move_coverage(spares.as_deref(), skipped)),
+                            billing: billing_reasons,
+                        };
                         crate::tasks::ended::no_account(
                             service,
                             &mut db,
                             &role.id,
                             (terminal_id, generation),
-                            None,
+                            MoveDecision::NoWait(skipped, &letter),
                             false,
                             now(),
                         )?;
@@ -896,7 +1010,7 @@ impl Manager {
                     continue;
                 }
             }
-            let admitted = (binding.resumable && client == binding.client).then(|| {
+            let admitted = can_resume_on(binding, client).then(|| {
                 service.admit_managed_move_target(&TargetRequest {
                     role_key: &role.id,
                     source: &source.account_id,
@@ -929,6 +1043,12 @@ impl Manager {
             {
                 if no_answer {
                     silent.insert(candidate.clone(), true);
+                } else {
+                    let db = store.lock().expect("store poisoned");
+                    refused.insert(
+                        candidate.clone(),
+                        skip_for(&db, candidate.clone(), cause, &mut billing_reasons),
+                    );
                 }
                 excluded.insert(candidate.clone());
                 continue;
@@ -982,7 +1102,14 @@ impl Manager {
                     silent.insert(candidate.clone(), false);
                 }
                 // One held since the choice stays in the plan, so the next choice names its hold.
-                if !matches!(&result, Err(cause) if managed_plan::held_since_choice(cause)) {
+                if let Err(cause) = &result
+                    && !managed_plan::held_since_choice(cause)
+                {
+                    let db = store.lock().expect("store poisoned");
+                    refused.insert(
+                        candidate.clone(),
+                        skip_for(&db, candidate.clone(), cause, &mut billing_reasons),
+                    );
                     excluded.insert(candidate.clone());
                 }
                 continue;
@@ -1504,10 +1631,15 @@ impl Manager {
                 Ok(key == automatic)
             };
         let mut skipped_targets = Vec::new();
+        let mut billing_reasons = MoveBilling::new();
+        let mut spares = None;
         let mut silent = false;
-        let mut skip = |id: String, error: &Failure, skipped: &mut Vec<AccountMoveSkip>| {
-            let one = skip_for(id, error);
+        let mut skip = |id: String,
+                        error: &Failure,
+                        skipped: &mut Vec<AccountMoveSkip>,
+                        billing: &mut MoveBilling| {
             let store = store.lock().expect("store poisoned");
+            let one = skip_for(&store, id, error, billing);
             silent |= matches!(
                 crate::accounts::moves::unanswered(&store, &one, Some(error)),
                 Ok(true)
@@ -1595,16 +1727,26 @@ impl Manager {
                         request.clone(),
                         review.clone(),
                         row.cwd_canonical.as_path(),
-                        (excluded.clone(), Some(asked.clone())),
+                        (excluded.clone(), Some(asked.clone()), &mut billing_reasons),
                     ) {
                         Ok(pick) => pick,
                         Err(error) if error.code == ErrorCode::NoAccount => {
+                            spares =
+                                managed_plan::ranked_spares(&plan.plan, &source.account_id, &error);
                             managed_plan::move_skips(
                                 &error,
                                 &excluded,
                                 &waited,
                                 &mut skipped_targets,
                             );
+                            if let Some(spares) = &spares {
+                                skipped_targets.retain(|skip| spares.contains(&skip.account_id));
+                                for id in left_out.iter().filter(|id| spares.contains(id)) {
+                                    if !skipped_targets.iter().any(|skip| &skip.account_id == id) {
+                                        skipped_targets.push(unavailable_skip(id.clone()));
+                                    }
+                                }
+                            }
                             managed_plan::name_causes(
                                 &store.lock().expect("store poisoned"),
                                 &mut skipped_targets,
@@ -1635,7 +1777,12 @@ impl Manager {
                         // stopped, and the agent may go on by itself. So only its session moves.
                         Err(error) if stays => {
                             if !managed_plan::held_since_choice(&error) {
-                                skip(account_id.clone(), &error, &mut skipped_targets);
+                                skip(
+                                    account_id.clone(),
+                                    &error,
+                                    &mut skipped_targets,
+                                    &mut billing_reasons,
+                                );
                                 excluded.insert(account_id.clone());
                             }
                         }
@@ -1651,15 +1798,7 @@ impl Manager {
                                 Package::There => {}
                                 Package::Fetched => continue,
                                 Package::Missing => {
-                                    skipped_targets.push(AccountMoveSkip {
-                                        account_id: account_id.clone(),
-                                        reason: MoveSkipReason::Unavailable,
-                                        until: None,
-                                        unanswered: None,
-                                        asked: None,
-                                        client_version: None,
-                                        unread_since: None,
-                                    });
+                                    skipped_targets.push(unavailable_skip(account_id.clone()));
                                     excluded.insert(account_id);
                                     continue;
                                 }
@@ -1699,7 +1838,12 @@ impl Manager {
                             }
                             // One held since the choice is weighed again with its hold.
                             if !managed_plan::held_since_choice(&error) {
-                                skip(account_id.clone(), &error, &mut skipped_targets);
+                                skip(
+                                    account_id.clone(),
+                                    &error,
+                                    &mut skipped_targets,
+                                    &mut billing_reasons,
+                                );
                                 excluded.insert(account_id);
                             }
                             if current.state == State::Exited {
@@ -1723,6 +1867,17 @@ impl Manager {
                     }
                 }
             } else {
+                spares = Some(
+                    settings
+                        .allowed
+                        .iter()
+                        .filter(|entry| {
+                            entry.client == Some(role.client)
+                                && entry.account_id != source.account_id
+                        })
+                        .map(|entry| entry.account_id.clone())
+                        .collect(),
+                );
                 for entry in &settings.allowed {
                     if entry.client != Some(role.client) || entry.account_id == source.account_id {
                         continue;
@@ -1737,7 +1892,12 @@ impl Manager {
                         }
                         Err(error) if error.code == ErrorCode::Internal => return Err(error),
                         Err(error) => {
-                            skip(entry.account_id.clone(), &error, &mut skipped_targets);
+                            skip(
+                                entry.account_id.clone(),
+                                &error,
+                                &mut skipped_targets,
+                                &mut billing_reasons,
+                            );
                         }
                     }
                 }
@@ -1920,6 +2080,10 @@ impl Manager {
                     &BTreeSet::new(),
                     &skipped_targets,
                 )?;
+                billing_reasons.extend(
+                    keys.iter()
+                        .map(|(id, client)| (id.clone(), MoveSkipBilling::Key(*client))),
+                );
                 let tab = (row.id.as_str(), generation);
                 managed_plan::kept_off::tell(service, &store, &role, tab, &keys, &skipped_targets)?;
                 let gate_stop = prompt_gate_stop(&adapter, evidence.reading.as_ref(), limit_until);
@@ -1934,6 +2098,10 @@ impl Manager {
                     evidence,
                     skipped: skipped_targets,
                     created_at: crate::supervisor::timestamp(at),
+                };
+                let letter = MoveLetter {
+                    coverage: Some(move_coverage(spares.as_deref(), &block.skipped)),
+                    billing: billing_reasons,
                 };
                 for skip in &block.skipped {
                     silent |= crate::accounts::moves::unanswered(&store, skip, None)?;
@@ -1977,7 +2145,7 @@ impl Manager {
                         ..told
                     };
                     store
-                        .update_move_block_skips(&told)
+                        .update_move_block_with_letter(&told, &letter)
                         .map_err(store_failure)?;
                 } else if !managed_plan::still_blocked(
                     service,
@@ -1985,16 +2153,17 @@ impl Manager {
                     &current,
                     &waited,
                     &block.skipped,
+                    &letter.billing,
                 )? {
                     store
-                        .record_move_block(&block, &role.id, at)
+                        .record_move_block_with_letter(&block, &role.id, at, &letter)
                         .map_err(store_failure)?;
                     crate::tasks::ended::no_account(
                         service,
                         &mut store,
                         &role.id,
                         (&row.id, generation),
-                        Some(&block),
+                        MoveDecision::Waiting(&block, &letter),
                         false,
                         at,
                     )?;
@@ -2047,7 +2216,7 @@ impl Manager {
                             generation,
                             &block.from_account_id,
                             managed_plan::Looked::AtStop(Some(block.evidence)),
-                            block.skipped,
+                            (block.skipped, &letter.billing),
                         );
                         let after = self.told_down(service, shared_store, &row.id, true);
                         if let Some(agent) =
@@ -2309,12 +2478,13 @@ impl Run {
         let service = self.service.clone();
         let store = self.store.clone();
         let terminal = self.record.terminal_id.clone();
+        let move_id = self.record.move_id.clone();
         let stood = crate::tasks::ended::stood(&store.lock().expect("store poisoned"), &terminal);
         if self.drive_with_hold(hold) || service.pty.check_stopping().is_err() {
             return;
         }
         let mut store = store.lock().expect("store poisoned");
-        crate::tasks::ended::failed_press(&service, &mut store, &terminal, stood);
+        crate::tasks::ended::failed_press(&service, &mut store, &terminal, &move_id, stood);
     }
 
     fn drive_and_retry(self) {
@@ -3541,6 +3711,11 @@ pub(super) fn prepare_recovery_resume(
         }
         _ => Err(unsupported("no_resume")),
     }
+}
+
+/// Whether a move can try the live session on the destination's client.
+pub(super) fn can_resume_on(session: &AdapterSession, client: AccountClient) -> bool {
+    session.resumable && session.client == client
 }
 
 pub(super) fn check_resume_history(

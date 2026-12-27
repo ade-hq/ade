@@ -1227,6 +1227,18 @@ export const en = {
         resume: "Resume",
         cancel: "Cancel",
       },
+      overageUnknown: (account: string) =>
+        `Not checked: whether “${account}” charges extra once the plan's limit is used up.`,
+      overagePossible: (account: string) =>
+        `Once the plan's limit is used up, “${account}” can spend money on top of it.`,
+      moveNeedsChargeCheck: (account: string, quota: string) =>
+        `${quota} is left on “${account}”, but adehq will not move there until you confirm that it has no extra charges.`,
+      moveChecksProgram: (account: string, quota: string) =>
+        `${quota} is left on “${account}”. adehq needs to check extra charges before moving there.`,
+      moveChargesPossible: (account: string, quota: string) =>
+        `${quota} is left on “${account}”, but extra charges are possible.`,
+      currentLimitNearlyUsed: (account: string) =>
+        `The limit on “${account}” is nearly used up.`,
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `adehq picks the model: ${model}.`,
       newByPlan: (account: string) =>
@@ -2998,6 +3010,8 @@ export const en = {
           : "the agent program cannot be restarted with a message",
       unverified: "the session is not confirmed",
       metered: "work on this account can cost money",
+      extra_charges_unchecked:
+        "could not check whether there are extra charges",
       account_held: "the account is on hold",
       home: "the account's folder is not usable",
       already_restarted: "it was already restarted after this reset",
@@ -6548,6 +6562,7 @@ export const en = {
       all: "All connected subscriptions",
       allHint:
         "Including ones you connect later. Paid keys are not part of this.",
+      allAppliesNow: "Applies at once, also to agents already at work.",
       chosen: "Only the ones I choose",
       chosenHint: "Tick the ones you want and put them in order.",
       pick: "adehq picks a model for the task, then the first account from the top that has that model and some limit left.",
@@ -8516,6 +8531,7 @@ export const en = {
         settling: "for the old process to end",
         duty: "for the duty role to ask",
         sign_in_check: "for the account's sign-in check",
+        extra_charges_unanswered: "for an answer about extra charges",
         sign_in: "for a sign-in to the account",
         account_held: "for the account's hold to end",
         model_overloaded: "for the provider's model to have capacity",
@@ -8531,6 +8547,10 @@ export const en = {
       tryFailed: "the try failed, start the agent",
       /** In place of a stopped agent's state (ADE-750). */
       comesBack: {
+        waitingForCharges: (program: string) =>
+          `The agent comes back once ${program} says whether there are extra charges.`,
+        chargesUnchecked:
+          "Could not check whether there are extra charges. Start the agent yourself.",
         starting: "adehq is starting the agent again",
         next: (at: string) =>
           `adehq will start the agent again, next try: ${moment(at)}`,
@@ -8593,6 +8613,8 @@ export const en = {
         account_policy: "the account is not allowed here",
         account_removed: "the account was removed",
         metered: "work on this account can cost money",
+        extra_charges_unchecked:
+          "could not check whether there are extra charges",
         sign_in: "the account needs a sign-in",
         checkout: "the worktree is gone",
         identity_mismatch: "another session answered",

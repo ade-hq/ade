@@ -1233,6 +1233,18 @@ export const ru: typeof en = {
         resume: "Продолжить",
         cancel: "Отмена",
       },
+      overageUnknown: (account: string) =>
+        `Не проверено, берёт ли «${account}» деньги, когда лимит подписки кончится.`,
+      overagePossible: (account: string) =>
+        `Когда лимит подписки кончится, «${account}» может тратить деньги сверх неё.`,
+      moveNeedsChargeCheck: (account: string, quota: string) =>
+        `На аккаунте «${account}» осталось ${quota}, но adehq туда не перейдёт, пока вы не подтвердите, что там нет доплаты.`,
+      moveChecksProgram: (account: string, quota: string) =>
+        `На аккаунте «${account}» осталось ${quota}. Перед переходом adehq проверит доплату.`,
+      moveChargesPossible: (account: string, quota: string) =>
+        `На «${account}» осталось ${quota}, но возможна доплата.`,
+      currentLimitNearlyUsed: (account: string) =>
+        `Лимит «${account}» почти кончился.`,
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `Модель выберет adehq: ${model}.`,
       newByPlan: (account: string) =>
@@ -2987,6 +2999,7 @@ export const ru: typeof en = {
           : "программу агента нельзя перезапустить с сообщением",
       unverified: "сессия не подтверждена",
       metered: "работа на этом аккаунте может стоить денег",
+      extra_charges_unchecked: "не удалось проверить, возможна ли доплата",
       account_held: "аккаунт на паузе",
       home: "папка аккаунта недоступна",
       already_restarted: "после этого сброса его уже перезапускали",
@@ -6600,6 +6613,7 @@ export const ru: typeof en = {
       all: "На всех подключённых подписках",
       allHint:
         "И на тех, что вы подключите потом. Платные ключи сюда не входят.",
+      allAppliesNow: "Действует сразу, и для агентов, которые уже работают.",
       chosen: "Только на выбранных",
       chosenHint: "Отметьте нужные и расставьте по порядку.",
       pick: "adehq выбирает модель под задачу и берёт первый сверху аккаунт, где она есть и остался лимит.",
@@ -8547,6 +8561,7 @@ export const ru: typeof en = {
         settling: "конца старого процесса",
         duty: "просьбы дежурной роли",
         sign_in_check: "проверки входа в аккаунт",
+        extra_charges_unanswered: "ответа о доплате",
         sign_in: "входа в аккаунт",
         account_held: "конца паузы аккаунта",
         model_overloaded: "пока модель у поставщика освободится",
@@ -8563,6 +8578,10 @@ export const ru: typeof en = {
       tryFailed: "попытка не удалась, запустите агента",
       /** In place of a stopped agent's state (ADE-750). */
       comesBack: {
+        waitingForCharges: (program: string) =>
+          `Агент вернётся, когда ${program} ответит, есть ли доплата.`,
+        chargesUnchecked:
+          "Не удалось проверить, возможна ли доплата. Запустите агента сами.",
         starting: "adehq запускает агента снова",
         next: (at: string) =>
           `adehq запустит агента снова, следующая попытка: ${moment(at)}`,
@@ -8627,6 +8646,7 @@ export const ru: typeof en = {
         account_policy: "аккаунт здесь не разрешён",
         account_removed: "аккаунт удалён",
         metered: "работа на этом аккаунте может стоить денег",
+        extra_charges_unchecked: "не удалось проверить, возможна ли доплата",
         sign_in: "аккаунту нужен вход",
         checkout: "рабочей копии больше нет",
         identity_mismatch: "ответила другая сессия",

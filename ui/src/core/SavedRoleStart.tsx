@@ -11,11 +11,13 @@ import {
 } from "solid-js";
 import { SLOW_CHECK_MS } from "../accounts/AccountPlanStatus";
 import {
+  canCheckUnknownCharges,
   labelsOf,
   leftAccounts,
   leftToPerson,
   leftWithStart,
 } from "../accounts/extra-charges";
+import { useChargeNotice } from "../accounts/ChargeNoticeScope";
 import { ExtraChargesDialog } from "../accounts/ExtraCharges";
 import { createModelOptions, ModelPicker } from "../clients/ModelPicker";
 import { CoreError } from "../ipc/client";
@@ -39,6 +41,7 @@ import {
   hasBinding,
   liveResolution,
   matchingResolutionRetry,
+  resolutionCostAccount,
   resolutionLine,
   sameResolutionRequest,
   type ShownResolution,
@@ -85,6 +88,7 @@ export function SavedRoleStart(props: {
   >(null);
   const [setup, setSetup] = createSignal(false);
   const [checking, setChecking] = createSignal(false);
+  const [checkingAccount, setCheckingAccount] = createSignal<string>();
   const [defaultOffer, setDefaultOffer] = createSignal(false);
   const [accountChoice, chooseAccount] = createSignal("");
   const chargeProgress = createChargeProgress(
@@ -143,7 +147,7 @@ export function SavedRoleStart(props: {
     setSlowCheck(false);
   };
   createEffect(
-    () => setup() || checking() || !!accountChoice(),
+    () => setup() || checking() || !!checkingAccount() || !!accountChoice(),
     (inUse) => props.onInUse?.(inUse),
   );
   const review = () => recheck((count) => count + 1);
@@ -467,6 +471,23 @@ export function SavedRoleStart(props: {
       model().trim() || props.role.model,
     ),
   );
+  const legacyCostAccount = () =>
+    resolutionCostAccount(
+      legacy()?.resolution,
+      model().trim() || props.role.model,
+    );
+  const costId = createUniqueId();
+  const cost = useChargeNotice(
+    costId,
+    legacyCostAccount,
+    () => legacyWords()?.cost,
+  );
+  const legacyCost = cost.visible;
+  const legacyCheck = () => {
+    if (!legacyCost()) return undefined;
+    const account = legacyCostAccount();
+    return account && canCheckUnknownCharges(account) ? account.id : undefined;
+  };
   const accountHintId = createUniqueId();
   function openSetup() {
     setSetup(true);
@@ -688,8 +709,25 @@ export function SavedRoleStart(props: {
                       </span>
                       {parts()[1]}
                     </p>
-                    <Show when={legacyWords()?.cost}>
-                      {(cost) => <p class="role-launch-cost">{cost()}</p>}
+                    <Show when={legacyCost()}>
+                      {(cost) => (
+                        <p id={costId} class="role-launch-cost">
+                          {cost()}
+                        </p>
+                      )}
+                    </Show>
+                    <Show when={legacyCheck()}>
+                      {(account) => (
+                        <button
+                          ref={(element) => (checkButton = element)}
+                          type="button"
+                          class="ov-button"
+                          aria-haspopup="dialog"
+                          onClick={() => setCheckingAccount(account())}
+                        >
+                          {strings.accounts.extraCharges.check}
+                        </button>
+                      )}
                     </Show>
                   </div>
                 );
@@ -710,8 +748,11 @@ export function SavedRoleStart(props: {
               aria-describedby={
                 [
                   legacyWords() ? accountHintId : undefined,
-                  chargeHint() && !chargeProgress.active()
+                  chargeHint() && !chargeProgress.active() && !legacyWords()
                     ? accountHintId
+                    : undefined,
+                  cost.descriptionId() !== costId
+                    ? cost.descriptionId()
                     : undefined,
                   empty() ? whyId : undefined,
                 ]
@@ -776,12 +817,16 @@ export function SavedRoleStart(props: {
           </p>
         </Match>
       </Switch>
-      <Show when={checking() && controls.accounts()}>
+      <Show
+        when={checking() || checkingAccount() ? controls.accounts() : undefined}
+      >
         {(actions) => (
           <ExtraChargesDialog
             actions={actions()}
+            accountId={checkingAccount()}
             onClose={() => {
               setChecking(false);
+              setCheckingAccount(undefined);
               onSettled(() =>
                 (checkButton?.isConnected ? checkButton : card)?.focus({
                   preventScroll: true,

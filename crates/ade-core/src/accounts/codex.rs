@@ -4,7 +4,10 @@ use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
     path::Path,
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -110,7 +113,7 @@ pub(super) fn sign_in_at(
     at: i64,
 ) -> Option<AccountSignIn> {
     let status: AccountStatus =
-        serde_json::from_value(probe(platform, row, cwd, timeout, ACCOUNT_READ)?).ok()?;
+        serde_json::from_value(probe(platform, row, cwd, timeout, ACCOUNT_READ, None)?).ok()?;
     let checked_at = Some(timestamp(at));
     if status.account.is_null() {
         // Another provider can work without an OpenAI account. This is an answer even
@@ -152,13 +155,14 @@ pub fn read_limits(
     row: &AccountRecord,
     timeout: Duration,
 ) -> Option<Vec<AccountLimitWindow>> {
-    read_report(platform, row, timeout).map(|report| report.windows)
+    read_report(platform, row, timeout, None).map(|report| report.windows)
 }
 
 pub(super) fn read_report(
     platform: &Platform,
     row: &AccountRecord,
     timeout: Duration,
+    sent: Option<&AtomicBool>,
 ) -> Option<Reading> {
     parse_limits(probe(
         platform,
@@ -166,6 +170,7 @@ pub(super) fn read_report(
         row.canonical.as_path(),
         timeout,
         LIMITS_READ,
+        sent,
     )?)
 }
 
@@ -253,6 +258,7 @@ fn probe(
     cwd: &Path,
     timeout: Duration,
     request: &'static str,
+    sent: Option<&AtomicBool>,
 ) -> Option<Value> {
     if row.account.client != AccountClient::Codex {
         return None;
@@ -271,7 +277,7 @@ fn probe(
     };
     let until = Instant::now() + timeout;
     home_binding::check(platform.paths.as_ref(), row).ok()?;
-    let result = ask(platform, &spec, request, until);
+    let result = ask(platform, &spec, request, until, sent);
     home_binding::check(platform.paths.as_ref(), row).ok()?;
     result
 }
@@ -292,6 +298,7 @@ pub(crate) fn read_settings(
         &spec,
         &format!("{request}\n"),
         Instant::now() + timeout,
+        None,
     )?
     .as_object_mut()?
     .remove("config")
@@ -299,7 +306,13 @@ pub(crate) fn read_settings(
 }
 
 /// Start the app-server of `spec` for one question and stop it again.
-fn ask(platform: &Platform, spec: &LaunchSpec, request: &str, until: Instant) -> Option<Value> {
+fn ask(
+    platform: &Platform,
+    spec: &LaunchSpec,
+    request: &str,
+    until: Instant,
+    sent: Option<&AtomicBool>,
+) -> Option<Value> {
     let spec = crate::clients::start::expand(platform, spec).ok()?;
     let mut child = platform
         .processes
@@ -316,16 +329,27 @@ fn ask(platform: &Platform, spec: &LaunchSpec, request: &str, until: Instant) ->
         .stdin
         .take()
         .zip(child.stdout.take())
-        .and_then(|(input, output)| exchange(input, output, request, until));
+        .and_then(|(input, output)| exchange_recording(input, output, request, until, sent));
     let _ = child.tree.stop(Signal::Terminate, STOP_GRACE);
     result
 }
 
+#[cfg(test)]
 fn exchange(
+    input: Box<dyn Write + Send>,
+    output: Box<dyn Read + Send>,
+    request: &str,
+    until: Instant,
+) -> Option<Value> {
+    exchange_recording(input, output, request, until, None)
+}
+
+fn exchange_recording(
     mut input: Box<dyn Write + Send>,
     output: Box<dyn Read + Send>,
     request: &str,
     until: Instant,
+    sent: Option<&AtomicBool>,
 ) -> Option<Value> {
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
@@ -358,6 +382,9 @@ fn exchange(
     input.write_all(INITIALIZED.as_bytes()).ok()?;
     input.write_all(request.as_bytes()).ok()?;
     input.flush().ok()?;
+    if let Some(sent) = sent {
+        sent.store(true, Ordering::Relaxed);
+    }
     receive()
 }
 

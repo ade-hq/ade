@@ -186,6 +186,10 @@ async fn nothing_waits_for_a_command_where_one_more_turn_can_cost_money() {
         let told = stop_notice(&core).await;
         let cut = match column {
             "kind" => ". Its background command had not finished and was ended. ",
+            "overage" if value == "unknown" => {
+                ". Its background command had not finished and was ended: it could not be checked \
+                 whether one more turn on this account would cost money. "
+            }
             _ => CUT_AT_COST[0],
         };
         assert!(told.contains(cut), "{told}");

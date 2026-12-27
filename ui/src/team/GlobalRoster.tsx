@@ -20,6 +20,7 @@ import {
   useContext,
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { ChargeNoticeScope } from "../accounts/ChargeNoticeScope";
 import { ClientName } from "../clients/ClientMark";
 import { teamClientIcon, type ClientIconId } from "../clients/marks";
 import { modelIdAttributes } from "../clients/model-name";
@@ -681,7 +682,7 @@ export function GlobalRoster() {
     handTotal() === 0 &&
     projects().every((project) => known(project)?.roles === 0);
 
-  return (
+  const content = () => (
     <div class="global-roster" onPointerDown={press.begin}>
       <Loading
         fallback={
@@ -790,4 +791,5 @@ export function GlobalRoster() {
       </Loading>
     </div>
   );
+  return <ChargeNoticeScope>{content()}</ChargeNoticeScope>;
 }

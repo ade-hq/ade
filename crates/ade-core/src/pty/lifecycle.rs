@@ -18,7 +18,9 @@ pub(super) use managed_plan::kept_off::KeptOff;
 pub(super) use queued_dispatch::Unanswered;
 pub(crate) use queued_dispatch::watch as watch_dispatch_queue;
 pub(super) use roles::First;
-pub(crate) use roles::recovery::{Attempt as RecoveryAttempt, SESSION_OPEN, SIGN_IN_CHECK};
+pub(crate) use roles::recovery::{
+    Attempt as RecoveryAttempt, EXTRA_CHARGES_UNANSWERED, SESSION_OPEN, SIGN_IN_CHECK,
+};
 pub(crate) use roles::window_close;
 
 pub(super) use gates::Returns;
@@ -26,8 +28,8 @@ pub(crate) use gates::{GateClock, GateScope};
 pub(crate) use handovers::{
     cleanup as cleanup_handover, recovered_failure as recovered_handover_failure,
 };
-pub(super) use moves::check_own_account_pays;
 pub(crate) use moves::paid_elsewhere;
+pub(super) use moves::{check_own_account_pays, has_another_payer};
 
 use std::{
     collections::HashSet,
