@@ -1077,6 +1077,12 @@ wire_enum!(TaskSameMakerPoolItemReason {
     VendorLimitReached,
     VendorLimitUnknown,
     AccountHeld,
+    KeyMissing,
+    KeyLocked,
+    KeyRejected,
+    KeySpendingOff,
+    KeyRemoving,
+    KeyRoute,
     LimitReached,
     NeedsApproval
 });

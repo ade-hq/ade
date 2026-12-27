@@ -8446,6 +8446,12 @@ export type Common_TaskSameMaker = {
       | "vendor_limit_reached"
       | "vendor_limit_unknown"
       | "account_held"
+      | "key_missing"
+      | "key_locked"
+      | "key_rejected"
+      | "key_spending_off"
+      | "key_removing"
+      | "key_route"
       | "limit_reached"
       | "needs_approval";
     until: Common_Timestamp | null;
