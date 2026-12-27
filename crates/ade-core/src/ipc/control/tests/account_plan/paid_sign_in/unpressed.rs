@@ -23,10 +23,6 @@ enum Now {
 
 fn events(client: AccountClient) -> &'static [Now] {
     match client {
-        // Claude Code is never asked there, so only the settings tell (ADE-967).
-        AccountClient::ClaudeCode if ade_platform::host_os() == ade_platform::HostOs::Windows => {
-            &[Now::ProjectKey, Now::Plan]
-        }
         AccountClient::ClaudeCode => &[Now::Key, Now::ProjectKey, Now::Silent, Now::Plan],
         _ => &[Now::Key, Now::Silent, Now::Plan],
     }
@@ -158,10 +154,6 @@ async fn a_reading_with_room_resumes_no_session_for_an_agent_where_a_key_pays_by
 /// whose subscription the token is of (accounts.md 1.4).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_token_carries_the_agents_own_session_on_and_brings_no_agent_there() {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        // Nobody is asked there.
-        return;
-    }
     let client = AccountClient::ClaudeCode;
     // The token stands in the account's settings, where a person puts it, or only the client tells.
     for in_settings in [true, false] {
@@ -203,10 +195,6 @@ async fn a_token_carries_the_agents_own_session_on_and_brings_no_agent_there() {
 /// Event: the same account, and a lead starts another agent there. The plan has no other account.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lead_starts_no_other_agent_where_a_token_pays_by_now() {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        // Nobody is asked there.
-        return;
-    }
     let client = AccountClient::ClaudeCode;
     for now_stands in [Now::Token, Now::Plan] {
         let (case, mut lead, _role) = Case::with_an_agent(client).await;
@@ -257,10 +245,6 @@ const TOKEN: Stands = ("subscription", "none", Some("oauth_token"));
 /// names the token at that moment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lead_on_a_token_starts_another_agent_on_its_own_account_only() {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        // Nobody is asked there.
-        return;
-    }
     // The core has heard of the token before, or only the client knows of it.
     for (stored, numbered) in [(true, true), (true, false), (false, true)] {
         for now_stands in [Now::Token, Now::Key, Now::Silent] {
@@ -290,10 +274,6 @@ async fn a_lead_on_a_token_starts_another_agent_on_its_own_account_only() {
 /// signed in as the plan has it and has room too: the new agent goes there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lead_on_a_token_starts_another_agent_on_an_ordinary_account_with_room() {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        // Nobody is asked there.
-        return;
-    }
     for stored in [true, false] {
         let (case, mut lead) = a_lead_on_its_own_account().await;
         case.since_the_reading(&case.own, Now::Token);
@@ -314,10 +294,6 @@ async fn a_lead_on_a_token_starts_another_agent_on_an_ordinary_account_with_room
 /// there, whether only the client knows of it or the core has heard of it before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lead_on_a_token_starts_nobody_in_a_project_with_a_list_of_its_own() {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        // Nobody is asked there.
-        return;
-    }
     let mut started = Vec::new();
     for (stored, numbered) in [(false, true), (true, true), (true, false)] {
         let mut case = Case::new(AccountClient::ClaudeCode).await;
@@ -359,10 +335,6 @@ async fn a_lead_on_a_token_starts_nobody_in_a_project_with_a_list_of_its_own() {
 /// another agent, and the token refuses it as before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lead_on_a_token_begins_no_new_session_of_an_agent_there() {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        // Nobody is asked there.
-        return;
-    }
     let mut case = Case::new(AccountClient::ClaudeCode).await;
     let role = case.working().await;
     let (case, mut lead) = leads(case).await;
@@ -377,10 +349,6 @@ async fn a_lead_on_a_token_begins_no_new_session_of_an_agent_there() {
 /// account is used up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lead_starts_nobody_on_the_token_of_another_account() {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        // Nobody is asked there.
-        return;
-    }
     for stored in [true, false] {
         let (case, mut lead) = a_lead_on_its_own_account().await;
         case.since_the_reading(&case.other, Now::Token);
@@ -399,10 +367,6 @@ async fn a_lead_starts_nobody_on_the_token_of_another_account() {
 /// asked first, as for an account without a token.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lead_on_a_token_starts_nobody_where_extra_charges_are_not_ruled_out() {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        // Nobody is asked there.
-        return;
-    }
     let mut came = Vec::new();
     for (overage, of_the_other) in [
         ("possible", "none"),
@@ -441,12 +405,11 @@ async fn a_lead_on_a_token_starts_nobody_where_extra_charges_are_not_ruled_out()
     assert_eq!(came, expected, "the lead's account, the other, the answer");
 }
 
-/// Event: the same lead in a folder where Claude Code is not asked here yet who is signed in, as one
-/// with an organisation's settings, and any folder on Windows: a bare status can lose a sign-in in
-/// renewal (ADE-967). The stored token and the settings decide there. A key that the person signed in
-/// with outside adehq is not noticed, unless the client has named it to adehq on another road since.
+/// Event: the same lead in a folder with an organisation's settings, and any folder on Windows. Nobody
+/// asks for the limits there, so the client is only asked who pays. The lead starts another agent
+/// where the client names the token now, and nobody where it names a key, whatever is stored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lead_on_a_token_goes_by_what_is_stored_where_the_client_is_not_asked_yet() {
+async fn a_lead_on_a_token_is_asked_who_pays_where_nobody_asks_for_the_limits() {
     let (own, project) = ("own", "project");
     let key = json!({"env": {"ANTHROPIC_API_KEY": "fixture"}});
     let command = json!({"apiKeyHelper": "print-a-key"});
@@ -455,7 +418,8 @@ async fn a_lead_on_a_token_goes_by_what_is_stored_where_the_client_is_not_asked_
     let mut came = Vec::new();
     let mut expected = Vec::new();
     for (what, settings, starts) in [
-        ("a stored token", None, true),
+        ("a stored token", None, false),
+        ("a token that the client names", None, true),
         ("a key", Some((own, &key)), false),
         ("a key of the project", Some((project, &key)), false),
         ("a command", Some((own, &command)), false),
@@ -465,7 +429,8 @@ async fn a_lead_on_a_token_goes_by_what_is_stored_where_the_client_is_not_asked_
     ] {
         let (case, mut lead) = a_lead_on_its_own_account().await;
         fs::write(case.own.home.join("remote-settings.json"), "{}").unwrap();
-        case.since_the_reading(&case.own, Now::Key);
+        let names_it = what == "a token that the client names";
+        case.since_the_reading(&case.own, if names_it { Now::Token } else { Now::Key });
         stands(&case.core, &case.own, TOKEN);
         if let Some((whose, settings)) = settings {
             let folder = if whose == own {
@@ -481,7 +446,7 @@ async fn a_lead_on_a_token_goes_by_what_is_stored_where_the_client_is_not_asked_
         }
         assert_said(&case.core, &case.own, TOKEN);
         let answer = starts_another(&mut lead, &case.project).await;
-        println!("not asked yet, {what}: {answer}");
+        println!("asked who pays, {what}: {answer}");
         let started = answer["ok"] == true;
         if started {
             assert_account(ok(&answer), &case.own);
@@ -502,10 +467,6 @@ async fn a_lead_on_a_token_goes_by_what_is_stored_where_the_client_is_not_asked_
 /// has told numbers since. Its client has run there, so it is asked right before the start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lead_on_a_token_whose_numbers_a_session_told_is_asked_who_pays() {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        // Nobody is asked there yet (ADE-967).
-        return;
-    }
     let mut came = Vec::new();
     for now_stands in [Now::Token, Now::Key, Now::Silent] {
         let (case, mut lead) = a_lead_on_its_own_account().await;
@@ -603,10 +564,6 @@ async fn no_move_and_no_recovery_brings_an_agent_of_all_accounts_to_a_token() {
 /// so the plan would begin a new session there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_session_begins_after_a_stop_where_a_token_pays_by_now() {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        // Nobody is asked there.
-        return;
-    }
     for now_stands in [Now::Token, Now::Plan] {
         let mut case = Case::new(AccountClient::ClaudeCode).await;
         pack_git(&case.core, true);
@@ -649,10 +606,6 @@ async fn no_session_begins_after_a_stop_where_a_token_pays_by_now() {
 /// the agent's row says which of the two it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_ended_agent_comes_back_on_its_own_token_only_where_the_client_names_it() {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        // Nobody is asked there.
-        return;
-    }
     let token = ("subscription", "none", Some("oauth_token"));
     // What the client says after the restart, whether the token stands in the account's settings,
     // where a person puts it, and what comes of it.
@@ -802,7 +755,7 @@ async fn a_reading_with_room_begins_no_session_after_a_stop_where_a_key_pays_by_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_old_reading_beside_a_silent_client_is_asked_for_again() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        // No question about the limits is put there.
+        // Only the answer about the limits brings new numbers, and nobody asks for them there.
         return;
     }
     // The limits are asked for once a minute at most, and the case asks again after three seconds.
@@ -838,18 +791,18 @@ async fn an_old_reading_beside_a_silent_client_is_asked_for_again() {
 }
 
 /// Event: the same in a folder with an organisation's settings, where no question about the limits is
-/// put. Who is signed in is not asked there either: as the first run of an updated client that
-/// question can lose the sign-in (ADE-967). The stored sign-in and the settings decide.
+/// put. Who is signed in is asked beside a client that is only introduced. A key, a key of the project
+/// and silence start nobody; the plan goes on in its session.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_folder_without_the_question_about_the_limits_is_not_asked_who_pays() {
-    for now_stands in [Now::Key, Now::ProjectKey] {
+async fn a_folder_without_the_question_about_the_limits_is_asked_who_pays() {
+    for now_stands in [Now::Key, Now::ProjectKey, Now::Silent, Now::Plan] {
         let (case, mut lead, role) = Case::with_an_agent(AccountClient::ClaudeCode).await;
         fs::write(case.own.home.join("remote-settings.json"), "{}").unwrap();
         case.since_the_reading(&case.own, now_stands);
         let press = json!({"session": "resume"});
         let answer = role.relaunch(&mut lead, 1, press).await;
         println!("{now_stands:?}: {answer}");
-        if now_stands == Now::Key {
+        if now_stands == Now::Plan {
             assert_account(ok(&answer), &case.own);
             assert_eq!(case.launched().session, role.launch.session);
         } else {
@@ -902,10 +855,6 @@ async fn a_key_that_the_client_named_on_one_road_starts_nobody_on_the_others() {
 /// the stored word does not speak for it, and the start can be tried again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unreadable_limits_leave_the_word_to_the_question_who_is_signed_in() {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        // No question about the limits is put there.
-        return;
-    }
     // A version whose answer stopped the question once is not asked for the limits again.
     for blocked in [false, true] {
         for (told, now_stands) in [
@@ -937,7 +886,8 @@ async fn unreadable_limits_leave_the_word_to_the_question_who_is_signed_in() {
             println!("blocked {blocked}, the plan after {told}: {answer}");
             assert_account(ok(&answer), &case.own);
             assert_eq!(case.launched().session, role.launch.session);
-            assert_eq!(case.own.home.join(GAVE_UNREAD).exists(), !blocked);
+            let asked = !blocked && ade_platform::host_os() != ade_platform::HostOs::Windows;
+            assert_eq!(case.own.home.join(GAVE_UNREAD).exists(), asked);
         }
     }
 }
@@ -947,7 +897,7 @@ async fn unreadable_limits_leave_the_word_to_the_question_who_is_signed_in() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn on_a_plan_of_an_organisation_the_persons_word_on_extra_charges_decides() {
     if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        // No question about the limits is put there.
+        // Only the answer about the limits names such a plan, and nobody asks for them there.
         return;
     }
     let mut came = Vec::new();
@@ -998,10 +948,6 @@ async fn on_a_plan_of_an_organisation_the_persons_word_on_extra_charges_decides(
 /// press asks who is signed in there as on any plan (accounts.md 4.1).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plan_whose_numbers_a_session_told_is_asked_who_pays() {
-    if ade_platform::host_os() == ade_platform::HostOs::Windows {
-        // Nobody is asked there yet (ADE-967).
-        return;
-    }
     let mut came = Vec::new();
     for now_stands in [Now::Key, Now::Silent, Now::Plan] {
         let (case, mut lead, role) = Case::with_an_agent(AccountClient::ClaudeCode).await;
@@ -1040,18 +986,17 @@ async fn a_plan_whose_numbers_a_session_told_is_asked_who_pays() {
     assert_eq!(came, expected);
 }
 
-/// Event: the same plan, and no session has told a number since. The client is not asked here yet: as
-/// the first run of an updated client the status alone can lose a sign-in in renewal (ADE-967). The
-/// stored sign-in and the settings decide.
+/// Event: the same plan, and no session has told a number since. The client is asked who pays all the
+/// same. A key, a key of the project and silence start nobody, the plan does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_plan_of_an_organisation_without_told_numbers_is_not_asked_who_pays_yet() {
-    for now_stands in [Now::Key, Now::ProjectKey] {
+async fn a_plan_of_an_organisation_without_told_numbers_is_asked_who_pays() {
+    for now_stands in [Now::Key, Now::ProjectKey, Now::Silent, Now::Plan] {
         let case = Case::new(AccountClient::ClaudeCode).await;
         case.since_the_reading(&case.own, now_stands);
         on_a_plan_without_numbers(&case.core, &case.own, false);
         let answer = case.asks_who_pays().await;
         println!("{now_stands:?}: {answer:?}");
-        assert_eq!(answer.is_ok(), now_stands == Now::Key, "{answer:?}");
+        assert_eq!(answer.is_ok(), now_stands == Now::Plan, "{answer:?}");
     }
 }
 

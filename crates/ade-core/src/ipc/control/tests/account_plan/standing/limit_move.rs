@@ -1391,10 +1391,6 @@ fn target_status(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unanswered_status_is_asked_again_before_an_automatic_move() {
-    // Windows uses the stored sign-in for an automatic move and never asks the target's status.
-    if !has_a_probe() {
-        return;
-    }
     let mut core = looks_often("reading_min_interval_ms = 1\n");
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;
@@ -1420,10 +1416,6 @@ async fn an_unanswered_status_is_asked_again_before_an_automatic_move() {
 /// so nobody is moved there (docs/contracts/accounts.md 1.4).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_automatic_move_takes_nobody_to_an_account_with_a_token() {
-    // Windows never asks the target's status before an automatic move.
-    if !has_a_probe() {
-        return;
-    }
     let mut core = looks_often("reading_min_interval_ms = 1\n");
     let mut owner = core.owner().await;
     let pair = Pair::claude(&core, &mut owner, false).await;

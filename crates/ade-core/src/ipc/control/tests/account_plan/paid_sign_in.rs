@@ -329,10 +329,16 @@ fn fake_claude(core: &mut Core, answer: Answer) {
                         fs::read_to_string(Path::new(home).join(CLAUDE_SIGNED_IN_WITH)).ok()
                     });
                     let method = of_this.as_deref().unwrap_or(method);
+                    let method = if method == ORGANISATION {
+                        "claude.ai"
+                    } else {
+                        method
+                    };
                     let status = json!({"authMethod": method,
                                         "configDirectory": home.map(PathBuf::from)});
                     ctx.write_out(status.to_string().as_bytes()).unwrap();
                 }
+                ["mcp", "serve"] => claude_answers::answer(&ctx),
                 _ if claude_answers::asked(&args) => match told {
                     Some(ORGANISATION) => {
                         if let Some(request) = claude_answers::request(&ctx) {
