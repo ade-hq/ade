@@ -1,0 +1,226 @@
+name: ADE-996 quota evidence from session events
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-996-event-evidence"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  compare-linux:
+    needs: check
+    name: Named reset from a status line (${{ matrix.tree }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tree: group78
+            sha: 0ad5dd2e04bc3320e5d6f585ca480253ea980d69
+          - tree: first-fix
+            sha: 7754fdcae3078e21ae9987d459aa93674cfce726
+    defaults: &shell
+      run:
+        shell: bash
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Use the pinned core and apply only the two new status-line cases
+        env:
+          SOURCE_SHA: ${{ matrix.sha }}
+        run: |
+          cases=crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work
+          git cat-file -e "$SOURCE_SHA^{commit}"
+          git restore --source "$SOURCE_SHA" --worktree -- . ':!.github/workflows/probe-ade-996-event-evidence.yml'
+          git diff HEAD^^ HEAD^ -- "$cases/own_stops.rs" "$cases/own_stops/announced_reset.rs" "$cases/own_stops/announced_reset/status_line.rs" | git apply
+          git diff --check
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &setup-linux
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &web
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Run both status-line cases and verify the expected result
+        env:
+          TREE: ${{ matrix.tree }}
+        run: |
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib announced_reset::status_line:: -- --nocapture --test-threads=1 > ade-996-lines.log 2>&1 || status=$?
+          cat ade-996-lines.log
+          grep -q 'running 2 tests' ade-996-lines.log
+          test "$(grep -c 'ADE996 status_line read_at=' ade-996-lines.log)" = 2
+          if [ "$TREE" = group78 ]; then
+            test "$status" = 0
+            grep -q '2 passed; 0 failed' ade-996-lines.log
+            grep -q 'status_line proof=reading' ade-996-lines.log
+          else
+            test "$status" = 101
+            grep -q '1 passed; 1 failed' ade-996-lines.log
+            grep -q 'the status line after the named reset must prove room' ade-996-lines.log
+          fi
+
+  check:
+    name: Compile and run Clippy on the delivery source
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults: *shell
+    steps:
+      - *checkout
+      - *node
+      - *setup-linux
+      - *web
+      - name: Clippy with warnings denied
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - name: Compile the exact cases before Linux and Windows run them
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+
+  linux:
+    name: Whole account plan and standing cases on Linux
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    needs: check
+    defaults: *shell
+    steps:
+      - *checkout
+      - *node
+      - *setup-linux
+      - *web
+      - &whole
+        id: whole
+        name: Run and count every account plan and standing case
+        run: |
+          failed=0
+          for suite in ipc::control::tests::account_plan:: agents::standing::tests a_qwen_quota_event_leaves_no_quota_to_ask_for tasks::ended::down::tests; do
+            log="ade-996-${suite//:/-}.log"
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$suite" -- --nocapture > "$log" 2>&1 || failed=1
+            grep -aE 'ADE996|^running [0-9]+ tests?$|^test result:|^test .+status_line_(after|before)_the_named_reset|panicked at|FAILED' "$log" || true
+            grep -aqE '^running [1-9][0-9]* tests?$' "$log" || failed=1
+          done
+          test "$failed" = 0
+      - name: Prove the status-line time assertion with the guard removed
+        id: status-time-red
+        if: always() && steps.whole.outcome != 'skipped'
+        run: |
+          python -I - <<'PYCODE'
+          from pathlib import Path
+          root = Path("crates/ade-core/src")
+          items = {
+              "agents/standing.rs": [
+                  ("fn over(&self, reading: &AccountLimitReading, evidence_at: i64, sample: i64)",
+                   "fn over(&self, reading: &AccountLimitReading, _evidence_at: i64, sample: i64)"),
+                  ("        evidence_at >= self.resets_at\n            && match reading",
+                   "        match reading"),
+              ],
+              "store/accounts.rs": [
+                  ("LimitSource::ClaudeStatusline | LimitSource::QwenQuotaError",
+                   "LimitSource::ClaudeStatusline"),
+              ],
+          }
+          for name, edits in items.items():
+              path = root / name
+              code = path.read_text(encoding="utf-8")
+              for before, after in edits:
+                  assert code.count(before) == 1, (name, before)
+                  code = code.replace(before, after)
+              path.write_text(code, encoding="utf-8", newline="\n")
+          PYCODE
+          log=ade-996-mutant-status-line.log
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib a_status_line_missing_the_window_before_its_reset_is_no_proof -- --nocapture > "$log" 2>&1 || status=$?
+          cat "$log"
+          test "$status" = 101
+          grep -q 'running 1 test' "$log"
+          grep -q 'the old status line must not end the wait' "$log"
+      - name: Prove the Qwen quota event assertion without event evidence
+        if: always() && steps.status-time-red.outcome != 'skipped'
+        run: |
+          log=ade-996-mutant-qwen.log
+          status=0
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib a_qwen_quota_event_leaves_no_quota_to_ask_for -- --nocapture > "$log" 2>&1 || status=$?
+          cat "$log"
+          test "$status" = 101
+          grep -q 'running 1 test' "$log"
+          grep -q "Qwen's full quota event leaves no answer to ask for" "$log"
+      - &upload
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-${{ runner.os }}
+          path: ade-996-*.log
+          retention-days: 7
+
+  windows:
+    name: Whole account plan, standing cases and Codex trace on Windows
+    if: github.repository == 'ade-hq/ade'
+    needs: check
+    runs-on: windows-2025
+    timeout-minutes: 55
+    defaults: *shell
+    steps:
+      - run: git config --global core.autocrlf false
+      - *checkout
+      - *node
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - *web
+      - *whole
+      - name: Compile the traced delivery core
+        id: traced
+        if: always() && steps.whole.outcome != 'skipped'
+        run: |
+          python -I scripts/ci/ade-996-trace-mend.py
+          git diff --check
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run --message-format=json > ade-996-build.json
+      - name: Repeat the original Windows case and force the 20 percent overwrite
+        if: always() && steps.traced.outcome == 'success'
+        run: |
+          case_name=ipc::control::tests::account_plan::dispatch_wake::codex_keeps_its_unread_task_at_its_own_limit_on_resume
+          exe=$(python -I -c 'import json, pathlib; rows = map(json.loads, pathlib.Path("ade-996-build.json").read_text(encoding="utf-8").splitlines()); print(next(r["executable"] for r in rows if r.get("executable") and r["target"]["name"] == "ade_core" and r["profile"]["test"]))')
+          exe=$(cygpath -u "$exe")
+          mkdir -p ade-996-logs
+          run_case() {
+            local label=$1 rc=0
+            "$exe" "$case_name" --exact --nocapture > "ade-996-logs/$label.log" 2>&1 || rc=$?
+            printf '%s\n' "$rc" > "ade-996-logs/$label.exit"
+          }
+          for wave in {0..4}; do
+            for slot in {1..5}; do
+              run_case "repeat-$((wave * 5 + slot))" &
+            done
+            wait
+          done
+          ADE_996_FORCE_20=1 run_case control
+          for sample in ade-996-logs/*.log; do
+            printf '\n--- %s exit %s ---\n' "$sample" "$(cat "${sample%.log}.exit")"
+            grep -aE 'ADE996|panicked at|^test result:' "$sample" || true
+            grep -aq 'running 1 test' "$sample"
+          done
+          awk '{if ($1==0) pass++; else fail++} END {print "Natural passes:",pass+0,"failures:",fail+0; if (NR!=25) exit 1}' ade-996-logs/repeat-*.exit
+          grep -aq 'ADE996 control confirmed 20' ade-996-logs/control.log
+          grep -aq 'ADE996 limit branch=' ade-996-logs/control.log
+          if [ "$(cat ade-996-logs/control.exit)" != 0 ]; then
+            grep -aq 'Codex must receive no first prompt at its limit' ade-996-logs/control.log
+          fi
+      - *upload
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-codex-trace-Windows
+          path: ade-996-logs/
+          retention-days: 7
