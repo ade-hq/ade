@@ -8,7 +8,10 @@ use crate::{
         window_close::{RestoreList, RestoreRole, StopState},
     },
     wire::{
-        accounts::{Account, AccountKind, AccountOverage, LimitVerdict, parse_limit_timestamp},
+        accounts::{
+            Account, AccountKind, AccountOverage, LimitVerdict, PaidElsewhere,
+            parse_limit_timestamp,
+        },
         agents::{AdapterBinding, AdapterLimit, AdapterState},
         session::{RestoreOutcome, UnavailableReason},
     },
@@ -54,7 +57,7 @@ pub(crate) enum Known {
     Agreed,
     Key,
     /// Something hides who pays, and it is no key.
-    Hidden,
+    Hidden(PaidElsewhere),
     /// Only the client can say it.
     Unasked,
 }
@@ -512,8 +515,14 @@ impl Manager {
             {
                 let (session, cwd) = (entry.session.id.as_deref(), row.cwd_canonical.as_path());
                 if let Some(named) = paid_elsewhere(service, &account, session, cwd) {
-                    let reason = named.is_key().then_some(UnavailableReason::Key);
-                    return told(RestoreOutcome::Unavailable { reason });
+                    return told(if named.is_key() {
+                        let reason = Some(UnavailableReason::Key);
+                        RestoreOutcome::Unavailable { reason }
+                    } else {
+                        RestoreOutcome::PayerHidden {
+                            paid_elsewhere: named,
+                        }
+                    });
                 }
                 if payer == Payer::Unasked {
                     return Ok(Returned::Waits);
@@ -601,7 +610,7 @@ impl Manager {
         );
         Ok(match named {
             Some(named) if named.is_key() => Known::Key,
-            Some(_) => Known::Hidden,
+            Some(named) => Known::Hidden(named),
             None => Known::Unasked,
         })
     }

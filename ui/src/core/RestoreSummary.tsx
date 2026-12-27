@@ -36,7 +36,11 @@ export function countRestores(
     const { state } = entry;
     if (state === "checking_payer")
       counts.checking = (counts.checking ?? 0) + 1;
-    else if (state === "payer_silent" || stands(entry))
+    else if (
+      state === "payer_silent" ||
+      state === "payer_hidden" ||
+      stands(entry)
+    )
       counts.silent = (counts.silent ?? 0) + 1;
     else
       counts[
@@ -88,6 +92,8 @@ function outcome(entry: Session_RestoreEntry): string {
       return unavailable(entry);
     case "checking_payer":
       return text.checkingPayer;
+    case "payer_hidden":
+      return text.payerHidden(entry.account_label);
     case "payer_silent":
       return text.payerSilent(clientNames[entry.client]);
   }
@@ -165,9 +171,17 @@ export function CurrentRestoreSummary() {
 }
 
 export function RestoreTabNote(props: { entry: Session_RestoreEntry }) {
+  /** The file or the variable that hides who pays, where there is one to name. */
+  const named = () => {
+    const other = props.entry.paid_elsewhere;
+    return other?.path || other?.variable ? other : undefined;
+  };
   return (
-    <p class="restore-tab-note muted" role="status">
-      {outcome(props.entry)}
-    </p>
+    <div class="restore-tab-note muted" role="status">
+      <p>{outcome(props.entry)}</p>
+      <Show when={named()}>
+        {(other) => <p>{strings.waiting.payer.notStarted(other())}</p>}
+      </Show>
+    </div>
   );
 }

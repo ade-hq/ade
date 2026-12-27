@@ -81,6 +81,7 @@ fn is_held(outcome: &RestoreOutcome) -> bool {
         outcome,
         RestoreOutcome::CheckingPayer
             | RestoreOutcome::PayerSilent
+            | RestoreOutcome::PayerHidden { .. }
             | RestoreOutcome::Unavailable { reason: Some(_) }
     )
 }
@@ -90,6 +91,7 @@ fn is_held(outcome: &RestoreOutcome) -> bool {
 pub(crate) fn sort_restored(summary: &mut [RestoreEntry]) {
     summary.sort_by_key(|line| match line.outcome {
         RestoreOutcome::PayerSilent
+        | RestoreOutcome::PayerHidden { .. }
         | RestoreOutcome::Unavailable { .. }
         | RestoreOutcome::Interrupted => 0,
         RestoreOutcome::CheckingPayer => 1,
@@ -222,6 +224,7 @@ impl Store {
                 || !matches!(
                     line.outcome,
                     RestoreOutcome::WaitingLimit { .. }
+                        | RestoreOutcome::PayerHidden { .. }
                         | RestoreOutcome::Unavailable { reason: Some(_) }
                 )
         });

@@ -194,6 +194,8 @@ export function reasonText(
     const { client, account_label } = details;
     const label = typeof account_label === "string" ? account_label : null;
     if (details.reason === "key_pays") return strings.windowClose.keyPays;
+    if (details.reason === "payer_unknown")
+      return strings.windowClose.payerHidden(label);
     if (details.reason === "signed_out")
       return strings.windowClose.signedOut(label);
     if (details.reason === "payer_unanswered" && isClient(client))

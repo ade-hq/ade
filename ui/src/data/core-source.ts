@@ -350,6 +350,7 @@ export function createCoreSource(options: CoreSourceOptions): CoreSource {
   const holdsBack = (entry: Session_RestoreEntry) =>
     entry.state === "checking_payer" ||
     entry.state === "payer_silent" ||
+    entry.state === "payer_hidden" ||
     Boolean(entry.reason);
   function updateCloseStatus(status: Session_status_result) {
     setWorktreeSandbox(status.sandbox?.worktree);

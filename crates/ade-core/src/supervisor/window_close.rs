@@ -880,19 +880,22 @@ impl Service {
             };
             let (line, waits, label) = held;
             let Some((opening, entry)) = waits else {
-                // It waits no more, and a key can be why.
-                let by_key = RestoreOutcome::Unavailable {
-                    reason: Some(UnavailableReason::Key),
+                // It waits no more, and who pays can be why.
+                let own = line.filter(|line| label.is_none() || label == line.account_label);
+                let Some(line) = own else {
+                    return Ok(None);
                 };
-                let keyed = line.filter(|line| {
-                    line.outcome == by_key && (label.is_none() || label == line.account_label)
-                });
-                return match keyed {
-                    Some(line) if seen != Some(PayerSeen::Key) => {
-                        Err(press_refused("key_pays", &line))
-                    }
-                    _ => Ok(None),
+                let (due, reason) = match line.outcome {
+                    RestoreOutcome::Unavailable {
+                        reason: Some(UnavailableReason::Key),
+                    } => (PayerSeen::Key, "key_pays"),
+                    RestoreOutcome::PayerHidden { .. } => (PayerSeen::Unknown, "payer_unknown"),
+                    _ => return Ok(None),
                 };
+                if seen == Some(due) {
+                    return Ok(None);
+                }
+                return Err(press_refused(reason, &line));
             };
             // Another account has its own words on who pays.
             if (args.account_id.as_deref())
@@ -937,8 +940,15 @@ impl Service {
         let mut asked = false;
         loop {
             match self.pty.known_payer(self, store, &entry)? {
-                Known::Agreed | Known::Hidden => return Ok(Some(mark)),
+                Known::Agreed => return Ok(Some(mark)),
                 Known::Key if seen == Some(PayerSeen::Key) => return Ok(Some(mark)),
+                Known::Hidden(_) if seen == Some(PayerSeen::Unknown) => return Ok(Some(mark)),
+                Known::Hidden(paid_elsewhere) => {
+                    let line = line(RestoreOutcome::PayerHidden { paid_elsewhere })?;
+                    let refused = press_refused("payer_unknown", &line);
+                    settle(Line::Told(line))?;
+                    return Err(refused);
+                }
                 Known::Key => {
                     let reason = Some(UnavailableReason::Key);
                     let line = line(RestoreOutcome::Unavailable { reason })?;

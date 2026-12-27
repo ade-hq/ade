@@ -351,6 +351,10 @@ export const en = {
       account
         ? `Not started: the account “${account}” is not signed in`
         : "Not started: the account is not signed in",
+    payerHidden: (account: string | null) =>
+      account
+        ? `Not started: it is not known who pays for “${account}”`
+        : "Not started: it is not known who pays",
     payerSilent: (client: string) =>
       `Not started: ${client} did not say who pays`,
     continueAnyway: "Continue anyway",

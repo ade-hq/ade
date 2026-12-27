@@ -96,6 +96,27 @@ test("unknown limits are named with their account and are no lost session", () =
   );
 });
 
+test("a hidden payer is named with its account and needs the person", () => {
+  const hidden = {
+    role_id: "01a254bc-f780-7001-8001-000000000003",
+    project_id: "01a254bc-f780-7001-8001-000000000001",
+    terminal_id: "01a254bc-f780-7001-8001-000000000004",
+    generation: 1,
+    title: "Worker",
+    client: "claude_code" as const,
+    account_label: "Personal",
+    state: "payer_hidden" as const,
+    paid_elsewhere: { kind: "address" as const, path: "/work/settings.json" },
+  };
+  expect(countRestores([hidden])).toMatchObject({ silent: 1, skipped: 0 });
+  expect(ru.windowClose.payerHidden("Personal")).toBe(
+    "Не запущен: неизвестно, кто платит за «Personal»",
+  );
+  expect(en.windowClose.payerHidden("Personal")).toBe(
+    "Not started: it is not known who pays for “Personal”",
+  );
+});
+
 test("an account without a sign-in is named, and its agent has not started", () => {
   const signedOut = {
     role_id: "01a254bc-f780-7001-8001-000000000003",

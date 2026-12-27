@@ -539,6 +539,7 @@ export function RoleTabHeader(props: {
           (((entry.state === "interrupted" ||
             entry.state === "checking_payer" ||
             entry.state === "payer_silent" ||
+            entry.state === "payer_hidden" ||
             stands(entry)) &&
             entry.generation === props.terminal.generation) ||
             ((entry.state === "continued" ||
@@ -682,9 +683,14 @@ export function RoleTabHeader(props: {
     const entry = props.startOnly ? undefined : restored();
     if (entry?.state === "checking_payer") return "checking" as const;
     if (entry?.state === "payer_silent") return "silent" as const;
+    if (entry?.state === "payer_hidden") return "unknown" as const;
     return entry?.reason === "key" ? ("key" as const) : undefined;
   });
-  const agreesToPay = () => payerSeen() === "silent" || payerSeen() === "key";
+  /** The tab has said why adehq did not start the agent, and the person can all the same. */
+  const startsAnyway = () =>
+    payerSeen()
+      ? payerSeen() !== "checking"
+      : !props.startOnly && restored()?.reason === "limits_unknown";
   const losesLine = press.hold(() => props.terminal.unsent_line);
   const moveUnverified = () => !moveBilling()?.verified;
   const billingUnverified = press.hold(moveUnverified);
@@ -1856,7 +1862,7 @@ export function RoleTabHeader(props: {
           ? startsResume()
             ? text.resume
             : text.newSession
-          : agreesToPay()
+          : startsAnyway()
             ? sessionGoesOn()
               ? strings.windowClose.continueAnyway
               : strings.windowClose.startAnyway

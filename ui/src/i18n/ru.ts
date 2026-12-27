@@ -367,6 +367,10 @@ export const ru: typeof en = {
       account
         ? `Не запущен: в аккаунте «${account}» не выполнен вход`
         : "Не запущен: в аккаунте не выполнен вход",
+    payerHidden: (account: string | null) =>
+      account
+        ? `Не запущен: неизвестно, кто платит за «${account}»`
+        : "Не запущен: неизвестно, кто платит",
     payerSilent: (client: string) =>
       `Не запущен: ${client} не ответил, кто платит`,
     continueAnyway: "Всё равно продолжить",

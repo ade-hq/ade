@@ -2367,7 +2367,7 @@ export type Common_adapter_relaunch_args = {
   handover?: Common_AdapterHandoverRequest;
   recovery_revision?: number;
   go_on?: string;
-  payer_seen?: "checking" | "silent" | "key";
+  payer_seen?: "checking" | "silent" | "key" | "unknown";
 };
 
 export type Common_adapter_relaunch_result = {
@@ -4336,7 +4336,9 @@ export type Session_RestoreEntry = {
     | "removed"
     | "unavailable"
     | "checking_payer"
-    | "payer_silent";
+    | "payer_silent"
+    | "payer_hidden";
+  paid_elsewhere?: Common_PaidElsewhere;
   reason?: "key" | "limits_unknown" | "signed_out";
   resets_at?: Common_Timestamp | null;
 };
@@ -7108,6 +7110,12 @@ export type Envelope_sub_notice_base = {
 
 export type Common_CoreState = "starting" | "ready" | "degraded" | "stopping";
 
+export type Common_PaidElsewhere = {
+  kind: Common_PaidElsewhereKind;
+  path?: string;
+  variable?: string;
+};
+
 export type Common_ControlUnavailableCause = "no_containment" | "platform";
 
 export type Session_setting_text = {
@@ -7296,12 +7304,6 @@ export type Common_RestartObstacle =
   | "gate"
   | "paused"
   | "refused";
-
-export type Common_PaidElsewhere = {
-  kind: Common_PaidElsewhereKind;
-  path?: string;
-  variable?: string;
-};
 
 export type Projects_ci_job = {
   name: string;
@@ -8805,6 +8807,9 @@ export type Common_account_move_blocked_data = {
   block: Common_AccountMoveBlocked;
 };
 
+export type Common_PaidElsewhereKind =
+  "key" | "key_command" | "address" | "way" | "unreadable";
+
 export type Events_project_load = {
   project_id: Common_Uuid7;
   name: string;
@@ -8818,9 +8823,6 @@ export type Events_process_load = {
 };
 
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";
-
-export type Common_PaidElsewhereKind =
-  "key" | "key_command" | "address" | "way" | "unreadable";
 
 export type Common_AdapterIntroduction = string;
 

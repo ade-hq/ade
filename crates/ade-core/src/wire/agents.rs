@@ -880,6 +880,7 @@ pub enum PayerSeen {
     Checking,
     Silent,
     Key,
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

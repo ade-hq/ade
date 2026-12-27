@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     JsonObject,
+    accounts::PaidElsewhere,
     agents::AccountClient,
     common::{AuthScheme, CoreInfo, Cursor, EnvInfo, Grant, Operation, Principal, Topic, Uuid7},
     envelope::Success,
@@ -323,6 +324,10 @@ pub enum RestoreOutcome {
     CheckingPayer,
     /// The same, and the client has said nothing for so long that the person is told.
     PayerSilent,
+    /// adehq did not start the agent: a setting or a variable hides who pays, and it names no key.
+    PayerHidden {
+        paid_elsewhere: PaidElsewhere,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

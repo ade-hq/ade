@@ -129,6 +129,20 @@ fn state(entry: &RestoreEntry, language: Language) -> (usize, String) {
                 ),
             )
         }
+        RestoreOutcome::PayerHidden { .. } => {
+            let name = entry.account_label.as_deref();
+            (
+                6,
+                name.map_or_else(
+                    || "not started: it is not known who pays".into(),
+                    |name| format!("not started: it is not known who pays for “{name}”"),
+                ),
+                name.map_or_else(
+                    || "не запущен: неизвестно, кто платит".into(),
+                    |name| format!("не запущен: неизвестно, кто платит за «{name}»"),
+                ),
+            )
+        }
         RestoreOutcome::Unavailable { reason: None } => (
             4,
             "could not restore the session".into(),

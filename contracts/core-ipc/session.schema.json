@@ -159,9 +159,11 @@
             "removed",
             "unavailable",
             "checking_payer",
-            "payer_silent"
+            "payer_silent",
+            "payer_hidden"
           ]
         },
+        "paid_elsewhere": { "$ref": "common.schema.json#/$defs/PaidElsewhere" },
         "reason": { "enum": ["key", "limits_unknown", "signed_out"] },
         "resets_at": {
           "anyOf": [
