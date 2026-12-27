@@ -1307,6 +1307,7 @@ async fn a_persons_queued_dispatch_does_not_resume_after_codex_credits_turn_on()
         .assignment(&idle, "Queued while the subscription pays")
         .await;
     let task = args["task_id"].clone();
+    let before = task_detail(&mut team.owner, &task).await;
     let answer = |has_credits| {
         json!({"rateLimits":{
             "limitId":"codex",
@@ -1319,8 +1320,10 @@ async fn a_persons_queued_dispatch_does_not_resume_after_codex_credits_turn_on()
     fs::write(&file, answer(false).to_string()).unwrap();
     ok(&team.owner.req("account.read_limits", read.clone()).await);
     let store = core.service().store_handle().unwrap();
-    let metered = || {
-        store
+    let account_id = account.id.clone();
+    let credit_store = store.clone();
+    let metered = move || {
+        credit_store
             .lock()
             .unwrap()
             .account(&account.id)
@@ -1331,42 +1334,64 @@ async fn a_persons_queued_dispatch_does_not_resume_after_codex_credits_turn_on()
     };
     assert!(!metered(), "the saved reading allows the initial dispatch");
 
-    // The task is admitted to the queue before the subscription's terms change.
-    // Hold the project's launch turn so the background resume sees the saved change.
-    let operations = core.service().pty.project_role_operations(&team.project);
-    let (release, released) = mpsc::channel::<()>();
-    let (held, holding) = mpsc::channel();
-    let keeper = thread::spawn(move || {
-        let _project = operations.lock().unwrap();
-        held.send(()).unwrap();
-        let _ = released.recv_timeout(BOUND);
-    });
-    holding.recv_timeout(BOUND).unwrap();
-    let queued = dispatch(&mut team.owner, args).await;
-    let dispatch_id = ok(&queued)["queued_dispatch"]["op_id"]
-        .as_str()
-        .expect("the person's dispatch is queued");
-    fs::write(&file, answer(true).to_string()).unwrap();
-    ok(&team.owner.req("account.read_limits", read).await);
-    assert!(metered(), "the new credit reading must hold the start");
-    release.send(()).unwrap();
-    keeper.join().unwrap();
+    // Change the credits after the idle check has passed and the old process has stopped.
+    let terminal = idle["terminal"]["id"].as_str().unwrap().to_owned();
+    let generation = idle["terminal"]["generation"].as_u64().unwrap();
+    let before_launch = core.service().pty.park_restart_of(&terminal);
+    let parked = before_launch.clone();
+    let parked_store = store.clone();
+    let parked_terminal = terminal.clone();
+    let mut owner = team.owner;
+    let changed = tokio::spawn(async move {
+        let queued = dispatch(&mut owner, args).await;
+        let dispatch_id = ok(&queued)["queued_dispatch"]["op_id"]
+            .as_str()
+            .expect("the person's dispatch is queued")
+            .to_owned();
+        assert!(parked.parks_within(BOUND), "waiting for the queued spawn");
+        let old = parked_store
+            .lock()
+            .unwrap()
+            .generation(&parked_terminal, generation)
+            .unwrap()
+            .unwrap();
+        assert_eq!(old.state, crate::store::GenerationState::Ended);
+        assert_eq!(old.survivors, crate::wire::terminals::Survivors::None);
+        fs::write(&file, answer(true).to_string()).unwrap();
+        ok(&owner.req("account.read_limits", read).await);
+        assert!(metered(), "the new credit reading must hold the start");
+        (owner, dispatch_id)
+    })
+    .await;
+    before_launch.open();
+    let (mut owner, dispatch_id) = changed.unwrap();
 
-    let refused = tokio::time::timeout(BOUND, async {
+    let detail = tokio::time::timeout(BOUND, async {
         loop {
-            let detail = task_detail(&mut team.owner, &task).await;
+            let detail = task_detail(&mut owner, &task).await;
             let entry = &detail["queued_dispatches"][0];
             assert_eq!(entry["op_id"], dispatch_id);
             if entry["state"] != "queued" {
-                return entry.clone();
+                return detail;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .expect("the queued start must report its refusal");
+    let refused = &detail["queued_dispatches"][0];
     assert_eq!(refused["state"], "refused", "{refused}");
     assert_eq!(refused["error"]["code"], "metered_target", "{refused}");
+    assert_eq!(refused["error"]["details"]["account_id"], account_id);
+    assert_eq!(
+        refused["error"]["message"],
+        "The target account may spend money"
+    );
+    assert_eq!(detail["id"], task);
+    assert_eq!(detail["state"], "open");
+    assert_eq!(detail["holder"], before["holder"]);
+    let terminal = store.lock().unwrap().terminal(&terminal).unwrap().unwrap();
+    assert_eq!(terminal.generation, generation);
     assert!(launches.recv_timeout(Duration::from_millis(100)).is_err());
 }
 

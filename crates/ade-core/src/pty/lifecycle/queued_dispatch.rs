@@ -468,6 +468,8 @@ impl Manager {
                 }
             }
         }
+        #[cfg(test)]
+        self.pass_gate(&source.id);
         self.launch_role(
             service,
             shared,
