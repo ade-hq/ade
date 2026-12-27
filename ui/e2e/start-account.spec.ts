@@ -8681,7 +8681,7 @@ async function paletteRelaunch(page: Page, session: "new" | "resume") {
   const label =
     session === "new"
       ? ru.actions.labels.roleRestart
-      : ru.actions.labels.roleResume;
+      : ru.terminal.role.restartSession;
   await palette.getByRole("combobox").fill(label);
   await palette.getByRole("option", { name: label, exact: true }).click();
   return page.locator(".core-confirm");
@@ -8787,7 +8787,10 @@ test(
     const view = await runningAntigravity(page, googleCloudRestart);
     await view.openMenu();
     await view.menu
-      .getByRole("button", { name: view.handover.menu, exact: true })
+      .getByRole("button", {
+        name: view.handover.menuWithoutAccount,
+        exact: true,
+      })
       .click();
     const panel = page.locator(".handover-panel");
     const warning = panel.getByText(ru.core.antigravityRoute.warning, {
