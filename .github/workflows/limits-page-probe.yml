@@ -1,4 +1,4 @@
-name: Limits page cases and PM frames
+name: Limits page cases, controls and PM frames
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   browser:
-    name: Linux ${{ matrix.engine }} candidate and control
+    name: Linux ${{ matrix.engine }} candidate and controls
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 8
+          fetch-depth: 16
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -35,7 +35,7 @@ jobs:
         run: bash scripts/ci/hosted-setup.sh bun
       - name: Build the candidate
         run: |
-          git diff --exit-code 223ecd88b39023cc7d29facdeadbe26e5b96b798 -- ui/src crates
+          git diff --exit-code 1d28532074b271beb59e007d544f28565039e8cf -- ui/src crates ui/e2e-phone
           bun install --frozen-lockfile
           bun run build
           bash scripts/browser-e2e.sh --pull-image
@@ -43,28 +43,46 @@ jobs:
         run: |
           bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=list \
             ui/e2e/usage.spec.ts --grep 'ADE-947 (applies|keeps|shows)'
-      - name: Capture the real Limits page
-        if: matrix.engine == 'webkit' && !cancelled()
+      - name: Capture both tables and measure the layouts
+        if: ${{ !cancelled() }}
         run: |
-          bun run e2e:browser --project=webkit --workers=1 --retries=0 --reporter=list \
-            ui/e2e/usage.spec.ts --grep 'ADE-947 PM captures'
+          bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=list \
+            ui/e2e/usage.spec.ts --grep 'ADE-947 (measures|PM captures)'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: matrix.engine == 'webkit' && !cancelled()
+        if: ${{ !cancelled() }}
         with:
-          name: limits-page-pm
+          name: limits-page-pm-${{ matrix.engine }}
           path: artifacts/browser/**/ade-947-*.png
           if-no-files-found: error
           retention-days: 7
-      - name: Prove the assertions on the unchanged UI
+      - name: Prove the assertions on the unchanged UI and with one rule removed
         if: ${{ !cancelled() }}
         run: |
-          git restore --source=c6dab62ea8aa39a5d2c4b0abb1614ea4fa5eea13 --worktree -- ui/src
-          bun run build
           mkdir -p artifacts
-          if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=json \
-              ui/e2e/usage.spec.ts --grep 'ADE-947 (applies|keeps|shows)' > artifacts/ade947-control.json
-          then
-            echo "Control unexpectedly passed"
-            exit 1
+          prove() {
+            local control="$1" pattern="$2"
+            git restore --source=HEAD --worktree -- ui/src
+            if [[ "$control" == base ]]; then
+              git restore --source=c6dab62ea8aa39a5d2c4b0abb1614ea4fa5eea13 --worktree -- ui/src
+            else
+              node scripts/ci/verify-ade-947-control.mjs mutate "$control"
+            fi
+            bun run build
+            if bun run e2e:browser --project="$PLAYWRIGHT_PROJECT" --workers=1 --retries=0 --reporter=json \
+                ui/e2e/usage.spec.ts --grep "$pattern" > artifacts/ade947-control.json
+            then
+              echo "Control $control unexpectedly passed"
+              exit 1
+            fi
+            echo "Control $control"
+            node scripts/ci/verify-ade-947-control.mjs verify "$control" "$PLAYWRIGHT_PROJECT"
+          }
+
+          prove base 'ADE-947 (applies|keeps|shows)'
+          if [[ "$PLAYWRIGHT_PROJECT" == chromium ]]; then
+            prove late 'ADE-947 applies'
+            prove reread 'ADE-947 applies'
+          else
+            prove chips 'ADE-947 shows'
+            prove order 'ADE-947 shows'
           fi
-          node scripts/ci/verify-ade-947-control.mjs "$PLAYWRIGHT_PROJECT"

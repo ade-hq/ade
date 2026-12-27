@@ -5448,25 +5448,22 @@ test.describe("ADE-947 account summary at 390", () => {
 });
 
 // This carrier captures the real page with deterministic account and ledger replies.
-test("ADE-947 PM captures the past-month Limits page", async ({
+test("ADE-947 PM captures the past-month Limits page @webkit", async ({
   page,
 }, info) => {
-  const accounts = paceAccounts().map((item): LimitsRow =>
-    item.account_id === paceKey
-      ? {
-          ...item,
-          sign_in: "signed_out",
-          reading: { state: "none", why: "signed_out" },
-        }
-      : item,
-  );
+  const fixture = limitsPageFixture();
+  const { accounts } = fixture.limits;
   const recorded = accounts.filter(({ account_id }) => account_id !== paceKey);
   const ledger = limitsLedger(recorded, 1_234_000);
-  await page.setViewportSize({ width: 390, height: 3000 });
+  await page.setViewportSize({ width: 390, height: 3800 });
+  await page.clock.setFixedTime(new Date(parityShotTime));
   await openCore(page, "section=limits&period=2026-11", {
-    limits: { ...limits, accounts },
+    ...fixture,
     spend: {
       ...ledger,
+      from: "2026-11-01T00:00:00.000Z",
+      to: "2026-12-01T00:00:00.000Z",
+      as_of: parityShotTime,
       month_coverage: {
         retained_from: "2026-11-01T00:00:00.000Z",
         first_recorded_hour: "2026-11-03T06:00:00.000Z",
@@ -5478,16 +5475,174 @@ test("ADE-947 PM captures the past-month Limits page", async ({
   await expect(page.locator("[data-account]")).toHaveCount(8);
   await expect(page.locator("[data-slowed]:visible")).toHaveCount(5);
   await page.evaluate(() => document.fonts.ready);
-  for (const { width, height } of [
-    { width: 390, height: 3000 },
-    { width: 800, height: 2200 },
-    { width: 1200, height: 1780 },
-  ]) {
-    await page.setViewportSize({ width, height });
+  const mode = () =>
+    page.evaluate(() => ({
+      width: window.innerWidth,
+      wide: matchMedia("(min-width: 60rem)").matches,
+      table: Boolean(document.querySelector(".usage-limits-table")),
+      list: Boolean(document.querySelector(".usage-account-summary")),
+    }));
+  for (const width of [390, 800, 1200]) {
+    await page.setViewportSize({ width, height: 3800 });
+    console.log("After resize", await mode());
+    const accountsView = page.locator(
+      width === 1200 ? ".usage-limits-table" : ".usage-list",
+    );
+    await expect(accountsView).toBeVisible();
     await expect(page.locator("[data-account]")).toHaveCount(8);
+    console.log("Before capture", await mode());
+    const height = await page
+      .locator('[data-usage="limits"]')
+      .evaluate((view) => Math.ceil(view.getBoundingClientRect().bottom) + 24);
+    await page.setViewportSize({ width, height });
+    await expectLimitsCoreReady(page);
+    await expect(page.locator(".usage-matrix tfoot")).toBeInViewport();
+    await expect(page.locator(".usage-spend-details")).toBeInViewport();
     await shot(page, {
       path: info.outputPath("ade-947-" + width + ".png"),
       animations: "disabled",
     });
   }
+});
+
+test("ADE-947 measures the first phone screen with live windows", async ({
+  context,
+}, info) => {
+  for (const windowCount of [2, 3]) {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 390, height: 844 });
+    const fixture = limitsPageFixture();
+    const labels = [
+      "Основной аккаунт Claude для ночной разработки и проверки большого проекта",
+      "Запасной аккаунт Claude для разработки и автоматических проверок проекта",
+      "Отдельный аккаунт Claude для ревью и проверки большого рабочего проекта",
+    ];
+    const accounts = fixture.limits.accounts.map((entry, index): LimitsRow => {
+      if (index >= labels.length || !("windows" in entry.reading)) return entry;
+      const windows = entry.reading.windows.slice(0, windowCount);
+      if (windowCount === 3) {
+        windows.push({
+          ...windows[1]!,
+          name: "seven_day_scoped.gemini",
+          model: "Gemini",
+        });
+      }
+      return {
+        ...entry,
+        label: labels[index]!,
+        reading: { ...entry.reading, windows },
+      };
+    });
+    const extra = {
+      ...accounts[2]!,
+      account_id: "01a254bc-f780-7004-8004-133000000897",
+      label: "Claude дополнительный",
+    };
+    accounts.push(extra);
+    await openCore(page, "section=limits", {
+      accounts: accounts.map((entry): Common_Account => {
+        const known = account(entry.account_id, entry.client, entry.label);
+        return {
+          ...known,
+          kind: entry.kind,
+          sign_in: { ...known.sign_in, state: entry.sign_in },
+        };
+      }),
+      limits: { ...fixture.limits, accounts },
+      spend: limitsLedger(accounts, 1234),
+    });
+    await expect(page.locator("[data-account]")).toHaveCount(5);
+    await expect(fold(page, "accounts")).toBeVisible();
+    await expectLimitsCoreReady(page);
+    await page.evaluate(() => document.fonts.ready);
+    const top = page.locator("[data-account]");
+    for (const index of [0, 1, 2]) {
+      await expect(top.nth(index).locator(".usage-window-cell")).toHaveCount(
+        windowCount,
+      );
+    }
+    const metrics = await top.evaluateAll((rows) =>
+      rows.slice(0, 3).map((row) => {
+        const box = row.getBoundingClientRect();
+        const quota = [...row.querySelectorAll(".usage-window-cell")].map(
+          (window) => ({
+            top: window.getBoundingClientRect().top,
+            bottom: window.getBoundingClientRect().bottom,
+            height: window.getBoundingClientRect().height,
+          }),
+        );
+        return {
+          top: box.top,
+          bottom: box.bottom,
+          height: box.height,
+          width: row.clientWidth,
+          scrollWidth: row.scrollWidth,
+          quota,
+        };
+      }),
+    );
+    console.log(
+      "390 x 844",
+      info.project.name,
+      windowCount,
+      JSON.stringify(metrics),
+    );
+    await shot(page, {
+      path: info.outputPath("ade-947-phone-" + windowCount + "-windows.png"),
+      animations: "disabled",
+    });
+    await page.close();
+  }
+});
+
+test("ADE-947 measures the desktop account gallery and opened phone forecasts", async ({
+  page,
+}, info) => {
+  await page.setViewportSize({ width: 1440, height: 3000 });
+  await open(page, "section=limits");
+  const table = page.locator(".usage-limits-table");
+  await expect(table.locator("[data-account]")).toHaveCount(readings.length);
+  await page.evaluate(() => document.fonts.ready);
+  const gallery = await table.evaluate((element) => ({
+    bottom: element.getBoundingClientRect().bottom,
+    multiWindowColumns: [...element.querySelectorAll(".usage-summary-windows")]
+      .filter((windows) => windows.children.length > 1)
+      .map((windows) => ({
+        windows: windows.children.length,
+        columns: getComputedStyle(windows).gridTemplateColumns,
+      })),
+  }));
+  console.log("1440 gallery", info.project.name, JSON.stringify(gallery));
+  const galleryHeight = Math.ceil(gallery.bottom) + 12;
+  await page.setViewportSize({ width: 1440, height: galleryHeight });
+  await expect(table).toBeInViewport({ ratio: 1 });
+  if (galleryHeight > 2200) {
+    await shot(page, {
+      path: info.outputPath("ade-947-gallery-1440.png"),
+      animations: "disabled",
+    });
+  }
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator(".usage-account-summary").first()).toBeVisible();
+  await opener(accountRow(page, "claude-1")).click();
+  const detail = page.locator(".usage-account-detail");
+  await expect(detail.locator("[data-forecast]")).toHaveCount(3);
+  const forecasts = await detail
+    .locator("[data-forecast]")
+    .evaluateAll((items) =>
+      items.map((item) => {
+        const { top, bottom } = item.getBoundingClientRect();
+        return { verdict: item.getAttribute("data-forecast"), top, bottom };
+      }),
+    );
+  console.log(
+    "390 opened forecasts",
+    info.project.name,
+    JSON.stringify(forecasts),
+  );
+  await shot(page, {
+    path: info.outputPath("ade-947-phone-opened.png"),
+    animations: "disabled",
+  });
 });
