@@ -41,16 +41,20 @@ async fn adopted_reboot(allow_other: bool) {
         Account::register(&core, &mut owner, "adopted", AccountClient::Codex, false).await;
     account.catalogue(&["gpt-6.2-sol"]);
     account.reading(&core, 20, now() + FIVE_HOURS);
+    let keep_prior_overflow = std::env::var_os("ADE_1074_KEEP_INITIAL_OVERFLOW").is_some();
     let other = if allow_other {
         let other = Account::create_codex(&mut owner, "alternate").await;
         other.catalogue(&["gpt-6.2-sol"]);
         other.reading(&core, 100, now() + FIVE_HOURS);
-        plan(&core, &project, &[(&other, None)], &[&account], true);
         Some(other)
     } else {
-        plan(&core, &project, &[(&account, None)], &[], true);
         None
     };
+    if let Some(other) = other.as_ref().filter(|_| keep_prior_overflow) {
+        plan(&core, &project, &[(other, None)], &[&account], true);
+    } else {
+        plan(&core, &project, &[(&account, None)], &[], true);
+    }
     let response = start(&mut owner, &project, "worker").await;
     let started = ok(&response);
     assert_account(started, &account);
@@ -68,7 +72,10 @@ async fn adopted_reboot(allow_other: bool) {
     let meta = crate::dialogue::codex::session_meta(&rollout).unwrap();
     assert_eq!(meta["id"], before.session);
     assert_eq!(meta["model_provider"], "openai");
-    let mut bytes = fs::read_to_string(&rollout).unwrap();
+    let cwd = core.root.path().join("team").canonicalize().unwrap();
+    let mut meta = meta;
+    meta["cwd"] = json!(cwd);
+    let mut bytes = format!("{}\n", json!({"type":"session_meta","payload":meta}));
     // Supply an actual conversation so the successor can use the normal handover path.
     for (role, kind, text) in [
         (
@@ -118,10 +125,19 @@ async fn adopted_reboot(allow_other: bool) {
             .then_some(())
     })
     .await;
-    reboot_policy(&mut owner, started).await;
     if let Some(other) = &other {
         other.reading(&core, 20, now() + FIVE_HOURS);
+        if !keep_prior_overflow {
+            plan(
+                &core,
+                &project,
+                &[(&account, None), (other, None)],
+                &[],
+                true,
+            );
+        }
     }
+    reboot_policy(&mut owner, started).await;
     tokio::time::timeout(BOUND, async {
         owner.stream.shutdown().await?;
         tokio::io::copy(&mut owner.stream, &mut tokio::io::sink()).await
@@ -188,6 +204,33 @@ async fn adopted_reboot(allow_other: bool) {
         "ADE-1074 tab recovery={last} handover={:?}",
         finished_handover(&core, started)
     );
+    if !same_thread {
+        let listed = owner
+            .req(
+                "terminal.list",
+                json!({"project_id":project,"past_sessions":{"client":"codex"}}),
+            )
+            .await;
+        let old = ok(&listed)["past_sessions"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|past| past["session_id"] == before.session)
+            .expect("the previous conversation is still in Past Sessions");
+        assert_eq!(old["account_id"], account.id);
+        let answer = owner.mutation("terminal.create", json!({
+            "cwd":{"kind":"project","project_id":project},
+            "resume_past":{"client":"codex","session_id":before.session,"account_id":account.id},
+        }), Uuid::now_v7()).await;
+        ok(&answer);
+        let opened = launches.recv_timeout(BOUND).unwrap();
+        assert_eq!(opened.session, before.session);
+        assert_eq!(
+            opened.env.get(OsStr::new("CODEX_HOME")),
+            Some(account.home.as_os_str())
+        );
+        println!("ADE-1074 previous conversation listed and opened by hand on its own account");
+    }
     assert!(
         same_thread && same_home,
         "adopted Codex reboot did not continue the same conversation at the same home"

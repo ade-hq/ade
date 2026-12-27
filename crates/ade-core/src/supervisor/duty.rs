@@ -922,6 +922,8 @@ fn advance(
         .pty
         .recover_role(service, store, &episode, &op_id, duty);
     if matches!(result, Attempt::Later) {
+        #[cfg(test)]
+        eprintln!("ADE-1074 advance deferred without recording a wait");
         return Ok(result);
     }
     let mut guard = store.lock().expect("store poisoned");

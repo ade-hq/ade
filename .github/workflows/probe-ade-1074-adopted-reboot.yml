@@ -49,6 +49,9 @@ jobs:
         run: |
           failures=0
           plan=ipc::control::tests::account_plan
+          alternate="$plan::adopted_reboot_probe::adopted_reboot_keeps_its_codex_thread_when_another_account_has_room"
+          echo 'Original account order with initial overflow departure'
+          ADE_1074_KEEP_INITIAL_OVERFLOW=1 cargo test --locked -p ade-core --features "$FEATURES" --lib "$alternate" -- --exact --nocapture || failures=1
           cases=(
             "$plan::reboot_resumes_the_exact_codex_overflow_binding_after_primary_has_room"
             "$plan::adopted_reboot_probe::adopted_reboot_keeps_its_codex_thread_when_another_account_has_room"

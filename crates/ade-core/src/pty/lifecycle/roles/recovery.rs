@@ -1118,6 +1118,17 @@ impl Manager {
             let kept = (spare, &mut *timed);
             let other =
                 self.recover_on_successor(service, store, &exact, episode, op_id, duty, kept)?;
+            #[cfg(test)]
+            eprintln!(
+                "ADE-1074 replace returned {}",
+                match &other {
+                    None => "no successor",
+                    Some(Attempt::Wait { reason, .. }) => reason,
+                    Some(Attempt::Later) => "later",
+                    Some(Attempt::Started { .. }) => "started",
+                    Some(_) => "closed",
+                }
+            );
             let nobody = other.is_none();
             let own = match other {
                 Some(other) => otherwise.or_overloaded(other),
@@ -1595,6 +1606,11 @@ impl Manager {
             ) {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
+                    #[cfg(test)]
+                    eprintln!(
+                        "ADE-1074 successor selection refused: {:?} {:?}",
+                        cause.code, cause.details
+                    );
                     let mut skipped = Vec::new();
                     managed_plan::move_skips(&cause, &excluded, &Default::default(), &mut skipped);
                     let free = skipped
@@ -1817,6 +1833,11 @@ impl Manager {
                 }
                 Err(cause) => cause,
             };
+            #[cfg(test)]
+            eprintln!(
+                "ADE-1074 successor {:?} refused: {:?} {:?}",
+                account.account.id, cause.code, cause.details
+            );
             let db = store.lock().expect("store poisoned");
             if db
                 .open_episode(&episode.role_id)
