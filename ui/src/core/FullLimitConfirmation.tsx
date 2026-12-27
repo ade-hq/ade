@@ -8,7 +8,6 @@ import {
   useContext,
   type ParentProps,
 } from "solid-js";
-import type { JSX } from "@solidjs/web";
 import { accountClients } from "../accounts/clients";
 import { CoreError, type CoreClient } from "../ipc/client";
 import type { Common_AccountClient } from "../ipc/wire.generated";
@@ -166,17 +165,6 @@ const Context =
 
 export const useFullLimitConfirmation = () => useContext(Context);
 
-export function FullLimitQuestionContent(props: {
-  offer: Offer | undefined;
-  children: (offer: Offer) => JSX.Element;
-}) {
-  return (
-    <Show when={props.offer} keyed>
-      {(offer) => props.children(offer)}
-    </Show>
-  );
-}
-
 export function FullLimitConfirmationProvider(props: ParentProps) {
   const [pending, setPending] = createSignal<Question>();
   const heading = createUniqueId();
@@ -218,7 +206,17 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
   );
   onCleanup(() => pending()?.answer(undefined));
   const text = strings.core.launchAccount.fullLimit;
-  const reset = (when?: string) => {
+  const title = (question: Offer) => {
+    if (question.kind === "unknown") return text.unknown(question.accountName);
+    if (question.staleUndated) return question.accountName ?? text.full();
+    return question.fresh
+      ? text.fresh(question.accountName)
+      : text.full(question.accountName);
+  };
+  const limitDetail = (question: Offer) => {
+    if (question.kind === "unknown") return;
+    if (question.staleUndated) return text.stale(question.readAt);
+    const when = question.resetsAt;
     return when && Number.isFinite(Date.parse(when))
       ? text.reset(text.resetMoment(when))
       : text.noReset;
@@ -250,48 +248,34 @@ export function FullLimitConfirmationProvider(props: ParentProps) {
           if (!dialog?.open && pending()) finish(false);
         }}
       >
-        <FullLimitQuestionContent offer={pending()}>
-          {(question) => {
-            return (
-              <div class="team-dialog-body">
-                <h4 id={heading}>
-                  {question.kind === "unknown"
-                    ? text.unknown(question.accountName)
-                    : question.staleUndated
-                      ? (question.accountName ?? text.full())
-                      : question.fresh
-                        ? text.fresh(question.accountName)
-                        : text.full(question.accountName)}
-                </h4>
-                <div id={details}>
-                  {question.kind === "full" && (
-                    <p>
-                      {question.staleUndated
-                        ? text.stale(question.readAt)
-                        : reset(question.resetsAt)}
-                    </p>
-                  )}
-                  <Show when={question.cost}>{(cost) => <p>{cost()}</p>}</Show>
-                  <p>
-                    {question.resume ? text.resumeQuestion : text.startQuestion}
-                  </p>
-                </div>
-                <div class="team-dialog-actions">
-                  <button type="button" autofocus onClick={() => finish(false)}>
-                    {text.cancel}
-                  </button>
-                  <button
-                    type="button"
-                    class="team-confirm"
-                    onClick={() => finish(true)}
-                  >
-                    {question.resume ? text.resume : text.start}
-                  </button>
-                </div>
+        <Show when={pending()}>
+          {(question) => (
+            <div class="team-dialog-body">
+              <h4 id={heading}>{title(question())}</h4>
+              <div id={details}>
+                <Show when={limitDetail(question())}>
+                  {(detail) => <p>{detail()}</p>}
+                </Show>
+                <Show when={question().cost}>{(cost) => <p>{cost()}</p>}</Show>
+                <p>
+                  {question().resume ? text.resumeQuestion : text.startQuestion}
+                </p>
               </div>
-            );
-          }}
-        </FullLimitQuestionContent>
+              <div class="team-dialog-actions">
+                <button type="button" autofocus onClick={() => finish(false)}>
+                  {text.cancel}
+                </button>
+                <button
+                  type="button"
+                  class="team-confirm"
+                  onClick={() => finish(true)}
+                >
+                  {question().resume ? text.resume : text.start}
+                </button>
+              </div>
+            </div>
+          )}
+        </Show>
       </dialog>
     </Context>
   );
