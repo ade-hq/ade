@@ -211,7 +211,7 @@ fn used_up_reset(reading: &AccountLimitReading) -> Option<i64> {
 
 /// Whether the reading is whole and no window of it is used up. A window whose own reset has
 /// passed makes it a copy that the reader kept, which shows nothing.
-fn shows_room(reading: &AccountLimitReading, read_at: i64) -> bool {
+pub(crate) fn shows_room(reading: &AccountLimitReading, read_at: i64) -> bool {
     !reading.incomplete
         && !reading.windows.is_empty()
         && reading.windows.iter().all(|window| {

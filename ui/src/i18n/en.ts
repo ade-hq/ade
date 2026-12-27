@@ -2022,6 +2022,11 @@ export const en = {
       } as Partial<Record<string, string>>,
       moveSkippedHeld: (until: string) =>
         `This account is on hold until ${moment(until)}.`,
+      /** ADE-985: the person's move to an account the role left, after asking it. */
+      moveLeftNoRoom: (until?: string) =>
+        `The role left this account at its limit. ${appName} has just checked: the limit has no room yet.${until ? ` It resets ${moment(until)}.` : ""}`,
+      moveLeftNoAnswer: (until?: string) =>
+        `The role left this account at its limit. ${appName} has just asked the account but got no full answer.${until ? ` It resets ${moment(until)}.` : ""}`,
       moveSkippedSlowed: (until: string) =>
         `This account is close to its limit, and the rest is kept until ${moment(until)}.`,
       moveSkippedOverloaded: (until: string) =>
@@ -6433,6 +6438,8 @@ export const en = {
       reviewSubject: "The review still needs a subject",
       handoverFailed: "Account handover failed",
       switched: (to: string, from: string) => `Switched from ${from} to ${to}`,
+      /** ADE-985: back before the reset that was announced for that account. */
+      returnedEarly: "Back early: the account's limit has room again",
       /** ADE-519: the plan would have taken `from`, which slows down near its limit. */
       slowedFrom: (to: string, from: string, until?: string) =>
         `The agent runs on “${to}”: account “${from}” is slowed down until ${until ? moment(until) : "the limit resets"}.`,

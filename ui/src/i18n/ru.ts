@@ -2022,6 +2022,11 @@ export const ru: typeof en = {
       } as Partial<Record<string, string>>,
       moveSkippedHeld: (until: string) =>
         `Этот аккаунт на паузе до ${moment(until)}.`,
+      /** ADE-985: the person's move to an account the role left, after asking it. */
+      moveLeftNoRoom: (until?: string) =>
+        `Роль ушла с этого аккаунта из-за лимита. ${appName} только что проверил: лимит ещё не освободился.${until ? ` Сброс ${moment(until)}.` : ""}`,
+      moveLeftNoAnswer: (until?: string) =>
+        `Роль ушла с этого аккаунта из-за лимита. ${appName} только что спросил аккаунт, но полного ответа не получил.${until ? ` Сброс ${moment(until)}.` : ""}`,
       moveSkippedSlowed: (until: string) =>
         `Лимит этого аккаунта на исходе, остаток сохранён до ${moment(until)}.`,
       moveSkippedOverloaded: (until: string) =>
@@ -6482,6 +6487,8 @@ export const ru: typeof en = {
       reviewSubject: "Для ревью ещё не выбран предмет проверки",
       handoverFailed: "Не удалось передать сессию другому аккаунту",
       switched: (to: string, from: string) => `Переключил с ${from} на ${to}`,
+      /** ADE-985: back before the reset that was announced for that account. */
+      returnedEarly: "Вернулся раньше срока: лимит аккаунта снова свободен",
       /** ADE-519: the plan would have taken `from`, which slows down near its limit. */
       slowedFrom: (to: string, from: string, until?: string) =>
         `Агент работает на «${to}»: аккаунт «${from}» замедлен до ${until ? moment(until) : "сброса лимита"}.`,

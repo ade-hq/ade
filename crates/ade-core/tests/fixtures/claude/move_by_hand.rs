@@ -978,6 +978,29 @@ fn a_session_that_is_not_idle_at_the_limit_prompt_is_refused_and_not_stopped() {
     assert_eq!(moved["move"]["state"], "waiting_turn_end");
 }
 
+/// The role left the target on a limit whose announced reset is ahead, and the target's own answer
+/// shows room at the press: the reset was early, and the move by hand is admitted.
+#[test]
+fn a_hand_move_to_the_account_left_on_a_limit_is_admitted_on_room_shown_now() {
+    let Some(mut setup) = at_limit() else { return };
+    let role = setup.first["role"]["id"].as_str().unwrap().to_owned();
+    let home = setup.target_home.clone();
+    setup.claude.usage.lock().unwrap().insert(home, Usage::Room);
+    setup
+        .fixture
+        .db()
+        .execute(
+            "INSERT INTO account_departures (role_key, account_id, until) VALUES (?1, ?2, ?3)",
+            params![
+                role,
+                setup.target.as_str().unwrap(),
+                (unix_seconds() + 3_600) * 1000
+            ],
+        )
+        .unwrap();
+    assert_eq!(setup.start_move()["state"], "waiting_turn_end");
+}
+
 #[test]
 fn a_target_that_fails_the_admission_rule_is_refused_with_its_reason() {
     let Some(mut setup) = at_limit() else { return };
@@ -1047,7 +1070,7 @@ fn a_target_that_fails_the_admission_rule_is_refused_with_its_reason() {
         .usage
         .lock()
         .unwrap()
-        .insert(home.clone(), Usage::Room);
+        .insert(home.clone(), Usage::Full);
     setup
         .fixture
         .db()

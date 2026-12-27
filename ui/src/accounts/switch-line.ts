@@ -49,6 +49,7 @@ export function switchLine(
   if (outcome && !outcome.done) return failedLine(outcome);
   const slowed = blocked ? undefined : slowdownLine(shown, name, now);
   if (slowed || !outcome) return slowed;
+  if (outcome.early_return) return text.returnedEarly;
   const [to, from] = [outcome.to_account_id, outcome.from_account_id].map(
     (id) => (id ? name(id) : text.unavailable),
   ) as [string, string];

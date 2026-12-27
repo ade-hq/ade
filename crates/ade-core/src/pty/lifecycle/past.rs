@@ -514,6 +514,8 @@ impl Selection {
             confirm_spend: false,
             billing: None,
             permission,
+            // Only the person opens a past session.
+            by_hand: true,
         })?;
         // The actual Claude copy waits for the launch-time gate checks.
         if !self.carries_file()

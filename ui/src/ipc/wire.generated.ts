@@ -5122,6 +5122,7 @@ export type Common_AccountPlanOutcome = {
   done: boolean;
   share_percent: number | null;
   failure: "moved" | "rolled_back" | "old_lost" | null;
+  early_return?: boolean;
   model?: Common_AccountPlanOtherModel;
 };
 
@@ -7262,6 +7263,7 @@ export type Common_AccountMoveSkip = {
     client: Common_AccountClient;
     since: Common_Timestamp;
   };
+  asked?: "no_room" | "no_answer";
 };
 
 export type Common_RestartObstacle =

@@ -14,6 +14,7 @@ use super::{
     billing_route::NoPlan,
     claude_question::{Live, Start},
     claude_usage,
+    departure::By,
     gate::Gates,
     get, invalid,
     launch::plain_home,
@@ -21,12 +22,12 @@ use super::{
 use crate::{
     ipc::{error, internal},
     store::AccountRecord,
-    supervisor::{Service, now, recovery_reason::RecoveryEndReason},
+    supervisor::{Service, now, recovery_reason::RecoveryEndReason, timestamp},
     wire::{
         accounts::{
             AccountClient, AccountKind, AccountLimitReading, AccountOverage, AccountSignIn,
-            HomeLocation, HomeState, LimitSource, LimitVerdict, MoveSkipReason, PaidElsewhere,
-            Payer, SignInState, parse_limit_timestamp,
+            HomeLocation, HomeState, LimitSource, LimitVerdict, MoveAsked, MoveSkipReason,
+            PaidElsewhere, Payer, SignInState, parse_limit_timestamp,
         },
         agents::RolePermission,
         common::ErrorCode,
@@ -70,6 +71,9 @@ pub(crate) struct TargetRequest<'a> {
     pub(crate) billing: Option<BillingCheck<'a>>,
     /// What the launch on the target will ask for, a request's own profile included.
     pub(crate) permission: RolePermission,
+    /// The person chose this account in this action, so an account the role left on a limit opens
+    /// on a reading of it taken now (check 2).
+    pub(crate) by_hand: bool,
 }
 
 /// What a check of the target asks of its client.
@@ -458,13 +462,48 @@ impl Service {
         ) {
             return Err(skipped(id, MoveSkipReason::SignedOut));
         }
-        // 2. A departure holds until its window resets. One without an end
+        // 2. A departure holds until its window resets, or until the account's own reading proves
+        // that it was reset early (`reset_early`). One without an end
         // holds until a later reading shows room, which check 3 asks for; for Qwen Code, which
         // has no reading to show room, until a successful subscription turn on the account
         // ends it (`apply_qwen_effect`), and a sign-in change does not.
         match departure {
             Some(Some(until)) if until > now() => {
-                return Err(skipped(id, MoveSkipReason::LeftOnLimit));
+                // The person's move asks now. adehq's own goes by what was read anyway.
+                let asked_at = now();
+                let asks_now = request.by_hand && asks != Asks::Nothing;
+                if asks_now {
+                    let _ = self.read_limits_for_start(id);
+                }
+                // The press that asked goes by the answer to it: one that was read no earlier
+                // than a reading interval before.
+                let client = row.account.client.definition();
+                let since = (asks_now && client.capabilities.limit_probe.is_some())
+                    .then(|| asked_at.saturating_sub(self.accounts.limits.min_interval_ms));
+                let by = if request.by_hand {
+                    By::Hand { since }
+                } else {
+                    By::Itself {
+                        project: request.project,
+                    }
+                };
+                let store = handle.lock().expect("store poisoned");
+                let early = self.reset_early(&store, request.role_key, id, by);
+                if !early.map_err(super::store_error)? {
+                    let mut refusal = skipped(id, MoveSkipReason::LeftOnLimit);
+                    refusal.details["skipped"]["until"] = json!(timestamp(until));
+                    // Only a person's move asked, so only its refusal says what came of it.
+                    if let Some(since) = since {
+                        let full = self.answered_full(&store, id, since);
+                        let asked = if full.map_err(super::store_error)? {
+                            MoveAsked::NoRoom
+                        } else {
+                            MoveAsked::NoAnswer
+                        };
+                        refusal.details["skipped"]["asked"] = json!(asked);
+                    }
+                    return Err(refusal);
+                }
             }
             Some(None) if request.client == AccountClient::QwenCode => {
                 return Err(skipped(id, MoveSkipReason::LeftOnLimit));
