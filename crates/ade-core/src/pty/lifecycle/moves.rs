@@ -777,6 +777,7 @@ impl Manager {
                         let tab = (terminal_id, generation);
                         managed_plan::kept_off::tell(service, &db, &role, tab, &keys, &skipped)?;
                     }
+                    let core = service.status_data().core.instance_id;
                     let over = at_limit
                         && managed_plan::silence::mark(
                             &db,
@@ -784,7 +785,7 @@ impl Manager {
                             (terminal_id, generation),
                             silent,
                             &keys,
-                            (&left_out, end_told),
+                            (&left_out, end_told, core.as_str()),
                             &mut skipped,
                         )?;
                     if over {

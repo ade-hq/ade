@@ -9,7 +9,11 @@ use super::*;
 use crate::{
     accounts::claude_usage::gets_no_numbers,
     supervisor::{duty, timestamp},
-    wire::{accounts::UnansweredSignIn, events::SubscriptionData, terminals::State},
+    wire::{
+        accounts::{SignInQuestion, UnansweredSignIn},
+        events::SubscriptionData,
+        terminals::State,
+    },
 };
 
 pub(super) const DETAIL: &str =
@@ -31,7 +35,8 @@ const ONCE_MS: [i64; 1] = [60_000];
 const ONCE_MS: [i64; 1] = [6_000];
 
 /// How long a try can take. The next time is written before the try, so that neither a try without
-/// a result nor a restart of the core loses the wait or asks sooner.
+/// a result nor a restart of the core loses the wait or asks sooner. A core that starts again within
+/// the try asks once more at that time.
 #[cfg(not(test))]
 const TRY_MS: i64 = 300_000;
 #[cfg(test)]
@@ -40,6 +45,25 @@ const TRY_MS: i64 = 6_000;
 fn since(skip: &AccountMoveSkip) -> Option<i64> {
     let unanswered = skip.unanswered.as_ref()?;
     parse_limit_timestamp(&unanswered.since)
+}
+
+/// The question that a core before this one put and that no answer came to: adehq was closed
+/// meanwhile. `Some(true)`: it already stood in for another one that was cut off so. A record of an
+/// adehq that did not note who asks shows it by its time alone.
+fn cut_off(skip: &AccountMoveSkip, core: &str) -> Option<bool> {
+    let unanswered = skip.unanswered.as_ref()?;
+    let until = parse_limit_timestamp(skip.until.as_deref()?)?;
+    match &unanswered.asking {
+        Some(asking) => (asking.core != core).then_some(asking.repeats),
+        None => (until > since(skip)?.saturating_add(ONCE_MS[0]) && !is_an_ask(skip, until))
+            .then_some(false),
+    }
+}
+
+/// Whether `until` is a time of `ASKS_MS`, so that no question was put for it yet.
+fn is_an_ask(skip: &AccountMoveSkip, until: i64) -> bool {
+    since(skip)
+        .is_some_and(|first| (ASKS_MS.iter()).any(|after| first.saturating_add(*after) == until))
 }
 
 /// Gives each silent account its next question. `asked`: those whose client said nothing when it
@@ -54,7 +78,7 @@ pub(in crate::pty::lifecycle) fn mark(
     (terminal, generation): (&str, u64),
     asked: BTreeMap<String, bool>,
     keys: &BTreeSet<String>,
-    (left_out, end_told): (&BTreeSet<String>, bool),
+    (left_out, end_told, core): (&BTreeSet<String>, bool, &str),
     skipped: &mut Vec<AccountMoveSkip>,
 ) -> Result<bool> {
     let ended = store
@@ -109,6 +133,14 @@ pub(in crate::pty::lifecycle) fn mark(
             skipped.push(known.clone());
             continue;
         }
+        // Another account's try came first. The question that was cut off keeps the time that it is
+        // put again.
+        if cut_off(known, core) == Some(false) && !silent.contains_key(id) && asked_once(store, id)?
+        {
+            skipped.retain(|skip| skip.account_id != *id);
+            skipped.push(known.clone());
+            continue;
+        }
         let another_version =
             |skip: &AccountMoveSkip| skip.account_id == *id && skip.client_version.is_some();
         if skipped.iter().any(another_version) {
@@ -152,6 +184,7 @@ pub(in crate::pty::lifecycle) fn mark(
             unanswered: Some(UnansweredSignIn {
                 client: row.account.client,
                 since: timestamp(first),
+                asking: None,
             }),
             client_version: None,
             unread_since: None,
@@ -195,6 +228,30 @@ pub(super) fn left(store: &Store, block: &AccountMoveBlocked) -> Result<bool> {
     }
 }
 
+/// Whether the recovery has taken the agent over since. It asks by itself who is signed in, and
+/// says itself what it waits for: nothing of these questions, nor of their end, stands beside it.
+pub(super) fn recovers(store: &Store, block: &AccountMoveBlocked) -> Result<bool> {
+    if !block.skipped.iter().any(|skip| skip.unanswered.is_some()) {
+        return Ok(false);
+    }
+    let Some(role) = &block.role_id else {
+        return Ok(false);
+    };
+    let row = super::super::terminal(store, &block.terminal_id)?;
+    let mark = store
+        .recovery_mark(&row.id, row.generation)
+        .map_err(store_failure)?;
+    let ended = store
+        .generation(&row.id, row.generation)
+        .map_err(store_failure)?;
+    match ended {
+        Some(ended) if mark.stop.is_none() => {
+            duty::brings_back(store, role, &ended).map_err(store_failure)
+        }
+        _ => Ok(false),
+    }
+}
+
 /// Whether an account is asked only once more after its first silence.
 fn asked_once(store: &Store, account: &str) -> Result<bool> {
     let row = store.account(account).map_err(store_failure)?;
@@ -221,6 +278,7 @@ pub(super) fn asked_later(
 /// Looks at the times of a block and writes the next ones into it. `another`: a try is due already.
 pub(super) fn due(
     store: &Store,
+    core: &str,
     block: &mut AccountMoveBlocked,
     another: bool,
     at: i64,
@@ -241,17 +299,28 @@ pub(super) fn due(
         }
         let first = since(skip).unwrap_or(at);
         let until = skip.until.as_deref().and_then(parse_limit_timestamp);
+        let hour_over = first.saturating_add(LAST_MS + TRY_MS);
+        let cut = cut_off(skip, core);
+        let once = asked_once(store, &skip.account_id)?;
         if left || shown.until.is_none() {
             skip.until = None;
             stops = true;
-        } else if at >= first.saturating_add(LAST_MS + TRY_MS) {
+        } else if at >= hour_over || cut.is_some() && until.is_some_and(|until| until >= hour_over)
+        {
+            // No question is put at a time after the hour, so none is named either.
             skip.until = None;
             over = true;
+        } else if cut == Some(true) && once {
+            // Its repeat was cut off too, and there is no other one.
+            if !another {
+                skip.until = None;
+                over = true;
+            }
         } else if until.is_none_or(|until| until <= at || until > at.saturating_add(LAST_MS)) {
-            // Only a question that was put writes a time after that of the one more look. The core
-            // stopped within it, and the client is not asked a third time.
+            // Only a question that was put writes a time after that of the one more look. This core
+            // has put it and got no result.
             let put = until.is_some_and(|until| until > first.saturating_add(ONCE_MS[0]));
-            if put && asked_once(store, &skip.account_id)? {
+            if cut.is_none() && put && once {
                 if !another {
                     skip.until = None;
                     over = true;
@@ -259,6 +328,12 @@ pub(super) fn due(
                 continue;
             }
             skip.until = Some(timestamp(at.saturating_add(TRY_MS)));
+            if let Some(unanswered) = &mut skip.unanswered {
+                unanswered.asking = Some(SignInQuestion {
+                    core: core.into(),
+                    repeats: cut.is_some(),
+                });
+            }
             asks.push(skip.account_id.clone());
         }
     }
