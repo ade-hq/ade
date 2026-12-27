@@ -694,6 +694,12 @@ impl Service {
                 };
                 store.save_claude_limits(&mut current, reading, old, at)
             }
+            (Outcome::Unavailable(why @ UsageNoneWhy::ClaudeVersionUnsupported), _)
+                if ask == Ask::Beside =>
+            {
+                let kept = current.account.limits.clone();
+                store.save_claude_limits(&mut current, kept, Some(why), at)
+            }
             (Outcome::Unavailable(why) | Outcome::Block(why), _) if ask != Ask::Beside => {
                 store.save_claude_limit_failure(&mut current, why, at)
             }
