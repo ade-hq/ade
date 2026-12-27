@@ -27,6 +27,11 @@ pub(crate) const MAX_HISTORY: usize = 10_000;
 enum UnknownCommand {
     Escape(Option<u8>, Option<u8>, u8),
     Csi(Option<u8>, Option<u8>, char),
+    Mode {
+        private: bool,
+        number: u16,
+        action: char,
+    },
     Osc(u16),
     Control(u8),
 }
@@ -36,6 +41,14 @@ impl fmt::Display for UnknownCommand {
         let (family, first, second, final_byte) = match *self {
             Self::Escape(first, second, byte) => ("ESC", first, second, char::from(byte)),
             Self::Csi(first, second, final_byte) => ("CSI", first, second, final_byte),
+            Self::Mode {
+                private,
+                number,
+                action,
+            } => {
+                let prefix = if private { "?" } else { "" };
+                return write!(f, "CSI {prefix}{number}{action}");
+            }
             Self::Osc(id) => return write!(f, "OSC {id}"),
             Self::Control(byte) => return write!(f, "C1 {byte:02X}"),
         };
@@ -194,28 +207,22 @@ impl vt100::Callbacks for Callbacks {
                 let state = if self.synchronized { 1 } else { 2 };
                 format!("\x1b[?2026;{state}$y").into_bytes()
             }
-            (Some(b'?'), None, modes, 'h' | 'l') => {
-                if modes.iter().any(|mode| *mode == [2026]) {
-                    self.synchronized = command == 'h';
-                }
-                if modes.iter().any(|mode| {
-                    !matches!(
-                        *mode,
-                        [1 | 6
-                            | 9
-                            | 25
-                            | 47
-                            | 1000
-                            | 1002
-                            | 1003
-                            | 1005
-                            | 1006
-                            | 1049
-                            | 2004
-                            | 2026]
-                    )
-                }) {
-                    self.warn_once(UnknownCommand::Csi(prefix, intermediate, command));
+            (None | Some(b'?'), None, modes, 'h' | 'l') => {
+                let private = prefix.is_some();
+                for mode in modes {
+                    let [number] = **mode else { continue };
+                    match (private, number) {
+                        (true, 2026) => self.synchronized = command == 'h',
+                        (
+                            true,
+                            1 | 6 | 9 | 25 | 47 | 1000 | 1002 | 1003 | 1005 | 1006 | 1049 | 2004,
+                        ) => {}
+                        _ => self.warn_once(UnknownCommand::Mode {
+                            private,
+                            number,
+                            action: command,
+                        }),
+                    }
                 }
                 return;
             }
@@ -1292,6 +1299,26 @@ mod tests {
         assert_eq!(unknown.len(), 2);
         assert!(unknown.contains(&UnknownCommand::Csi(None, None, 'z')));
         assert!(unknown.contains(&UnknownCommand::Osc(777)));
+    }
+
+    #[test]
+    fn unknown_terminal_modes_are_logged_once_with_their_numbers() {
+        let mut screen = printed(NARROW, "\x1b[?25;1004;2031h\x1b[?1004h\x1b[4h\x1b[?1004l");
+        screen.new_generation(screen.scan(), NARROW);
+        replies(&mut screen, b"\x1b[?2031h\x1b[4h\x1b[?1004l");
+
+        let mut commands: Vec<_> = screen
+            .parser
+            .callbacks()
+            .unknown
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        commands.sort_unstable();
+        assert_eq!(
+            commands,
+            ["CSI 4h", "CSI ?1004h", "CSI ?1004l", "CSI ?2031h"]
+        );
     }
 
     #[test]
