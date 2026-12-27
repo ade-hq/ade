@@ -564,7 +564,8 @@ test("the technical line can be selected and copied", async ({ page }) => {
 
 // ADE-1031: while the core is awaited, the window's own buttons or the traffic
 // lights leave the search field too narrow for its words and the shortcut's
-// hint at 800 px. The hint goes then, and the shortcut itself still works.
+// hint at 800 px. The hint goes then, and the shortcut itself still works. Under
+// the system's buttons the field has room for both, and the hint stays.
 test(
   "beside the window's buttons the search keeps its words, and its shortcut without the hint",
   {
@@ -572,20 +573,24 @@ test(
     annotation: {
       type: "why-widths",
       description:
-        "the hint goes by the field's width: gone at 800 and there at 1024, in both languages",
+        "the hint goes by the field's width: at 800 gone beside the window's own buttons and there under the system's, at 1024 always there, in both languages",
     },
   },
   async ({ browser, baseURL }) => {
     for (const lang of ["ru", "en"] as const)
-      for (const trafficLights of [false, true]) {
-        const which = `${lang}, traffic lights ${trafficLights}`;
+      for (const [buttons, ownFrame, trafficLights] of [
+        ["own", true, false],
+        ["traffic lights", true, true],
+        ["system", false, false],
+      ] as const) {
+        const which = `${lang}, ${buttons}`;
         const page = await browser.newPage({
           baseURL,
           viewport: { width: 800, height: 600 },
         });
         await page.addInitScript(
           (frame) => Object.assign(window, { __ADE_DESKTOP__: frame }),
-          { locale: lang, ownFrame: true, trafficLights },
+          { locale: lang, ownFrame, trafficLights },
         );
         await open(page, { lang, mode: "hold", failure: noAnswer });
         await expect(page.locator('[data-core="connecting"]')).toBeVisible();
@@ -604,11 +609,12 @@ test(
               free: end - words.getBoundingClientRect().right,
             };
           });
-        await expect(hint, which).toBeHidden();
+        if (ownFrame) await expect(hint, which).toBeHidden();
+        else await expect(hint, which).toBeVisible();
         const narrow = await room();
         expect(narrow.cut, which).toBe(0);
         // Another font is a little wider.
-        expect(narrow.free, which).toBeGreaterThanOrEqual(8);
+        if (ownFrame) expect(narrow.free, which).toBeGreaterThanOrEqual(8);
 
         await page.keyboard.press("Control+K");
         const palette = page.locator("dialog[open]");
