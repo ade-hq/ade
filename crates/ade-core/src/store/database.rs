@@ -1989,7 +1989,7 @@ mod tests {
         let copy = assert_migration_backups(&store, &[(43, 44)]).remove(0);
         drop(store);
         for day in 1..=6 {
-            let name = format!("ade-v42-999901{day:02}T000000.000000000Z.sqlite3");
+            let name = format!("ade-v43-999901{day:02}T000000.000000000Z.sqlite3");
             fs::copy(&copy, copy.with_file_name(name)).unwrap();
         }
         for _ in 0..2 {
