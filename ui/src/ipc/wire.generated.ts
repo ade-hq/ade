@@ -7283,6 +7283,7 @@ export type Common_AccountMoveSkip = {
     client: Common_AccountClient;
     since: Common_Timestamp;
   };
+  unread_since?: Common_Timestamp;
   client_version?: "too_old" | "blocked";
   asked?: "no_room" | "no_answer";
 };

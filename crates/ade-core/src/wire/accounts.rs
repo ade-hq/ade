@@ -719,6 +719,11 @@ pub struct AccountMoveSkip {
     /// core tries the move again when another version is installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_version: Option<ClientVersion>,
+    /// `reading_unknown`: when the core first found the account without a reading after its kept
+    /// reserve. With `until` it looks again then; without, it looks no more, and the person has to
+    /// start the agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_since: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

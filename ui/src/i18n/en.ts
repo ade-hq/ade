@@ -2009,6 +2009,9 @@ export const en = {
         `${program} did not say who is signed in. ${appName} will ask again ${at(until)}.`,
       moveUnanswered: (program: string) =>
         `The agent did not move to another account: ${program} did not say who is signed in there. Start the agent yourself.`,
+      /** Nobody learned its limits within an hour after its reserve. */
+      moveLimitsUnknown: (account: string) =>
+        `${appName} will not go on by itself: the limits of “${account}” are unknown. Start the agent yourself.`,
       moveHeld: (role: string, until: string) =>
         `${role} cannot continue: the account is on hold until ${moment(until)}.`,
       moveHoldEnded: (role: string) =>
