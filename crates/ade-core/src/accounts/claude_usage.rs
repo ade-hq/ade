@@ -198,7 +198,7 @@ pub(crate) fn gets_no_numbers(row: &AccountRecord) -> bool {
 
 /// Whether Claude Code is not asked about the account, whatever its folder holds: on Windows, for a
 /// plan of an organisation, or with a version that is refused or blocked.
-pub(super) fn not_asked(row: &AccountRecord) -> bool {
+pub(crate) fn not_asked(row: &AccountRecord) -> bool {
     unaskable(row).is_some()
         || row.limit_failure.is_some_and(|(why, _)| {
             matches!(

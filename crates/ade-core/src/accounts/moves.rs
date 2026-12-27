@@ -309,7 +309,7 @@ impl Service {
     }
 
     /// Whether Claude Code signs in with a token there, by what it said last or by what is stored.
-    fn signed_in_by_token(&self, row: &AccountRecord) -> bool {
+    pub(crate) fn signed_in_by_token(&self, row: &AccountRecord) -> bool {
         match self.accounts.proofs.denied(row) {
             Some(live) => names_a_token(row, &live),
             None => {

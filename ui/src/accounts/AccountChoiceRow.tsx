@@ -181,7 +181,13 @@ export function AccountChoiceRow(props: {
       return [strings.accounts.gate.shareUnknown(percent)];
     return [words.limitIs(percent, name.toLowerCase())];
   };
-  const leftOut = () => !!props.heldUntil || signedOut() || !!chargeExclusion();
+  const leftOut = () =>
+    !!props.heldUntil ||
+    signedOut() ||
+    props.automatic?.charge_note === "unchecked" ||
+    (!props.automatic &&
+      !!lastNoWithoutCurrentAnswer(account())?.check_failed) ||
+    !!chargeExclusion();
   const limitLines = () => {
     const row = props.chosen;
     // A reason against the account stands alone: when a spare one is taken is no news then.

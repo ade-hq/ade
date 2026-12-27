@@ -123,3 +123,83 @@ async fn the_plan_counts_an_old_no_until_a_check_fails_but_still_asks_before_sta
     assert_eq!(notices(core, account), 1);
     case.nobody_launched();
 }
+
+async fn automatic_refusal(window: &mut Client, case: &Case) -> Value {
+    let response = window
+        .req(
+            "account.plan.preview",
+            json!({"project_id":case.project,"target":"automatic_accounts"}),
+        )
+        .await;
+    let row = &ok(&response)["automatic_accounts"][0];
+    assert_eq!(row["account_id"], case.own.id, "{row}");
+    row["reason"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_project_key_stays_billing_unverified_when_the_charge_answer_ages() {
+    use crate::ipc::control::tests::account_plan::extra_usage::store_program_no;
+
+    let case = Case::new(AccountClient::ClaudeCode).await;
+    let project_settings = case.core.root.path().join("team/.claude");
+    fs::create_dir_all(&project_settings).unwrap();
+    fs::write(
+        project_settings.join("settings.json"),
+        json!({"env":{"ANTHROPIC_API_KEY":"fixture"}}).to_string(),
+    )
+    .unwrap();
+    let mut window = directory_test_picker(&case.core).await;
+    let reset = now() + HOUR;
+    for age in [60_000, SIX_MINUTES] {
+        let at = now() - age;
+        store_program_no(&case.core, &case.own, at);
+        case.own.reading_at(&case.core, 20, reset, at);
+        assert_eq!(
+            automatic_refusal(&mut window, &case).await,
+            "billing_unverified",
+            "the project's key must stay unverified at age {age}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unaskable_account_stays_out_when_the_charge_answer_ages() {
+    use crate::ipc::control::tests::account_plan::extra_usage::store_program_no;
+
+    let case = Case::new(AccountClient::ClaudeCode).await;
+    fs::write(case.own.home.join("remote-settings.json"), "{}").unwrap();
+    {
+        let handle = store(&case.core);
+        let _held = handle.lock().unwrap();
+        case.core
+            .db()
+            .execute(
+                "DELETE FROM account_readings WHERE account_id = ?1",
+                [&case.own.id],
+            )
+            .unwrap();
+    }
+    plan(
+        &case.core,
+        &case.project,
+        &[(&case.own, Some(70))],
+        &[],
+        false,
+    );
+    let mut window = directory_test_picker(&case.core).await;
+    store_program_no(&case.core, &case.own, now() - 60_000);
+    let fresh = automatic_refusal(&mut window, &case).await;
+    assert!(
+        matches!(
+            fresh.as_str(),
+            Some("limits_unknown" | "share_unknown" | "vendor_limit_unknown")
+        ),
+        "an unread required limit must exclude the unaskable account: {fresh}"
+    );
+    store_program_no(&case.core, &case.own, now() - SIX_MINUTES);
+    assert_eq!(
+        automatic_refusal(&mut window, &case).await,
+        fresh,
+        "the unread limit still excludes the unaskable account"
+    );
+}

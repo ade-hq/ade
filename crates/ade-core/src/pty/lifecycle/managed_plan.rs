@@ -281,24 +281,11 @@ impl PressedCharges {
         }
     }
 
-    pub(super) fn ask(
-        &mut self,
-        service: &Service,
-        mut row: AccountRecord,
-        cwd: &Path,
-    ) -> Result<()> {
+    pub(super) fn ask(&mut self, service: &Service, row: AccountRecord, cwd: &Path) -> Result<()> {
         let id = row.account.id.clone();
-        self.seen.insert(id.clone());
-        // A metered row could also name another payer in its settings. Check the payer as if
-        // the answer were no, solely to avoid asking a folder this plan could never take.
         let client = row.account.client;
-        row.account.overage = AccountOverage::None;
-        let env = billing_environment(service, client)?;
-        let billing = BillingCheck {
-            env: &env,
-            codex_openai_thread: client == AccountClient::Codex,
-        };
-        if service.move_billing_verified(&row, cwd, billing) {
+        self.seen.insert(id.clone());
+        if charge_route_verified(service, row, cwd)? {
             let until = self.deadline();
             self.read.insert(id.clone());
             let proof = service.wait_for_pressed_charge_reading(id, until);
@@ -343,6 +330,18 @@ impl PressedCharges {
             .filter(|unknown| *unknown || stale_for_press(service, &row))
             .map(|_| row))
     }
+}
+
+/// Check the payer as if the charge answer were no, without asking the client.
+fn charge_route_verified(service: &Service, mut row: AccountRecord, cwd: &Path) -> Result<bool> {
+    let client = row.account.client;
+    row.account.overage = AccountOverage::None;
+    let env = billing_environment(service, client)?;
+    let billing = BillingCheck {
+        env: &env,
+        codex_openai_thread: client == AccountClient::Codex,
+    };
+    Ok(service.move_billing_verified(&row, cwd, billing))
 }
 
 /// An unknown gate may be settled by the same read. A known refusal cannot.
@@ -3068,7 +3067,7 @@ pub(crate) fn preview(
     let drafted = |criteria: &Criteria| criteria.drafted(&store, &policy, inputs.clone());
     let mut decision = drafted(&criteria)?;
     let automatic_accounts = automatic
-        .then(|| automatic_rows(service, &store, &criteria, &decision))
+        .then(|| automatic_rows(service, &store, &criteria, &decision, cwd.as_path()))
         .transpose()?;
     let charge_check = if !automatic && active.is_none() && unchecked.is_none() && role.is_none() {
         pressed_target(
@@ -3179,6 +3178,7 @@ fn automatic_rows(
     store: &Store,
     criteria: &Criteria,
     decision: &Decision,
+    cwd: &Path,
 ) -> Result<Vec<serde_json::Value>> {
     let mut rows = Vec::new();
     let paused = matches!(
@@ -3239,7 +3239,7 @@ fn automatic_rows(
                 .or_else(|| blockers.next())
                 .map_or("no_eligible_option", |blocker| blocker.reason);
             // This counts a dated answer for the summary only. The picker still needs a fresh read.
-            let counts_after_recheck = reason == "metered"
+            let may_count_after_recheck = reason == "metered"
                 && account.overage == AccountOverage::Unknown
                 && row
                     .charges
@@ -3253,7 +3253,21 @@ fn automatic_rows(
                         .all(|blocker| blocker.reason == "metered" || unread_gate(blocker.reason))
                 })
                 && charge_read_gates(service, store, &row, &criteria.request.project_id)?.is_some();
-            (!counts_after_recheck).then_some(reason)
+            if !may_count_after_recheck {
+                Some(reason)
+            } else if service.signed_in_by_token(&row)
+                || !charge_route_verified(service, row.clone(), cwd)?
+            {
+                Some("billing_unverified")
+            } else if account.client == AccountClient::ClaudeCode && claude_usage::not_asked(&row) {
+                Some(
+                    blockers
+                        .find(|blocker| unread_gate(blocker.reason))
+                        .map_or(reason, |blocker| blocker.reason),
+                )
+            } else {
+                None
+            }
         };
         let reason = if account.client == AccountClient::Antigravity
             && reason == Some("billing_unverified")

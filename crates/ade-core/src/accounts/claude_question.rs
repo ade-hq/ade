@@ -287,6 +287,13 @@ impl Proofs {
         let mut proofs = self.given.lock().expect("proofs poisoned");
         proofs.values_mut().for_each(|(_, given)| *given -= by);
     }
+
+    /// As if adehq had been started again since: what the clients named before is forgotten.
+    #[cfg(test)]
+    pub(crate) fn forget_names(&self) {
+        self.denied.lock().expect("proofs poisoned").clear();
+        self.plans.lock().expect("proofs poisoned").clear();
+    }
 }
 
 /// An answer that named a plan.
@@ -664,7 +671,6 @@ impl Service {
         let handle = self.store_handle().ok_or_else(internal)?;
         let mut store = handle.lock().expect("store poisoned");
         let mut current = get(&store, &row.account.id)?;
-        let limit_terms = crate::tasks::ended::limit_account_terms(&current);
         // The answer can have come in the meantime.
         if current.account.limits == row.account.limits
             && current.limit_failure == row.limit_failure
@@ -673,7 +679,7 @@ impl Service {
                 .save_claude_limit_failure(&mut current, UsageNoneWhy::ClaudeNoAnswer, now())
                 .map_err(store_error)?
         {
-            self.publish_account_with_limit_answer(&store, current, limit_terms);
+            self.publish_account_after_limit_answer(&store, current);
         }
         Ok(())
     }
@@ -740,14 +746,13 @@ impl Service {
         if let Some(said @ (Said::Nobody | Said::Refused)) = answer.said {
             self.forget_claude_models(id);
             let sign_in = ended(&current.account.sign_in, said == Said::Refused, at);
-            let limit_terms = crate::tasks::ended::limit_account_terms(&current);
             store
                 .save_account_sign_in(&mut current, sign_in, at)
                 .map_err(store_error)?;
             store
                 .save_account_limits(&mut current, None, at)
                 .map_err(store_error)?;
-            self.publish_account_with_limit_answer(&store, current, limit_terms);
+            self.publish_account_after_limit_answer(&store, current);
             return Ok(());
         }
         let answer = if answer
@@ -764,7 +769,6 @@ impl Service {
         if matches!(answer.said, Some(Said::Named | Said::Fresh)) {
             self.accounts.answers.note(&current, answer.undated);
         }
-        let limit_terms = crate::tasks::ended::limit_account_terms(&current);
         let previous = current.account.overage;
         let positive = answer
             .asked_at
@@ -789,7 +793,7 @@ impl Service {
                     .map_err(store_error)?
             {
                 self.notify_extra_charges(previous, &current.account);
-                self.publish_account_with_limit_answer(&store, current, limit_terms);
+                self.publish_account_after_limit_answer(&store, current);
             }
             return Ok(());
         }
@@ -843,7 +847,7 @@ impl Service {
         };
         if changed.map_err(store_error)? {
             self.notify_extra_charges(previous, &current.account);
-            self.publish_account_with_limit_answer(&store, current, limit_terms);
+            self.publish_account_after_limit_answer(&store, current);
         }
         Ok(())
     }

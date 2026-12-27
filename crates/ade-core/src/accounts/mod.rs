@@ -1133,6 +1133,13 @@ impl Service {
         account
     }
 
+    fn publish_account_after_limit_answer(&self, store: &Store, row: AccountRecord) {
+        let account = self.publish_account(row, false);
+        // The prior answer can age while reading the stored row. Compare the resulting view
+        // with the last one the hub sent, not with a newly reconciled account.
+        self.pty.follow_limit_account(self, store, &account.id);
+    }
+
     fn publish_account(&self, mut row: AccountRecord, added: bool) -> Account {
         let binding = self.check_account_home(&row);
         self.shows_a_key(&mut row);
