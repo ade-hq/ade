@@ -2553,7 +2553,7 @@ index 92cca3d59..80491fcb5 100644
              .lan
              .fence
 diff --git a/crates/ade-core/src/ipc/dispatch/task_calls/sprint_calls.rs b/crates/ade-core/src/ipc/dispatch/task_calls/sprint_calls.rs
-index c3d23db51..3bdf779bb 100644
+index c3d23db51..27feb433e 100644
 --- a/crates/ade-core/src/ipc/dispatch/task_calls/sprint_calls.rs
 +++ b/crates/ade-core/src/ipc/dispatch/task_calls/sprint_calls.rs
 @@ -6,6 +6,28 @@ use crate::{
@@ -2574,7 +2574,7 @@ index c3d23db51..3bdf779bb 100644
 +    store: &Store,
 +    caller: &Caller,
 +    op: &str,
-+    args: &SprintGetArgs,
++    args: &SprintIdArgs,
 +) -> Result<JsonObject, TaskFault> {
 +    tasks::project(store, caller, op, &args.project_id)?;
 +    let sprint = sprints::find(store, caller, op, &args.project_id, &args.sprint_id)?;
@@ -3846,10 +3846,10 @@ index aeba216e1..cbeeb35f8 100644
                  None => true,
 diff --git a/crates/ade-core/src/supervisor/reads.rs b/crates/ade-core/src/supervisor/reads.rs
 new file mode 100644
-index 000000000..96cbbc677
+index 000000000..d68d3a4c4
 --- /dev/null
 +++ b/crates/ade-core/src/supervisor/reads.rs
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,65 @@
 +//! Reads of stored rows beside the store's lock (docs/contracts/core-ipc.md 7.2).
 +use std::sync::Mutex;
 +
@@ -3885,26 +3885,34 @@ index 000000000..96cbbc677
 +        read: impl FnOnce(&Store) -> Result<T, Error<ErrorCode>>,
 +    ) -> Result<T, Error<ErrorCode>> {
 +        let before = self.hub.head();
-+        {
-+            let reader = self.reads.0.lock().expect("reader poisoned");
-+            if let Some(store) = reader.as_ref() {
-+                match store.view() {
-+                    Ok(view) => {
-+                        let result = read(store);
-+                        drop(view);
-+                        *at = Some(before);
-+                        drop(reader);
-+                        #[cfg(test)]
-+                        self.pty.pass_read();
-+                        return result;
-+                    }
-+                    Err(_) => self.trace("store.reader_unavailable"),
-+                }
++        match self.over_reader(read) {
++            Ok(result) => {
++                *at = Some(before);
++                #[cfg(test)]
++                self.pty.pass_read();
++                result
++            }
++            Err(read) => {
++                let store = self.store_handle().ok_or_else(crate::ipc::internal)?;
++                let store = store.lock().expect("store poisoned");
++                read(&store)
 +            }
 +        }
-+        let store = self.store_handle().ok_or_else(crate::ipc::internal)?;
-+        let store = store.lock().expect("store poisoned");
-+        read(&store)
++    }
++
++    /// `Err` gives the read back: there is no reader, or it gets no view.
++    fn over_reader<T, R: FnOnce(&Store) -> T>(&self, read: R) -> Result<T, R> {
++        let reader = self.reads.0.lock().expect("reader poisoned");
++        let Some(store) = reader.as_ref() else {
++            return Err(read);
++        };
++        let Ok(view) = store.view() else {
++            self.trace("store.reader_unavailable");
++            return Err(read);
++        };
++        let result = read(store);
++        drop(view);
++        Ok(result)
 +    }
 +}
 diff --git a/crates/ade-core/src/tasks/ended.rs b/crates/ade-core/src/tasks/ended.rs
