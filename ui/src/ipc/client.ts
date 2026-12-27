@@ -163,6 +163,7 @@ const ACTS: ReadonlySet<Operation> = new Set<RequestOperation>([
   "account.set_default",
   "account.update",
   "agent.answer",
+  "agent.go_on",
   "control.approval.decide",
   "control.overage.set",
   "control.session.end",
@@ -399,6 +400,8 @@ export class CoreClient {
         "strictness",
         // waiting.md 6: a phone answers an agent's question by its id.
         "agent_answer",
+        // accounts.md 1.7: the payer changed while the agent worked.
+        "letters_held",
         // waiting.md 2: an idle agent with a letter that nothing wakes it for.
         "unread_wait",
         "unread_wait_routing",

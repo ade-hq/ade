@@ -406,6 +406,7 @@ struct Features {
     project_branches: bool,
     terminal_files: bool,
     agent_answer: bool,
+    letters_held: bool,
     late_waits: LateWaits,
 }
 
@@ -441,6 +442,7 @@ impl Features {
             project_branches: has(crate::wire::projects::BRANCHES_FEATURE),
             terminal_files: has(crate::wire::terminals::FILE_FEATURE),
             agent_answer: has(crate::wire::agents::ANSWER_FEATURE),
+            letters_held: has(crate::wire::agents::LETTERS_HELD_FEATURE),
             late_waits: LateWaits {
                 unread: has(crate::wire::terminals::UNREAD_WAIT_FEATURE),
                 unread_routing: has(crate::wire::terminals::UNREAD_WAIT_ROUTING_FEATURE),
@@ -479,6 +481,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         project_branches,
         terminal_files: _,
         agent_answer,
+        letters_held,
         late_waits: _,
     } = features;
     let ops: &[&str] = match principal.kind {
@@ -549,7 +552,8 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
             .chain(
                 agent_ops
                     .iter()
-                    .filter(|op| agent_answer || !crate::wire::agents::ANSWER_OPS.contains(op)),
+                    .filter(|op| agent_answer || !crate::wire::agents::ANSWER_OPS.contains(op))
+                    .filter(|op| letters_held || **op != crate::wire::agents::GO_ON_OP),
             )
             .chain(create_ops)
             .chain(task_ops.iter().filter(|op| {
@@ -627,6 +631,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
     let terminal_files = requested.terminal_files && principal.kind == PrincipalKind::Owner;
     // An agent never answers for the person, so no role and no `ade` caller gets it.
     let agent_answer = requested.agent_answer && agents && owner;
+    let letters_held = requested.letters_held && agents && owner;
     let late_waits = LateWaits {
         unread: requested.late_waits.unread && agents && owner,
         unread_routing: requested.late_waits.unread_routing
@@ -687,6 +692,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(project_branches.then(|| crate::wire::projects::BRANCHES_FEATURE.to_owned()))
             .chain(terminal_files.then(|| crate::wire::terminals::FILE_FEATURE.to_owned()))
             .chain(agent_answer.then(|| crate::wire::agents::ANSWER_FEATURE.to_owned()))
+            .chain(letters_held.then(|| crate::wire::agents::LETTERS_HELD_FEATURE.to_owned()))
             .chain(
                 (late_waits.unread).then(|| crate::wire::terminals::UNREAD_WAIT_FEATURE.to_owned()),
             )
@@ -736,6 +742,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 project_branches,
                 terminal_files,
                 agent_answer,
+                letters_held,
                 late_waits,
             },
         ),

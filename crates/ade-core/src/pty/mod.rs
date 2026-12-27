@@ -1202,6 +1202,7 @@ impl Manager {
             if let Some(account) = account {
                 terminal.limit_move = store.limit_move(&terminal.id, &account.account_id, now())?;
             }
+            terminal.letters_held = self.letters_held(service, store, &terminal, unread > 0)?;
             let at = now();
             let reading = crate::agents::waits::read_with_mail(
                 store,

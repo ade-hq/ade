@@ -758,6 +758,11 @@ export type Wire = {
       result: Common_agent_answer_result;
       idempotent: false;
     };
+    "agent.go_on": {
+      args: Common_agent_go_on_args;
+      result: Common_agent_go_on_result;
+      idempotent: false;
+    };
     "role.list": {
       args: Common_adapter_role_list_args;
       result: Common_adapter_role_list_result;
@@ -1925,6 +1930,7 @@ export type Common_Terminal = {
   gate_waits_until?: Common_Timestamp;
   limit_goes_on?: boolean;
   background?: Common_Background;
+  letters_held?: Common_LettersHeld;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
   hand_session?: {
@@ -2555,6 +2561,13 @@ export type Common_agent_answer_args = {
 };
 
 export type Common_agent_answer_result = Record<string, unknown>;
+
+export type Common_agent_go_on_args = {
+  terminal_id: Common_Uuid7;
+  id: string;
+};
+
+export type Common_agent_go_on_result = Record<string, unknown>;
 
 export type Common_adapter_role_list_args = {
   project_id?: Common_Uuid7;
@@ -8871,6 +8884,12 @@ export type Common_LastKnownExtraCharges = {
 };
 
 export type Common_AdapterVerification = "pending" | "verified" | "unverified";
+
+export type Common_LettersHeld = {
+  id: string;
+  since: Common_Timestamp;
+  paid_elsewhere?: Common_PaidElsewhere;
+};
 
 export type Common_PaidElsewhereKind =
   "key" | "key_command" | "address" | "way" | "unreadable";

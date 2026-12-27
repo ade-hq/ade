@@ -3,7 +3,12 @@
 use super::*;
 
 /// The person starts the agent in the dialogue on the first account, which they name.
-async fn starts(core: &Core, owner: &mut Client, pair: &Pair, dialogue: &Dialogue) -> Role {
+pub(super) async fn starts(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    dialogue: &Dialogue,
+) -> Role {
     let args = json!({
         "project_id": pair.project, "client": "claude_code", "managed": true,
         "role": {"key": "dev", "title": "dev"}, "cwd": {"kind": "project"},

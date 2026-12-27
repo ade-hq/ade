@@ -242,6 +242,7 @@ impl Call {
                 | Request::AgentHandoverConfirm(_)
                 | Request::AgentStart(_)
                 | Request::DialogueTurn(_)
+                | Request::AgentGoOn(_)
                 | Request::AgentRelaunch(_)
                 | Request::AgentStop(_)
                 | Request::RoleRemove(_)
@@ -325,6 +326,7 @@ impl Service {
             ) && !features.project_branches)
             || (op == crate::wire::terminals::FILE_OP && !features.terminal_files)
             || (crate::wire::agents::ANSWER_OPS.contains(&op.as_str()) && !features.agent_answer)
+            || (op == crate::wire::agents::GO_ON_OP && !features.letters_held)
         {
             Err(DecodeError::UnknownOp { id, op: op.clone() })
         } else {
@@ -1452,6 +1454,7 @@ impl Service {
                     .answer(self, principal, &call.args)
                     .map(Execution::Answer);
             }
+            Request::AgentGoOn(call) => object(self.pty.go_on(self, principal, &call.args)?),
             Request::DialogueTurn(call) => {
                 object(self.pty.dialogue_turn(self, principal, &call.args)?)
             }

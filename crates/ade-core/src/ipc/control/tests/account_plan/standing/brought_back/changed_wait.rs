@@ -6,7 +6,7 @@ use super::{
 };
 
 /// An agent at rest on the plan, which hears its letters in its own wait.
-async fn at_rest(core: &Core, owner: &mut Client, pair: &Pair) -> Role {
+pub(super) async fn at_rest(core: &Core, owner: &mut Client, pair: &Pair) -> Role {
     let (started, launch) = core
         .launch(owner, &pair.project, &pair.first.id, "dev", "worker")
         .await;
@@ -22,7 +22,7 @@ async fn at_rest(core: &Core, owner: &mut Client, pair: &Pair) -> Role {
 }
 
 /// `ade event wait` for the mail, open in the core once this returns.
-async fn waits(core: &Core, role: &Role, wait_ms: u64) -> Client {
+pub(super) async fn waits(core: &Core, role: &Role, wait_ms: u64) -> Client {
     let service = core.service();
     let tab = role.terminal["id"].as_str().unwrap();
     let before = service.mail.waits.calls(tab, 1);
@@ -51,13 +51,13 @@ async fn last_slice(core: &Core, role: &Role, wait_ms: u64, ends_in_ms: u64) -> 
     client
 }
 
-fn still_open(core: &Core, role: &Role) -> bool {
+pub(super) fn still_open(core: &Core, role: &Role) -> bool {
     let tab = role.terminal["id"].as_str().unwrap();
     !core.service().mail.waits.calls(tab, 1).is_empty()
 }
 
 /// The letters for the agent that nobody has taken yet.
-fn queued(core: &Core, role: &Role) -> i64 {
+pub(super) fn queued(core: &Core, role: &Role) -> i64 {
     let queued = "SELECT count(*) FROM messages WHERE to_role_id = ?1 AND state = 'queued'";
     let row = (core.db()).query_row(queued, [role.id.as_str()], |row| row.get(0));
     row.unwrap()

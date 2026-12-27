@@ -2206,6 +2206,7 @@
           "type": "boolean"
         },
         "background": { "$ref": "#/$defs/Background" },
+        "letters_held": { "$ref": "#/$defs/LettersHeld" },
         "accounts": {
           "description": "S10 accounts feature (accounts.md 3.3): the account per client this tab exports in its environment and shows. Absent without the feature.",
           "type": "array",
@@ -2511,6 +2512,20 @@
     },
     "agent_answer_result": {
       "description": "The client's own server has taken the answer.",
+      "type": "object"
+    },
+    "agent_go_on_args": {
+      "description": "id is that of the tab's letters_held which the person was shown.",
+      "type": "object",
+      "required": ["terminal_id", "id"],
+      "properties": {
+        "terminal_id": { "$ref": "#/$defs/Uuid7" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 200 }
+      },
+      "additionalProperties": false
+    },
+    "agent_go_on_result": {
+      "description": "The letters and events that waited come now.",
       "type": "object"
     },
     "SandboxAuthority": {
@@ -4474,6 +4489,17 @@
         "obstacle": { "$ref": "#/$defs/RestartObstacle" },
         "paid_elsewhere": { "$ref": "#/$defs/PaidElsewhere" },
         "by_room": { "description": "With the wait `limit_reset`: no announced reset is over, the account's own answer showed room (recovery.md, a role that stands at its limit). Absent otherwise.", "const": true }
+      },
+      "additionalProperties": false
+    },
+    "LettersHeld": {
+      "description": "agents feature: another payer than the plan came during the agent's work, or its client does not say who pays, so no letter and no event begins a turn there until a person lets the agent go on or the client names the plan (accounts.md 1.7). Absent otherwise.",
+      "type": "object",
+      "required": ["id", "since"],
+      "properties": {
+        "id": { "description": "Stays while this one change lasts. agent.go_on names it.", "type": "string", "minLength": 1, "maxLength": 200 },
+        "since": { "$ref": "#/$defs/Timestamp" },
+        "paid_elsewhere": { "description": "What pays there now, or hides who pays. Absent: the client does not answer that.", "$ref": "#/$defs/PaidElsewhere" }
       },
       "additionalProperties": false
     },

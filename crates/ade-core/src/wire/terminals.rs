@@ -122,6 +122,16 @@ pub struct Waits {
     pub by_room: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LettersHeld {
+    /// Stays while this one change lasts. `agent.go_on` names it.
+    pub id: String,
+    pub since: Timestamp,
+    /// What pays there now, or hides who pays. Absent: the client does not answer that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_elsewhere: Option<PaidElsewhere>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Signal {
@@ -202,6 +212,10 @@ pub struct Terminal {
     pub account_return_delay: Option<AccountReturnDelay>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waits: Option<Waits>,
+    /// Another payer than the plan came during the agent's work, or its client does not say who pays,
+    /// so no letter and no event begins a turn there (accounts.md 1.7).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letters_held: Option<LettersHeld>,
     /// The role generation stayed stopped at the account limit after restore.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_limit: Option<RestoreLimit>,
@@ -295,6 +309,7 @@ impl Terminal {
             self.agent = None;
             self.hand_session = None;
             self.waits = None;
+            self.letters_held = None;
             self.return_stop_pending = false;
             self.unsent_line = false;
             self.unread_mail = false;
