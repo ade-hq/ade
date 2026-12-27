@@ -8231,6 +8231,11 @@ test.describe("ADE-1055 quota rounding", () => {
     const track = exhausted.locator(".ov-limit-track");
     await expect(track).toHaveCSS("stroke-opacity", "0.4");
     await expectTone(track, "stroke", "var(--danger)");
+    await expectTone(
+      exhausted.getByText(/^исчерпан$/),
+      "color",
+      "var(--danger)",
+    );
     for (const { account, left, tone } of toneAccounts.slice(0, 2)) {
       const limit = ring(account.id);
       await expect(limit.locator(".ov-limit-value")).toHaveText(`${left} %`);
