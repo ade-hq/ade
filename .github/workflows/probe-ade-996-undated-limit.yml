@@ -1,0 +1,136 @@
+name: ADE-996 undated limit and dispatch
+on:
+  push:
+    branches: ["DXVSI/probe-ade-996-undated-limit"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  NO_COLOR: "1"
+
+jobs:
+  core:
+    name: Clippy, limits and recovery (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies and build the web UI
+        run: |
+          node scripts/check-public.mjs
+          bun install --frozen-lockfile
+          bun run build
+      - name: Clippy with warnings denied
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Run the focused cases and their groups
+        run: |
+          mkdir -p artifacts/ade-996
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- --list > artifacts/ade-996/cases.txt
+          for selector in dispatch_wake 'standing::stopped_work' 'tasks::ended' 'store::' 'accounts::limits::qwen_tests'; do
+            log="artifacts/ade-996/${selector//:/_}.log"
+            grep -acF "$selector" artifacts/ade-996/cases.txt
+            if ! cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$selector" -- --show-output > "$log" 2>&1; then
+              tail -n 110 "$log"
+              exit 1
+            fi
+            grep -aE '^test result: ok\. [1-9][0-9]* passed;' "$log"
+          done
+          prefix=ipc::control::tests::account_plan::dispatch_wake
+          for name in \
+              codex_resume_at_its_limit_with_a_late_account_answer \
+              codex_keeps_mail_unread_at_an_undated_stop_until_a_new_answer_shows_room \
+              codex_does_not_hold_mail_after_a_later_successful_turn \
+              an_undated_codex_account_is_asked_once_per_half_hour_across_a_restart \
+              claude_undated_stop_on_a_key_account_resumes_with_its_letter \
+              claude_undated_stop_on_a_key_account_does_not_begin_a_quota_recovery \
+              a_person_resumes_readerless_claude_with_its_queued_letter \
+              a_manual_codex_resume_asks_for_room_at_the_press \
+              a_manual_codex_resume_starts_without_mail_if_the_reply_is_full; do
+            grep -aF "test $prefix::$name ... ok" artifacts/ade-996/dispatch_wake.log
+          done
+          for name in antigravity_keeps_the_date_from_a_full_reading_asked_before_the_stop unknown_billing_keeps_an_undated_stop_until_a_key_is_known; do
+            grep -aF "test store::claude::tests::$name ... ok" artifacts/ade-996/store__.log
+          done
+          for name in \
+              codex_room_asked_before_the_stop_does_not_replace_it \
+              claude_room_asked_before_the_stop_does_not_replace_it \
+              antigravity_room_asked_before_the_stop_does_not_replace_it \
+              opencode_room_asked_before_the_stop_does_not_replace_it \
+              a_quota_answer_from_the_future_does_not_block_a_write_after_a_clock_correction \
+              stale_account_and_charge_writes_keep_the_quota_handoff; do
+            grep -aF "test accounts::limits::qwen_tests::$name ... ok" artifacts/ade-996/accounts__limits__qwen_tests.log
+          done
+      - name: Prove the negative controls
+        run: bash .github/workflows/probe-ade-996-controls.sh
+      - name: Upload core output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-core-${{ runner.os }}
+          path: artifacts/ade-996/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  page:
+    name: WebKit row, tab and notification target
+    if: github.repository == 'ade-hq/ade'
+    needs: core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies and build the web UI
+        run: |
+          node scripts/check-public.mjs
+          bun install --frozen-lockfile
+          bun run build
+      - run: bunx --no-install playwright install --with-deps webkit
+      - name: Capture the four scenes
+        run: |
+          mkdir -p artifacts/ade-996
+          if ! bunx --no-install playwright test ui/e2e/notice-press.spec.ts --project=webkit --grep 'ADE-996 undated limit' --trace=retain-on-failure > artifacts/ade-996/webkit.log 2>&1; then
+            tail -n 90 artifacts/ade-996/webkit.log
+            exit 1
+          fi
+          grep -aF '4 passed' artifacts/ade-996/webkit.log
+          test "$(find artifacts/browser -name 'ade-996-*.png' -type f | wc -l)" -eq 12
+      - name: Upload frames and trace
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-frames
+          path: |
+            artifacts/browser/
+            artifacts/ade-996/webkit.log
+          if-no-files-found: ignore
+          retention-days: 7
