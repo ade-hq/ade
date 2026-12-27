@@ -261,7 +261,10 @@ export function StartError(props: {
   const remedy = () => (
     <>
       <Show when={details(props.error).choose_full_account === true}>
-        <Show when={accountPicker()} fallback={<p>{text.chooseFullAccount}</p>}>
+        <Show
+          when={accountPicker()}
+          fallback={<p>{text.chooseFullAccountHint}</p>}
+        >
           {(open) => (
             <button type="button" class="quiet" onClick={() => open()()}>
               {text.chooseFullAccount}

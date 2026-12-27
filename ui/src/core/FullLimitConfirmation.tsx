@@ -94,7 +94,9 @@ export function fullLimitRefusal(
     confirm_full_limit: confirmation,
   } = error.payload.details;
   if (
-    (error.code === "account_unusable" && reason !== "vendor_limit_reached") ||
+    (error.code === "account_unusable" &&
+      reason !== "vendor_limit_reached" &&
+      reason !== "restore_limit") ||
     typeof accountId !== "string" ||
     !confirmation ||
     typeof confirmation !== "object" ||

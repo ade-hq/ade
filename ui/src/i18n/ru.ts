@@ -1132,7 +1132,9 @@ export const ru: typeof en = {
       overageStart: "Сверх подписки возможна доплата.",
       noPlanLimits: (until?: string) =>
         `Сейчас ни на одном подходящем аккаунте не хватает лимита для запуска.${startable(until)}`,
-      chooseFullAccount: "Выберите аккаунт сами, чтобы всё равно запустить.",
+      chooseFullAccount: "Выбрать аккаунт и запустить",
+      chooseFullAccountHint:
+        "Выберите аккаунт сами, чтобы всё равно запустить.",
       fullLimit: {
         full: (name?: string) =>
           name

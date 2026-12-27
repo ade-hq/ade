@@ -1129,7 +1129,8 @@ export const en = {
       overageStart: "Use beyond the plan may cost extra.",
       noPlanLimits: (until?: string) =>
         `No suitable account has enough limit left for a start right now.${startable(until)}`,
-      chooseFullAccount: "To start anyway, choose an account yourself.",
+      chooseFullAccount: "Choose an account and start",
+      chooseFullAccountHint: "To start anyway, choose an account yourself.",
       fullLimit: {
         full: (name?: string) =>
           name
