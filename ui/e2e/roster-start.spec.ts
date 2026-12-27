@@ -1905,7 +1905,9 @@ for (const stale of [true, false]) {
   }) => {
     await page.setViewportSize({ width: 1200, height: 800 });
     const tab = stopped(1, "Проверяющий доплату");
-    const checked = ago(stale ? 6 : 1);
+    const checked = stale
+      ? ago(6)
+      : new Date(Date.now() - 60_000).toISOString();
     const account: Common_Account = {
       ...includedAccount,
       overage: stale ? "unknown" : "none",
