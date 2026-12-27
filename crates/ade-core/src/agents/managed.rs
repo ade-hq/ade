@@ -1092,12 +1092,16 @@ impl Runtime {
 
     /// Whether a turn goes on or is about to begin. A message held at the limit begins none.
     pub(crate) fn busy(&self) -> bool {
-        !self.transport.ready
-            || self.transport.vendor_busy
-            || self.transport.fault
-            || !self.transport.approvals.is_empty()
-            || self.queue.0.iter().any(Turn::active)
-            || self.upcoming().is_some()
+        !self.stands() || self.upcoming().is_some()
+    }
+
+    /// Whether no turn goes on, so the next one that may begins at once.
+    pub(crate) fn stands(&self) -> bool {
+        self.transport.ready
+            && !self.transport.vendor_busy
+            && !self.transport.fault
+            && self.transport.approvals.is_empty()
+            && !self.queue.0.iter().any(Turn::active)
     }
 
     /// The place of the turn that goes out next.

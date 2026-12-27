@@ -1,0 +1,275 @@
+//! An agent whose payer changes while it works: the letters wait there, whoever put it to work
+//! (docs/contracts/accounts.md 1.7).
+use super::*;
+
+/// The person starts the agent in the dialogue on the first account, which they name.
+async fn starts(core: &Core, owner: &mut Client, pair: &Pair, dialogue: &Dialogue) -> Role {
+    let args = json!({
+        "project_id": pair.project, "client": "claude_code", "managed": true,
+        "role": {"key": "dev", "title": "dev"}, "cwd": {"kind": "project"},
+        "control": {"set": "worker"}, "account_id": pair.first.id,
+    });
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let launch = dialogue.launch();
+    let terminal = ok(&response)["terminal"].clone();
+    let peer = verified_claude(core, &terminal, &launch, false).await;
+    Role {
+        id: ok(&response)["role"]["id"].clone(),
+        terminal,
+        launch,
+        peer,
+    }
+}
+
+/// How often the client was asked who is signed in.
+fn asked_who(vendor: &Vendor) -> usize {
+    vendor.status_after.lock().unwrap().len()
+}
+
+/// Each answer of the client is this much older by now, and the settings are read again.
+fn later(core: &Core, by: i64) {
+    let service = core.service();
+    service.accounts.proofs.age_plans(by);
+    service.pty.age_questions(by);
+    service.pty.reads_the_payer_again();
+}
+
+/// The core looks at the dialogue several times a second, and asks as often.
+async fn some_looks() {
+    tokio::time::sleep(Duration::from_secs(1)).await;
+}
+
+async fn person_writes(owner: &mut Client, role: &Role, text: &str) {
+    let message = json!({"kind": "submit", "id": Uuid::now_v7().to_string(), "text": text});
+    let args = json!({"terminal_id": role.terminal["id"],
+        "expect_generation": role.terminal["generation"], "action": message});
+    ok(&owner.req("dialogue.turn", args).await);
+}
+
+#[derive(Clone, Copy, Debug)]
+enum By {
+    /// The person writes it into the settings.
+    Settings(Names),
+    /// The person signs in outside adehq, and only the client can say with what.
+    SignIn(&'static str),
+}
+
+/// Events: an agent works on the plan and gets its letters. Then the settings name another payer, or
+/// somebody signs in with a key or with a sign-in that may be billed by use. The next letter begins no
+/// turn and the row says why. A message of the person goes out at once and lifts nothing. When the
+/// plan pays again, the letter goes out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_letter_begins_a_turn_once_the_payer_has_changed_during_the_work() {
+    let settings = Names::KINDS.map(By::Settings);
+    let sign_ins = [By::SignIn("api_key"), By::SignIn("oauth_token")];
+    for by in settings.into_iter().chain(sign_ins) {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let Some(dialogue) = Dialogue::install(&core).await else {
+            return;
+        };
+        let role = starts(&core, &mut owner, &pair, &dialogue).await;
+        letter(&core, &pair, &role);
+        is_told(&dialogue, 1).await;
+        println!("{by:?}");
+
+        let mut file = None;
+        match by {
+            By::Settings(names) => file = Some(names.written(&core, &pair.first)),
+            By::SignIn(method) => *vendor.method.lock().unwrap() = Some(method),
+        }
+        later(&core, 2 * MINUTE);
+        letter(&core, &pair, &role);
+        some_looks().await;
+        assert_eq!(dialogue.told(), 1, "a letter began a turn on {by:?}");
+        let wait_now = row(&core, &role).await;
+        assert_eq!(wait_now["reason"], "unread", "{by:?}: {wait_now}");
+        match by {
+            By::Settings(names) => {
+                let file = file.as_ref().unwrap();
+                names.is_named(&wait_now["paid_elsewhere"], file);
+                assert_value_stays_in(file, &core, &[&wait_now]);
+            }
+            By::SignIn(method) => {
+                let kind = if method == "api_key" { "key" } else { "way" };
+                assert_eq!(wait_now["paid_elsewhere"], json!({"kind": kind}), "{by:?}");
+            }
+        }
+
+        person_writes(&mut owner, &role, "Go on").await;
+        is_told(&dialogue, 2).await;
+        assert_eq!(said(&dialogue, 1), "Go on");
+        core.service().pty.reads_the_payer_again();
+        some_looks().await;
+        assert_eq!(dialogue.told(), 2, "a plain message let a letter through");
+
+        *vendor.method.lock().unwrap() = None;
+        if let Some(file) = file {
+            fs::remove_file(file).unwrap();
+        } else {
+            // Only the file in the folder shows it.
+            fs::write(pair.first.home.join(".credentials.json"), "{ }").unwrap();
+        }
+        later(&core, 2 * MINUTE);
+        is_told(&dialogue, 3).await;
+    }
+}
+
+/// Event: a person starts an agent where the settings already name another payer. That is their word:
+/// the letters come, and the client is not asked. The client may name that key too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_was_started_on_another_payer_gets_its_letters() {
+    for names in Names::KINDS {
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let Some(dialogue) = Dialogue::install(&core).await else {
+            return;
+        };
+        names.written(&core, &pair.first);
+        let role = starts(&core, &mut owner, &pair, &dialogue).await;
+        let before = asked_who(&vendor);
+        letter(&core, &pair, &role);
+        println!("{names:?}");
+        is_told(&dialogue, 1).await;
+        assert_eq!(asked_who(&vendor), before, "{names:?}: questions");
+
+        if names != Names::Key {
+            continue;
+        }
+        *vendor.method.lock().unwrap() = Some("api_key");
+        let check = json!({"account_id": pair.first.id});
+        let checked = owner.req("account.check_sign_in", check).await;
+        assert_eq!(ok(&checked)["account"]["sign_in"]["method"], "api_key");
+        letter(&core, &pair, &role);
+        is_told(&dialogue, 2).await;
+    }
+}
+
+/// Event: the agent was started on one other payer, and by now the settings name a different one. The
+/// person's word was for the first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_payer_than_the_one_from_the_start_keeps_the_letters() {
+    for (first, then) in [
+        (Names::Key, Names::Way),
+        (Names::Key, Names::KeyCommand),
+        (Names::Way, Names::Key),
+        (Names::Address, Names::Key),
+    ] {
+        let (core, _vendor, mut owner, pair) = fixture().await;
+        let Some(dialogue) = Dialogue::install(&core).await else {
+            return;
+        };
+        first.written(&core, &pair.first);
+        let role = starts(&core, &mut owner, &pair, &dialogue).await;
+        letter(&core, &pair, &role);
+        is_told(&dialogue, 1).await;
+
+        let file = then.written(&core, &pair.first);
+        core.service().pty.reads_the_payer_again();
+        letter(&core, &pair, &role);
+        some_looks().await;
+        println!("{first:?}, then {then:?}");
+        assert_eq!(dialogue.told(), 1, "a letter on {then:?} after {first:?}");
+        let wait_now = row(&core, &role).await;
+        then.is_named(&wait_now["paid_elsewhere"], &file);
+    }
+}
+
+/// Event: the client says nothing when it is asked. That is no change of the payer: the letter waits
+/// and nobody is named. A minute later the client is asked again and names the plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_client_keeps_the_letter_until_it_names_the_plan() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = starts(&core, &mut owner, &pair, &dialogue).await;
+    *vendor.method.lock().unwrap() = Some("silent");
+    later(&core, 2 * MINUTE);
+    let before = asked_who(&vendor);
+    letter(&core, &pair, &role);
+    wait("the question", || {
+        (asked_who(&vendor) > before).then_some(())
+    })
+    .await;
+    some_looks().await;
+    assert_eq!(dialogue.told(), 0, "a letter began a turn on silence");
+    let asked = asked_who(&vendor);
+    some_looks().await;
+    assert_eq!(asked_who(&vendor), asked, "not before the minute is over");
+    let wait_now = row(&core, &role).await;
+    assert_eq!(wait_now["paid_elsewhere"], Value::Null, "{wait_now}");
+
+    *vendor.method.lock().unwrap() = None;
+    later(&core, 2 * MINUTE);
+    is_told(&dialogue, 1).await;
+}
+
+/// Events: letters come one after another. One answer of the client serves those of its minute, and
+/// the next minute it is asked once more. Without a letter nobody asks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_answer_serves_the_letters_of_its_minute() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = starts(&core, &mut owner, &pair, &dialogue).await;
+    later(&core, 2 * MINUTE);
+    let before = asked_who(&vendor);
+    some_looks().await;
+    assert_eq!(asked_who(&vendor), before, "a question without a letter");
+    for told in 1..=3 {
+        letter(&core, &pair, &role);
+        is_told(&dialogue, told).await;
+        assert_eq!(asked_who(&vendor) - before, 1, "questions, letter {told}");
+    }
+    later(&core, 2 * MINUTE);
+    letter(&core, &pair, &role);
+    is_told(&dialogue, 4).await;
+    assert_eq!(
+        asked_who(&vendor) - before,
+        2,
+        "questions in the next minute"
+    );
+}
+
+/// Event: the client has just named the plan for one letter, and somebody signs in with a key outside
+/// adehq. Within the same minute the next letter comes. That answer was for the sign-in before, so the
+/// letter waits, and the next question names the key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_counts_only_for_the_sign_in_that_it_was_given_for() {
+    if ade_platform::host_os() == ade_platform::HostOs::Macos {
+        // The sign-in is in the keychain there, where adehq does not look.
+        return;
+    }
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = starts(&core, &mut owner, &pair, &dialogue).await;
+    later(&core, 2 * MINUTE);
+    letter(&core, &pair, &role);
+    is_told(&dialogue, 1).await;
+
+    let file = pair.first.home.join(".claude.json");
+    let text = fs::read_to_string(&file).unwrap_or_else(|_| "{}".into());
+    let mut state: Value = serde_json::from_str(&text).unwrap();
+    state["primaryApiKey"] = json!("fixture");
+    fs::write(file, state.to_string()).unwrap();
+    *vendor.method.lock().unwrap() = Some("api_key");
+    letter(&core, &pair, &role);
+    some_looks().await;
+    assert_eq!(
+        dialogue.told(),
+        1,
+        "a letter on an answer for another sign-in"
+    );
+
+    later(&core, 2 * MINUTE);
+    some_looks().await;
+    assert_eq!(dialogue.told(), 1, "a letter on a key");
+    let wait_now = row(&core, &role).await;
+    assert_eq!(
+        wait_now["paid_elsewhere"],
+        json!({"kind": "key"}),
+        "{wait_now}"
+    );
+}

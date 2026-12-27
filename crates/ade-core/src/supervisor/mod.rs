@@ -1317,7 +1317,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
     );
     recovery_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let [records, lan, folders, projections] = std::array::from_fn(|_| Timer::default());
-    let [mail, limits, blocks, duties] = std::array::from_fn(|_| Timer::default());
+    let [mail, limits, payers, blocks, duties] = std::array::from_fn(|_| Timer::default());
     let accept_pause = ACCEPT_PAUSE;
     #[cfg(test)]
     let accept_pause = service.accept_pause.get().copied().unwrap_or(accept_pause);
@@ -1409,6 +1409,7 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             _ = recovery_tick.tick(), if initialized => {
                 // Each on a thread of its own: a vendor's reader can take seconds.
                 limits.pass(&mut clients, &service, |service| service.pty.look_at_limits(service));
+                payers.pass(&mut clients, &service, |service| service.pty.ask_who_pays(service));
                 blocks.pass(&mut clients, &service, |service| {
                     crate::pty::lifecycle::managed_plan::follow_holds(service);
                     crate::pty::lifecycle::managed_plan::follow_ends(service);

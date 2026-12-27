@@ -323,9 +323,22 @@ impl Service {
         cwd: &Path,
         env: &Environment,
     ) -> bool {
+        row.account.has_no_plan() || self.named_in_settings(row, cwd, env).is_some()
+    }
+
+    /// What the settings of the account, those of the project or the environment name in place of the
+    /// plan, whatever the client says.
+    pub(crate) fn named_in_settings(
+        &self,
+        row: &AccountRecord,
+        cwd: &Path,
+        env: &Environment,
+    ) -> Option<PaidElsewhere> {
         let env = &mut env.clone();
-        let shown = self.route_shown(row, cwd, env, CodexBilling::New, Whose::AgentsOwn);
-        row.account.has_no_plan() || matches!(shown, Err(NoPlan::Named(_)))
+        match self.route_shown(row, cwd, env, CodexBilling::New, Whose::AgentsOwn) {
+            Err(NoPlan::Named(named)) => Some(named),
+            _ => None,
+        }
     }
 
     /// What the account, its settings, those of the project and the environment name in place of the
@@ -340,14 +353,7 @@ impl Service {
         if row.account.has_no_plan() || self.accounts.proofs.names_a_key(row) {
             return Some(PaidElsewhere::by_key());
         }
-        let shown = self.route_shown(
-            row,
-            cwd,
-            &mut env.clone(),
-            CodexBilling::New,
-            Whose::AgentsOwn,
-        );
-        if let Err(NoPlan::Named(named)) = shown {
+        if let Some(named) = self.named_in_settings(row, cwd, env) {
             return Some(named);
         }
         if row.account.client != AccountClient::Codex {
