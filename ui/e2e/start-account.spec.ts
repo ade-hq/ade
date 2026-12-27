@@ -7869,7 +7869,7 @@ for (const kind of ["new role", "project agent"] as const)
   test(
     `ADE-1023 warns about Google Cloud on the ${kind} launch order account`,
     { tag: "@nightly-webkit" },
-    async ({ context }) => {
+    async ({ context }, info) => {
       const googleCloud = {
         ...antigravitySubscription,
         antigravity_google_cloud: true,
@@ -7894,11 +7894,26 @@ for (const kind of ["new role", "project agent"] as const)
             },
           });
           await form.pick(form.client, "Antigravity");
-          await expect(
-            page.getByText(catalogs[language].core.antigravityRoute.warning, {
+          const warning = page.getByText(
+            catalogs[language].core.antigravityRoute.warning,
+            {
               exact: true,
-            }),
-          ).toBeVisible();
+            },
+          );
+          await expect(warning).toBeVisible();
+          if (
+            kind === "new role" &&
+            language === "ru" &&
+            info.project.name === "chromium"
+          ) {
+            await form.start.scrollIntoViewIfNeeded();
+            await expect(warning).toBeInViewport();
+            await expect(form.start).toBeInViewport();
+            await shot(page, {
+              path: "artifacts/ade-1023-frames/start-form-ru-390.png",
+              animations: "disabled",
+            });
+          }
         } finally {
           await page.close();
         }
@@ -8110,7 +8125,7 @@ test(
 test(
   "ADE-1023 a plan missing the Antigravity answer opens the extra charges dialog on a phone",
   { tag: "@nightly-webkit" },
-  async ({ context }) => {
+  async ({ context }, info) => {
     const agy = antigravitySubscription;
     const role: Common_AdapterRole = { ...upperRole, client: agy.client };
     const unanswered: Preview = {
@@ -8163,6 +8178,12 @@ test(
         await expect(
           answers.getByRole("radio", { name: text.answers.unknown }),
         ).toBeChecked();
+        if (language === "ru" && info.project.name === "chromium") {
+          await shot(page, {
+            path: "artifacts/ade-1023-frames/charge-window-ru-390.png",
+            animations: "disabled",
+          });
+        }
         await answers
           .getByRole("radio", { name: text.answers.none, exact: true })
           .check();

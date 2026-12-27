@@ -20,6 +20,8 @@
 // the single agent's introduction with and without the `ade` commands, changed,
 // emptied and left behind by a team, with frames in both languages at 390 and
 // 1440 px.
+import { en } from "../src/i18n/en";
+import { ru } from "../src/i18n/ru";
 import {
   expect,
   test,
@@ -423,7 +425,9 @@ function coreBridge(setup: Setup) {
   const byToken = (item: Common_Account) =>
     item.sign_in.method === "oauth_token";
   const leaves = (item: Common_Account) =>
-    item.overage === "possible" || byToken(item);
+    item.overage === "possible" ||
+    byToken(item) ||
+    (item.client === "antigravity" && item.overage === "unknown");
   const leftFor = (item: Common_Account) =>
     byToken(item) && item.overage === "none" ? "billing_unverified" : "metered";
   const goodKey = (key: string) =>
@@ -5272,3 +5276,45 @@ test(
     await expect(signIn).toBeFocused();
   },
 );
+
+for (const [language, catalog] of [
+  ["ru", ru],
+  ["en", en],
+] as const) {
+  test(
+    "ADE-1023 wizard names the unanswered Antigravity charge check " + language,
+    async ({ page }) => {
+      const { box, button, words } = await openAgentsStep(page, language, 390, {
+        waitingPlan: true,
+        charges: true,
+      });
+      await addFixtureAccount(page, {
+        ...account,
+        id: "01a254c3-1000-7005-8005-5eed00000a03",
+        label: "Antigravity Work",
+        client: "antigravity",
+        overage: "unknown",
+        sign_in: { ...account.sign_in, method: null },
+      });
+      const pm = box.locator('[data-agent="pm"]');
+      await button(words.setUp(words.pm)).click();
+      await pm
+        .getByRole("combobox", {
+          name: agentWords[language].client,
+          exact: true,
+        })
+        .click();
+      await page
+        .getByRole("option", { name: "Antigravity", exact: true })
+        .click();
+      await button(words.next).click();
+      const problems = box.locator(".wizard-problems");
+      const question = catalog.accounts.extraCharges;
+      const line = problems.getByText(question.unchecked, { exact: true });
+      await expect(line).toBeVisible();
+      await expect(
+        problems.getByRole("button", { name: question.check, exact: true }),
+      ).toBeVisible();
+    },
+  );
+}
