@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Probe for the tab of an agent whose program names a key (ADE-1034), on its own branch only.
+set -uo pipefail
+failed=0
+mkdir -p frames
+plain() { sed -E 's/\x1b\[[0-9;]*m//g' run.log; }
+browser() {
+  bun run e2e:browser --retries=0 --reporter=list "$@" > run.log 2>&1
+  local status=$?
+  echo "exit $status"
+  plain | grep -aE "^ +(✓|✘|x|ok|-) |^ +[0-9]+ (passed|failed|skipped)|Error:|^ +Expected|^ +Received|^ +> +[0-9]+ [|]" | cut -c1-600 | head -160
+  return $status
+}
+echo "=== THE FILE"
+browser --project=webkit --project=chromium ui/e2e/named-key.spec.ts || failed=1
+find . -path ./node_modules -prune -o -path ./frames -prune -o -name 'ade-1034-*.png' -print | while read -r shot; do
+  case $shot in *webkit*) by=webkit ;; *) by=chromium ;; esac
+  cp "$shot" "frames/$by-$(basename "$shot")"
+done
+ls frames
+# half <what> <file> <old> <new> <words of the failure> <at least> <which>: every case that falls falls on these words.
+half() {
+  python3 - "$2" "$3" "$4" <<'PY' || exit 1
+import sys
+name, old, new = sys.argv[1:]
+text = open(name, encoding="utf8").read()
+assert text.count(old) == 1, (text.count(old), old)
+open(name, "w", encoding="utf8").write(text.replace(old, new))
+PY
+  echo "=== HALF $1"; git diff -U0 -- ui/src | grep '^[-+@]'
+  bun run build > build.log 2>&1 || { tail -30 build.log; exit 1; }
+  browser --project=webkit --project=chromium ui/e2e/named-key.spec.ts -g "$7"
+  local fell on
+  fell=$(plain | sed -nE 's/^ +([0-9]+) failed.*/\1/p' | tail -1)
+  on=$(plain | grep -E '^ +> +[0-9]+ [|]|^ +Error:' | grep -cF "$5")
+  echo "fell: ${fell:-0}, on the named words: $on"
+  if [ "${fell:-0}" -ge "$6" ] && [ "$on" = "$fell" ]; then
+    echo "HALF RED: ${fell} fell, all on the named words"
+  else
+    echo "HALF PROVES NOTHING"; failed=1
+  fi
+  git checkout -q HEAD -- ui/src
+}
+R=ui/src/core/RoleTabHeader.tsx
+half "a failed recovery hides why the agent was held" $R 'return restored()?.reason === "key" ? undefined : heldWords();' 'return restored()?.reason === "key" || back()?.kind === "failed" ? undefined : heldWords();' "toHaveText([words])" 4 "."
+half "the short window shows the recovery in place of the key" $R '    if (key) lines.push({ words: key, tone, whole: true });
+    if (recovery) lines.push({ words: recovery, tone });' '    if (recovery) lines.push({ words: recovery, tone });
+    if (key) lines.push({ words: key, tone, whole: true });' "toHaveText([words])" 2 "."
+exit "$failed"
