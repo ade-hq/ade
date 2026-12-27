@@ -418,16 +418,24 @@
         throw new Error(
           "the PM row does not show its state and starter together",
         );
-      if (
-        planned.some(
-          (row) =>
-            row.dataset.state !== "never_started" ||
-            !text(row).includes("Выберем при запуске"),
-        )
-      )
-        throw new Error(
-          "the planned roles do not explain account selection at launch",
-        );
+      for (const [key, note] of [
+        ["lead", "Для Codex нет аккаунта"],
+        ["design", "Для Qwen Code нет аккаунта"],
+      ]) {
+        await until(`${key}'s missing account and add button`, () => {
+          const row = document.querySelector(
+            `.roster-table[data-live] .agent-row[data-role-key="${key}"]`,
+          );
+          const words = text(row);
+          return (
+            shown(row) &&
+            row.dataset.state === "never_started" &&
+            words.includes(note) &&
+            button("Добавить аккаунт", row) &&
+            !words.includes("Выберем при запуске")
+          );
+        });
+      }
       await document.fonts.ready;
       const models = [
         ["Claude Opus 4.8", "claude-opus-4-8", started],
