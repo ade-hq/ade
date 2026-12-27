@@ -69,7 +69,6 @@ import {
 import { readRegistry } from "../../registry";
 import { foundOf } from "../../actions/registry";
 import { createRemoteSearch } from "./remote";
-import { createRunReads } from "./run-reads";
 import { isMacOS } from "../../terminal/word-keys";
 import type { WizardNav } from "../../wizard/wizard-nav";
 import { settingsHref, type Sections } from "../section-list";
@@ -216,6 +215,9 @@ export function createPaletteContext(deps: {
   // Review B22: a project's «Запустить» comes from its header button while
   // it is mounted; else the palette reads what the core binds to it, once
   // per opening of the palette, as the header reads it when its page opens.
+  const [runs, setRuns] = createSignal<
+    ReadonlyMap<string, ProjectRunItem | "reading" | "unknown">
+  >(new Map());
   // A core that offered «Запустить» keeps its rows while it reconnects.
   let runsOffered = false;
   const runClient = () => {
@@ -223,13 +225,33 @@ export function createPaletteContext(deps: {
     if (client) runsOffered = client.welcome.features.includes("project_run");
     return runsOffered ? client : undefined;
   };
-  const runs = createRunReads(runClient);
+  const readRun = (projectId: string) => {
+    const client = runClient();
+    if (!client || runs().has(projectId)) return;
+    const known = (value: ProjectRunItem | "unknown") =>
+      setRuns((all) => new Map(all).set(projectId, value));
+    setRuns((all) => new Map(all).set(projectId, "reading"));
+    client.request("project.run.show", { project_id: projectId }).then(
+      (shown) =>
+        known({
+          label: shown.binding?.label ?? null,
+          revision: shown.binding?.revision ?? null,
+          live: shown.run?.state === "active",
+          runId: shown.run?.state === "active" ? shown.run.id : null,
+          confirmed: shown.binding?.confirmed === true,
+          busy: false,
+        }),
+      () => known("unknown"),
+    );
+  };
   const runState = (
     projectId: string,
   ): ProjectRunItem | "reading" | "unknown" => {
     const host = runHosts.get(projectId);
     if (host) return host.state();
-    return runs.of(projectId);
+    const known = runs().get(projectId);
+    if (known === undefined) queueMicrotask(() => readRun(projectId));
+    return known ?? "reading";
   };
 
   /**
@@ -238,7 +260,7 @@ export function createPaletteContext(deps: {
    */
   const refresh = () => {
     setStarts(new Map());
-    runs.forget();
+    setRuns(new Map());
     if (core) return;
     source.listProjects().then(
       (list) => {
