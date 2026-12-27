@@ -707,8 +707,6 @@ fn for_sign_in(episode: &Episode) -> bool {
     episode.state == EpisodeState::Waiting && episode.wait_reason.as_deref() == Some("sign_in")
 }
 
-/// The adapter held a verified limit when this generation ended; written in
-/// the generation's end transaction, before the adapter's end clears it.
 /// The verified vendor limit a generation held when it ended, with its reset
 /// when the vendor named one (recovery.md, qualifying stops).
 pub(crate) fn held_limit(adapter: &crate::claude::Generation) -> Option<Option<Millis>> {
