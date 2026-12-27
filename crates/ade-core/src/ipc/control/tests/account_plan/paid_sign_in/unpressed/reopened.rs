@@ -883,14 +883,20 @@ async fn an_opening_within_the_last_half_minute_brings_each_agent_back_once() {
     let second = Resting::new(&case, "second", &case.own).await;
     let _window = case.closes().await;
     case.since_the_reading(&case.own, Now::Plan);
-    on_a_plan_without_numbers(&case.core, &case.own, false);
+    // A client that is not cut off, on an account whose room is known once it has answered.
+    let (mark, stands) = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        (HANGS, ASKED_WHO)
+    } else {
+        (case.own).reading_at(&case.core, 20, now() - 6 * HOUR, now() - 10 * HOUR);
+        (HANGS_AT_LIMITS, STANDS_AT_LIMITS)
+    };
     let home = case.own.home.clone();
-    fs::write(home.join(HANGS), "").unwrap();
-    let _ = fs::remove_file(home.join(ASKED_WHO));
+    fs::write(home.join(mark), "").unwrap();
+    let _ = fs::remove_file(home.join(stands));
     case.core.restart();
     drop(case.core.owner().await);
     wait("the client that hangs", || {
-        home.join(ASKED_WHO).exists().then_some(())
+        home.join(stands).exists().then_some(())
     })
     .await;
     let _again = case.closes().await;
@@ -906,7 +912,7 @@ async fn an_opening_within_the_last_half_minute_brings_each_agent_back_once() {
 
     let answers = thread::spawn(move || {
         thread::sleep(Duration::from_millis(500));
-        fs::remove_file(home.join(HANGS)).unwrap();
+        fs::remove_file(home.join(mark)).unwrap();
     });
     case.core.restart();
     answers.join().unwrap();
