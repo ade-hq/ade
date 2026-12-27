@@ -34,6 +34,32 @@ use crate::{
 
 const RETIRING_KEY: &str = "retiring_previous_key";
 
+pub(super) fn require_idle_key(store: &Store, id: &str) -> Result<()> {
+    let terminals = store.account_live_terminals(id).map_err(store_error)?;
+    let Some(terminal) = terminals.first() else {
+        return Ok(());
+    };
+    let (is_role, names) = store.account_terminal_name(terminal).map_err(store_error)?;
+    let holder = match (is_role, names.name, names.project) {
+        (true, Some(name), Some(project)) => {
+            json!({"kind": "role", "name": name, "project": project})
+        }
+        (false, Some(name), _) => json!({"kind": "terminal", "name": name}),
+        _ => serde_json::Value::Null,
+    };
+    Err(error(
+        ErrorCode::AccountUnusable,
+        "A terminal still uses this key",
+        false,
+        json!({
+            "account_id": id,
+            "reason": "key_in_use",
+            "holder": holder,
+            "other_holders": terminals.len() - 1
+        }),
+    ))
+}
+
 #[derive(Deserialize, Serialize)]
 struct KeyReplacement {
     previous_slot: Option<Uuid>,
@@ -565,16 +591,6 @@ impl Service {
         let handle = self.store_handle().ok_or_else(internal)?;
         let receipt = scoped(receipt, id);
         let progress = progress();
-        let require_idle = |store: &Store| -> Result<()> {
-            if !store
-                .account_live_terminals(id)
-                .map_err(store_error)?
-                .is_empty()
-            {
-                return Err(unusable(id, "key_in_use"));
-            }
-            Ok(())
-        };
         let (row, _removal) = {
             let mut store = handle.lock().expect("store poisoned");
             let _pass = self
@@ -586,7 +602,7 @@ impl Service {
                 return Ok(replayed);
             }
             let row = get_key_account(&store, id)?;
-            require_idle(&store)?;
+            require_idle_key(&store, id)?;
             if let Some(replayed) = receipt.admit(&mut store, &progress, &[])? {
                 return Ok(replayed);
             }
@@ -595,7 +611,7 @@ impl Service {
         let deleted = self.delete_owned_key_entries(&row);
         let mut store = handle.lock().expect("store poisoned");
         let mut row = match deleted.and_then(|()| {
-            require_idle(&store)?;
+            require_idle_key(&store, id)?;
             get_key_account(&store, id)
         }) {
             Ok(row) => row,

@@ -6,6 +6,7 @@ import type { Result } from "../ipc/wire";
 import type { Common_Account } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { AddKey, KeyFacts, keyVendorInfo, type KeyClient } from "./AddKey";
+import { accountErrorText } from "./errors";
 
 const text = strings.accounts.keys;
 
@@ -213,12 +214,8 @@ export function KeyControls(props: {
                 error={error()}
                 lineOnly
                 texts={(code, details) => {
-                  if (
-                    code === "account_unusable" &&
-                    details.reason === "key_in_use"
-                  )
-                    return text.inUse;
-                  if (code !== "key_unusable") return undefined;
+                  if (code !== "key_unusable")
+                    return accountErrorText(code, details);
                   switch (details.reason) {
                     case "rejected":
                       return text.rejected(vendor.name);

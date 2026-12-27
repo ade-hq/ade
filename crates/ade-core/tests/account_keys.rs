@@ -522,6 +522,94 @@ fn a_cancelled_delete_keeps_the_account_and_its_key() {
 }
 
 #[test]
+fn deletion_refusal_names_the_first_key_holder_and_counts_the_rest() {
+    let root = tempfile::tempdir().unwrap();
+    let stand_in = synthetic_key();
+    let vendor = Vendor::start(vec![(&stand_in, 200)]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+    let (_, id) = add(&core, &mut *stream, &stand_in);
+    let database = core.client.paths.dirs().state.join("ade.sqlite3");
+    let connection = Connection::open(database).unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO projects
+               (id,key,name,path,canonical_path,file_id,common_dir,common_dir_file_id,state,added_at,updated_at)
+             VALUES ('p','project','Project','/fixture/project','/fixture/project',
+                     '12:1','/fixture/project/.git','12:2','ok',1,1);
+             INSERT INTO roles (id,project_id,key,title,client,state,created_at,updated_at)
+             VALUES ('r','p','worker','Worker','claude_code','running',1,1);
+             INSERT INTO terminals
+               (id,project_id,role_id,title_user,cwd,cwd_canonical,shell_program,shell_args,env_names,
+                cols,rows,state,generation,position,created_at,updated_at)
+             VALUES ('t1','p','r','Agent tab','/fixture/project','/fixture/project','sh','[]','[]',
+                     80,24,'running',1,0,1,1),
+                    ('t2','p',NULL,'Shell tab','/fixture/project','/fixture/project','sh','[]','[]',
+                     80,24,'running',1,1,1,1);",
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO terminal_accounts (terminal_id, client, account_id, resolved_by)
+             VALUES ('t1','claude_code',?1,'role'),('t2','claude_code',?1,'explicit')",
+            [id.as_str().unwrap()],
+        )
+        .unwrap();
+    for operation in ["account.key_remove", "account.remove"] {
+        let refused = write(
+            &core,
+            &mut *stream,
+            operation,
+            Uuid::now_v7(),
+            json!({"account_id": id}),
+        );
+        assert_eq!(refused["error"]["code"], "account_unusable");
+        assert_eq!(
+            refused["error"]["details"],
+            json!({
+                "account_id": id,
+                "reason": "key_in_use",
+                "holder": {"kind": "role", "name": "Worker", "project": "Project"},
+                "other_holders": 1
+            }),
+            "only the first holder's name and the count belong in the refusal"
+        );
+    }
+    connection
+        .execute("UPDATE terminals SET state = 'exited' WHERE id = 't1'", [])
+        .unwrap();
+    let refused = write(
+        &core,
+        &mut *stream,
+        "account.key_remove",
+        Uuid::now_v7(),
+        json!({"account_id": id}),
+    );
+    assert_eq!(
+        refused["error"]["details"]["holder"],
+        json!({"kind": "terminal", "name": "Shell tab"})
+    );
+    assert_eq!(refused["error"]["details"]["other_holders"], 0);
+    connection
+        .execute("UPDATE terminals SET title_user = NULL WHERE id = 't2'", [])
+        .unwrap();
+    let refused = write(
+        &core,
+        &mut *stream,
+        "account.key_remove",
+        Uuid::now_v7(),
+        json!({"account_id": id}),
+    );
+    assert_eq!(refused["error"]["details"]["reason"], "key_in_use");
+    assert_eq!(
+        refused["error"]["details"]["holder"],
+        serde_json::Value::Null
+    );
+    drop(connection);
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
 fn a_locked_store_is_asked_once_on_startup_for_all_owned_keys() {
     let root = tempfile::tempdir().unwrap();
     let first = synthetic_key();

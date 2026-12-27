@@ -6436,7 +6436,16 @@ export const en = {
       notRead: "The key was not read: the key store is locked.",
       notSaved: "The key was not saved: the key store is locked.",
       notDeleted: "The key was not deleted: the key store is locked.",
-      inUse: "This key is in use by a terminal. Close it and try again.",
+      inUse:
+        "This key is in use. Stop the agent or close the terminal and try again.",
+      inUseRole: (role: string, project: string, others: number) =>
+        others
+          ? `${role}, ${project} is working on this key, along with ${numbers.format(others)} more. Stop the agents or close the terminals and try again.`
+          : `${role}, ${project} is working on this key. Stop it and try again.`,
+      inUseTerminal: (tab: string, others: number) =>
+        others
+          ? `The key is open in the ${tab} tab and in ${numbers.format(others)} more sessions. Stop the agents or close the terminals and try again.`
+          : `The key is open in the ${tab} tab. Close the terminal and try again.`,
       unavailable: "The key store is unavailable. Enable it and try again.",
       insecure:
         "Add the key in adehq on your computer. Over the home network it would travel unencrypted.",

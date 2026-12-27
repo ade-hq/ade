@@ -925,7 +925,11 @@ impl Service {
             return Ok(result);
         }
         let mut row = get(&store, id)?;
+        let owned_key = row.account.key.is_some();
         let require_idle = |store: &Store| -> Result<()> {
+            if owned_key {
+                return keys::require_idle_key(store, id);
+            }
             let terminals = store.account_live_terminals(id).map_err(store_error)?;
             if !terminals.is_empty() {
                 return Err(error(
@@ -949,7 +953,7 @@ impl Service {
         if let Some(result) = receipt.admit(&mut store, &progress, &[])? {
             return Ok(result);
         }
-        let removal = row.account.key.as_ref().map(|_| self.block_key_starts(id));
+        let removal = owned_key.then(|| self.block_key_starts(id));
         if removal.is_some() {
             drop(store);
             let deleted = self.delete_owned_key_entries(&row);
