@@ -1,0 +1,86 @@
+name: ADE probe 78 Windows
+
+# On the probe branch only, never merged.
+on:
+  push:
+    branches: ["DXVSI/probe-ade-78-win"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+
+jobs:
+  clippy:
+    name: Clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &public
+        run: node scripts/check-public.mjs
+      - &setup
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &install
+        run: bun install --frozen-lockfile
+      - &cargo
+        name: Restore the Cargo download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: bun run format:rust
+      - &build
+        run: bun run build
+      - name: Clippy
+        run: bun run lint:rust
+  windows:
+    name: Windows (new cases, three rounds)
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 76
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - *checkout
+      - *node
+      - *public
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - *install
+      - *cargo
+      - name: Check types and build web assets
+        run: |
+          bun run types
+          bun run build
+      - name: Put the files of the Windows tests on drive D
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: The new cases, three rounds each
+        run: |
+          cp .github/probe/win78.py "$RUNNER_TEMP/win78.py"
+          python -I "$RUNNER_TEMP/win78.py"
