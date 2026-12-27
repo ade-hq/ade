@@ -1,0 +1,371 @@
+name: probe ADE-967 the join
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-967-why-u"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  halves:
+    name: the start that meets both rules
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/u_head.patch
+      - run: cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: The two rules
+        if: ${{ always() }}
+        run: |
+          red=0
+          for i in $(seq 3); do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::paid_sign_in::unpressed::an_account_nobody_answered_for_and_a_key_since_make_one_request" --nocapture > one.log 2>&1 || true
+            echo "##### The two rules, an_account_nobody_answered_for_and_a_key_since_make_one_request, $i"
+            { grep -aE '^test result|^error|panicked at|^by a token|^after the yes|, an agent:' one.log || true; } | cut -c1-500
+            { cat one.log; echo "##### The two rules $i"; } >> cases.log
+            grep -aqE '^test result: ok\. 1 passed' one.log || red=1
+          done
+          for i in $(seq 3); do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::unseen_payer::an_agent_starts_on_antigravity_only_after_the_person_was_asked" --nocapture > one.log 2>&1 || true
+            echo "##### The two rules, an_agent_starts_on_antigravity_only_after_the_person_was_asked, $i"
+            { grep -aE '^test result|^error|panicked at|^by a token|^after the yes|, an agent:' one.log || true; } | cut -c1-500
+            { cat one.log; echo "##### The two rules $i"; } >> cases.log
+            grep -aqE '^test result: ok\. 1 passed' one.log || red=1
+          done
+          [ "$red" = 0 ]
+      - name: Without the question to the client
+        if: ${{ always() }}
+        run: |
+          red=0
+          git apply .github/u_ask.patch
+          for i in $(seq 1); do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::paid_sign_in::unpressed::an_account_nobody_answered_for_and_a_key_since_make_one_request" --nocapture > one.log 2>&1 || true
+            echo "##### Without the question to the client, an_account_nobody_answered_for_and_a_key_since_make_one_request, $i"
+            { grep -aE '^test result|^error|panicked at|^by a token|^after the yes|, an agent:' one.log || true; } | cut -c1-500
+            { cat one.log; echo "##### Without the question to the client $i"; } >> cases.log
+            grep -aqE '^test result: FAILED\. 0 passed; 1 failed' one.log || red=1
+          done
+          for i in $(seq 1); do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::unseen_payer::an_agent_starts_on_antigravity_only_after_the_person_was_asked" --nocapture > one.log 2>&1 || true
+            echo "##### Without the question to the client, an_agent_starts_on_antigravity_only_after_the_person_was_asked, $i"
+            { grep -aE '^test result|^error|panicked at|^by a token|^after the yes|, an agent:' one.log || true; } | cut -c1-500
+            { cat one.log; echo "##### Without the question to the client $i"; } >> cases.log
+            grep -aqE '^test result: ok\. 1 passed' one.log || red=1
+          done
+          [ "$red" = 0 ]
+      - name: Without the question about an unseen payer
+        if: ${{ always() }}
+        run: |
+          red=0
+          git apply -R .github/u_ask.patch && git apply .github/u_unseen.patch
+          for i in $(seq 1); do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::paid_sign_in::unpressed::an_account_nobody_answered_for_and_a_key_since_make_one_request" --nocapture > one.log 2>&1 || true
+            echo "##### Without the question about an unseen payer, an_account_nobody_answered_for_and_a_key_since_make_one_request, $i"
+            { grep -aE '^test result|^error|panicked at|^by a token|^after the yes|, an agent:' one.log || true; } | cut -c1-500
+            { cat one.log; echo "##### Without the question about an unseen payer $i"; } >> cases.log
+            grep -aqE '^test result: ok\. 1 passed' one.log || red=1
+          done
+          for i in $(seq 1); do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::unseen_payer::an_agent_starts_on_antigravity_only_after_the_person_was_asked" --nocapture > one.log 2>&1 || true
+            echo "##### Without the question about an unseen payer, an_agent_starts_on_antigravity_only_after_the_person_was_asked, $i"
+            { grep -aE '^test result|^error|panicked at|^by a token|^after the yes|, an agent:' one.log || true; } | cut -c1-500
+            { cat one.log; echo "##### Without the question about an unseen payer $i"; } >> cases.log
+            grep -aqE '^test result: FAILED\. 0 passed; 1 failed' one.log || red=1
+          done
+          [ "$red" = 0 ]
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why u halves
+          path: "*.log"
+          retention-days: 7
+
+  standing:
+    name: the group standing
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/u_head.patch
+      - run: cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: The groups
+        run: |
+          red=0
+          for group in ipc::control::tests::account_plan::standing::; do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- "$group" > group.log 2>&1 || red=1
+            echo "##### $group"
+            { grep -aE '^test result|^    ipc::|panicked at' group.log || true; } | cut -c1-400
+            grep -aqE '^test result: ok\. [1-9][0-9]* passed; 0 failed' group.log || red=1
+            cat group.log >> cases.log
+          done
+          [ "$red" = 0 ]
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why u standing
+          path: "*.log"
+          retention-days: 7
+
+  signin:
+    name: the group paid_sign_in
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/u_head.patch
+      - run: cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: The groups
+        run: |
+          red=0
+          for group in ipc::control::tests::account_plan::paid_sign_in::; do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- "$group" > group.log 2>&1 || red=1
+            echo "##### $group"
+            { grep -aE '^test result|^    ipc::|panicked at' group.log || true; } | cut -c1-400
+            grep -aqE '^test result: ok\. [1-9][0-9]* passed; 0 failed' group.log || red=1
+            cat group.log >> cases.log
+          done
+          [ "$red" = 0 ]
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why u signin
+          path: "*.log"
+          retention-days: 7
+
+  rest:
+    name: the other cases of the plan
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/u_head.patch
+      - run: cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: The groups
+        run: |
+          red=0
+          for group in ipc::control::tests::account_plan::; do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- "$group" --skip ipc::control::tests::account_plan::standing:: --skip ipc::control::tests::account_plan::paid_sign_in:: > group.log 2>&1 || red=1
+            echo "##### $group"
+            { grep -aE '^test result|^    ipc::|panicked at' group.log || true; } | cut -c1-400
+            grep -aqE '^test result: ok\. [1-9][0-9]* passed; 0 failed' group.log || red=1
+            cat group.log >> cases.log
+          done
+          [ "$red" = 0 ]
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why u rest
+          path: "*.log"
+          retention-days: 7
+
+  accounts:
+    name: accounts and lifecycle
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/u_head.patch
+      - run: cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: The groups
+        run: |
+          red=0
+          for group in cli:: notifications:: accounts:: pty::lifecycle:: ipc::control::tests::; do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- "$group" --skip ipc::control::tests::account_plan:: > group.log 2>&1 || red=1
+            echo "##### $group"
+            { grep -aE '^test result|^    ipc::|panicked at' group.log || true; } | cut -c1-400
+            grep -aqE '^test result: ok\. [1-9][0-9]* passed; 0 failed' group.log || red=1
+            cat group.log >> cases.log
+          done
+          [ "$red" = 0 ]
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why u accounts
+          path: "*.log"
+          retention-days: 7
+
+  command:
+    name: the built command and the handover
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/u_head.patch
+      - name: The built command, whole
+        run: |
+          red=0
+          cargo test --locked -q -p ade-core --features test-loopback,sandbox --test ade_cli > command.log 2>&1 || red=1
+          { grep -aE '^test result: .* 0 filtered out|^    [a-z_]+::|panicked at' command.log || true; } | cut -c1-400
+          [ "$red" = 0 ]
+      - name: The handover programs and the moves by hand
+        if: ${{ always() }}
+        run: |
+          red=0
+          cargo test --locked --no-fail-fast -p ade-core --features test-loopback,sandbox --test handover_flow --test handover_pack > handover.log 2>&1 || red=1
+          cargo test --locked --no-fail-fast -p ade-core --features test-loopback,sandbox --test claude_adapter --test conformance > adapter.log 2>&1 || red=1
+          { grep -ahE '^ +Running|^test result|FAILED|panicked at' handover.log adapter.log || true; } | cut -c1-400
+          [ "$red" = 0 ]
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: why u command
+          path: "*.log"
+          retention-days: 7
+
+  lint:
+    name: the interface, format and Clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: git apply .github/u_head.patch
+      - run: rustup component add clippy rustfmt
+      - run: bun run types
+      - run: bun run lint
+      - run: bun run format:check
+      - run: bun run test:ui
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - run: cargo clippy --locked -p ade-core --all-targets -- -D warnings

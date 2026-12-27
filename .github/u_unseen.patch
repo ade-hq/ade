@@ -1,0 +1,12 @@
+--- a/crates/ade-core/src/pty/lifecycle/roles_approval.rs
++++ b/crates/ade-core/src/pty/lifecycle/roles_approval.rs
+@@ -230,7 +230,8 @@
+             // subscription pays, so the person is asked at each such start (accounts.md 3.4). The
+             // reason stands beside `overage_account` too: a consent that comes while the request
+             // waits takes that one away, and this one is not new then (control.md 5.2).
+-            if unnamed
++            if std::hint::black_box(false)
++                && unnamed
+                 && !role.client.definition().capabilities.payer_shown
+                 && !reasons.iter().any(|reason| {
+                     matches!(
