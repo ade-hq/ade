@@ -124,7 +124,8 @@ async fn a_key_that_the_client_named_is_told_by_the_name_of_the_account() {
 /// Event: the only other account is stored as a key.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_key_that_was_known_before_is_no_news() {
-    // Nobody has fetched the models of this key, and the list says that first.
+    // Nobody has fetched the models of this key, and the list names that before what the account
+    // costs, as it did before ADE-967. The case is about the letter, which does not come.
     an_account_that_costs_money(Other::StoredKey, "account_model_unavailable", 0).await;
 }
 

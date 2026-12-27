@@ -463,7 +463,8 @@ pub(super) async fn execute(
                 json!({"role_id":target["id"],"expect_generation":generation,"session":session});
             let bound = if *wait_ms > 0 {
                 input["wait_ms"] = json!(wait_ms);
-                Duration::from_millis(u64::from(*wait_ms)) + Duration::from_secs(30)
+                let rest = Duration::from_millis(u64::from(*wait_ms));
+                (rest + Duration::from_secs(30)).max(LAUNCH_BOUND)
             } else {
                 LAUNCH_BOUND
             };
