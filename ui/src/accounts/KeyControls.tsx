@@ -1,4 +1,5 @@
 import { Show, createEffect, createSignal } from "solid-js";
+import { dropRepeatedEnter } from "../actions/keys";
 import { ErrorMessage, Progress, createAction } from "../core/parts";
 import type { CoreActions } from "../data/projects-source";
 import { CoreError, prepareOperation } from "../ipc/client";
@@ -104,7 +105,11 @@ export function KeyControls(props: {
   return (
     <Show when={props.account.key}>
       {(key) => (
-        <section class="account-key-controls" aria-label={text.key}>
+        <section
+          class="account-key-controls"
+          aria-label={text.key}
+          onKeyDown={dropRepeatedEnter}
+        >
           <p>{text.state[key().state]}</p>
           <Show when={key().state === "stored"}>
             <KeyFacts
@@ -158,6 +163,7 @@ export function KeyControls(props: {
               core={props.core}
               client={props.client}
               accountId={props.account.id}
+              checkedAt={key().checked_at}
               storeLocked={key().state === "locked" || retry()}
               onChanged={props.onChanged}
               onClose={() => setReplace(false)}

@@ -195,6 +195,38 @@ test("putting the page in the background clears an unsubmitted key", async ({
   await expect(check).toBeDisabled();
 });
 
+test("a held Enter cannot submit the key after the first press", async ({
+  page,
+}) => {
+  const client = await openAccounts(page, "account.key_add");
+  const add = client.getByRole("button", { name: "Add API key", exact: true });
+  if (!(await add.isVisible())) {
+    await client.getByRole("button", { name: "Add a Codex account" }).click();
+  }
+  await add.click();
+  const field = client.getByLabel("Key", { exact: true });
+  await field.evaluate((element) => {
+    const field = element as HTMLInputElement;
+    field.value = crypto.randomUUID();
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await field.press("Enter");
+  await expect(client.getByRole("alert")).toContainText(
+    "The key was not saved",
+  );
+  const accepted = await field.evaluate((element) =>
+    element.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        repeat: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  expect(accepted).toBe(false);
+});
+
 test("a rejected key deletion keeps the account and shows retry", async ({
   page,
 }) => {

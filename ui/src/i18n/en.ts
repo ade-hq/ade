@@ -6386,6 +6386,7 @@ export const en = {
       checkStatus: "Check status",
       pendingAdd: "The key is still being saved.",
       pendingReplacement: "The previous key is still being removed.",
+      recovering: "Check whether the key was saved before trying again.",
       saved: "Key saved",
       chip: {
         stored: "Key checked",
@@ -6401,6 +6402,8 @@ export const en = {
       },
       pasteAgain: "Paste the key again",
       replace: "Replace key",
+      replaceHint: (vendor: string) =>
+        `Replace the key with one from the ${vendor} console.`,
       remove: "Delete key",
       removeAccount: "Remove account",
       removeAccountNote: (vendor: string) =>

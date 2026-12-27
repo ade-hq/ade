@@ -6434,6 +6434,7 @@ export const ru: typeof en = {
       checkStatus: "Проверить состояние",
       pendingAdd: "Ключ ещё сохраняется.",
       pendingReplacement: "Прежний ключ ещё удаляется.",
+      recovering: "Прежде чем повторить, проверьте, сохранился ли ключ.",
       saved: "Ключ сохранён",
       chip: {
         stored: "Ключ проверен",
@@ -6449,6 +6450,7 @@ export const ru: typeof en = {
       },
       pasteAgain: "Вставить ключ снова",
       replace: "Заменить ключ",
+      replaceHint: (vendor) => `Замените ключ новым из консоли ${vendor}.`,
       remove: "Удалить ключ",
       removeAccount: "Удалить аккаунт",
       removeAccountNote: (vendor) =>

@@ -15,6 +15,7 @@ import {
 } from "solid-js";
 import { ClientMark, ClientName } from "../clients/ClientMark";
 import type { AccountActions, CoreActions } from "../data/projects-source";
+import { dropRepeatedEnter } from "../actions/keys";
 import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
 import type {
@@ -1440,6 +1441,7 @@ function AccountItem(props: {
           class="core-confirm account-remove-confirm"
           role="group"
           aria-label={text.removeLabel(account().label)}
+          onKeyDown={dropRepeatedEnter}
         >
           <Show
             when={removalVendor()}

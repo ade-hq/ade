@@ -7,6 +7,7 @@ import {
   createSignal,
   onCleanup,
 } from "solid-js";
+import { dropRepeatedEnter } from "../actions/keys";
 import type { CoreActions } from "../data/projects-source";
 import { CoreError } from "../ipc/client";
 import type { Result } from "../ipc/wire";
@@ -90,6 +91,7 @@ export function AddKey(props: {
   core: CoreActions;
   client: KeyClient;
   accountId?: string;
+  checkedAt?: string;
   storeLocked?: boolean;
   onChanged: () => void;
   onClose: () => void;
@@ -101,8 +103,10 @@ export function AddKey(props: {
   const [lastStoreLocked, setLastStoreLocked] = createSignal(false);
   const [answer, setAnswer] = createSignal<Answer>();
   const [pending, setPending] = createSignal(false);
+  const [recovering, setRecovering] = createSignal(false);
   const [settled, setSettled] = createSignal(false);
   const submission = createKeySubmission();
+  const previousCheck = props.checkedAt;
   let input: HTMLInputElement | undefined;
   let closed = false;
 
@@ -146,6 +150,7 @@ export function AddKey(props: {
       clearInput();
       if (result.state === "pending") {
         setPending(true);
+        setRecovering(result.reason === "interrupted");
         setLastStoreLocked(result.reason === "store_locked");
         if (typeof result.reason === "string") setFailure(result.reason);
       } else {
@@ -174,7 +179,13 @@ export function AddKey(props: {
     try {
       let operation = await submission.receipt(connected);
       if (closed) return;
-      if (operation?.state === "running" && props.accountId) {
+      if (
+        operation?.state === "running" &&
+        props.accountId &&
+        (operation.phase === "retiring_previous_key" ||
+          operation.phase === "retiring_previous_key_store_locked")
+      ) {
+        setRecovering(false);
         // Retry the retirement through Check without sending the replacement key again.
         await connected.request("account.key_check", {
           account_id: props.accountId,
@@ -184,6 +195,20 @@ export function AddKey(props: {
         if (closed) return;
       }
       if (!operation) {
+        const { accounts } = await connected.request("account.list", {
+          client: props.client,
+        });
+        if (closed) return;
+        props.onChanged();
+        const account = accounts.find(({ id }) => id === props.accountId);
+        if (
+          props.accountId &&
+          (!account?.key || account.key.checked_at !== previousCheck)
+        ) {
+          // The account changed while we were away. Send nothing from this form.
+          setFailure("interrupted");
+          return;
+        }
         setPending(false);
         setFailure("interrupted");
       } else if (operation.state === "succeeded") {
@@ -253,13 +278,15 @@ export function AddKey(props: {
         )}
       </Match>
       <Match when={pending() || settled()}>
-        <div class="accounts-note">
+        <div class="accounts-note" onKeyDown={dropRepeatedEnter}>
           <p role="status">
             {settled()
               ? text.saved
-              : props.accountId
-                ? text.pendingReplacement
-                : text.pendingAdd}
+              : recovering()
+                ? text.recovering
+                : props.accountId
+                  ? text.pendingReplacement
+                  : text.pendingAdd}
           </p>
           <Show when={failure()}>
             <p role="alert">{failureText()}</p>
@@ -287,6 +314,7 @@ export function AddKey(props: {
         <form
           class="core-form accounts-form"
           autocomplete="off"
+          onKeyDown={dropRepeatedEnter}
           onSubmit={(event) => {
             event.preventDefault();
             void check();
@@ -329,7 +357,9 @@ export function AddKey(props: {
           </Show>
           <Show when={!checking() && !failure()}>
             <p class="muted">
-              {text.consoleHint(vendor.name)}{" "}
+              {props.accountId
+                ? text.replaceHint(vendor.name)
+                : text.consoleHint(vendor.name)}{" "}
               <a href={vendor.keys} target="_blank" rel="noreferrer">
                 {text.openKeys}
               </a>
