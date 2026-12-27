@@ -1,0 +1,125 @@
+name: ADE-1068 sign-out and settled charge frames
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1068-page-frames]
+
+permissions:
+  contents: read
+
+env:
+  ADE_PRODUCT_HEAD: d802ce1416306197e2dd783573976827992f3bfd
+  ADE_PLAYWRIGHT_CONTAINER: "1"
+  ADE_CONTAINER_ENGINE: docker
+  LIBGL_ALWAYS_SOFTWARE: "1"
+  WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  clippy:
+    name: Source checks and core Clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and exact product and cases
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "$ADE_PRODUCT_HEAD"
+          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . ':!.github/workflows/ade-1068-page-probe.yml' ':!.github/workflows/quick.yml'
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - run: bun run format:check
+      - run: bun run lint
+      - run: bun run types
+      - run: bun run build
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+      - name: Run account and move page unit files
+        run: |
+          bun run test:ui ui/src/accounts/account-choice.test.ts ui/src/accounts/billing-text.test.ts \
+            ui/src/accounts/extra-charges.test.ts ui/src/accounts/payer-unconfirmed.test.ts \
+            ui/src/core/launch-account.test.ts ui/src/core/legacy-launch.test.ts ui/src/core/moves.test.ts
+
+  browser:
+    name: Account plan, sign-in and Start (${{ matrix.engine }})
+    needs: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check public content and exact product and cases
+        run: |
+          node scripts/check-public.mjs
+          test "$(git rev-parse HEAD^)" = "$ADE_PRODUCT_HEAD"
+          git diff --exit-code "$ADE_PRODUCT_HEAD" HEAD -- . ':!.github/workflows/ade-1068-page-probe.yml' ':!.github/workflows/quick.yml'
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - name: Run Start cases and collect PM frames
+        id: page
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          out=artifacts/ade-1068-page
+          mkdir -p "$out"
+          status=0
+          bash scripts/browser-e2e.sh --project="$ENGINE" --workers=2 --retries=0 --reporter=json \
+            ui/e2e/start-account.spec.ts \
+            > "$out/results.json" || status=$?
+          if [[ -d artifacts/browser ]]; then
+            find artifacts/browser -type f -name 'ade-1068-*.png' -exec cp '{}' "$out" \;
+          fi
+          jq -r '.stats, ([.. | objects | select(.title? | strings | startswith("ADE-1068 ")) | {title, outcomes: [.tests[]?.status]}][])' "$out/results.json"
+          jq -r '.. | objects | .message? // empty' "$out/results.json"
+          test "$status" = 0
+          jq -e '.stats | .expected > 0 and .unexpected == 0 and .flaky == 0' "$out/results.json"
+          jq -e '[.. | objects | select(.title? | strings | startswith("ADE-1068 ")) | .tests[] | select(.status == "expected")] | length == 12' "$out/results.json"
+          test "$(find "$out" -maxdepth 1 -name 'ade-1068-*.png' | wc -l)" = 15
+      - name: Without the live sign-out the metered line remains
+        if: steps.page.outcome == 'success' || steps.page.outcome == 'failure'
+        env:
+          ENGINE: ${{ matrix.engine }}
+        run: |
+          git restore --source=165678334a1bd1162ffe050c4cd56e311d2fb300 -- ui/src/core/RoleTabHeader.tsx
+          bun run build
+          out=artifacts/ade-1068-page/without-sign-out.json
+          status=0
+          bash scripts/browser-e2e.sh --project="$ENGINE" --workers=1 --retries=0 --reporter=json \
+            ui/e2e/start-account.spec.ts --grep 'ADE-1068 live sign-out supersedes an older charge-only move preview \(ru 390\)' \
+            > "$out" || status=$?
+          jq -r '.stats, (.. | objects | .message? // empty)' "$out"
+          test "$status" = 1
+          jq -e '.stats | .expected == 0 and .unexpected == 1 and .flaky == 0' "$out"
+          jq -e '[.. | objects | .message? | strings | contains("A live sign-out must replace the metered status")] | any' "$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ade-1068-frames-${{ matrix.engine }}
+          path: |
+            artifacts/ade-1068-page
+            artifacts/browser/**/trace.zip
+          if-no-files-found: error
+          retention-days: 7
