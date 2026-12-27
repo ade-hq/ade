@@ -1,0 +1,97 @@
+name: ADE-1072 join with group 87
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1072-join-87"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  RECOVERY: ipc::control::tests::account_plan::standing::charge_recovery
+  NO_ACCOUNT: ipc::control::tests::account_plan::standing::stopped_work::no_account
+defaults:
+  run:
+    shell: bash
+jobs:
+  clippy:
+    if: github.repository == 'ade-hq/ade'
+    name: Clippy (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, features: "test-loopback,sandbox" }
+          - { runner: windows-2025, features: test-loopback }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      FEATURES: ${{ matrix.features }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: cargo clippy --locked -p ade-core --features "$FEATURES" --all-targets -- -D warnings
+  cases:
+    needs: clippy
+    name: Joined recovery cases (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, features: "test-loopback,sandbox" }
+          - { runner: windows-2025, features: test-loopback }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      FEATURES: ${{ matrix.features }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Run ADE-1072, ADE-1063 and ADE-1067 cases
+        run: |
+          failures=0
+          plan=ipc::control::tests::account_plan
+          groups=(
+            "$RECOVERY"
+            "$NO_ACCOUNT"
+            "$plan::paid_sign_in::unpressed::asked_again"
+            "$plan::standing::goes_on::signed_in_since"
+            "$plan::standing::restart::asked_before_the_line"
+          )
+          for group in "${groups[@]}"; do
+            echo "Running $group"
+            cargo test --locked -p ade-core --features "$FEATURES" --lib "$group" -- --nocapture || failures=1
+          done
+          exit "$failures"
