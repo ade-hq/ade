@@ -2875,8 +2875,10 @@ export const ru: typeof en = {
         `Лимит ${program} исчерпан, время сброса неизвестно. Письма ждут. Вы можете запустить агента сами.`,
       tab: (program: string) =>
         `Когда сбросится лимит ${program}, неизвестно. Письма ждут.`,
-      sender: (program: string) =>
-        `Письмо ждёт: агент на лимите ${program}, время сброса неизвестно.`,
+      sender: (program: string, reset?: string | null) =>
+        reset
+          ? `Письмо ждёт: агент на лимите ${program}, сброс ${at(reset)}.`
+          : `Письмо ждёт: агент на лимите ${program}, время сброса неизвестно.`,
     },
     kinds: {
       proposals: "Предложения",

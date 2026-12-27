@@ -24,7 +24,7 @@ import { Markdown } from "../output/Markdown";
 import { useNotice } from "../shell/notice";
 import { PHONE_QUERY } from "../shell/phone";
 import { createAnswerDrafts } from "../waiting/answer-drafts";
-import { undatedLimitWait } from "../waiting/agent-wait";
+import { heldDispatchWait, undatedLimitWait } from "../waiting/agent-wait";
 import { useWaiting } from "../waiting/waiting";
 import { strings } from "../strings";
 import { PartyLink } from "./PartyLink";
@@ -331,10 +331,16 @@ function ThreadItem(props: {
         const recipient = core
           .terminals(id)
           ?.find((tab) => tab.agent?.role_id === to);
-        if (recipient && undatedLimitWait(recipient.waits))
+        if (
+          recipient?.agent &&
+          (undatedLimitWait(recipient.waits) ||
+            heldDispatchWait(recipient.waits))
+        ) {
           return strings.waiting.undatedLimit.sender(
-            strings.accounts.clients[recipient.agent?.client ?? "codex"],
+            strings.accounts.clients[recipient.agent.client],
+            recipient.agent.limit?.resets_at,
           );
+        }
       }
     }
     return deliveryLabel(props.message);

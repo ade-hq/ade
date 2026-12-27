@@ -262,7 +262,10 @@ pub(crate) fn proves_reset(
 pub(crate) fn read_reset(reading: &AccountLimitReading, since: i64) -> Option<i64> {
     let at = parse_limit_timestamp(&reading.read_at)?;
     (at >= since).then_some(())?;
-    Awaited::of(reading).map(|awaited| awaited.resets_at)
+    // A Codex quota reply can report 100% without naming a reached limit.
+    Awaited::of(reading)
+        .map(|awaited| awaited.resets_at)
+        .or_else(|| used_up_reset(reading).filter(|reset| *reset > at))
 }
 
 /// One role at one limit.

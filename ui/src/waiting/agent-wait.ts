@@ -12,9 +12,10 @@ import { strings } from "../strings";
 
 export function agentWait(terminal: Common_Terminal): Common_Waits | undefined {
   const { waits } = terminal;
-  return waits?.reason === "move_blocked" || heldDispatchWait(waits)
-    ? undefined
-    : waits;
+  if (waits?.reason === "move_blocked") return undefined;
+  if (heldDispatchWait(waits) && !terminal.agent?.limit?.resets_at)
+    return undefined;
+  return waits;
 }
 
 export const heldDispatchWait = (wait: Common_Waits | undefined) =>

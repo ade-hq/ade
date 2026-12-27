@@ -1232,8 +1232,12 @@ impl Manager {
                 })
                 .map(|reading| reading.wait);
             // The resumed tab can show its held letters before the account handoff is due.
-            if terminal.waits.is_none()
-                && unread > 0
+            if terminal.waits.as_ref().is_none_or(|wait| {
+                wait.reason == WaitReason::Limit
+                    && !wait
+                        .id
+                        .starts_with(crate::agents::waits::UNDATED_LIMIT_WAIT)
+            }) && unread > 0
                 && adapter.pressed_with_held_dispatch
                 && let Some(limit) = adapter.carried()
                 && (limit.resets_at.is_some_and(|reset| reset > at)
