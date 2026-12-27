@@ -1,7 +1,10 @@
 import { expect, type Page } from "@playwright/test";
 import { en } from "../../src/i18n/en";
 import { ru } from "../../src/i18n/ru";
-import type { Common_Terminal } from "../../src/ipc/wire.generated";
+import type {
+  Common_AdapterRole,
+  Common_Terminal,
+} from "../../src/ipc/wire.generated";
 import {
   accounts,
   addControlCore,
@@ -22,6 +25,7 @@ export async function openFullLimit(
   shown?: { name: string; resetAt: string; formattedReset: string },
   place: "global" | "agents" | "overview" | "terminals" = "global",
   access: "click" | "keyboard" | "legacy" | "changing-terms" = "click",
+  neighbors: readonly { role: Common_AdapterRole; tab: Common_Terminal }[] = [],
 ) {
   const account = {
     ...accounts[0]!,
@@ -62,8 +66,8 @@ export async function openFullLimit(
     sessions: [],
     consents: [],
     accounts: [account],
-    roles: [{ ...role, title }],
-    terminals: [lost],
+    roles: [{ ...role, title }, ...neighbors.map(({ role }) => role)],
+    terminals: [lost, ...neighbors.map(({ tab }) => tab)],
     launches: ["started"],
     ...(place !== "global" ? { holdRelaunch: true } : {}),
     fullLimit: {

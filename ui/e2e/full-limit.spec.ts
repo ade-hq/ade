@@ -1,12 +1,17 @@
 import { expect, test } from "@playwright/test";
 import { en } from "../src/i18n/en";
 import { ru } from "../src/i18n/ru";
+import type {
+  Common_AdapterRole,
+  Common_Terminal,
+} from "../src/ipc/wire.generated";
 import {
   accounts,
   addControlCore,
   controlRequests,
   heldRelaunches,
   planQuestions,
+  publishTerminal,
   roles,
   singleProject,
   terminals,
@@ -297,6 +302,115 @@ test(
         .filter(({ op }) => op === "agent.relaunch")
         .map(({ args }) => args.confirm_full_limit),
     ).toEqual([undefined]);
+  },
+);
+
+test(
+  "other agents starting and stopping leave the full-limit question open",
+  {
+    annotation: {
+      type: "why-engines",
+      description: "Focus and continued consent after live roster updates",
+    },
+  },
+  async ({ page }) => {
+    const worker = terminals[0]!;
+    const neighbor = (
+      role: Common_AdapterRole,
+      tabId: string,
+      title: string,
+      position: number,
+      state: Common_Terminal["state"],
+    ) => {
+      const tab: Common_Terminal = {
+        ...worker,
+        id: tabId,
+        title,
+        title_user: title,
+        position,
+        state,
+        agent: { ...worker.agent!, role_id: role.id },
+      };
+      return {
+        tab,
+        role: {
+          ...role,
+          key: title.toLowerCase(),
+          title,
+          terminal_id: tabId,
+          control: role.control && {
+            ...role.control,
+            started_by: { kind: "owner" as const },
+          },
+        },
+      };
+    };
+    const first = neighbor(
+      roles[0]!,
+      terminals[1]!.id,
+      "Designer",
+      1,
+      "running",
+    );
+    const second = neighbor(
+      { ...roles[1]!, id: roles[2]!.id },
+      "00000000-0000-4000-8000-0000000000a1",
+      "Writer",
+      2,
+      "exited",
+    );
+    const { dialog, show, snapshot, text } = await openFullLimit(
+      page,
+      1200,
+      "en",
+      true,
+      undefined,
+      "agents",
+      "click",
+      [first, second],
+    );
+    const cancel = dialog.getByRole("button", { name: text.cancel });
+    const requests = async () =>
+      (await controlRequests(page))
+        .filter(({ op }) => op === "agent.relaunch")
+        .map(({ args }) => args.confirm_full_limit);
+    const update = async (tab: Common_Terminal, stopped: boolean) => {
+      await publishTerminal(page, {
+        ...tab,
+        state: stopped ? "exited" : "running",
+      });
+      const row = page.locator(`[data-opener="roster:${tab.id}"]`);
+      await expect(row).toBeVisible();
+      if (stopped) await expect(row).toHaveAttribute("data-stopped", "");
+      else await expect(row).not.toHaveAttribute("data-stopped");
+      await expect(
+        dialog,
+        "the full-limit question survives an unrelated terminal update",
+      ).toBeVisible();
+      await expect(cancel).toBeFocused();
+    };
+    await update(first.tab, true);
+    await update(second.tab, false);
+    await cancel.click();
+    await expect(dialog).toHaveCount(0);
+    expect(await requests()).toEqual([undefined]);
+
+    await show();
+    await update(second.tab, true);
+    await update(first.tab, false);
+    await dialog
+      .getByRole("button", { name: text.resume, exact: true })
+      .click();
+    await expect(dialog).toHaveCount(0);
+    await expect.poll(() => heldRelaunches(page)).toBe(1);
+    expect(await heldRelaunches(page, true)).toBe(1);
+    await expect
+      .poll(requests)
+      .toEqual([
+        undefined,
+        undefined,
+        { read_at: snapshot.readAt, confirm_extra_charge: true },
+      ]);
   },
 );
 

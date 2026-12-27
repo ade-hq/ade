@@ -388,7 +388,8 @@ export function createProjectTerminals(
       list[0]
     );
   });
-  const consentRoute = useConsentRoute(() => terminal()?.id);
+  // Core updates can change the fallback without the person selecting a tab.
+  const consentRoute = useConsentRoute(chosen);
   /**
    * Another window has the connection (ADE-748): nothing that acts is offered.
    * What was read last stays, so `client` alone does not say it.
