@@ -9306,6 +9306,42 @@ const googleCloudRestart = {
   antigravity_google_cloud: true,
 };
 
+test(
+  "ADE-1023 a menu New session warning focuses Cancel after a cancelled Stop",
+  { tag: "@nightly-webkit" },
+  async ({ page }) => {
+    const view = await open(page, "ru", 800, {
+      accounts: [own, googleCloudRestart],
+      planOf: [own, googleCloudRestart],
+      previews: {
+        new: preview(googleCloudRestart, "start"),
+        resume: preview(own, "resume"),
+      },
+    });
+    const question = page.locator(".core-confirm");
+    const cancel = question.getByRole("button", {
+      name: view.role.cancel,
+      exact: true,
+    });
+    await page
+      .locator(".role-tab-lead")
+      .getByRole("button", { name: view.role.stop, exact: true })
+      .click();
+    await cancel.click();
+    await expect(question).toHaveCount(0);
+
+    await view.openMenu();
+    await view.menu.getByRole("button", { name: view.role.newSession }).click();
+    await expect(
+      question.getByText(ru.core.antigravityRoute.warning, { exact: true }),
+    ).toBeVisible();
+    await expect(cancel).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(question).toHaveCount(0);
+    expect(await view.changed()).toEqual([]);
+  },
+);
+
 async function runningAntigravity(page: Page, account?: Common_Account) {
   const stopped = legacyStopped(true);
   const terminal: Common_Terminal = {
