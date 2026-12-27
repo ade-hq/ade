@@ -1430,7 +1430,11 @@ test(
             name: words.extraCharges.answers.unknown,
             exact: true,
           });
-          async function question() {
+          async function question(after: string) {
+            await expect(
+              check,
+              language + " " + client + " " + after,
+            ).toBeVisible();
             await check.click();
             await expect(dialog).toBeVisible();
             await expect(unsure).toBeChecked();
@@ -1443,7 +1447,7 @@ test(
             await expect(dialog).toHaveCount(0);
           }
           await details.click();
-          await question();
+          await question("after registration");
           await details.click();
           await row
             .getByRole("button", { name: words.more(label), exact: true })
@@ -1455,7 +1459,8 @@ test(
             })
             .click();
           await expect.poll(() => checksOf(page)).toBe(1);
-          await question();
+          await details.click();
+          await question("after checking sign-in");
         } finally {
           await page.close();
         }

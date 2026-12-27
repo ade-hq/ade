@@ -237,8 +237,12 @@ function bridge(setup: Setup) {
 
   function answer(frame: Extract<ClientFrame, { t: "req" }>) {
     const { id, op, args } = frame;
-    // A change carries its operation id; a role's saved settings go without one.
-    if (frame.op_id || /^role\.(set|recovery\.set)/.test(op))
+    // Account updates and a role's saved settings can go without an operation id.
+    if (
+      frame.op_id ||
+      op === "account.update" ||
+      /^role\.(set|recovery\.set)/.test(op)
+    )
       changes.push({ op, args });
     if (op === "account.plan.preview") previewed.push(args);
     const result = (value: object) =>
