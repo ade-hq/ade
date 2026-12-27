@@ -90,15 +90,12 @@ pub(in crate::pty::lifecycle) fn mark(
         // Its last question passed while another account's time was still to come.
         let untold = known.unanswered.is_some() && known.until.is_none() && left_out.contains(id);
         let waits = known.unanswered.is_some() && known.until.is_some();
-        if (waits || untold)
-            && let Some(client) = keys.get(id)
-        {
+        if (waits || untold) && keys.contains_key(id) {
             over = true;
             skipped.retain(|skip| skip.account_id != *id);
             skipped.push(AccountMoveSkip {
                 account_id: id.clone(),
                 reason: MoveSkipReason::BillingRouteUnknown,
-                billing: Some(MoveSkipBilling::Key(*client)),
                 until: None,
                 unanswered: None,
                 asked: None,
@@ -150,7 +147,6 @@ pub(in crate::pty::lifecycle) fn mark(
         skipped.push(AccountMoveSkip {
             account_id,
             reason: MoveSkipReason::ReadingUnknown,
-            billing: None,
             until: next.map(timestamp),
             asked: None,
             unanswered: Some(UnansweredSignIn {
@@ -285,7 +281,7 @@ pub(in crate::pty::lifecycle) fn end(
     role: &AdapterRole,
     generation: u64,
     from: &str,
-    skipped: Vec<AccountMoveSkip>,
+    (skipped, billing): (Vec<AccountMoveSkip>, &MoveBilling),
 ) -> Result<()> {
     let row = super::super::roles::role_terminal(store, role)?;
     if row.generation != generation || !matches!(row.state, State::Exited | State::Lost) {
@@ -318,15 +314,19 @@ pub(in crate::pty::lifecycle) fn end(
         skipped,
         created_at: timestamp(at),
     };
+    let letter = MoveLetter {
+        billing: billing.clone(),
+        ..MoveLetter::default()
+    };
     store
-        .record_move_block(&block, &role.id, at)
+        .record_move_block_with_letter(&block, &role.id, at, &letter)
         .map_err(store_failure)?;
     crate::tasks::ended::no_account(
         service,
         store,
         &role.id,
         (&row.id, generation),
-        crate::tasks::ended::MoveDecision::Waiting(&block),
+        crate::tasks::ended::MoveDecision::Waiting(&block, &letter),
         true,
         at,
     )?;

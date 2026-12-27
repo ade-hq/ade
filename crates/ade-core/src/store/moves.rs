@@ -1,5 +1,7 @@
 //! Account moves and their departures (accounts.md 5.3, 5.4, section 7).
 
+use std::collections::BTreeMap;
+
 use rusqlite::{Connection, Row, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -17,8 +19,8 @@ use crate::{
     wire::{
         accounts::{
             AccountBinding, AccountClient, AccountLimitMove, AccountMove, AccountMoveBlocked,
-            AccountMoveEvidence, AccountMoveSkip, MoveLoss, MoveOutcome, MoveSkipBilling,
-            MoveSkipReason, MoveState, MoveTrigger, ResolvedBy,
+            AccountMoveEvidence, AccountMoveSkip, MoveLoss, MoveOutcome, MoveSkipReason, MoveState,
+            MoveTrigger, ResolvedBy,
         },
         common::Error,
     },
@@ -95,28 +97,42 @@ pub struct Departure<'a> {
 const MOVES: &str = "SELECT m.*, EXISTS (SELECT 1 FROM roles r WHERE r.id = m.role_key) AS has_role
                      FROM account_moves m";
 
-#[derive(Serialize, Deserialize)]
-struct StoredSkip {
-    #[serde(flatten)]
-    skip: AccountMoveSkip,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    billing: Option<MoveSkipBilling>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MoveSkipBilling {
+    Key(AccountClient),
+    PossibleOverage,
+    UncheckedOverage,
 }
 
-fn skipped_json(block: &AccountMoveBlocked) -> Result<String, StoreError> {
-    let skipped: Vec<_> = block
-        .skipped
-        .iter()
-        .map(|skip| StoredSkip {
-            skip: skip.clone(),
-            billing: skip.billing,
-        })
-        .collect();
-    to_json(&skipped)
+pub(crate) type MoveBilling = BTreeMap<String, MoveSkipBilling>;
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MoveCoverage {
+    NoSpare,
+    Weighed,
+    Unknown,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct MoveLetter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) coverage: Option<MoveCoverage>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) billing: MoveBilling,
+}
+
+// Persist the letter's facts beside the evidence. The skip list and IPC keep their own shapes.
+#[derive(Serialize)]
+struct WrittenEvidence<'a> {
+    #[serde(flatten)]
+    evidence: &'a AccountMoveEvidence,
+    #[serde(flatten)]
+    letter: &'a MoveLetter,
 }
 
 fn move_block(row: &Row<'_>) -> Result<AccountMoveBlocked, StoreError> {
-    let skipped: Vec<StoredSkip> = from_json(row, "skipped")?;
     Ok(AccountMoveBlocked {
         block_id: row.get("block_id")?,
         terminal_id: row.get("terminal_id")?,
@@ -124,23 +140,28 @@ fn move_block(row: &Row<'_>) -> Result<AccountMoveBlocked, StoreError> {
         client: from_text(row, "client")?,
         from_account_id: row.get("from_account_id")?,
         evidence: from_json(row, "evidence")?,
-        skipped: skipped
-            .into_iter()
-            .map(|stored| AccountMoveSkip {
-                billing: stored.billing,
-                ..stored.skip
-            })
-            .collect(),
+        skipped: from_json(row, "skipped")?,
         created_at: timestamp(row.get("created_at")?),
     })
 }
 
 impl Store {
+    #[cfg(test)]
     pub(crate) fn record_move_block(
         &self,
         block: &AccountMoveBlocked,
         role_key: &str,
         at: Millis,
+    ) -> Result<(), StoreError> {
+        self.record_move_block_with_letter(block, role_key, at, &MoveLetter::default())
+    }
+
+    pub(crate) fn record_move_block_with_letter(
+        &self,
+        block: &AccountMoveBlocked,
+        role_key: &str,
+        at: Millis,
+        letter: &MoveLetter,
     ) -> Result<(), StoreError> {
         self.connection.execute(
             "INSERT INTO account_move_blocks
@@ -148,7 +169,9 @@ impl Store {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 block.block_id, block.terminal_id, role_key, enum_text(block.client)?,
-                block.from_account_id, to_json(&block.evidence)?, skipped_json(block)?, at
+                block.from_account_id,
+                to_json(&WrittenEvidence { evidence: &block.evidence, letter })?,
+                to_json(&block.skipped)?, at
             ],
         )?;
         Ok(())
@@ -180,12 +203,12 @@ impl Store {
     pub(crate) fn move_block_for_letter(
         &self,
         id: &str,
-    ) -> Result<Option<AccountMoveBlocked>, StoreError> {
+    ) -> Result<Option<(AccountMoveBlocked, MoveLetter)>, StoreError> {
         read_one(
             &self.connection,
             "SELECT * FROM account_move_blocks WHERE block_id = ?1",
             [id],
-            move_block,
+            |row| Ok((move_block(row)?, from_json(row, "evidence")?)),
         )
     }
 
@@ -247,7 +270,26 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.connection.execute(
             "UPDATE account_move_blocks SET skipped = ?2 WHERE block_id = ?1",
-            params![block.block_id, skipped_json(block)?],
+            params![block.block_id, to_json(&block.skipped)?],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn update_move_block_with_letter(
+        &self,
+        block: &AccountMoveBlocked,
+        letter: &MoveLetter,
+    ) -> Result<(), StoreError> {
+        self.connection.execute(
+            "UPDATE account_move_blocks SET skipped = ?2, evidence = ?3 WHERE block_id = ?1",
+            params![
+                block.block_id,
+                to_json(&block.skipped)?,
+                to_json(&WrittenEvidence {
+                    evidence: &block.evidence,
+                    letter
+                })?,
+            ],
         )?;
         Ok(())
     }

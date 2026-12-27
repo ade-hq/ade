@@ -7,12 +7,9 @@ use std::fmt::Write;
 use chrono::{DateTime, Local, TimeZone};
 
 use crate::{
-    store::{Millis, tasks::millis},
+    store::{Millis, MoveBilling, MoveSkipBilling, tasks::millis},
     wire::{
-        accounts::{
-            AccountMoveSkip, ClientVersion, LimitGateKind, MoveAsked, MoveSkipBilling,
-            MoveSkipReason,
-        },
+        accounts::{AccountMoveSkip, ClientVersion, LimitGateKind, MoveAsked, MoveSkipReason},
         tasks::{
             TaskSubject, TaskSubjectRef, TaskWorkerEnded, TaskWorkerEndedEvidence,
             TaskWorkerEndedReason,
@@ -25,6 +22,7 @@ pub(super) const NO_ROOM: &str = "Its limit is used up and no other account has 
 /// Why the decision left the agent down. The only lookup is for the account's display name.
 pub(super) fn move_refusal(
     skipped: &[AccountMoveSkip],
+    billing: &MoveBilling,
     mut label: impl FnMut(&str) -> Option<String>,
 ) -> String {
     let full = |skip: &AccountMoveSkip| {
@@ -35,7 +33,8 @@ pub(super) fn move_refusal(
         return NO_ROOM.into();
     }
     if let [skip] = skipped {
-        if let Some(MoveSkipBilling::Key(client)) = skip.billing {
+        let billing = skip_billing(skip, billing);
+        if let Some(MoveSkipBilling::Key(client)) = billing {
             let program = crate::notifications::client_name(client);
             return format!(
                 "The agent did not move to another account: {program} runs on an API key there, \
@@ -45,19 +44,31 @@ pub(super) fn move_refusal(
         if let Some(sign_in) = &skip.unanswered {
             return unanswered(crate::notifications::client_name(sign_in.client));
         }
-        return skip_text(skip);
+        return skip_text(skip, billing);
     }
 
     let mut text = String::from("No other account can take it by itself.");
     for skip in skipped {
         let label = label(&skip.account_id).unwrap_or_else(|| "Another account".into());
-        let _ = write!(text, "\n{label}: {}", skip_text(skip));
+        let _ = write!(
+            text,
+            "\n{label}: {}",
+            skip_text(skip, skip_billing(skip, billing))
+        );
     }
     text
 }
 
-fn skip_text(skip: &AccountMoveSkip) -> String {
-    if let Some(billing) = skip.billing {
+fn skip_billing(skip: &AccountMoveSkip, billing: &MoveBilling) -> Option<MoveSkipBilling> {
+    match (skip.reason, billing.get(&skip.account_id).copied()) {
+        (MoveSkipReason::Metered, billing) => billing,
+        (MoveSkipReason::BillingRouteUnknown, key @ Some(MoveSkipBilling::Key(_))) => key,
+        _ => None,
+    }
+}
+
+fn skip_text(skip: &AccountMoveSkip, billing: Option<MoveSkipBilling>) -> String {
+    if let Some(billing) = billing {
         return match billing {
             MoveSkipBilling::Key(client) => format!(
                 "{} runs on an API key there, and the key would pay.",

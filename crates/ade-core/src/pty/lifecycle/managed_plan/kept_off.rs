@@ -33,7 +33,7 @@ pub(in crate::pty::lifecycle) fn named_keys(
     store: &Store,
     from: &str,
     left_out: &BTreeSet<String>,
-    skipped: &mut [AccountMoveSkip],
+    skipped: &[AccountMoveSkip],
 ) -> Result<NamedKeys> {
     let refused = (skipped.iter())
         .filter(|skip| skip.reason == MoveSkipReason::BillingRouteUnknown)
@@ -43,13 +43,6 @@ pub(in crate::pty::lifecycle) fn named_keys(
         let row = store.account(id).map_err(store_failure)?;
         if let Some(row) = row.filter(|row| service.accounts.proofs.names_a_key(row)) {
             keys.insert(id.clone(), row.account.client);
-        }
-    }
-    for skip in skipped {
-        if skip.reason == MoveSkipReason::BillingRouteUnknown
-            && let Some(client) = keys.get(&skip.account_id)
-        {
-            skip.billing = Some(MoveSkipBilling::Key(*client));
         }
     }
     Ok(keys)
@@ -125,7 +118,7 @@ pub(in crate::pty::lifecycle) fn tell_in_recovery(
     mut skipped: Vec<AccountMoveSkip>,
 ) -> Result<()> {
     name_causes(store, &mut skipped)?;
-    let mut keys = named_keys(service, store, from, left_out, &mut skipped)?;
+    let mut keys = named_keys(service, store, from, left_out, &skipped)?;
     skipped.retain(|skip| skip.client_version.is_some());
     let told = store.told_in_episode(episode).map_err(store_failure)?;
     let told =

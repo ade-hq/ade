@@ -832,7 +832,13 @@ impl Manager {
                     ..
                 } = &attempt
                     && self
-                        .recovery_waits_for_hold(service, store, episode, Vec::new())
+                        .recovery_waits_for_hold(
+                            service,
+                            store,
+                            episode,
+                            Vec::new(),
+                            &Default::default(),
+                        )
                         .is_err()
                 {
                     service.trace("recovery.hold_wait_failed");
@@ -893,6 +899,7 @@ impl Manager {
         store: &SharedStore,
         episode: &Episode,
         others: Vec<crate::wire::accounts::AccountMoveSkip>,
+        billing: &super::super::managed_plan::MoveBilling,
     ) -> Result<()> {
         use super::super::managed_plan::{Looked, held_skip, wait_for_account};
         let mut store = store.lock().expect("store poisoned");
@@ -914,7 +921,7 @@ impl Manager {
             episode.current_generation,
             &account.account_id,
             Looked::InRecovery,
-            skipped,
+            (skipped, billing),
         )
     }
 
@@ -1563,13 +1570,7 @@ impl Manager {
                 Ok(pick) => Arc::new(pick),
                 Err(cause) if cause.code == ErrorCode::NoAccount => {
                     let mut skipped = Vec::new();
-                    managed_plan::move_skips(
-                        &cause,
-                        &excluded,
-                        &Default::default(),
-                        &billing,
-                        &mut skipped,
-                    );
+                    managed_plan::move_skips(&cause, &excluded, &Default::default(), &mut skipped);
                     let free = skipped
                         .iter()
                         .filter(|skip| skip.reason == MoveSkipReason::ModelOverloaded)
@@ -1582,7 +1583,7 @@ impl Manager {
                         &excluded,
                         skipped.clone(),
                     )?;
-                    self.recovery_waits_for_hold(service, store, episode, skipped)?;
+                    self.recovery_waits_for_hold(service, store, episode, skipped, &billing)?;
                     if let Some(reason) = unanswered {
                         return Ok(Some(Attempt::Wait {
                             reason,

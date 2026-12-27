@@ -13,7 +13,7 @@ use crate::{
         Selection, Snapshot,
     },
     store::{
-        AccountRecord, AccountStay, TerminalRecord,
+        AccountRecord, AccountStay, MoveLetter, MoveSkipBilling, TerminalRecord,
         account_plan::{AccountPlan, AccountPlanSource, EffectiveAccountPlan},
     },
     supervisor::duty,
@@ -21,8 +21,7 @@ use crate::{
         accounts::{
             AccountBinding, AccountClient, AccountKind, AccountLimitReading, AccountMoveBlocked,
             AccountMoveEvidence, AccountMoveSkip, AccountOverage, AccountPlanGate, LimitVerdict,
-            MoveSignal, MoveSkipBilling, MoveSkipReason, Payer, ResolveArgs, SignInState,
-            parse_limit_timestamp,
+            MoveSignal, MoveSkipReason, Payer, ResolveArgs, SignInState, parse_limit_timestamp,
         },
         agents::AdapterRole,
         common::{Principal, PrincipalKind},
@@ -981,14 +980,22 @@ pub(super) fn needing_person(
     Ok(accounts.into_iter().map(|row| row.account.id).collect())
 }
 
-pub(super) type MoveBilling = BTreeMap<String, MoveSkipBilling>;
+pub(super) use crate::store::MoveBilling;
+
+/// Only the outcome of ranking options, never a refusal before ranking them.
+pub(super) fn weighed_accounts(error: &super::Failure) -> bool {
+    error
+        .details
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+        == Some(pick::NO_ELIGIBLE_OPTION)
+}
 
 /// `waited`: the accounts whose kept reserve has just ended, which this try is for.
 pub(super) fn move_skips(
     error: &super::Failure,
     excluded: &BTreeSet<String>,
     waited: &BTreeSet<String>,
-    billing: &MoveBilling,
     skipped: &mut Vec<AccountMoveSkip>,
 ) {
     let Some(items) = error
@@ -1016,7 +1023,6 @@ pub(super) fn move_skips(
             skipped.push(AccountMoveSkip {
                 account_id: id.into(),
                 reason: MoveSkipReason::AccountHeld,
-                billing: None,
                 until: held["until"].as_str().map(str::to_owned),
                 unanswered: None,
                 asked: None,
@@ -1033,7 +1039,6 @@ pub(super) fn move_skips(
             skipped.push(AccountMoveSkip {
                 account_id: id.into(),
                 reason,
-                billing: None,
                 until,
                 unanswered: None,
                 asked: None,
@@ -1048,7 +1053,6 @@ pub(super) fn move_skips(
             skipped.push(AccountMoveSkip {
                 account_id: id.into(),
                 reason: MoveSkipReason::ReadingUnknown,
-                billing: None,
                 until: Some(crate::supervisor::timestamp(next_try())),
                 unanswered: None,
                 asked: None,
@@ -1085,13 +1089,6 @@ pub(super) fn move_skips(
         skipped.push(AccountMoveSkip {
             account_id: id.into(),
             reason,
-            billing: match (reason, billing.get(id).copied()) {
-                (MoveSkipReason::Metered, billing) => billing,
-                (MoveSkipReason::BillingRouteUnknown, Some(key @ MoveSkipBilling::Key(_))) => {
-                    Some(key)
-                }
-                _ => None,
-            },
             until: None,
             unanswered: None,
             asked: None,
@@ -1160,7 +1157,6 @@ pub(super) fn held_skip(store: &Store, account: &str) -> Result<Option<AccountMo
     Ok(hold.map(|hold| AccountMoveSkip {
         account_id: hold.account_id,
         reason: MoveSkipReason::AccountHeld,
-        billing: None,
         until: Some(crate::supervisor::timestamp(hold.until)),
         unanswered: None,
         asked: None,
@@ -1222,7 +1218,7 @@ pub(super) fn wait_for_account(
     generation: u64,
     account: &str,
     looked: Looked,
-    skipped: Vec<AccountMoveSkip>,
+    (skipped, billing): (Vec<AccountMoveSkip>, &MoveBilling),
 ) -> Result<()> {
     use crate::wire::{events::SubscriptionData, terminals::State};
     let row = super::roles::role_terminal(store, role)?;
@@ -1231,7 +1227,7 @@ pub(super) fn wait_for_account(
     }
     if let Some(block) = store.active_move_block(&row.id).map_err(store_failure)? {
         let tried = matches!(looked, Looked::AtStop(_));
-        return look_again(service, store, row, block, skipped, tried);
+        return look_again(service, store, row, block, skipped, billing, tried);
     }
     let evidence = match (waits_for(&skipped), looked) {
         // A recovery that looks for an account says by itself what it waits for.
@@ -1268,15 +1264,19 @@ pub(super) fn wait_for_account(
         skipped,
         created_at: crate::supervisor::timestamp(at),
     };
+    let letter = MoveLetter {
+        billing: billing.clone(),
+        ..MoveLetter::default()
+    };
     store
-        .record_move_block(&block, &role.id, at)
+        .record_move_block_with_letter(&block, &role.id, at, &letter)
         .map_err(store_failure)?;
     crate::tasks::ended::no_account(
         service,
         store,
         &role.id,
         (&row.id, generation),
-        crate::tasks::ended::MoveDecision::Waiting(&block),
+        crate::tasks::ended::MoveDecision::Waiting(&block, &letter),
         false,
         at,
     )?;
@@ -1302,13 +1302,23 @@ fn look_again(
     row: TerminalRecord,
     mut block: AccountMoveBlocked,
     skipped: Vec<AccountMoveSkip>,
+    billing: &MoveBilling,
     tried: bool,
 ) -> Result<()> {
     if !(block.skipped.iter().chain(&skipped)).any(gives_a_try) {
         return Ok(());
     }
     let before = block.skipped.clone();
+    let (_, mut letter) = store
+        .move_block_for_letter(&block.block_id)
+        .map_err(store_failure)?
+        .ok_or_else(super::internal)?;
+    let before_billing = letter.billing.clone();
     for skip in skipped {
+        letter.billing.remove(&skip.account_id);
+        if let Some(why) = billing.get(&skip.account_id) {
+            letter.billing.insert(skip.account_id.clone(), *why);
+        }
         let known = (block.skipped.iter_mut()).find(|known| known.account_id == skip.account_id);
         match known {
             Some(known) => *known = skip,
@@ -1328,11 +1338,11 @@ fn look_again(
             }
         }
     }
-    if block.skipped == before {
+    if block.skipped == before && letter.billing == before_billing {
         return Ok(());
     }
     store
-        .update_move_block_skips(&block)
+        .update_move_block_with_letter(&block, &letter)
         .map_err(store_failure)?;
     crate::tasks::ended::account_follows(service, store, &row.id);
     service.pty.publish_updated(service, store, row)
@@ -1347,6 +1357,7 @@ pub(super) fn still_blocked(
     row: &TerminalRecord,
     waited: &BTreeSet<String>,
     skipped: &[AccountMoveSkip],
+    billing: &MoveBilling,
 ) -> Result<bool> {
     let standing = store.active_move_block(&row.id).map_err(store_failure)?;
     let Some(block) = standing.filter(|block| {
@@ -1357,7 +1368,15 @@ pub(super) fn still_blocked(
     }) else {
         return Ok(false);
     };
-    look_again(service, store, row.clone(), block, skipped.to_vec(), true)?;
+    look_again(
+        service,
+        store,
+        row.clone(),
+        block,
+        skipped.to_vec(),
+        billing,
+        true,
+    )?;
     Ok(true)
 }
 
