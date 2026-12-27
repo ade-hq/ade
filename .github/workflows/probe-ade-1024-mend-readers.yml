@@ -1,0 +1,103 @@
+name: probe ADE-1024 mend, the readers
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1024-mend-readers"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  lin_c:
+    name: what else reads the record, Linux
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_mend.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
+          git apply "$RUNNER_TEMP/p_mend.patch"
+          git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 0be86a5191ba75e64cb60d3cdeed3c68e61d5c09 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: What else reads the record
+        if: success() || failure()
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
+          red=0
+          for i in $(seq 1); do for group in "ipc::control::tests::account_plan::kept_reserve::" "ipc::control::tests::account_plan::overloaded::" "ipc::control::tests::account_plan::unread_wait::" "ipc::control::tests::account_plan::holds::" "ipc::control::tests::account_plan::slowdown::" "accounts::" "store::" "wire::" "pty::"; do
+            echo "##### round $i $group"
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$group" > r.log 2>&1 || red=1
+            { grep -aE '^test .*FAILED$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the ' r.log || true; } | cut -c1-900 | sed -n 1,200p
+            { grep -aA500 '^NO START' r.log || true; } | { grep -av gate_clear || true; } | cut -c1-700 | sed -n 1,900p
+            grep -aqE '^test result: .* [1-9][0-9]* passed' r.log || { echo "THE GROUP HAS NO CASE: $group"; red=1; }
+          done; done
+          [ "$red" = 0 ]
+  win_c:
+    name: what else reads the record, Windows
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_mend.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 039cff7fc3afded69532a6fe27caccc810745090
+          git apply "$RUNNER_TEMP/p_mend.patch"
+          git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 0be86a5191ba75e64cb60d3cdeed3c68e61d5c09 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: What else reads the record
+        if: success() || failure()
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
+          red=0
+          for i in $(seq 1); do for group in "ipc::control::tests::account_plan::kept_reserve::" "ipc::control::tests::account_plan::overloaded::" "ipc::control::tests::account_plan::unread_wait::" "ipc::control::tests::account_plan::holds::" "ipc::control::tests::account_plan::slowdown::" "accounts::" "store::" "wire::" "pty::"; do
+            echo "##### round $i $group"
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$group" > r.log 2>&1 || red=1
+            { grep -aE '^test .*FAILED$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the ' r.log || true; } | cut -c1-900 | sed -n 1,200p
+            { grep -aA500 '^NO START' r.log || true; } | { grep -av gate_clear || true; } | cut -c1-700 | sed -n 1,900p
+            grep -aqE '^test result: .* [1-9][0-9]* passed' r.log || { echo "THE GROUP HAS NO CASE: $group"; red=1; }
+          done; done
+          [ "$red" = 0 ]
