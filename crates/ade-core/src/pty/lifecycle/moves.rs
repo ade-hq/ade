@@ -456,18 +456,17 @@ fn skip_for(
     }
 }
 
-/// A refusal is complete only when the choice ran and covers every other account in the plan.
-fn move_coverage<'a>(
-    weighed: bool,
-    spares: impl Iterator<Item = &'a str>,
-    skips: &[AccountMoveSkip],
-) -> MoveCoverage {
-    let mut spares = spares.peekable();
-    if !weighed {
-        MoveCoverage::Unknown
-    } else if spares.peek().is_none() {
+/// A refusal is complete only when the choice ran and covers every spare the agent can use.
+fn move_coverage(spares: Option<&[String]>, skips: &[AccountMoveSkip]) -> MoveCoverage {
+    let Some(spares) = spares else {
+        return MoveCoverage::Unknown;
+    };
+    if spares.is_empty() {
         MoveCoverage::NoSpare
-    } else if spares.all(|id| skips.iter().any(|skip| skip.account_id == id)) {
+    } else if spares
+        .iter()
+        .all(|id| skips.iter().any(|skip| &skip.account_id == id))
+    {
         MoveCoverage::Weighed
     } else {
         MoveCoverage::Unknown
@@ -871,6 +870,7 @@ impl Manager {
                         return Err(cause);
                     }
                     let waits = waits || managed_plan::waits_for(&skipped).is_some();
+                    let spares = managed_plan::ranked_spares(&plan.plan, from, &cause);
                     let final_skips = (used_up && !waits).then(|| {
                         let mut final_skips = skipped.clone();
                         // A target already tried can be excluded from the final choice. Its key
@@ -903,6 +903,9 @@ impl Manager {
                                 unread_since: None,
                             });
                         }
+                        if let Some(spares) = &spares {
+                            final_skips.retain(|skip| spares.contains(&skip.account_id));
+                        }
                         final_skips
                     });
                     managed_plan::wait_for_account(
@@ -917,15 +920,8 @@ impl Manager {
                     // Without a hold, an overloaded model or a kept reserve the stopped agent has
                     // no wait that could tell it.
                     if let Some(skipped) = &final_skips {
-                        let spares = crate::accounts::gate::managed::entries(&plan.plan)
-                            .map(|(id, _)| id)
-                            .filter(|id| *id != from);
                         let letter = MoveLetter {
-                            coverage: Some(move_coverage(
-                                managed_plan::weighed_accounts(&cause),
-                                spares,
-                                skipped,
-                            )),
+                            coverage: Some(move_coverage(spares.as_deref(), skipped)),
                             billing: billing_reasons,
                         };
                         crate::tasks::ended::no_account(
@@ -1564,8 +1560,7 @@ impl Manager {
             };
         let mut skipped_targets = Vec::new();
         let mut billing_reasons = MoveBilling::new();
-        let mut spares = Vec::new();
-        let mut weighed = false;
+        let mut spares = None;
         let mut silent = false;
         let mut skip = |id: String,
                         error: &Failure,
@@ -1629,12 +1624,6 @@ impl Manager {
             };
             let mut target = None;
             if let Some(plan) = managed {
-                spares.extend(
-                    crate::accounts::gate::managed::entries(&plan.plan)
-                        .map(|(id, _)| id)
-                        .filter(|id| *id != source.account_id)
-                        .map(str::to_owned),
-                );
                 excluded.insert(source.account_id.clone());
                 for account_id in managed_plan::needing_person(service, store, &plan)? {
                     if excluded.insert(account_id.clone()) {
@@ -1670,16 +1659,20 @@ impl Manager {
                     ) {
                         Ok(pick) => pick,
                         Err(error) if error.code == ErrorCode::NoAccount => {
-                            weighed = managed_plan::weighed_accounts(&error);
+                            spares =
+                                managed_plan::ranked_spares(&plan.plan, &source.account_id, &error);
                             managed_plan::move_skips(
                                 &error,
                                 &excluded,
                                 &waited,
                                 &mut skipped_targets,
                             );
-                            for id in left_out.iter().filter(|id| spares.contains(id)) {
-                                if !skipped_targets.iter().any(|skip| &skip.account_id == id) {
-                                    skipped_targets.push(unavailable_skip(id.clone()));
+                            if let Some(spares) = &spares {
+                                skipped_targets.retain(|skip| spares.contains(&skip.account_id));
+                                for id in left_out.iter().filter(|id| spares.contains(id)) {
+                                    if !skipped_targets.iter().any(|skip| &skip.account_id == id) {
+                                        skipped_targets.push(unavailable_skip(id.clone()));
+                                    }
                                 }
                             }
                             managed_plan::name_causes(
@@ -1802,14 +1795,16 @@ impl Manager {
                     }
                 }
             } else {
-                weighed = true;
-                spares.extend(
+                spares = Some(
                     settings
                         .allowed
                         .iter()
-                        .map(|entry| &entry.account_id)
-                        .filter(|id| *id != &source.account_id)
-                        .cloned(),
+                        .filter(|entry| {
+                            entry.client == Some(role.client)
+                                && entry.account_id != source.account_id
+                        })
+                        .map(|entry| entry.account_id.clone())
+                        .collect(),
                 );
                 for entry in &settings.allowed {
                     if entry.client != Some(role.client) || entry.account_id == source.account_id {
@@ -2033,11 +2028,7 @@ impl Manager {
                     created_at: crate::supervisor::timestamp(at),
                 };
                 let letter = MoveLetter {
-                    coverage: Some(move_coverage(
-                        weighed,
-                        spares.iter().map(String::as_str),
-                        &block.skipped,
-                    )),
+                    coverage: Some(move_coverage(spares.as_deref(), &block.skipped)),
                     billing: billing_reasons,
                 };
                 for skip in &block.skipped {
