@@ -10,6 +10,7 @@ mod extra_usage;
 mod failback_reset;
 mod failed_answers;
 mod forbidden;
+mod held_conversation;
 mod history;
 mod holds;
 mod introduction;
