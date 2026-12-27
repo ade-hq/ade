@@ -313,9 +313,11 @@ export function ManagedLaunchNotice(props: {
           <Show
             when={refusal()}
             fallback={
-              <p class="core-progress" role="status">
-                {composer.preparing}
-              </p>
+              <Show when={!props.controls.checkingCharges()}>
+                <p class="core-progress" role="status">
+                  {composer.preparing}
+                </p>
+              </Show>
             }
           >
             {(failure) => (
@@ -556,7 +558,11 @@ export function RoleTabHeader(props: {
     checksCharges?: () => boolean;
   }>();
   const [confirmedCharge, setConfirmedCharge] = createSignal(false);
-  const chargeProgress = createChargeProgress(() => props.controls.busy());
+  const chargeProgress = createChargeProgress(
+    props.controls.busy,
+    props.controls.trackChargeCheck,
+    props.controls.accounts,
+  );
   createEffect(
     () => confirmedCharge() && !props.controls.busy(),
     (settled) => {
@@ -815,7 +821,12 @@ export function RoleTabHeader(props: {
   // Why the role stopped, stops at the end of its turn or cannot start.
   const gateReason = () =>
     commandWaitLine(
-      roleGateLine(agent().gate_stop, gates(), clock()),
+      roleGateLine(
+        agent().gate_stop,
+        gates(),
+        clock(),
+        props.terminal.limit_goes_on,
+      ),
       props.terminal.gate_waits_until,
       clock(),
     );
@@ -1322,13 +1333,11 @@ export function RoleTabHeader(props: {
         return;
       }
       const shown = request(target());
-      const checksCharges = () =>
-        Boolean(
-          pressChargeAccount(
-            launchPreviews[session].preview(),
-            props.controls.accounts()?.list(),
-            session === "resume" ? agent().client : undefined,
-          ),
+      const chargeAccount = () =>
+        pressChargeAccount(
+          launchPreviews[session].preview(),
+          props.controls.accounts()?.list(),
+          session === "resume" ? agent().client : undefined,
         );
       const account =
         accountPlan.mode() === "none" && !resolution
@@ -1338,7 +1347,8 @@ export function RoleTabHeader(props: {
         guarded(
           label,
           (at) => {
-            chargeProgress.begin(checksCharges());
+            const checking = chargeAccount();
+            chargeProgress.begin(Boolean(checking), checking);
             props.controls.relaunch(
               { ...shown, ...at },
               props.rosterStart ? true : undefined,
@@ -1348,7 +1358,7 @@ export function RoleTabHeader(props: {
           },
           undefined,
           account,
-          checksCharges,
+          () => Boolean(chargeAccount()),
         ),
       );
     };

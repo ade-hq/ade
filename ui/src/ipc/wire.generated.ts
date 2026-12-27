@@ -941,6 +941,7 @@ export type Wire = {
         key: Common_AccountKey;
         payer: "key";
         models: Accounts_key_models;
+        models_error?: "unsupported";
       };
       idempotent: false;
     };
@@ -1954,6 +1955,7 @@ export type Common_Terminal = {
   unread_mail_count?: number;
   deaf?: true;
   gate_waits_until?: Common_Timestamp;
+  limit_goes_on?: boolean;
   background?: Common_Background;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
@@ -2699,6 +2701,9 @@ export type Common_account_plan_preview_result = {
   automatic_accounts?: Common_AccountPlanAutomaticAccount[];
   slowed_from?: Common_AccountPlanSlowedFrom;
   choice?: Common_AccountPlanRoleChoice | null;
+  charge_check?: {
+    account_id: Common_Uuid7;
+  };
 };
 
 export type Accounts_profile_review_args = {
@@ -2940,6 +2945,7 @@ export type Accounts_key_added = {
   account: Common_Account;
   payer: "key";
   models: Accounts_key_models;
+  models_error?: "unsupported";
 };
 
 export type Common_account_remove_args = {
@@ -5206,6 +5212,7 @@ export type Common_AccountPlanChoice = {
 export type Common_AccountPlanAutomaticAccount = {
   account_id: Common_Uuid7;
   reason: string | null;
+  catalogue_pending?: boolean;
   charge_note: "unchecked" | "possible" | "token" | "payer_unseen" | null;
 };
 
@@ -7343,6 +7350,7 @@ export type Common_AccountMoveSkip = {
     client: Common_AccountClient;
     since: Common_Timestamp;
   };
+  unread_since?: Common_Timestamp;
   client_version?: "too_old" | "blocked";
   asked?: "no_room" | "no_answer";
 };
@@ -8444,6 +8452,12 @@ export type Common_TaskSameMaker = {
       | "vendor_limit_reached"
       | "vendor_limit_unknown"
       | "account_held"
+      | "key_missing"
+      | "key_locked"
+      | "key_rejected"
+      | "key_spending_off"
+      | "key_removing"
+      | "key_route"
       | "limit_reached"
       | "needs_approval";
     until: Common_Timestamp | null;

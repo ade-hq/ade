@@ -81,12 +81,7 @@ async fn claude_at_its_limit(
     let project = core.project("team");
     pack_git(core, true);
     let source = Account::register(core, owner, "claude", AccountClient::ClaudeCode, false).await;
-    let target = Account::register(core, owner, "codex", AccountClient::Codex, false).await;
-    target.catalogue(&[MODEL]);
-    write_config(&target, CATALOGUE);
-    for account in [&source, &target] {
-        account.reading(core, 20, now() + FIVE_HOURS);
-    }
+    source.reading(core, 20, now() + FIVE_HOURS);
     super::all_accounts::works_on_all(core, &project);
     core.service().pty.test_queue_turn_gates();
 
@@ -96,6 +91,12 @@ async fn claude_at_its_limit(
     let terminal = &started["terminal"];
     let mut peer = verified_claude(core, terminal, &launch, false).await;
     idle(core, &mut peer, terminal, &launch).await;
+
+    // The all-accounts plan includes the second subscription as soon as it is connected.
+    let target = Account::register(core, owner, "codex", AccountClient::Codex, false).await;
+    target.catalogue(&[MODEL]);
+    write_config(&target, CATALOGUE);
+    target.reading(core, 20, now() + FIVE_HOURS);
     source.reading(core, 100, now() + FIVE_HOURS);
     (project, started, launch, peer, target)
 }
@@ -720,4 +721,118 @@ async fn the_automatic_account_preview_refuses_the_same_subscription_as_the_plan
 
     let response = planned_start(&mut owner, &project).await;
     assert_account(ok(&response), &eligible);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_automatic_account_preview_leaves_a_cold_codex_catalogue_pending() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    ade_platform::fake::set_unix_mode(&core.root.path().join("bin/codex"), 0o755);
+    let mut owner = core.owner().await;
+    let account = vendor_catalogue(&core, &mut owner).await;
+    let project = core.project("team");
+    account.reading(&core, 20, now() + FIVE_HOURS);
+    plan(&core, &project, &[(&account, None)], &[], false);
+    let mut picker = directory_test_picker(&core).await;
+    let args = json!({"project_id":project, "target":"automatic_accounts"});
+
+    let cold = picker.req("account.plan.preview", args.clone()).await;
+    let rows = ok(&cold)["automatic_accounts"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{cold}");
+    assert_eq!(rows[0]["account_id"], account.id, "{cold}");
+    assert_eq!(
+        rows[0]["catalogue_pending"], true,
+        "the cold catalogue must be pending: {cold}"
+    );
+    assert!(
+        rows[0]["reason"].is_null(),
+        "the cold catalogue got a refusal: {cold}"
+    );
+
+    let (mut reader, _) = core
+        .hello(core.owner_pid, None, &["accounts", "account_model_catalog"])
+        .await;
+    let models = reader
+        .req(
+            "account.model_options",
+            json!({"client":"codex", "account_id":account.id}),
+        )
+        .await;
+    assert_eq!(ok(&models)["models"][0]["id"], MODEL, "{models}");
+    let warm = picker.req("account.plan.preview", args).await;
+    let row = &ok(&warm)["automatic_accounts"][0];
+    assert!(row["catalogue_pending"].is_null(), "{warm}");
+    assert!(row["reason"].is_null(), "{warm}");
+    assert!(launches.try_recv().is_err(), "the preview launched Codex");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_automatic_account_preview_accepts_a_spare_while_the_main_has_room() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let launches = fake_codex(&core);
+    let mut owner = core.owner().await;
+    let main = Account::register(&core, &mut owner, "main", AccountClient::Codex, false).await;
+    let spare = Account::register(&core, &mut owner, "spare", AccountClient::Codex, false).await;
+    let project = core.project("team");
+    for account in [&main, &spare] {
+        ok(&owner
+            .req("account.check_sign_in", json!({"account_id":account.id}))
+            .await);
+        account.catalogue(&[MODEL]);
+        account.reading(&core, 20, now() + FIVE_HOURS);
+    }
+    plan(&core, &project, &[(&main, None)], &[&spare], true);
+    let mut picker = directory_test_picker(&core).await;
+
+    let preview = picker
+        .req(
+            "account.plan.preview",
+            json!({"project_id":project, "target":"automatic_accounts"}),
+        )
+        .await;
+    let rows = ok(&preview)["automatic_accounts"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{preview}");
+    for account in [&main, &spare] {
+        let row = rows
+            .iter()
+            .find(|row| row["account_id"] == account.id)
+            .unwrap();
+        assert!(
+            row["reason"].is_null(),
+            "an eligible primary or spare must have no refusal: {preview}"
+        );
+    }
+    assert!(launches.try_recv().is_err(), "the preview launched Codex");
+    let launched = planned_start(&mut owner, &project).await;
+    assert_account(ok(&launched), &main);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_automatic_account_preview_keeps_the_charge_note_while_a_project_is_paused() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let account =
+        Account::register(&core, &mut owner, "unchecked", AccountClient::Codex, false).await;
+    core.db()
+        .execute(
+            "UPDATE accounts SET overage = 'unknown' WHERE id = ?1",
+            [&account.id],
+        )
+        .unwrap();
+    let project = core.project("team");
+    plan(&core, &project, &[(&account, None)], &[], false);
+    core.pause_project(&project);
+    let mut picker = directory_test_picker(&core).await;
+    let preview = picker
+        .req(
+            "account.plan.preview",
+            json!({"project_id":project, "target":"automatic_accounts"}),
+        )
+        .await;
+    let row = &ok(&preview)["automatic_accounts"][0];
+    assert_eq!(
+        row["reason"], "project_paused",
+        "the row must report the pause: {preview}"
+    );
+    assert_eq!(row["charge_note"], "unchecked", "{preview}");
 }

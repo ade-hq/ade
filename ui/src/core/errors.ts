@@ -2,7 +2,7 @@
 // the error's code, and the core's own words below it for the details.
 import { refusedUnasked } from "../accounts/unmeasured";
 import { BridgeEnded, BridgeError } from "../ipc/carriers";
-import { CoreBye, CoreError } from "../ipc/client";
+import { CoreBye, CoreError, CoreSilent } from "../ipc/client";
 import { CoreNotReady, RestartIncomplete } from "../data/core-source";
 import { cutShort, neverSent } from "../data/start-reason";
 import { strings } from "../strings";
@@ -60,6 +60,16 @@ function unusableText(
   code: string,
   details: Record<string, unknown>,
 ): string | undefined {
+  if (code === "account_unusable" && details.reason === "key_route") {
+    return typeof details.path === "string" &&
+      (details.vendor === "Anthropic" || details.vendor === "OpenAI")
+      ? text.unusableKeyRoute(
+          details.path,
+          details.vendor,
+          typeof details.host === "string" ? details.host : undefined,
+        )
+      : text.unusable.key_route;
+  }
   return code === "account_unusable" && typeof details.reason === "string"
     ? text.unusable[details.reason]
     : undefined;
@@ -266,6 +276,11 @@ export function describeError(
     (plain ? text.unexpected : text.unknownError(code));
 
   // The core said nothing, so there are no words of its own to add.
+  if (error instanceof CoreSilent)
+    return {
+      text: text.noCore.desktop.no_answer[0] ?? text.unexpected,
+      detail: null,
+    };
   if (cutShort(error)) return { text: byCode("request_cut"), detail: null };
   if (neverSent(error)) return { text: byCode("not_connected"), detail: null };
   if (plain) {

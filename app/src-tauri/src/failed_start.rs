@@ -18,9 +18,9 @@ use std::panic::{self, PanicHookInfo};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ade_platform::{
     Paths, PlatformConfig, PlatformError, native_paths, record_desktop_failure, system_language,
@@ -104,23 +104,37 @@ fn record_core_reason(paths: &dyn Paths, reason: &str) -> Result<PathBuf, Platfo
     record_desktop_failure(paths, &format!("the window has no core: {reason}"))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestOccupant {
+    operation: String,
+    count: u32,
+    oldest_ms: u64,
+}
+
+fn operation_name(operation: &str) -> bool {
+    operation.len() <= 64
+        && operation.contains('.')
+        && operation.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_')
+        })
+}
+
 #[tauri::command(async)]
 pub fn core_request_problem(
     webview: tauri::Webview,
     operation: String,
     kind: String,
     pending: u32,
+    occupants: Option<Vec<RequestOccupant>>,
 ) {
     if webview.label() != "main"
-        || operation.len() > 64
-        || !operation.contains('.')
-        || !operation.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_')
-        })
+        || !operation_name(&operation)
         || !matches!(
             kind.as_str(),
             "before_welcome"
                 | "request_limit"
+                | "request_pressure"
                 | "request_id_in_use"
                 | "request_frame"
                 | "reply_handler"
@@ -128,6 +142,41 @@ pub fn core_request_problem(
                 | "untranslated_core_error"
         )
     {
+        return;
+    }
+    if kind == "request_pressure" {
+        let Some(occupants) = occupants else { return };
+        if !(48..=64).contains(&pending)
+            || occupants.len() > pending as usize
+            || occupants
+                .iter()
+                .any(|entry| !operation_name(&entry.operation) || !(1..=64).contains(&entry.count))
+            || occupants.iter().map(|entry| entry.count).sum::<u32>() != pending
+        {
+            return;
+        }
+        static LAST_PRESSURE: Mutex<Option<Instant>> = Mutex::new(None);
+        let Ok(mut last) = LAST_PRESSURE.lock() else {
+            return;
+        };
+        let now = Instant::now();
+        if last.is_some_and(|last| now.duration_since(last) < Duration::from_secs(60)) {
+            return;
+        }
+        *last = Some(now);
+        let rows = occupants
+            .iter()
+            .map(|entry| {
+                format!(
+                    "{}={} oldest={}ms",
+                    entry.operation, entry.count, entry.oldest_ms
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        save(&format!(
+            "core request pressure (pending={pending}): {rows}"
+        ));
         return;
     }
     save(&format!(

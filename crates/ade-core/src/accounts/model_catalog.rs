@@ -25,6 +25,7 @@ use ade_platform::{
 };
 use serde_json::Value;
 
+pub(super) use self::anthropic::Failure as KeyModelFailure;
 use self::claude_list::Named;
 pub(super) use self::vendor_key::CheckedModels;
 use super::{
@@ -45,7 +46,7 @@ use crate::{
             ModelCatalogStatus as Status, ModelOptionsRefreshArgs, ModelOptionsResult,
             ModelRefreshMode, ResolveArgs, SignInState,
         },
-        common::{ErrorCode, Principal},
+        common::{ErrorCode, Principal, PrincipalKind},
         pick::ExceptionArgs,
         projects::ProjectOrigin,
         worktrees,
@@ -102,7 +103,21 @@ pub(crate) struct Catalogs {
 struct Scopes {
     api: HashMap<String, Arc<Refresh>>,
     codex: codex::State,
-    keys: HashMap<String, (uuid::Uuid, Snapshot)>,
+    keys: HashMap<String, (uuid::Uuid, RefreshState)>,
+}
+
+impl Scopes {
+    fn key_state(&mut self, row: &AccountRecord) -> Option<&mut RefreshState> {
+        let slot = row.account.key.as_ref()?.slot?;
+        let entry = self
+            .keys
+            .entry(row.account.id.clone())
+            .or_insert_with(|| (slot, RefreshState::default()));
+        if entry.0 != slot {
+            *entry = (slot, RefreshState::default());
+        }
+        Some(&mut entry.1)
+    }
 }
 
 impl Catalogs {
@@ -518,26 +533,30 @@ impl Service {
         &self,
         client: AccountClient,
         key: &SecretValue,
-    ) -> std::result::Result<CheckedModels, Why> {
+    ) -> std::result::Result<CheckedModels, KeyModelFailure> {
         match client {
             AccountClient::ClaudeCode => {
                 anthropic::check(self, self.key_endpoint(anthropic::ENDPOINT)?, key)
             }
             AccountClient::Codex => {
-                let checked = openai::check(self, self.key_endpoint(openai::ENDPOINT)?, key)?;
+                let mut checked = openai::check(self, self.key_endpoint(openai::ENDPOINT)?, key)?;
                 let vendor_ids: HashSet<_> = checked
                     .models
                     .iter()
                     .map(|model| model.id.as_str())
                     .collect();
-                let eligible = codex::bundled_key_models(self)
-                    .unwrap_or_default()
+                let Ok(bundled) = codex::bundled_key_models(self) else {
+                    checked.models.clear();
+                    checked.models_error = Some(Why::Unsupported);
+                    return Ok(checked);
+                };
+                let eligible = bundled
                     .into_iter()
                     .filter(|model| vendor_ids.contains(model.id.as_str()))
                     .collect();
-                CheckedModels::from_response(checked.payer_ref, eligible, key)
+                CheckedModels::from_response(checked.payer_ref, eligible, key).map_err(Into::into)
             }
-            _ => Err(Why::Unsupported),
+            _ => Err(Why::Unsupported.into()),
         }
     }
 
@@ -549,27 +568,34 @@ impl Service {
         reqwest::Url::parse(endpoint).map_err(|_| Why::SourceFailed)
     }
 
-    pub(super) fn remember_key_models(&self, row: &AccountRecord, rows: Vec<AccountModelOption>) {
-        let Some(slot) = row.account.key.as_ref().and_then(|key| key.slot) else {
-            return;
-        };
+    pub(super) fn remember_key_models(&self, row: &AccountRecord, models: &CheckedModels) {
+        self.record_key_models(
+            row,
+            match models.models_error {
+                Some(error) => Err(error.into()),
+                None => Ok(models.models.clone()),
+            },
+        );
+    }
+
+    pub(super) fn record_key_models(
+        &self,
+        row: &AccountRecord,
+        result: std::result::Result<Vec<AccountModelOption>, KeyModelFailure>,
+    ) {
         let mut scopes = self
             .accounts
             .model_catalogs
             .scopes
             .lock()
             .expect("catalogue scopes poisoned");
-        scopes.keys.insert(
-            row.account.id.clone(),
-            (
-                slot,
-                Snapshot {
-                    rows,
-                    source: Source::VendorApi,
-                    fetched_at: Some(now()),
-                },
-            ),
-        );
+        if let Some(state) = scopes.key_state(row) {
+            state.next_attempt = state.next_attempt.max(Some(Instant::now() + MIN_ATTEMPT));
+            if matches!(&result, Err(failure) if failure.why == Why::Unsupported) {
+                state.snapshot = None;
+            }
+            state.record(result);
+        }
     }
 
     pub(super) fn forget_key_models(&self, id: &str) {
@@ -579,30 +605,76 @@ impl Service {
     fn owned_key_catalogue(&self, row: &AccountRecord) -> Catalogue {
         let mut observed = row.clone();
         self.observe_owned_key(&mut observed);
-        let Some(slot) = observed
-            .account
-            .key
-            .as_ref()
-            .filter(|key| key.state == AccountKeyState::Stored)
-            .and_then(|key| key.slot)
-        else {
-            return Catalogue::local(Err(Why::AuthRequired), true);
+        let Some(key) = observed.account.key.as_ref() else {
+            return Catalogue::default();
         };
+        let refreshable = matches!(key.state, AccountKeyState::Stored | AccountKeyState::Locked)
+            && key.slot.is_some();
         let scopes = self
             .accounts
             .model_catalogs
             .scopes
             .lock()
             .expect("catalogue scopes poisoned");
-        Catalogue::local(
-            scopes
-                .keys
-                .get(&row.account.id)
-                .filter(|(cached, _)| *cached == slot)
-                .map(|(_, snapshot)| snapshot.clone())
-                .ok_or(Why::SourceFailed),
-            true,
-        )
+        let state = scopes
+            .keys
+            .get(&row.account.id)
+            .filter(|(slot, _)| Some(*slot) == key.slot)
+            .map(|(_, state)| state);
+        let throttled = state.is_some_and(|state| {
+            state.running || state.next_attempt.is_some_and(|at| Instant::now() < at)
+        });
+        let mut catalogue = match (key.state, state) {
+            (AccountKeyState::Stored, Some(state)) => Catalogue::api(state, throttled),
+            (AccountKeyState::Stored, None) => {
+                Catalogue::local(Err(Why::SourceFailed), refreshable)
+            }
+            _ => Catalogue::local(Err(Why::AuthRequired), refreshable),
+        };
+        catalogue.throttled = throttled;
+        catalogue
+    }
+
+    fn claim_owned_key_refresh(&self, principal: &Principal, row: &AccountRecord) -> Result<bool> {
+        let _pass = self
+            .lan
+            .fence
+            .pass(principal)
+            .map_err(|_| Fault::CapabilityRevoked.into_error())?;
+        let mut scopes = self
+            .accounts
+            .model_catalogs
+            .scopes
+            .lock()
+            .expect("catalogue scopes poisoned");
+        if let Some((slot, _)) = scopes.keys.get(&row.account.id)
+            && Some(*slot) != row.account.key.as_ref().and_then(|key| key.slot)
+        {
+            return Ok(false);
+        }
+        let Some(state) = scopes.key_state(row) else {
+            return Ok(false);
+        };
+        if state.running || state.next_attempt.is_some_and(|at| Instant::now() < at) {
+            return Ok(false);
+        }
+        state.running = true;
+        state.next_attempt = Some(Instant::now() + MIN_ATTEMPT);
+        Ok(true)
+    }
+
+    fn finish_owned_key_refresh(&self, row: &AccountRecord) {
+        let mut scopes = self
+            .accounts
+            .model_catalogs
+            .scopes
+            .lock()
+            .expect("catalogue scopes poisoned");
+        if let Some((slot, state)) = scopes.keys.get_mut(&row.account.id)
+            && Some(*slot) == row.account.key.as_ref().and_then(|key| key.slot)
+        {
+            state.running = false;
+        }
     }
 
     /// Snapshot the registry inputs before reading the local catalogue sources.
@@ -720,7 +792,7 @@ impl Service {
                     let evidence = Some((&launch.directory, &mut source));
                     let read = if tuple.client == AccountClient::Codex {
                         codex::read(self, &args, &account, false, None, evidence)
-                            .map(|(_, catalogue)| catalogue)
+                            .map(|(_, catalogue, _)| catalogue)
                     } else {
                         self.qwen_model_catalog(&args, &account, None, evidence)
                             .map(|(_, catalogue)| catalogue)
@@ -809,6 +881,7 @@ impl Service {
 
     pub(crate) fn read_model_catalog(&self, args: &ResolveArgs) -> Result<ModelOptionsResult> {
         self.read_model_catalog_inner(args, true, None)
+            .map(|(result, _)| result)
     }
 
     pub(crate) fn read_model_catalog_at_cwd(
@@ -816,7 +889,7 @@ impl Service {
         args: &ResolveArgs,
         cwd: &Path,
         probe: bool,
-    ) -> Result<ModelOptionsResult> {
+    ) -> Result<(ModelOptionsResult, bool)> {
         self.read_model_catalog_inner(args, probe, Some(cwd))
     }
 
@@ -861,6 +934,7 @@ impl Service {
         args: &ResolveArgs,
     ) -> Result<ModelOptionsResult> {
         self.read_model_catalog_inner(args, false, None)
+            .map(|(result, _)| result)
     }
 
     fn read_model_catalog_inner(
@@ -868,21 +942,30 @@ impl Service {
         args: &ResolveArgs,
         probe: bool,
         cwd: Option<&Path>,
-    ) -> Result<ModelOptionsResult> {
+    ) -> Result<(ModelOptionsResult, bool)> {
         let Some(row) = self.model_catalog_account(args)? else {
-            return Ok(self.model_catalog_result(args.client, None, None, Catalogue::default()));
+            return Ok((
+                self.model_catalog_result(args.client, None, None, Catalogue::default()),
+                false,
+            ));
         };
         if row.account.key.is_some() {
-            return Ok(self.model_catalog_result(
-                args.client,
-                Some(&row),
-                None,
-                self.owned_key_catalogue(&row),
+            return Ok((
+                self.model_catalog_result(
+                    args.client,
+                    Some(&row),
+                    None,
+                    self.owned_key_catalogue(&row),
+                ),
+                false,
             ));
         }
+        let mut pending_version = false;
         let (mut default, mut catalogue) = match args.client {
             AccountClient::Codex => {
-                let (default, catalogue) = codex::read(self, args, &row, probe, cwd, None)?;
+                let (default, catalogue, pending) =
+                    codex::read(self, args, &row, probe, cwd, None)?;
+                pending_version = pending;
                 (
                     default.map(|model| (model, DefaultModelSource::AccountSettings)),
                     catalogue,
@@ -910,10 +993,11 @@ impl Service {
             default = None;
             catalogue = Catalogue::local(Err(Why::AuthRequired), false);
             asks = false;
+            pending_version = false;
         }
         let mut result = self.model_catalog_result(args.client, Some(&row), default, catalogue);
         result.codex_hooks_question = asks.then_some(true);
-        Ok(result)
+        Ok((result, pending_version))
     }
 
     pub(crate) fn refresh_model_catalog(
@@ -930,19 +1014,34 @@ impl Service {
         let row = self.model_catalog_account(&selection)?;
         if let Some(row) = row.as_ref().filter(|row| row.account.key.is_some()) {
             let catalogue = self.owned_key_catalogue(row);
-            if args.mode == ModelRefreshMode::Force || catalogue.status(now()) != Status::Ready {
-                self.account_key_check(principal, &row.account.id)?;
+            if args.mode == ModelRefreshMode::Force
+                && matches!(principal.kind, PrincipalKind::Owner | PrincipalKind::Phone)
+                && catalogue.refreshable
+                && self.claim_owned_key_refresh(principal, row)?
+            {
+                let result = self.check_account_key(
+                    principal,
+                    &row.account.id,
+                    row.account.key.as_ref().and_then(|key| key.slot),
+                );
+                self.finish_owned_key_refresh(row);
+                if let Err(error) = result
+                    && !matches!(
+                        error.code,
+                        ErrorCode::KeyUnusable | ErrorCode::AccountUnusable
+                    )
+                {
+                    return Err(error);
+                }
             }
             return self.read_model_catalog_passive(&selection);
         }
         if args.client == AccountClient::Codex {
             // A deliberate refresh can qualify a cold executable via the adapter's
             // bounded version probe. If-stale uses the same local reads as passive picking.
-            return self.read_model_catalog_inner(
-                &selection,
-                args.mode == ModelRefreshMode::Force,
-                None,
-            );
+            return self
+                .read_model_catalog_inner(&selection, args.mode == ModelRefreshMode::Force, None)
+                .map(|(result, _)| result);
         }
         let row = row.ok_or_else(internal)?;
         if row.account.client == AccountClient::ClaudeCode

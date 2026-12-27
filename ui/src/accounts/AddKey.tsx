@@ -38,6 +38,7 @@ export function KeyFacts(props: {
   client: KeyClient;
   payerRef?: string;
   models?: readonly KeyModel[];
+  modelsUnavailable?: boolean;
 }) {
   const vendor = keyVendorInfo[props.client];
   return (
@@ -63,25 +64,35 @@ export function KeyFacts(props: {
           </a>
         </dd>
       </div>
-      <Show when={props.models}>
-        {(models) => (
-          <div>
-            <dt>{text.models}</dt>
-            <dd>
-              <span>{text.listedModels(models().length, vendor.name)}</span>
-              <Show when={models().length > 0}>
-                <details>
-                  <summary>{text.showModels}</summary>
-                  <ul>
-                    <For each={models()}>
-                      {(model) => <li>{model.display_name ?? model.id}</li>}
-                    </For>
-                  </ul>
-                </details>
-              </Show>
-            </dd>
-          </div>
-        )}
+      <Show
+        when={props.modelsUnavailable}
+        fallback={
+          <Show when={props.models}>
+            {(models) => (
+              <div>
+                <dt>{text.models}</dt>
+                <dd>
+                  <span>{text.listedModels(models().length, vendor.name)}</span>
+                  <Show when={models().length > 0}>
+                    <details>
+                      <summary>{text.showModels}</summary>
+                      <ul>
+                        <For each={models()}>
+                          {(model) => <li>{model.display_name ?? model.id}</li>}
+                        </For>
+                      </ul>
+                    </details>
+                  </Show>
+                </dd>
+              </div>
+            )}
+          </Show>
+        }
+      >
+        <div>
+          <dt>{text.models}</dt>
+          <dd>{text.modelsUnavailable}</dd>
+        </div>
       </Show>
     </dl>
   );
@@ -273,6 +284,7 @@ export function AddKey(props: {
               client={props.client}
               payerRef={result().account.payer_ref}
               models={result().models}
+              modelsUnavailable={result().models_error === "unsupported"}
             />
             <p class="muted">{text.spendingOff}</p>
             <div class="core-form-actions">

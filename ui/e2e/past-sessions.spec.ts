@@ -754,9 +754,9 @@ test(
     await expect(
       form.getByRole("button", { name: /Import markdown.*Home/ }),
     ).toHaveAttribute("aria-pressed", "true");
-    await expect(
-      form.getByText(/project plan would use|only on Home/),
-    ).toHaveCount(0);
+    await expect(form.getByText(/adehq would choose|only on Home/)).toHaveCount(
+      0,
+    );
     await expect(
       form.getByRole("button", { name: /Copy history/ }),
     ).toHaveCount(0);

@@ -7,7 +7,7 @@ use subtle::ConstantTimeEq;
 
 use super::{
     JsonObject,
-    accounts::{Account, AccountClient, AccountModelOption, Payer},
+    accounts::{Account, AccountClient, AccountModelOption, ModelCatalogError, Payer},
     common::{Timestamp, Uuid7},
 };
 
@@ -114,11 +114,15 @@ pub struct KeyAdded {
     pub account: Account,
     pub payer: Payer,
     pub models: Vec<AccountModelOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models_error: Option<ModelCatalogError>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct KeyChecked {
     pub payer: Payer,
     pub models: Vec<AccountModelOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models_error: Option<ModelCatalogError>,
     pub key: AccountKey,
 }

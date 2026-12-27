@@ -340,27 +340,46 @@ export function createCoreStore(
     const currentRead = () =>
       current === subscription && subscription.sub === sub;
     void Promise.allSettled([
-      readApprovals(client, currentRead),
-      client.request("control.session.list", {}, ({ sessions }) => {
-        if (currentRead()) setSessions(sessions);
-      }),
-      client.request("role.list", {}, ({ roles }) => {
-        if (!currentRead()) return;
-        setRoles(roles.filter((role) => role.removed_at === null));
-        setRolesReady(true);
-      }),
+      readApprovals(client, currentRead, true),
+      client.request(
+        "control.session.list",
+        {},
+        ({ sessions }) => {
+          if (currentRead()) setSessions(sessions);
+        },
+        { background: true },
+      ),
+      client.request(
+        "role.list",
+        {},
+        ({ roles }) => {
+          if (!currentRead()) return;
+          setRoles(roles.filter((role) => role.removed_at === null));
+          setRolesReady(true);
+        },
+        { background: true },
+      ),
     ]);
   }
 
   /** Every approval the core keeps; a refused read is said, not left out. */
-  async function readApprovals(client: CoreClient, wanted: () => boolean) {
+  async function readApprovals(
+    client: CoreClient,
+    wanted: () => boolean,
+    background: boolean,
+  ) {
     setApprovalsRead("loading");
     try {
-      await client.request("control.approval.list", {}, ({ approvals }) => {
-        if (!wanted()) return;
-        listedApprovals(approvals);
-        setApprovalsRead("ready");
-      });
+      await client.request(
+        "control.approval.list",
+        {},
+        ({ approvals }) => {
+          if (!wanted()) return;
+          listedApprovals(approvals);
+          setApprovalsRead("ready");
+        },
+        { background, read: true },
+      );
     } catch {
       if (wanted()) setApprovalsRead("failed");
     }
@@ -544,6 +563,7 @@ export function createCoreStore(
         await readApprovals(
           subscription.client,
           () => current === subscription,
+          false,
         );
     },
     listedApprovals,

@@ -425,6 +425,7 @@ fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
         unanswered: None,
         asked: None,
         client_version: None,
+        unread_since: None,
     }
 }
 
@@ -783,7 +784,7 @@ impl Manager {
                             (terminal_id, generation),
                             silent,
                             &keys,
-                            &left_out,
+                            (&left_out, end_told),
                             &mut skipped,
                         )?;
                     if over {
@@ -1190,6 +1191,8 @@ impl Manager {
         let id = row.id.clone();
         let generation = row.generation;
         drop(tokio::task::spawn_blocking(move || {
+            #[cfg(test)]
+            service.pty.pass_gate(&format!("{id}/tries"));
             let tried = match prompt {
                 Some(prompt) => {
                     let automatic = Some((prompt, apart));
@@ -1502,6 +1505,7 @@ impl Manager {
                             unanswered: None,
                             asked: None,
                             client_version: None,
+                            unread_since: None,
                         });
                     }
                 }
@@ -1585,6 +1589,7 @@ impl Manager {
                                         unanswered: None,
                                         asked: None,
                                         client_version: None,
+                                        unread_since: None,
                                     });
                                     excluded.insert(account_id);
                                     continue;
@@ -1849,6 +1854,8 @@ impl Manager {
                 let tab = (row.id.as_str(), generation);
                 managed_plan::kept_off::tell(service, &store, &role, tab, &keys, &skipped_targets)?;
                 let gate_stop = prompt_gate_stop(&adapter, evidence.reading.as_ref(), limit_until);
+                // The agent runs, so at the end of the hour its tab only stops naming a time.
+                managed_plan::unread::count(&store, &row.id, end_told, &mut skipped_targets)?;
                 let block = AccountMoveBlocked {
                     block_id: Uuid::now_v7().to_string(),
                     terminal_id: row.id.clone(),
@@ -2818,6 +2825,7 @@ impl Run {
                 // agent has been stopped, so only the look right before the spawn is left.
                 gated: false,
                 gates_judged: false,
+                asked_account: None,
                 gates: Gates::Strict,
                 codex_rights: if rollback {
                     self.codex_rights.source.as_ref()

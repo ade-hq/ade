@@ -81,7 +81,7 @@ impl Observation {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SignInScope {
     method: Option<String>,
     identity: Option<String>,
@@ -131,6 +131,7 @@ impl Answers {
         silent: bool,
         replaced: bool,
     ) {
+        let claude = account.client == AccountClient::ClaudeCode;
         if !matches!(
             account.client,
             AccountClient::ClaudeCode | AccountClient::Codex
@@ -141,7 +142,16 @@ impl Answers {
             .evidence
             .sign_in
             .take()
-            .or_else(|| SignInScope::of(&account.sign_in));
+            .or_else(|| SignInScope::of(&account.sign_in))
+            .or_else(|| {
+                // Preserve a known break if a later status command gives no answer.
+                (claude
+                    && matches!(
+                        account.sign_in.state,
+                        SignInState::SignedOut | SignInState::Expired
+                    ))
+                .then(SignInScope::default)
+            });
         if silent && !replaced {
             self.evidence.sign_in = previous;
             return;
@@ -150,11 +160,13 @@ impl Answers {
             && account.client == AccountClient::Codex
             && observed.state == SignInState::Expired
         {
-            self.evidence.sign_in = previous;
+            // A later unnamed sign-in cannot establish that the subscription is the same.
+            self.evidence.sign_in = Some(previous.unwrap_or_default());
             self.evidence.program = self.evidence.program.map(Observation::without_confirmation);
             return;
         }
-        let current = SignInScope::of(observed);
+        let current =
+            SignInScope::of(observed).or_else(|| (claude && replaced).then(SignInScope::default));
         let unidentified_return = account.client == AccountClient::Codex
             && account.sign_in.state != SignInState::SignedIn
             && previous
@@ -169,13 +181,19 @@ impl Answers {
                 SignInState::SignedOut | SignInState::Expired
             );
         if changed {
-            self.reset_sign_in(account);
+            // A key, sign-out or expiry already stops a Claude plan start. Retract
+            // the person's no when a new subscription sign-in can use it again.
+            let resets_person = !claude
+                || current
+                    .as_ref()
+                    .is_some_and(|scope| scope.method.as_deref() == Some("claude.ai"));
+            self.reset_sign_in(account, resets_person);
         }
         self.evidence.sign_in = current;
     }
 
-    fn reset_sign_in(&mut self, account: &Account) {
-        if self.person(account) == AccountOverage::None {
+    fn reset_sign_in(&mut self, account: &Account, resets_person: bool) {
+        if resets_person && self.person(account) == AccountOverage::None {
             self.person = Some(AccountOverage::Unknown);
         }
         self.codex_top_up = None;

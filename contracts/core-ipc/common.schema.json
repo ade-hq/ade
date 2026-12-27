@@ -401,7 +401,7 @@
             "properties": {
               "details": {
                 "required": ["op"],
-                "properties": { "op": { "type": "string", "maxLength": 1000 } }
+                "properties": { "op": { "type": "string", "maxLength": 1000 }, "reason": { "const": "key_replay_changed" } }
               }
             }
           }
@@ -412,7 +412,7 @@
           },
           "then": {
             "properties": {
-              "details": { "properties": {} }
+              "details": { "properties": { "reason": { "const": "store_locked" } } }
             }
           }
         },
@@ -1389,12 +1389,25 @@
                       "key_locked",
                       "key_rejected",
                       "key_spending_off",
+                      "key_route",
+                      "key_removing",
                       "key_in_use"
                     ]
                   },
                   "limit_percent": { "type": "integer", "minimum": 0, "maximum": 100 },
                   "percent": { "type": "integer", "minimum": 0, "maximum": 100 },
                   "window": { "type": "string", "maxLength": 64 },
+                  "path": { "$ref": "#/$defs/DisplayPath" },
+                  "host": { "description": "key_route: the hostname of the alternate service, when readable.", "type": "string", "minLength": 1 },
+                  "vendor": { "description": "key_route: the linked key's vendor.", "enum": ["Anthropic", "OpenAI"] },
+                  "holder": {
+                    "oneOf": [
+                      { "type": "null" },
+                      { "type": "object", "required": ["kind", "name", "project"], "additionalProperties": false, "properties": { "kind": { "const": "role" }, "name": { "type": "string" }, "project": { "type": "string" } } },
+                      { "type": "object", "required": ["kind", "name"], "additionalProperties": false, "properties": { "kind": { "const": "terminal" }, "name": { "type": "string" } } }
+                    ]
+                  },
+                  "other_holders": { "type": "integer", "minimum": 0 },
                   "resets_at": { "$ref": "#/$defs/Timestamp" },
                   "until": { "description": "account_held: when the hold ends (pick.md).", "$ref": "#/$defs/Timestamp" }
                 }
@@ -1810,7 +1823,6 @@
                   "approval_invalid",
                   "session_expired",
                   "op_id_conflict",
-                  "op_in_progress",
                   "op_id_expired",
                   "cursor_expired",
                   "input_busy",
@@ -2227,6 +2239,10 @@
         "gate_waits_until": {
           "description": "A reached ceiling or share waits for a command of the agent's own and stops the agent at this time at the latest (accounts.md 4.4). Present only while it waits, with the accounts feature.",
           "$ref": "#/$defs/Timestamp"
+        },
+        "limit_goes_on": {
+          "description": "For an agent stopped at its subscription limit, whether the core can try on its own. Absent until determined or without the limit_goes_on feature.",
+          "type": "boolean"
         },
         "background": { "$ref": "#/$defs/Background" },
         "accounts": {
@@ -4370,7 +4386,8 @@
       "type": "object",
       "properties": {
         "account_id": {"$ref": "#/$defs/Uuid7"},
-        "reason": {"description": "Null when the plan has an eligible launch on the subscription.", "type": ["string", "null"]},
+        "reason": {"description": "Null when the subscription is eligible or its catalogue is pending.", "type": ["string", "null"]},
+        "catalogue_pending": {"description": "The local Codex cache still needs a verified client version before eligibility can be decided.", "type": "boolean"},
         "charge_note": {"description": "The existing extra-charge explanation to show for a refused subscription, if any.", "enum": ["unchecked", "possible", "token", "payer_unseen", null]}
       },
       "required": ["account_id", "reason", "charge_note"],
@@ -4389,7 +4406,8 @@
         "skipped": {"type": "array", "items": {"type": "object", "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}, "reason": {"type": "string"}}, "required": ["account_id", "reason"], "additionalProperties": false}},
         "automatic_accounts": {"description": "Only for automatic_accounts: each subscription in the chosen plan and its automatic admission.", "type": "array", "items": {"$ref": "#/$defs/AccountPlanAutomaticAccount"}},
         "slowed_from": {"description": "Only with next null: slowing down is why the plan gives no account now. Computed for this answer, not read from a record.", "$ref": "#/$defs/AccountPlanSlowedFrom"},
-        "choice": {"description": "Only for the preview of a press.", "anyOf": [{"$ref": "#/$defs/AccountPlanRoleChoice"}, {"type": "null"}]}
+        "choice": {"description": "Only for the preview of a press.", "anyOf": [{"$ref": "#/$defs/AccountPlanRoleChoice"}, {"type": "null"}]},
+        "charge_check": {"description": "When the plan gives no account and only an overdue extra-charge answer stands in the way, the account the press checks. The preview itself makes no check.", "type": "object", "properties": {"account_id": {"$ref": "#/$defs/Uuid7"}}, "required": ["account_id"], "additionalProperties": false}
       },
       "required": ["outcome", "active", "next", "reason", "retry_at", "limits", "auto_move", "skipped"],
       "additionalProperties": false
@@ -4457,8 +4475,9 @@
       "properties": {
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "slowed", "model_overloaded", "unavailable"] },
-        "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out. slowed: when a start is possible there again, and the core tries the move again (accounts.md 5.3). Absent when no reset is known, when the project does not move its agents there, and once the core has tried. model_overloaded: when the core tries the move again (pick.md). Absent once it has. reading_unknown: the next try for an account whose kept reserve has ended and whose limits are still unread (accounts.md 5.3). With `unanswered`: when the core asks that account's client again. Absent otherwise.", "$ref": "#/$defs/Timestamp" },
+        "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out. slowed: when a start is possible there again, and the core tries the move again (accounts.md 5.3). Absent when no reset is known, when the project does not move its agents there, and once the core has tried. model_overloaded: when the core tries the move again (pick.md). Absent once it has. reading_unknown: the next try for an account whose kept reserve has ended and whose limits are still unread (accounts.md 5.3). With `unanswered`: when the core asks that account's client again. With `unread_since`: when it looks again. Absent otherwise.", "$ref": "#/$defs/Timestamp" },
         "unanswered": { "description": "reading_unknown: the account's client did not say who is signed in, so nobody was started there (accounts.md 5.3). With `until` the core asks it again then. Without it the core asks no more, and a person has to start the agent.", "type": "object", "required": ["client", "since"], "properties": { "client": { "$ref": "#/$defs/AccountClient" }, "since": { "description": "When the client was silent for the first time.", "$ref": "#/$defs/Timestamp" } } },
+        "unread_since": { "description": "reading_unknown: when the core first found the account without a reading after its kept reserve (accounts.md 5.3). With `until` it looks again then. Without it the core looks no more, and a person has to start the agent.", "$ref": "#/$defs/Timestamp" },
         "client_version": { "description": "reading_unknown: the installed Claude Code does not tell how much of the account's limit is left (accounts.md 5.3). too_old: older than the question. blocked: this version is not asked any more. The core tries the move again when another version is installed.", "enum": ["too_old", "blocked"] },
         "asked": { "description": "left_on_limit: the refusal of a person's move asked the account then. no_room: it answered in full and showed no room. no_answer: no whole answer came. Absent for a move that adehq makes.", "enum": ["no_room", "no_answer"] }
       }
@@ -6165,7 +6184,7 @@
       "report": { "$ref": "#/$defs/TaskReportRef" }, "by": { "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" } } },
     "TaskSameMaker": { "description": "The recorded exception that lets a reviewer of an author's maker count (tasks.md 5.2).", "type": "object", "required": ["id", "task_id", "reviewer_vendors", "author_vendors", "pool", "why", "by", "at"], "properties": {
       "id": { "$ref": "#/$defs/Uuid7" }, "task_id": { "$ref": "#/$defs/Uuid7" }, "reviewer_vendors": { "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true, "items": { "$ref": "#/$defs/TaskVendor" } }, "author_vendors": { "type": "array", "minItems": 1, "maxItems": 7, "uniqueItems": true, "items": { "$ref": "#/$defs/TaskVendor" } },
-      "pool": { "description": "Every account of another maker the core looked at, and why none could be used.", "type": "array", "maxItems": 100, "items": { "type": "object", "required": ["account_id", "client", "vendor", "reason", "until"], "properties": { "account_id": { "$ref": "#/$defs/Uuid7" }, "client": { "$ref": "#/$defs/AccountClient" }, "vendor": { "$ref": "#/$defs/TaskVendor" }, "reason": { "description": "Of account_unusable (accounts.md 4.4, 7), or one of the last two (tasks.md 5.2).", "enum": ["home_missing", "home_changed", "own_home", "signed_out", "expired", "client_not_installed", "runtime_unavailable", "ceiling_reached", "ceiling_unknown", "share_reached", "share_unknown", "overflow_maximum_exceeded", "overflow_maximum_unknown", "vendor_limit_reached", "vendor_limit_unknown", "account_held", "limit_reached", "needs_approval"] }, "until": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] } } } },
+      "pool": { "description": "Every account of another maker the core looked at, and why none could be used.", "type": "array", "maxItems": 100, "items": { "type": "object", "required": ["account_id", "client", "vendor", "reason", "until"], "properties": { "account_id": { "$ref": "#/$defs/Uuid7" }, "client": { "$ref": "#/$defs/AccountClient" }, "vendor": { "$ref": "#/$defs/TaskVendor" }, "reason": { "description": "Of account_unusable (accounts.md 4.4, 7), or one of the last two (tasks.md 5.2).", "enum": ["home_missing", "home_changed", "own_home", "signed_out", "expired", "client_not_installed", "runtime_unavailable", "ceiling_reached", "ceiling_unknown", "share_reached", "share_unknown", "overflow_maximum_exceeded", "overflow_maximum_unknown", "vendor_limit_reached", "vendor_limit_unknown", "account_held", "key_missing", "key_locked", "key_rejected", "key_spending_off", "key_removing", "key_route", "limit_reached", "needs_approval"] }, "until": { "oneOf": [{ "$ref": "#/$defs/Timestamp" }, { "type": "null" }] } } } },
       "why": { "$ref": "#/$defs/TaskText" }, "by": { "$ref": "#/$defs/TaskActor" }, "at": { "$ref": "#/$defs/Timestamp" } } },
     "TaskCiReceipt": { "description": "One check run on one exact commit, as GitHub reports it (tasks.md 5.3).", "type": "object", "required": ["id", "project_id", "head", "check", "check_id", "app", "status", "conclusion", "run", "runner", "accepted", "refused", "superseded_by", "read_at"], "properties": {
       "id": { "$ref": "#/$defs/Uuid7" }, "project_id": { "$ref": "#/$defs/Uuid7" }, "head": { "$ref": "#/$defs/CommitId" },

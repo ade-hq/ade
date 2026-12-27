@@ -8,10 +8,10 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, BufRead, BufReader, Write},
-    net::TcpListener,
+    net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
@@ -38,14 +38,14 @@ struct Vendor {
 
 impl Vendor {
     fn start(replies: Vec<(&str, u16)>) -> Self {
-        Self::serve(false, replies)
+        Self::serve(false, replies, None)
     }
 
     fn openai(replies: Vec<(&str, u16)>) -> Self {
-        Self::serve(true, replies)
+        Self::serve(true, replies, None)
     }
 
-    fn serve(openai: bool, replies: Vec<(&str, u16)>) -> Self {
+    fn serve(openai: bool, replies: Vec<(&str, u16)>, redirect: Option<SocketAddr>) -> Self {
         let (key_header, key_prefix, organization) = if openai {
             (
                 "authorization",
@@ -112,14 +112,27 @@ impl Vendor {
                         "200 OK",
                         r#"{"data":[{"type":"model","id":"test-model","display_name":"Test model","lifecycle":"active"}],"has_more":false}"#,
                     ),
+                    (429, _) => (
+                        "429 Too Many Requests",
+                        r#"{"error":{"type":"rate_limit_error"}}"#,
+                    ),
+                    (302, _) => ("302 Found", "{}"),
                     _ => (
                         "401 Unauthorized",
                         r#"{"error":{"type":"authentication_error"}}"#,
                     ),
                 };
+                let retry = if status == 429 {
+                    "Retry-After: 60\r\n"
+                } else {
+                    ""
+                };
+                let location = redirect.map_or_else(String::new, |address| {
+                    format!("Location: http://{address}/v1/models\r\n")
+                });
                 write!(
                     stream,
-                    "HTTP/1.1 {result}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{organization}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {result}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{organization}\r\n{retry}{location}Connection: close\r\n\r\n{body}",
                     body.len()
                 )
                 .unwrap();
@@ -194,6 +207,7 @@ fn synthetic_key() -> String {
 
 struct HoldDeletion {
     store: Arc<dyn SecretStore>,
+    partial_listing: bool,
     held: Mutex<Option<SecretKey>>,
     wait: Option<(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>)>,
     reads: AtomicUsize,
@@ -239,7 +253,9 @@ impl SecretStore for HoldDeletion {
     }
 
     fn list(&self, interaction: Interaction) -> Result<SecretList, PlatformError> {
-        self.store.list(interaction)
+        let mut list = self.store.list(interaction)?;
+        list.partial |= self.partial_listing && interaction == Interaction::Allowed;
+        Ok(list)
     }
 }
 
@@ -375,6 +391,7 @@ fn replacement_does_not_succeed_until_the_previous_entry_is_deleted() {
     let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
     let store = Arc::new(HoldDeletion {
         store: platform.secrets.clone(),
+        partial_listing: false,
         held: Mutex::new(None),
         wait: None,
         reads: AtomicUsize::new(0),
@@ -441,6 +458,193 @@ fn replacement_does_not_succeed_until_the_previous_entry_is_deleted() {
 }
 
 #[test]
+fn startup_finishes_a_pending_key_retirement() {
+    let root = tempfile::tempdir().unwrap();
+    let old = synthetic_key();
+    let replacement = synthetic_key();
+    let vendor = Vendor::start(vec![(&old, 200), (&replacement, 200), (&replacement, 200)]);
+    let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+    let held = Arc::new(HoldDeletion {
+        store: platform.secrets.clone(),
+        partial_listing: false,
+        held: Mutex::new(None),
+        wait: None,
+        reads: AtomicUsize::new(0),
+    });
+    platform.secrets = held.clone();
+    let (mut core, machine, mut stream) = serve(platform, machine, &vendor);
+    let (first, id) = add(&core, &mut *stream, &old);
+    let previous = SecretKey {
+        account: format!("account-key:{}:{first}", id.as_str().unwrap()),
+    };
+    *held.held.lock().unwrap() = Some(previous.clone());
+    let op = Uuid::now_v7();
+    let pending = write(
+        &core,
+        &mut *stream,
+        "account.key_replace",
+        op,
+        json!({"account_id": id, "key": replacement}),
+    );
+    assert_eq!(pending["error"]["code"], "op_in_progress");
+    assert_eq!(pending["error"]["admitted"], true);
+    core.stop(&mut *stream);
+    drop(core);
+    assert!(
+        held.get(&previous, Interaction::NotAllowed)
+            .unwrap()
+            .is_some()
+    );
+
+    let (mut restarted, machine, mut stream) = serve(machine.another_instance(), machine, &vendor);
+    let receipt = restarted.request(&mut *stream, 3, "operation.get", json!({"op_id": op}));
+    assert_eq!(receipt["result"]["operation"]["state"], "succeeded");
+    assert!(
+        machine
+            .another_instance()
+            .secrets
+            .get(&previous, Interaction::NotAllowed)
+            .unwrap()
+            .is_none()
+    );
+    let checked = restarted.request(
+        &mut *stream,
+        4,
+        "account.key_check",
+        json!({"account_id": id}),
+    );
+    assert_eq!(checked["result"]["payer"], "key");
+    assert_eq!(machine.prompts_shown(), 0);
+    restarted.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn startup_removes_a_stage_written_before_the_replacement_commit() {
+    let root = tempfile::tempdir().unwrap();
+    let old = synthetic_key();
+    let vendor = Vendor::start(vec![(&old, 200), (&old, 200)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let (first, id) = add(&core, &mut *stream, &old);
+    let database = core.client.paths.dirs().state.join("ade.sqlite3");
+    core.stop(&mut *stream);
+    drop(core);
+
+    // Recreate the persisted state immediately after the staged write, before selecting it.
+    let op = Uuid::now_v7();
+    let db = rusqlite::Connection::open(database).unwrap();
+    db.execute(
+        "INSERT INTO operations (op_id, op, args_hash, target_kind, target_id, scope,
+            principal, state, trees, core_instance, created_at, updated_at)
+         SELECT ?1, 'account.key_replace', args_hash, target_kind, target_id, scope,
+            principal, 'running', trees, core_instance, created_at, updated_at
+         FROM operations WHERE op_id = ?2",
+        [op.to_string(), first.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    let staged = SecretKey {
+        account: format!("account-key:{}:{op}", id.as_str().unwrap()),
+    };
+    let secrets = machine.another_instance().secrets;
+    secrets
+        .set(
+            &staged,
+            "Stand-in stage",
+            &SecretValue::new(synthetic_key().into_bytes()).unwrap(),
+            Interaction::NotAllowed,
+        )
+        .unwrap();
+
+    let (mut restarted, _, mut stream) = serve(machine.another_instance(), machine, &vendor);
+    let receipt = restarted.request(&mut *stream, 3, "operation.get", json!({"op_id": op}));
+    assert_eq!(receipt["result"]["operation"]["state"], "failed");
+    assert_eq!(
+        receipt["result"]["operation"]["error"]["code"],
+        "interrupted"
+    );
+    assert!(
+        secrets
+            .get(&staged, Interaction::NotAllowed)
+            .unwrap()
+            .is_none()
+    );
+    let checked = restarted.request(
+        &mut *stream,
+        4,
+        "account.key_check",
+        json!({"account_id": id}),
+    );
+    assert_eq!(checked["result"]["payer"], "key");
+    restarted.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn startup_cleans_a_known_leftover_and_keeps_an_unrecorded_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let old = synthetic_key();
+    let replacement = synthetic_key();
+    let vendor = Vendor::start(vec![(&old, 200), (&replacement, 200)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let (first, id) = add(&core, &mut *stream, &old);
+    let op = Uuid::now_v7();
+    let replaced = write(
+        &core,
+        &mut *stream,
+        "account.key_replace",
+        op,
+        json!({"account_id": id, "key": replacement}),
+    );
+    assert_eq!(replaced["ok"], true);
+    core.stop(&mut *stream);
+    drop(core);
+
+    let id = id.as_str().unwrap();
+    let leftover = SecretKey {
+        account: format!("account-key:{id}:{first}"),
+    };
+    let selected = SecretKey {
+        account: format!("account-key:{id}:{op}"),
+    };
+    let unknown = SecretKey {
+        account: format!("account-key:{id}:{}", Uuid::now_v7()),
+    };
+    let secrets = machine.another_instance().secrets;
+    for (entry, value) in [(&leftover, old), (&unknown, synthetic_key())] {
+        secrets
+            .set(
+                entry,
+                "Stand-in stage",
+                &SecretValue::new(value.into_bytes()).unwrap(),
+                Interaction::NotAllowed,
+            )
+            .unwrap();
+    }
+    let (mut restarted, _, mut stream) = serve(machine.another_instance(), machine, &vendor);
+    assert!(
+        secrets
+            .get(&leftover, Interaction::NotAllowed)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        secrets
+            .get(&unknown, Interaction::NotAllowed)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        secrets
+            .get(&selected, Interaction::NotAllowed)
+            .unwrap()
+            .is_some()
+    );
+    restarted.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
 fn a_waiting_key_store_leaves_the_project_list_available() {
     let root = tempfile::tempdir().unwrap();
     let stand_in = synthetic_key();
@@ -450,6 +654,7 @@ fn a_waiting_key_store_leaves_the_project_list_available() {
     let (resume, release) = mpsc::channel();
     let store = Arc::new(HoldDeletion {
         store: platform.secrets.clone(),
+        partial_listing: false,
         held: Mutex::new(None),
         wait: Some((entered, Mutex::new(release))),
         reads: AtomicUsize::new(0),
@@ -489,6 +694,20 @@ fn a_waiting_key_store_leaves_the_project_list_available() {
 
 #[derive(Clone, Default)]
 struct WireLog(Arc<Mutex<Vec<u8>>>);
+
+fn traced_wire() -> &'static WireLog {
+    static LOG: OnceLock<WireLog> = OnceLock::new();
+    LOG.get_or_init(|| {
+        let log = WireLog::default();
+        let writer = log.clone();
+        tracing::subscriber::set_global_default(ade_core::log::subscriber(
+            LevelFilter::TRACE,
+            move || writer.clone(),
+        ))
+        .unwrap();
+        log
+    })
+}
 
 impl Write for WireLog {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -581,13 +800,7 @@ fn a_declined_key_check_recovers_on_restart_without_changing_the_last_vendor_rea
 
 #[test]
 fn a_cancelled_save_leaves_no_submitted_key_and_the_previous_key_still_works() {
-    let log = WireLog::default();
-    let writer = log.clone();
-    tracing::subscriber::set_global_default(ade_core::log::subscriber(
-        LevelFilter::TRACE,
-        move || writer.clone(),
-    ))
-    .unwrap();
+    let log = traced_wire();
     let root = tempfile::tempdir().unwrap();
     let old = synthetic_key();
     let new_account = synthetic_key();
@@ -682,10 +895,22 @@ fn a_cancelled_delete_keeps_the_account_and_its_key() {
     let root = tempfile::tempdir().unwrap();
     let stand_in = synthetic_key();
     let vendor = Vendor::start(vec![(&stand_in, 200)]);
-    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
+    let store = Arc::new(HoldDeletion {
+        store: platform.secrets.clone(),
+        partial_listing: true,
+        held: Mutex::new(None),
+        wait: None,
+        reads: AtomicUsize::new(0),
+    });
+    platform.secrets = store.clone();
+    let (mut core, _, mut stream) = serve(platform, machine, &vendor);
     let (op, id) = add(&core, &mut *stream, &stand_in);
-    machine.set_faults(|faults| faults.secrets.prompt = PromptAnswer::Dismiss);
-    machine.lock_secrets(true);
+    let slot = SecretKey {
+        account: format!("account-key:{}:{op}", id.as_str().unwrap()),
+    };
+    let database = core.client.paths.dirs().state.join("ade.sqlite3");
+    let db = rusqlite::Connection::open(database).unwrap();
     for operation in ["account.key_remove", "account.remove"] {
         let refused = write(
             &core,
@@ -693,6 +918,13 @@ fn a_cancelled_delete_keeps_the_account_and_its_key() {
             operation,
             Uuid::now_v7(),
             json!({"account_id": id}),
+        );
+        assert!(
+            store
+                .get(&slot, Interaction::NotAllowed)
+                .unwrap()
+                .is_some_and(|key| key.expose() == stand_in.as_bytes()),
+            "a partial listing must leave the selected key in the store"
         );
         assert_eq!(refused["error"]["details"]["reason"], "store_locked");
         let list = core.request(
@@ -705,19 +937,11 @@ fn a_cancelled_delete_keeps_the_account_and_its_key() {
             list["result"]["accounts"][0]["id"], id,
             "a cancelled deletion must keep the account"
         );
+        let state: String = db.query_row("SELECT json_extract(key_binding, '$.key.state') FROM accounts WHERE id = ?1 AND removed_at IS NULL", [id.as_str().unwrap()], |row| row.get(0)).unwrap();
+        assert_eq!(state, "stored");
+        assert_eq!(list["result"]["accounts"][0]["key"]["state"], "stored");
     }
-    machine.lock_secrets(false);
-    let slot = SecretKey {
-        account: format!("account-key:{}:{op}", id.as_str().unwrap()),
-    };
-    assert!(
-        machine
-            .another_instance()
-            .secrets
-            .get(&slot, Interaction::NotAllowed)
-            .unwrap()
-            .is_some()
-    );
+    drop(db);
     core.stop(&mut *stream);
     vendor.finish();
 }
@@ -825,6 +1049,7 @@ fn a_locked_store_is_asked_once_on_startup_for_all_owned_keys() {
     let mut platform = machine.another_instance();
     let store = Arc::new(HoldDeletion {
         store: platform.secrets.clone(),
+        partial_listing: false,
         held: Mutex::new(None),
         wait: None,
         reads: AtomicUsize::new(0),
@@ -954,7 +1179,13 @@ fn a_migrated_store_and_its_backups_and_wal_hold_only_the_key_reference() {
     let state = database.parent().unwrap();
 
     let stand_in = synthetic_key();
-    let vendor = Vendor::start(vec![(&stand_in, 200)]);
+    let unrelated = synthetic_key();
+    let replacement = synthetic_key();
+    let vendor = Vendor::start(vec![
+        (&stand_in, 200),
+        (&unrelated, 200),
+        (&replacement, 200),
+    ]);
     let (mut core, machine, mut stream) = start(root.path(), &vendor);
     let reader = rusqlite::Connection::open(&database).unwrap();
     reader
@@ -985,6 +1216,29 @@ fn a_migrated_store_and_its_backups_and_wal_hold_only_the_key_reference() {
         serde_json::from_str::<Value>(&binding).unwrap()["slot"],
         json!(op)
     );
+    let (unrelated_op, unrelated_id) = add(&core, &mut *stream, &unrelated);
+    let replaced = write(
+        &core,
+        &mut *stream,
+        "account.key_replace",
+        Uuid::now_v7(),
+        json!({"account_id": id, "key": replacement}),
+    );
+    assert_eq!(replaced["ok"], true);
+    let unrelated_slot = SecretKey {
+        account: format!(
+            "account-key:{}:{unrelated_op}",
+            unrelated_id.as_str().unwrap()
+        ),
+    };
+    assert!(
+        machine
+            .another_instance()
+            .secrets
+            .get(&unrelated_slot, Interaction::NotAllowed)
+            .unwrap()
+            .is_some_and(|key| key.expose() == unrelated.as_bytes())
+    );
 
     let backups: Vec<_> = fs::read_dir(state.join("backups"))
         .unwrap()
@@ -1003,13 +1257,15 @@ fn a_migrated_store_and_its_backups_and_wal_hold_only_the_key_reference() {
     );
     for path in [&database, &wal].into_iter().chain(backups.iter()) {
         let bytes = fs::read(path).unwrap();
-        assert!(
-            !bytes
-                .windows(stand_in.len())
-                .any(|part| part == stand_in.as_bytes()),
-            "stand-in key found in {}",
-            path.display()
-        );
+        for stand_in in [&stand_in, &replacement, &unrelated] {
+            assert!(
+                !bytes
+                    .windows(stand_in.len())
+                    .any(|part| part == stand_in.as_bytes()),
+                "stand-in key found in {}",
+                path.display()
+            );
+        }
     }
     drop(connection);
     drop(reader);
@@ -1058,6 +1314,167 @@ fn a_key_is_checked_stored_and_refused_before_a_limit() {
 }
 
 #[test]
+fn a_vendor_redirect_never_reaches_the_other_address() {
+    for (openai, client) in [(false, "claude_code"), (true, "codex")] {
+        let root = tempfile::tempdir().unwrap();
+        let destination = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        destination.set_nonblocking(true).unwrap();
+        let key = synthetic_key();
+        let vendor = Vendor::serve(
+            openai,
+            vec![(&key, 302)],
+            Some(destination.local_addr().unwrap()),
+        );
+        let (mut core, _, mut stream) = start(root.path(), &vendor);
+        let response = write(
+            &core,
+            &mut *stream,
+            "account.key_add",
+            Uuid::now_v7(),
+            json!({"client": client, "key": key}),
+        );
+        let unseen = destination
+            .accept()
+            .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock);
+        assert!(unseen, "the linked-key check followed a vendor redirect");
+        assert_eq!(response["error"]["details"]["reason"], "vendor_silent");
+        core.stop(&mut *stream);
+        vendor.finish();
+    }
+}
+
+#[test]
+fn a_paired_phone_on_plain_lan_cannot_submit_a_key() {
+    use tungstenite::{
+        Message, client,
+        client::IntoClientRequest,
+        http::{HeaderValue, header},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let original = synthetic_key();
+    let submitted = synthetic_key();
+    let vendor = Vendor::start(vec![(&original, 200)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let (op, id) = add(&core, &mut *stream, &original);
+    let address = (0..5)
+        .find_map(|attempt| {
+            let free = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let address = free.local_addr().unwrap();
+            drop(free);
+            let status = core.request(
+                &mut *stream,
+                10 + attempt,
+                "lan.configure",
+                json!({"enabled": true, "port": address.port()}),
+            );
+            assert_eq!(status["ok"], true);
+            if status["result"]["state"] == "listening" {
+                return Some(address);
+            }
+            assert_eq!(status["result"]["failure"], "port_in_use");
+            None
+        })
+        .expect("the LAN listener should start");
+    let code = core.request(&mut *stream, 15, "lan.pairing_code", json!({}));
+    let connect = |auth| {
+        let bound = Duration::from_secs(4);
+        let stream = TcpStream::connect_timeout(&address, bound).unwrap();
+        stream.set_read_timeout(Some(bound)).unwrap();
+        stream.set_write_timeout(Some(bound)).unwrap();
+        let mut request = format!("ws://{address}/core")
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            header::ORIGIN,
+            HeaderValue::from_str(&format!("http://{address}")).unwrap(),
+        );
+        request.headers_mut().insert(
+            header::SEC_WEBSOCKET_PROTOCOL,
+            HeaderValue::from_static("ade-core.1"),
+        );
+        let mut socket = client(request, stream)
+            .expect("the phone upgraded to WebSocket")
+            .0;
+        let hello = json!({"t":"hello","protocol":{"versions":[1]},"client":{"name":"phone-fixture","version":"1"},"features":["accounts"],"auth":auth});
+        socket
+            .send(Message::Text(hello.to_string().into()))
+            .unwrap();
+        let welcome: Value =
+            serde_json::from_str(socket.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(welcome["t"], "welcome");
+        (socket, welcome)
+    };
+    let (mut pairing, _) = connect(json!({"scheme": "phone-pairing"}));
+    pairing.send(Message::Text(json!({"t":"req","id":1,"op":"device.pair","args":{"code":code["result"]["code"],"name":"Fixture phone"}}).to_string().into())).unwrap();
+    let paired: Value = serde_json::from_str(pairing.read().unwrap().to_text().unwrap()).unwrap();
+    let proof = paired["result"]["token"]
+        .as_str()
+        .expect("the device paired");
+    let (mut phone, welcome) = connect(json!({"scheme":"phone-session","proof":proof}));
+    assert_eq!(welcome["principal"]["via"], "phone-session");
+    for (request, operation, args) in [
+        (
+            1,
+            "account.key_add",
+            json!({"client": "claude_code", "key": submitted}),
+        ),
+        (
+            2,
+            "account.key_replace",
+            json!({"account_id": id, "key": submitted}),
+        ),
+    ] {
+        phone
+            .send(Message::Text(
+                json!({"t":"req","id":request,"op":operation,"op_id":Uuid::now_v7(),"args":args})
+                    .to_string()
+                    .into(),
+            ))
+            .unwrap();
+        let refused: Value =
+            serde_json::from_str(phone.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(refused["error"]["details"]["reason"], "insecure_channel");
+    }
+    let store = machine.another_instance().secrets;
+    let selected = SecretKey {
+        account: format!("account-key:{}:{op}", id.as_str().unwrap()),
+    };
+    let entries: Vec<_> = store
+        .list(Interaction::NotAllowed)
+        .unwrap()
+        .keys
+        .into_iter()
+        .filter(|entry| entry.account.starts_with("account-key:"))
+        .collect();
+    assert_eq!(entries, [selected]);
+    drop((phone, pairing));
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn a_successful_key_save_leaves_no_key_fragment_in_the_log() {
+    let log = traced_wire();
+    let root = tempfile::tempdir().unwrap();
+    let stand_in = synthetic_key();
+    let vendor = Vendor::start(vec![(&stand_in, 200)]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+    let _ = add(&core, &mut *stream, &stand_in);
+    core.stop(&mut *stream);
+    vendor.finish();
+
+    let bytes = log.0.lock().unwrap();
+    assert!(!bytes.is_empty());
+    for fragment in stand_in.as_bytes()[stand_in.len() - 20..].windows(12) {
+        assert!(
+            !bytes.windows(fragment.len()).any(|part| part == fragment),
+            "a key fragment reached the log"
+        );
+    }
+}
+
+#[test]
 fn an_openai_key_shows_its_organization_and_cannot_start_without_a_limit() {
     let root = tempfile::tempdir().unwrap();
     let key = synthetic_key();
@@ -1088,6 +1505,88 @@ fn an_openai_key_shows_its_organization_and_cannot_start_without_a_limit() {
     );
     assert_eq!(refused["error"]["code"], "account_unusable");
     assert_eq!(refused["error"]["details"]["reason"], "key_spending_off");
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn key_model_lists_only_ask_when_refreshed_and_drop_a_revoked_key() {
+    let root = tempfile::tempdir().unwrap();
+    let key = synthetic_key();
+    let vendor = Vendor::start(vec![(&key, 200), (&key, 429), (&key, 401)]);
+    let (mut core, machine, mut stream) = start(root.path(), &vendor);
+    let (_, id) = add(&core, &mut *stream, &key);
+    core.stop(&mut *stream);
+    drop(core);
+    machine.lock_secrets(true);
+    let (mut core, machine, mut stream) = serve(machine.another_instance(), machine, &vendor);
+    for (request, operation) in [
+        (3, "account.model_options"),
+        (4, "account.model_options_refresh"),
+    ] {
+        let mut args = json!({"client": "claude_code", "account_id": id});
+        if request == 4 {
+            args["mode"] = json!("if_stale");
+        }
+        let list = core.request(&mut *stream, request, operation, args);
+        assert_eq!(list["result"]["catalog"]["status"], "unavailable");
+        assert_eq!(list["result"]["models"], json!([]));
+    }
+    assert_eq!(machine.prompts_shown(), 0);
+    machine.lock_secrets(false);
+    let args = json!({"client": "claude_code", "account_id": id, "mode": "force"});
+    for request in [5, 6] {
+        let list = core.request(
+            &mut *stream,
+            request,
+            "account.model_options_refresh",
+            args.clone(),
+        );
+        assert_eq!(list["result"]["catalog"]["error"], "rate_limited");
+        assert_eq!(list["result"]["refresh_throttled"], true);
+    }
+    let check = core.request(
+        &mut *stream,
+        7,
+        "account.key_check",
+        json!({"account_id": id}),
+    );
+    assert_eq!(check["error"]["details"]["reason"], "rejected");
+    let list = core.request(
+        &mut *stream,
+        8,
+        "account.model_options",
+        json!({"client": "claude_code", "account_id": id}),
+    );
+    assert_eq!(list["result"]["models"], json!([]));
+    assert_eq!(list["result"]["catalog"]["refreshable"], false);
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
+fn a_valid_openai_key_reports_the_missing_codex_catalogue() {
+    let root = tempfile::tempdir().unwrap();
+    let key = synthetic_key();
+    let vendor = Vendor::openai(vec![(&key, 200)]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+    let added = write(
+        &core,
+        &mut *stream,
+        "account.key_add",
+        Uuid::now_v7(),
+        json!({"client": "codex", "key": key}),
+    );
+    assert_eq!(added["result"]["payer"], "key");
+    assert_eq!(added["result"]["models_error"], "unsupported");
+    let list = core.request(
+        &mut *stream,
+        3,
+        "account.model_options",
+        json!({"client": "codex", "account_id": added["result"]["account"]["id"]}),
+    );
+    assert_eq!(list["result"]["catalog"]["status"], "unavailable");
+    assert_eq!(list["result"]["catalog"]["error"], "unsupported");
     core.stop(&mut *stream);
     vendor.finish();
 }
@@ -1197,9 +1696,12 @@ fn codex_key_models_are_in_both_the_vendor_and_installed_catalogues() {
     let vendor = Vendor::openai(vec![(&stand_in, 200)]);
     let (mut platform, machine) = platform(FakeConfig::new(root.path())).unwrap();
     fs::create_dir_all(platform.paths.home()).unwrap();
-    let program = root
-        .path()
-        .join(if cfg!(windows) { "codex.exe" } else { "codex" });
+    let filename = if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        "codex.exe"
+    } else {
+        "codex"
+    };
+    let program = root.path().join(filename);
     fs::write(&program, "fixture executable").unwrap();
     platform.shells = Arc::new(CodexOnPath {
         delegate: platform.shells.clone(),

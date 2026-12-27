@@ -108,14 +108,14 @@ test.each(["en", "ru"] as const)(
     const isoYesterday = yesterday.toISOString();
     const words = strings.accounts.extraCharges;
     const prefix = locale === "en" ? "Checked" : "Проверено";
-    const preposition = locale === "en" ? "at" : "в";
+    const preposition = locale === "en" ? "at " : "в\u00a0";
     for (const line of [
       words.checked,
       words.checkedEnabled,
       words.creditsMayBeSpent,
     ]) {
       expect(line(isoToday)).toContain(
-        `${prefix} ${preposition} ${strings.usage.moment(isoToday)}.`,
+        `${prefix} ${preposition}${strings.usage.moment(isoToday)}.`,
       );
       expect(line(isoYesterday)).toContain(
         `${prefix} ${strings.usage.moment(isoYesterday)}.`,

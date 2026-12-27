@@ -6,7 +6,7 @@ use std::{
 };
 
 use ade_core::wire::{
-    DecodeError, RequestDecoder, accounts, agents,
+    DecodeError, RequestDecoder, account_keys, accounts, agents,
     common::ErrorCode,
     control,
     envelope::{Failure, Frame, Success},
@@ -345,7 +345,15 @@ fn response(example: &Example) -> Value {
         "accounts.schema.json#/$defs/register_response" => {
             round_trip::<Success<accounts::RegisterResult>>(example)
         }
-        "accounts.schema.json#/$defs/create_response" => {
+        "accounts.schema.json#/$defs/key_add_response"
+        | "accounts.schema.json#/$defs/key_replace_response" => {
+            round_trip::<Success<account_keys::KeyAdded>>(example)
+        }
+        "accounts.schema.json#/$defs/key_check_response" => {
+            round_trip::<Success<account_keys::KeyChecked>>(example)
+        }
+        "accounts.schema.json#/$defs/create_response"
+        | "accounts.schema.json#/$defs/key_remove_response" => {
             round_trip::<Success<accounts::AccountResult>>(example)
         }
         "accounts.schema.json#/$defs/update_response" => {
@@ -803,6 +811,14 @@ fn strict_ref(example: &Example) -> Option<&str> {
     }
 }
 
+fn submitted_key_request(example: &Example) -> bool {
+    matches!(
+        example.reference.as_str(),
+        "accounts.schema.json#/$defs/key_add_request"
+            | "accounts.schema.json#/$defs/key_replace_request"
+    )
+}
+
 fn remove_extensions(example: &Example) -> Value {
     let mut expected = example.message.clone();
     // The fixtures below deliberately demonstrate accepting fields from a
@@ -832,6 +848,15 @@ fn remove_extensions(example: &Example) -> Value {
         }
         _ => {}
     }
+    if submitted_key_request(example) {
+        assert!(
+            expected["args"]
+                .as_object_mut()
+                .unwrap()
+                .remove("key")
+                .is_some()
+        );
+    }
     expected
 }
 
@@ -855,6 +880,9 @@ fn check_optional_args(
                 example.name
             )
         });
+        if submitted_key_request(example) {
+            shortened["args"].as_object_mut().unwrap().remove("key");
+        }
         assert_eq!(
             serde_json::to_value(request).unwrap(),
             shortened,
@@ -963,7 +991,32 @@ fn core_ipc_conformance() {
                 "{} changed during typed round-trip",
                 example.name
             );
-            open_registry.assert_valid(schema, &encoded, &format!("{} encoded", example.name));
+            if submitted_key_request(example) {
+                let key = example.message["args"]["key"].as_str().unwrap();
+                assert!(
+                    !encoded.to_string().contains(key),
+                    "{} encoded the submitted key",
+                    example.name
+                );
+                assert!(
+                    !format!(
+                        "{:?}",
+                        decode_example(&decoder, example, example.message.clone()).unwrap()
+                    )
+                    .contains(key),
+                    "{} exposed the submitted key in Debug",
+                    example.name
+                );
+                let mut on_wire = encoded.clone();
+                on_wire["args"]["key"] = json!(key);
+                open_registry.assert_valid(
+                    schema,
+                    &on_wire,
+                    &format!("{} encoded arguments", example.name),
+                );
+            } else {
+                open_registry.assert_valid(schema, &encoded, &format!("{} encoded", example.name));
+            }
             if example.reference.ends_with("_request") {
                 optional_variants += check_optional_args(example, &open_registry, schema, &decoder);
             }

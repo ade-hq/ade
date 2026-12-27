@@ -72,6 +72,7 @@ const readingReason = (reason: unknown) =>
 
 export function previewChargeAccounts(preview: LaunchPreview) {
   return [
+    ...(preview.charge_check ? [preview.charge_check.account_id] : []),
     ...(preview.choice?.applies ? [preview.choice.account_id] : []),
     ...(preview.next ? [preview.next.account_id] : []),
     ...(preview.skipped ?? [])
@@ -93,6 +94,9 @@ export function pressChargeAccount(
     preview.reason === "capacity_block"
   )
     return;
+  const chargeCheck = preview.charge_check;
+  if (chargeCheck)
+    return accounts?.find(({ id }) => id === chargeCheck.account_id);
   const now = Date.now();
   if (preview.next) {
     return accounts?.find(
@@ -122,23 +126,57 @@ export function pressChargeAccount(
 }
 
 /** The label is transient, including if the actual launch takes longer after the check. */
-export function createChargeProgress(busy: () => boolean) {
-  const [checking, setChecking] = createSignal(false);
+export function createChargeProgress(
+  busy: () => boolean,
+  track: (active: () => boolean) => void,
+  accounts?: () => AccountActions | null,
+) {
+  const [checking, setChecking] = createSignal<
+    true | { accountId: string; checkedAt: number }
+  >();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const clear = () => {
     clearTimeout(timer);
-    setChecking(false);
+    setChecking(undefined);
   };
   createEffect(busy, (working) => {
     if (!working) clear();
   });
-  onCleanup(() => clearTimeout(timer));
+  createEffect(
+    () => {
+      const press = checking();
+      if (!press || press === true) return false;
+      const account = accounts?.()
+        ?.list()
+        .find(({ id }) => id === press.accountId);
+      const answer = account?.extra_charges?.last_known;
+      return (
+        account?.overage === "none" &&
+        answer?.overage === "none" &&
+        !answer.check_failed &&
+        checkedAt(account) > press.checkedAt
+      );
+    },
+    (confirmed) => {
+      if (confirmed) clear();
+    },
+  );
+  onCleanup(clear);
+  const active = () => busy() && Boolean(checking());
   return {
-    active: () => busy() && checking(),
-    begin(needed: boolean) {
+    active,
+    begin(needed: boolean, account?: Common_Account) {
       clear();
       if (!needed) return;
-      setChecking(true);
+      setChecking(
+        account
+          ? {
+              accountId: account.id,
+              checkedAt: checkedAt(account) || -Infinity,
+            }
+          : true,
+      );
+      track(active);
       timer = setTimeout(clear, PRESS_WAIT_MS);
     },
   };
