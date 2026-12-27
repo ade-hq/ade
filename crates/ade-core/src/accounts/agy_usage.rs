@@ -101,6 +101,10 @@ pub(crate) struct LaunchVersion {
 }
 
 impl LaunchVersion {
+    pub(super) fn supports_subscription_proof(&self) -> bool {
+        antigravity::supported(Some(self.version.trim_start_matches('v')))
+    }
+
     pub(crate) fn for_program(&self, platform: &Platform, program: &Path) -> Option<String> {
         let program = platform.paths.canonicalize(program).ok()?;
         let path = program.as_path();
@@ -142,6 +146,13 @@ impl Proof {
 /// The command runs from an empty directory, in the base environment minus the variables
 /// that send the CLI to a key or to Cloud credentials (accounts.md 1.7): it is the Google
 /// sign-in that is being asked.
+#[derive(Default)]
+pub(super) struct LaunchInspection {
+    pub proof: Option<Proof>,
+    pub version: Option<LaunchVersion>,
+    pub unanswered: bool,
+}
+
 pub(super) fn read_for_check(
     platform: &Platform,
     row: &AccountRecord,

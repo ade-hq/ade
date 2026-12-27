@@ -14,10 +14,7 @@ pub(crate) mod window_close;
 use ade_platform::{HostOs, Platform};
 use std::sync::MutexGuard;
 
-use crate::accounts::{
-    agy_usage::LaunchVersion,
-    billing_route::{self, AntigravityReading, AntigravityRefusal},
-};
+use crate::accounts::billing_route::{self, AntigravityRefusal};
 use crate::agents::opencode::local;
 use crate::control::approvals::{Checked, Request as ApprovalRequest};
 #[path = "roles_approval.rs"]
@@ -152,19 +149,65 @@ impl StartAttempt {
     }
 }
 
-struct NamedAntigravity {
-    account: crate::store::AccountRecord,
-    version: Option<LaunchVersion>,
-    reading: std::result::Result<AntigravityReading, AntigravityRefusal>,
+fn selected_antigravity(
+    store: &Store,
+    selection: &ResolveArgs,
+) -> Result<Option<crate::store::AccountRecord>> {
+    if selection.client != AccountClient::Antigravity {
+        return Ok(None);
+    }
+    let (account, _) = match crate::accounts::select(store, selection) {
+        Ok(account) => account,
+        Err(cause) if cause.code == ErrorCode::NoAccount => return Ok(None),
+        Err(cause) => return Err(cause),
+    };
+    store.account(&account).map_err(store_failure)
 }
 
-impl NamedAntigravity {
-    fn payer(self, service: &Service, launch: &mut RoleLaunch) -> Result<PayerAsked> {
+#[derive(Clone, Copy)]
+pub(super) enum PayerApproval {
+    NamedStart,
+    SilentDispatch,
+    None,
+}
+
+pub(super) struct AntigravityPreflight {
+    account: crate::store::AccountRecord,
+    answer: billing_route::LaunchAnswer,
+}
+
+impl AntigravityPreflight {
+    pub(super) fn read(
+        service: &Service,
+        account: Option<crate::store::AccountRecord>,
+    ) -> Result<Option<Self>> {
+        let Some(mut account) = account.filter(|row| {
+            row.account.client == AccountClient::Antigravity && !row.account.has_no_plan()
+        }) else {
+            return Ok(None);
+        };
+        let answer = billing_route::read_launch_antigravity(service, &mut account)?;
+        Ok(Some(Self { account, answer }))
+    }
+
+    pub(super) fn launch_read(&self) -> LaunchRead<'_> {
+        LaunchRead::NamedAntigravity {
+            account: &self.account.account.id,
+            version: self.answer.version.as_ref(),
+        }
+    }
+
+    pub(super) fn payer(
+        self,
+        service: &Service,
+        launch: &mut RoleLaunch,
+        approval: PayerApproval,
+    ) -> Result<PayerAsked> {
         let id = &self.account.account.id;
         if launch.account.as_ref().map(|binding| &binding.account_id) != Some(id) {
             return Err(super::managed_plan::changed());
         }
-        let proof = self.reading.and_then(|reading| {
+        let proof = self.answer.reading.and_then(|reading| {
             billing_route::pin_antigravity_subscription(
                 service,
                 &self.account,
@@ -174,14 +217,23 @@ impl NamedAntigravity {
         });
         match proof {
             Ok(()) => {
-                launch.named_antigravity_pin = true;
+                launch.named_antigravity_pin = matches!(approval, PayerApproval::NamedStart);
                 Ok(PayerAsked::ELSEWHERE)
             }
-            Err(AntigravityRefusal::Key) => Ok(PayerAsked::ELSEWHERE),
+            Err(AntigravityRefusal::Key) if matches!(approval, PayerApproval::NamedStart) => {
+                Ok(PayerAsked::ELSEWHERE)
+            }
             Err(cause @ (AntigravityRefusal::Limit | AntigravityRefusal::Ceiling)) => {
                 Err(cause.error(id))
             }
-            Err(_) => Ok(PayerAsked::AntigravityUnanswered),
+            Err(_)
+                if matches!(approval, PayerApproval::NamedStart)
+                    || (self.answer.unanswered
+                        && matches!(approval, PayerApproval::SilentDispatch)) =>
+            {
+                Ok(PayerAsked::AntigravityUnanswered)
+            }
+            Err(cause) => Err(cause.error(id)),
         }
     }
 }
@@ -250,37 +302,6 @@ impl RoleLaunch {
         };
         let on = (self.role.project_id.as_str(), account);
         route::ask_payer(service, store, asks, on, self.row.cwd_canonical.as_path())
-    }
-
-    pub(super) fn pin_antigravity_resume(
-        &mut self,
-        service: &Service,
-        shared: &SharedStore,
-    ) -> Result<()> {
-        let Some(binding) = self.account.as_ref().filter(|binding| {
-            binding.client == AccountClient::Antigravity && self.plan.antigravity_pin.is_none()
-        }) else {
-            return Ok(());
-        };
-        let id = &binding.account_id;
-        let account = shared
-            .lock()
-            .expect("store poisoned")
-            .account(id)
-            .map_err(store_failure)?
-            .ok_or_else(|| not_found("account", id))?;
-        if let Some(refusal) = crate::accounts::moves::metered_refusal(&account) {
-            return Err(refusal);
-        }
-        crate::accounts::billing_route::pin_antigravity_subscription(
-            service,
-            &account,
-            &mut self.plan,
-            None,
-        )
-        .map_err(|cause| cause.error(id))?;
-        self.non_metered = true;
-        Ok(())
     }
 
     fn refuse_metered(&self, store: &Store) -> Result<()> {
@@ -378,37 +399,6 @@ impl RoleLaunch {
         self.approve_replacement(service, store, approval)?;
         Ok(())
     }
-}
-
-// An explicit start can use an approval the person already gave for this role or
-// named account. Resuming automatically needs a fresh proof even on the same account.
-fn antigravity_start_was_chosen(
-    store: &Store,
-    role: &AdapterRole,
-    binding: &AccountBinding,
-    mode: AdapterSessionMode,
-    approval: Option<&LaunchApproval>,
-) -> Result<bool> {
-    if mode != AdapterSessionMode::New {
-        return Ok(false);
-    }
-    if store
-        .role_choice(&role.id)
-        .map_err(store_failure)?
-        .is_some_and(|(client, id)| client == binding.client && id == binding.account_id)
-    {
-        return Ok(true);
-    }
-    let named = approval
-        .and_then(|approval| approval.selection.as_ref())
-        .and_then(|selection| selection.account_id.as_deref())
-        == Some(binding.account_id.as_str());
-    Ok(named
-        && store
-            .control_consents(&role.project_id)
-            .map_err(store_failure)?
-            .iter()
-            .any(|consent| consent.account_id == binding.account_id && consent.in_force))
 }
 
 pub(super) struct TaskStart {
@@ -1533,14 +1523,12 @@ impl Manager {
             }
         }
         // The vendor read must finish before the project, repository or tab is locked.
-        let named_antigravity = if client == AccountClient::Antigravity
-            && chosen.is_none()
-            && unchecked.is_none()
+        let antigravity = if client == AccountClient::Antigravity
+            && managed_plan.is_none()
             && args.local.is_none()
             && !resumes_plain
             && args.resume_past.is_none()
             && route::asked_by_an_agent(&receipt.request.principal)
-            && let Some(id) = args.account_id.as_deref()
         {
             let account = {
                 let store = store.lock().expect("store poisoned");
@@ -1548,13 +1536,13 @@ impl Manager {
                     return Ok(result);
                 }
                 let principal = &receipt.request.principal;
+                let existing = store
+                    .roles(Some(&args.project_id), false)
+                    .map_err(store_failure)?
+                    .into_iter()
+                    .find(|role| role.removed_at.is_none() && role.key == args.role.key);
                 if !ApprovalRequest::for_receipt(&receipt.request, approval_id).outside() {
                     let principal = crate::ipc::control::grants::current_set(&store, principal)?;
-                    let existing = store
-                        .roles(Some(&args.project_id), false)
-                        .map_err(store_failure)?
-                        .into_iter()
-                        .find(|role| role.removed_at.is_none() && role.key == args.role.key);
                     crate::ipc::control::grants::start_scope(
                         &store,
                         &principal,
@@ -1563,19 +1551,15 @@ impl Manager {
                     )?;
                 }
                 check_pause(service, &store, principal, &args.project_id)?;
-                store
-                    .account(id)
-                    .map_err(store_failure)?
-                    .filter(|row| row.account.client == client && !row.account.has_no_plan())
+                let resolve = ResolveArgs {
+                    client,
+                    account_id: args.account_id.clone(),
+                    role_id: existing.map(|role| role.id),
+                    project_id: Some(args.project_id.clone()),
+                };
+                selected_antigravity(&store, &resolve)?
             };
-            account.map(|account| {
-                let (version, reading) = billing_route::read_named_antigravity(service, &account);
-                NamedAntigravity {
-                    account,
-                    version,
-                    reading,
-                }
-            })
+            AntigravityPreflight::read(service, account)?
         } else {
             None
         };
@@ -2126,7 +2110,14 @@ impl Manager {
         });
         if let Some((client, account)) = &chosen {
             let role = (project.id.as_str(), role.id.as_str());
-            route::check_choice(service, store, role, (*client, account), gates)?;
+            route::check_choice(
+                service,
+                store,
+                role,
+                (*client, account),
+                gates,
+                antigravity.is_some(),
+            )?;
         }
         // Check an agent's authority before contacting the chosen server or reading its key.
         if role.local.is_some() && !is_person(&receipt.request.principal) {
@@ -2179,12 +2170,9 @@ impl Manager {
                     .or_else(|| past.as_ref().map(|s| &s.binding)),
                 gated: true,
                 gates_judged: false,
-                asked_account: named_antigravity
+                asked_account: antigravity
                     .as_ref()
-                    .map(|preflight| LaunchRead::NamedAntigravity {
-                        account: &preflight.account.account.id,
-                        version: preflight.version.as_ref(),
-                    })
+                    .map(AntigravityPreflight::launch_read)
                     .or_else(|| {
                         account_id
                             .as_deref()
@@ -2234,8 +2222,8 @@ impl Manager {
         launch.sandbox_override = args.sandbox;
         // The choice by the plan has asked it for each account that it tried.
         let asked = launch.account_pick.is_some();
-        let payer = match named_antigravity {
-            Some(preflight) => preflight.payer(service, &mut launch)?,
+        let payer = match antigravity {
+            Some(preflight) => preflight.payer(service, &mut launch, PayerApproval::NamedStart)?,
             None => launch.ask_payer(service, store, &receipt.request.principal, asked)?,
         };
         launch.approval = Some(
@@ -2351,7 +2339,7 @@ impl Manager {
         // Nobody pressed: the core restarts a role that stands after its limit has reset.
         let core = by_core(&receipt.request.principal);
         let gates = Gates::of(&receipt.request.principal);
-        let (project, prepare) = {
+        let (project, prepare, antigravity_account) = {
             let store = store.lock().expect("store poisoned");
             if let Some(result) = receipt.check(&*store)? {
                 return Ok(result);
@@ -2396,7 +2384,42 @@ impl Manager {
                 let row = role_terminal(&store, &role)?;
                 expect_generation(row.generation, Some(args.expect_generation))?;
             }
-            (role.project_id, prepare)
+            let antigravity_account = if args.handover.is_none()
+                && !is_person(&receipt.request.principal)
+                && (!args.by_plan || args.session == AdapterSessionMode::Resume)
+                && client == AccountClient::Antigravity
+            {
+                let (role, row, binding, _) =
+                    relaunchable(service, &store, receipt, args, approval_id)?;
+                let account_id = if args.account_id.is_some() {
+                    args.account_id.clone()
+                } else if let Some(binding) = &binding {
+                    resume_source(&store, &row, binding)?
+                } else {
+                    store
+                        .role_choice(&role.id)
+                        .map_err(store_failure)?
+                        .filter(|(kept, _)| *kept == client)
+                        .map(|(_, id)| id)
+                };
+                // A registered resume follows its own session; unregistered resumes use no account.
+                if binding.is_some() && account_id.is_none() {
+                    None
+                } else {
+                    selected_antigravity(
+                        &store,
+                        &ResolveArgs {
+                            client,
+                            account_id,
+                            role_id: Some(role.id),
+                            project_id: Some(role.project_id),
+                        },
+                    )?
+                }
+            } else {
+                None
+            };
+            (role.project_id, prepare, antigravity_account)
         };
         if prepare {
             managed_package::prepare(service)?;
@@ -2404,6 +2427,7 @@ impl Manager {
         if let Some(request) = &args.handover {
             return self.relaunch_handover(service, store, receipt, args, request);
         }
+        let antigravity = AntigravityPreflight::read(service, antigravity_account)?;
         let operations = self.project_role_operations(&project);
         let _order = operations.lock().expect("role operations poisoned");
         let store_handle = store;
@@ -2433,7 +2457,17 @@ impl Manager {
         let named_client = args.client.is_some();
         let choice = Choice::of(&receipt.request.principal, named, args.by_plan);
         let route = press
-            .map(|press| press.route(service, store, &attempt.excluded, &mut attempt.pressed))
+            .map(|press| {
+                let read = antigravity
+                    .as_ref()
+                    .map(|proof| proof.account.account.id.as_str());
+                press.route(
+                    service,
+                    store,
+                    (&attempt.excluded, read),
+                    &mut attempt.pressed,
+                )
+            })
             .transpose()?;
         let routed;
         let args = if let Some(route) = &route {
@@ -2663,6 +2697,11 @@ impl Manager {
                 .check(service, &db, &approval.request, terms)?;
         }
         let relaunch_account = args.account_id.as_ref().or(pristine_account.as_ref());
+        let antigravity = antigravity.filter(|preflight| {
+            pick.is_none()
+                && role.client == AccountClient::Antigravity
+                && relaunch_account.is_none_or(|id| *id == preflight.account.account.id)
+        });
         let mut mail_prompt = None;
         let mut launch = plan_launch(
             service,
@@ -2678,10 +2717,15 @@ impl Manager {
                 resume: resume.as_ref(),
                 gated: true,
                 gates_judged: false,
-                asked_account: route
+                asked_account: antigravity
                     .as_ref()
-                    .filter(|route| route.charge_read)
-                    .map(|route| LaunchRead::Limits(&route.account_id)),
+                    .map(AntigravityPreflight::launch_read)
+                    .or_else(|| {
+                        route
+                            .as_ref()
+                            .filter(|route| route.charge_read)
+                            .map(|route| LaunchRead::Limits(&route.account_id))
+                    }),
                 gates,
                 codex_rights: None,
             },
@@ -2719,7 +2763,8 @@ impl Manager {
                 args.session == AdapterSessionMode::New && args.expect_account_id.is_none(),
             )?;
             launch.account_pick = Some(pick);
-        } else if launch.non_metered
+        } else if antigravity.is_none()
+            && launch.non_metered
             && !moved
             && let Some(route) = route.as_ref().filter(|route| {
                 route.client == AccountClient::Antigravity
@@ -2771,14 +2816,24 @@ impl Manager {
                 return Err(managed_plan::billing_unverified(account_id));
             }
         }
-        if resume.is_some() && approval_id.is_none() && !is_person(&receipt.request.principal) {
-            launch.pin_antigravity_resume(service, store)?;
-        }
         launch.save_profile = args.profile;
         launch.sandbox_override = args.sandbox;
         launch.task_start = task_start;
         let asked = route.as_ref().is_some_and(|route| route.asked);
-        let payer = launch.ask_payer(service, store, &receipt.request.principal, asked)?;
+        let payer = match antigravity {
+            Some(preflight) => preflight.payer(
+                service,
+                &mut launch,
+                if route::asked_by_an_agent(&receipt.request.principal)
+                    && route.as_ref().is_none_or(|route| !route.non_metered)
+                {
+                    PayerApproval::NamedStart
+                } else {
+                    PayerApproval::None
+                },
+            )?,
+            None => launch.ask_payer(service, store, &receipt.request.principal, asked)?,
+        };
         if moved && !asked {
             // No session goes to an account that costs money, and its client may just have said so.
             launch.refuse_metered(&store.lock().expect("store poisoned"))?;
@@ -3583,23 +3638,11 @@ impl Manager {
                             .as_ref()
                             .is_some_and(|start| start.queued.is_some()))
             }) {
-                let approved = checked
+                let approved_payer = checked
                     .as_ref()
-                    .or_else(|| {
-                        approval
-                            .as_ref()
-                            .and_then(|approval| approval.checked.as_ref())
-                    })
-                    .is_some_and(crate::control::approvals::Checked::approved);
-                if !approved
-                    && !antigravity_start_was_chosen(
-                        &store,
-                        &role,
-                        binding,
-                        session_mode,
-                        approval.as_ref(),
-                    )?
-                {
+                    .or_else(|| approval.as_ref()?.checked.as_ref())
+                    .is_some_and(Checked::approved_payer);
+                if !approved_payer {
                     return Err(
                         crate::accounts::billing_route::AntigravityRefusal::SubscriptionUnverified
                             .error(&binding.account_id),

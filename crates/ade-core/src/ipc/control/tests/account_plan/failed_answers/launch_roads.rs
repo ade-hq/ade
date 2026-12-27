@@ -1,0 +1,625 @@
+use super::*;
+
+const MODEL: &str = "gemini-4-neon-high";
+
+struct Vendor {
+    models: Arc<AtomicUsize>,
+    silent: Arc<AtomicBool>,
+    version_silent: Arc<AtomicBool>,
+    launches: mpsc::Receiver<(Value, Launch)>,
+}
+
+impl Vendor {
+    fn install(core: &Core) -> Self {
+        let models = Arc::new(AtomicUsize::new(0));
+        let silent = Arc::new(AtomicBool::new(false));
+        let version_silent = Arc::new(AtomicBool::new(false));
+        let no_version = version_silent.clone();
+        let reads = models.clone();
+        let unanswered = silent.clone();
+        let (sent, launches) = mpsc::channel();
+        core.machine.register_program(
+            core.root.path().join("bin/agy"),
+            Arc::new(move |ctx: ProcCtx, args| {
+                if args == ["--version"] {
+                    if no_version.load(Ordering::Acquire) {
+                        ctx.exit(1);
+                    } else {
+                        ctx.write_out(b"1.5.32\n").unwrap();
+                    }
+                } else if args == ["usage", "--json"] {
+                    if unanswered.load(Ordering::Acquire) {
+                        ctx.exit(1);
+                    } else {
+                        ctx.write_out(&agy_usage()).unwrap();
+                    }
+                } else if args == ["--output-format", "json", "models"] {
+                    reads.fetch_add(1, Ordering::AcqRel);
+                    let answer = json!({"status":"SUCCESS", "num_turns":0,
+                    "usage":{"total_tokens":0}, "command":{"name":"models","data":{"models":[
+                        {"id":MODEL,"label":"Gemini 4 Neon High"}
+                    ]}}});
+                    ctx.write_out(answer.to_string().as_bytes()).unwrap();
+                } else {
+                    let settings = args
+                        .windows(2)
+                        .find(|pair| pair[0] == "--settings")
+                        .map(|pair| fs::read(&pair[1]).unwrap())
+                        .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+                        .unwrap_or(Value::Null);
+                    let launch = Launch {
+                        pid: ctx.pid(),
+                        env: ctx.environment().clone(),
+                        session: String::new(),
+                        args: args.to_vec(),
+                        input_bytes: Arc::new(AtomicUsize::new(0)),
+                    };
+                    sent.send((settings, launch)).unwrap();
+                    while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                        ctx.next_event(true, BOUND)
+                    {}
+                }
+            }),
+        );
+        Self {
+            models,
+            silent,
+            version_silent,
+            launches,
+        }
+    }
+
+    fn pinned(&self) {
+        let (settings, _) = self.launches.recv_timeout(BOUND).unwrap();
+        assert_eq!(settings["useG1Credits"], false, "{settings}");
+        assert_eq!(settings["modelProvider"], "", "{settings}");
+    }
+}
+
+fn antigravity_first(core: &Core) {
+    keep_model::policy(core, |policy| {
+        policy["kinds"]["implementation"] = json!([
+            {"client":"antigravity","model":MODEL,"tier":3,"effort":null},
+            {"client":"claude_code","model":"claude-sonnet-5-5","tier":3,"effort":"high"}
+        ]);
+    });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_for_antigravity_keeps_the_named_refusal_when_claude_has_room() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (account, _, _) = agy(&core, &mut owner).await;
+    let vendor = Vendor::install(&core);
+    let claude =
+        Account::register(&core, &mut owner, "other", AccountClient::ClaudeCode, false).await;
+    claude.reading(&core, 20, now() + FIVE_HOURS);
+    antigravity_first(&core);
+    plan(
+        &core,
+        &project,
+        &[(&account, None), (&claude, None)],
+        &[],
+        false,
+    );
+
+    let mut start_args = json!({
+        "project_id":project,"role":{"key":"worker","title":"worker"},
+        "client":"antigravity", "account_id":account.id,"cwd":{"kind":"project"},
+        "control":{"set":"worker"},"prompt":"Count the rows"
+    });
+    let first = owner
+        .mutation("agent.start", start_args.clone(), Uuid::now_v7())
+        .await;
+    let first = ok(&first);
+    vendor.launches.recv_timeout(BOUND).unwrap();
+    let stopped = owner
+        .mutation("agent.stop", stop(first), Uuid::now_v7())
+        .await;
+    ok(&stopped);
+    vendor.silent.store(true, Ordering::Release);
+
+    start_args["role"] = json!({"key":"other-worker","title":"other-worker"});
+    let args = start_args.as_object_mut().unwrap();
+    args.remove("account_id");
+    args.remove("client");
+    args.insert("by_plan".into(), json!(true));
+    args.insert("expect_account_id".into(), json!(account.id));
+    let relaunch = json!({
+        "role_id":first["role"]["id"],"expect_generation":1,"grace_ms":0,
+        "session":"new","by_plan":true,"expect_account_id":account.id
+    });
+    for (op, args) in [("agent.start", start_args), ("agent.relaunch", relaunch)] {
+        let declined = owner.mutation(op, args, Uuid::now_v7()).await;
+        assert_eq!(
+            declined["error"]["details"]["reason"], "antigravity_subscription_unverified",
+            "{op}: {declined}"
+        );
+        assert_eq!(
+            declined["error"]["details"]["account_id"], account.id,
+            "{declined}"
+        );
+        assert!(vendor.launches.try_recv().is_err());
+        assert_no_launch(&core);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cold_antigravity_relaunch_reads_models_and_pins_credits_off() {
+    let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (account, _, _) = agy(&core, &mut owner).await;
+    let vendor = Vendor::install(&core);
+    antigravity_first(&core);
+    plan(&core, &project, &[(&account, None)], &[], false);
+    let first = owner
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":project,"role":{"key":"worker","title":"worker"},
+                "client":"antigravity","account_id":account.id,"model":MODEL,
+                "cwd":{"kind":"project"},"control":{"set":"worker"},"prompt":"Count the rows"
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let first = ok(&first);
+    vendor.launches.recv_timeout(BOUND).unwrap();
+    ok(&owner
+        .mutation("agent.stop", stop(first), Uuid::now_v7())
+        .await);
+    core.restart();
+    let mut owner = core.owner().await;
+    assert_eq!(vendor.models.load(Ordering::Acquire), 0);
+    let second = owner
+        .mutation(
+            "agent.relaunch",
+            json!({
+                "role_id":first["role"]["id"],"expect_generation":1,"grace_ms":0,
+                "session":"new","by_plan":true,"client":"antigravity","model":MODEL
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(vendor.models.load(Ordering::Acquire), 1, "{second}");
+    assert_account(ok(&second), &account);
+    vendor.pinned();
+}
+
+struct CrossClient {
+    project: String,
+    claude: Account,
+    antigravity: Account,
+    vendor: Vendor,
+    started: Value,
+    launch: Launch,
+}
+
+impl CrossClient {
+    async fn start(core: &Core, owner: &mut Client) -> Self {
+        core.service().pty.test_queue_turn_gates();
+        pack_git(core, true);
+        let project = core.project("team");
+        let claude =
+            Account::register(core, owner, "claude", AccountClient::ClaudeCode, false).await;
+        claude.reading(core, 20, now() + FIVE_HOURS);
+        let (antigravity, _, _) = agy(core, owner).await;
+        let vendor = Vendor::install(core);
+        antigravity_first(core);
+        plan(core, &project, &[(&claude, None)], &[&antigravity], true);
+        let started = ok(&owner
+            .mutation(
+                "agent.start",
+                json!({
+                    "project_id":project, "role":{"key":"worker","title":"worker"},
+                    "client":"claude_code", "account_id":claude.id,
+                    "cwd":{"kind":"project"}, "control":{"set":"worker"}
+                }),
+                Uuid::now_v7(),
+            )
+            .await)
+        .clone();
+        assert_account(&started, &claude);
+        let launch = last_launch(core);
+        let terminal = &started["terminal"];
+        let mut peer = verified_claude(core, terminal, &launch, false).await;
+        idle(core, &mut peer, terminal, &launch).await;
+        Self {
+            project,
+            claude,
+            antigravity,
+            vendor,
+            started,
+            launch,
+        }
+    }
+
+    fn reaches_limit(&self, core: &Core) {
+        self.claude.reading(core, 100, now() + FIVE_HOURS);
+        check_gates(core, &self.project);
+    }
+
+    async fn replacement(&self, owner: &mut Client) -> Value {
+        owner
+            .mutation(
+                "agent.relaunch",
+                json!({
+                    "role_id":self.started["role"]["id"],"expect_generation":1,"grace_ms":0,
+                    "by_plan":true,"client":"antigravity","model":MODEL,
+                    "session":"new","expect_account_id":self.antigravity.id,
+                    "handover":{"note":"skip","confirm":false}
+                }),
+                Uuid::now_v7(),
+            )
+            .await
+    }
+}
+
+fn credits_on(account: &Account) {
+    fs::write(
+        account.home.join("settings.json"),
+        r#"{"useG1Credits":true}"#,
+    )
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_with_credits_switched_on_keeps_the_outgoing_agent_running() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let team = CrossClient::start(&core, &mut owner).await;
+    plan(
+        &core,
+        &team.project,
+        &[(&team.claude, None), (&team.antigravity, None)],
+        &[],
+        false,
+    );
+    let settings = team.antigravity.home.join("settings.json");
+    let target = team.antigravity.id.clone();
+    crate::pick::after_choice::set(&team.project, move |account| {
+        assert_eq!(account, target);
+        fs::write(settings, r#"{"useG1Credits":true}"#).unwrap();
+    });
+
+    let result = team.replacement(&mut owner).await;
+
+    assert_eq!(result["error"]["details"]["reason"], "metered", "{result}");
+    assert!(terminal_generation(&core, &team.started["terminal"], 1).is_some());
+    assert!(core.machine.identity_of(team.launch.pid).is_some());
+    assert!(team.vendor.launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handover_keeps_the_proof_through_a_slow_stop_and_pack() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let team = CrossClient::start(&core, &mut owner).await;
+    let terminal = &team.started["terminal"];
+    let gate = core
+        .service()
+        .pty
+        .park_restart_of(terminal["id"].as_str().unwrap());
+    team.reaches_limit(&core);
+    let parked = gate.parks_within(BOUND);
+    if parked {
+        tokio::time::sleep(Duration::from_millis(5100)).await;
+    }
+    gate.open();
+
+    assert!(parked, "the handover never reached the stop and pack");
+    team.vendor.pinned();
+    wait("the handover committed the successor", || {
+        terminal_generation(&core, terminal, 2)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reboot_recovers_onto_claude_when_the_antigravity_account_is_now_metered() {
+    use super::super::unseen_payer::{has_a_session, the_person_starts};
+
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    pack_git(&core, true);
+    let (antigravity, _, launches) = agy(&core, &mut owner).await;
+    let claude = Account::register(
+        &core,
+        &mut owner,
+        "claude",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    claude.reading(&core, 20, now() + FIVE_HOURS);
+    antigravity_first(&core);
+    plan(&core, &project, &[(&antigravity, None)], &[&claude], true);
+    let started = the_person_starts(&mut owner, &project, &launches, (&antigravity, true)).await;
+    let terminal = &started["terminal"];
+    has_a_session(&core, &antigravity, terminal).await;
+    reboot_policy(&mut owner, &started).await;
+    credits_on(&antigravity);
+
+    core.restart();
+
+    let recovered = last_launch(&core);
+    assert_home(&recovered, &claude);
+    let next = json!({"id":terminal["id"],"generation":2});
+    let _peer = verified_claude(&core, &next, &recovered, false).await;
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_recovery_waits_for_antigravity_and_starts_with_credits_off() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let team = CrossClient::start(&core, &mut owner).await;
+    let terminal = &team.started["terminal"];
+    team.vendor.silent.store(true, Ordering::Release);
+    team.vendor.version_silent.store(true, Ordering::Release);
+    // An updated executable has no version observation yet.
+    fs::write(core.root.path().join("bin/agy"), b"updated").unwrap();
+    team.antigravity
+        .reading_at(&core, 10, now() + FIVE_HOURS, now() - 360_000);
+    team.reaches_limit(&core);
+
+    let deadline = Instant::now() + BOUND;
+    let waiting = loop {
+        let rows = owner
+            .req("role.list", json!({"project_id":team.project}))
+            .await;
+        let worker = ok(&rows)["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == team.started["role"]["id"])
+            .unwrap();
+        let recovery = &worker["recovery"];
+        if !recovery["waiting"].is_null() || Instant::now() >= deadline {
+            break recovery["waiting"].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(waiting, "antigravity_subscription_unverified");
+    assert!(team.vendor.launches.try_recv().is_err());
+    assert!(terminal_generation(&core, terminal, 2).is_none());
+
+    team.vendor.version_silent.store(false, Ordering::Release);
+    team.vendor.silent.store(false, Ordering::Release);
+    check(&mut owner, &team.antigravity).await;
+    team.vendor.pinned();
+    wait("the same terminal received its successor", || {
+        terminal_generation(&core, terminal, 2)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_move_leaves_out_antigravity_with_credits_on() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let team = CrossClient::start(&core, &mut owner).await;
+    let terminal = &team.started["terminal"];
+    credits_on(&team.antigravity);
+    team.reaches_limit(&core);
+
+    let skipped = wait("the refused move names its reason", || {
+        let text: String = core
+            .db()
+            .query_row(
+                "SELECT skipped FROM account_move_blocks WHERE terminal_id = ?1 ORDER BY created_at DESC LIMIT 1",
+                [terminal["id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .ok()?;
+        let rows: Vec<Value> = serde_json::from_str(&text).unwrap();
+        rows.into_iter().find(|row| row["account_id"] == team.antigravity.id)
+    })
+    .await;
+    assert_eq!(skipped["reason"], "metered", "{skipped}");
+    assert!(team.vendor.launches.try_recv().is_err());
+    assert!(terminal_generation(&core, terminal, 2).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_offers_an_antigravity_charge_check_only_after_a_conflicting_program_answer() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (account, _, _) = agy(&core, &mut owner).await;
+    let _vendor = Vendor::install(&core);
+    antigravity_first(&core);
+    plan(&core, &project, &[(&account, None)], &[], false);
+    let features = [FEATURES, &["account_model_catalog", "account_plan"]].concat();
+    let (mut picker, _) = core.hello(core.owner_pid, None, &features).await;
+    ok(&picker
+        .req(
+            "account.model_options_refresh",
+            json!({"client":"antigravity","account_id":account.id,"mode":"force"}),
+        )
+        .await);
+
+    let choice = json!({"project_id":project,"target":"new_agent","client":"antigravity"});
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":account.id,"overage":"unknown"}),
+        )
+        .await);
+    let preview = picker.req("account.plan.preview", choice.clone()).await;
+    assert!(ok(&preview)["next"].is_null(), "{preview}");
+    assert!(ok(&preview)["charge_check"].is_null(), "{preview}");
+
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":account.id,"overage":"none"}),
+        )
+        .await);
+    credits_on(&account);
+    check(&mut owner, &account).await;
+    fs::write(
+        account.home.join("settings.json"),
+        r#"{"useG1Credits":false}"#,
+    )
+    .unwrap();
+    let preview = picker.req("account.plan.preview", choice).await;
+    assert_eq!(
+        ok(&preview)["charge_check"]["account_id"],
+        account.id,
+        "{preview}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_review_with_approved_strictness_still_asks_the_antigravity_payer() {
+    use super::super::unseen_payer::has_a_session;
+
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (account, _, _) = agy(&core, &mut owner).await;
+    let vendor = Vendor::install(&core);
+    let claude = Account::register(
+        &core,
+        &mut owner,
+        "claude",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let (lead, process) = core
+        .launch(&mut owner, &project, &claude.id, "lead", "lead")
+        .await;
+    let (mut lead_peer, _) = core.capability(&process).await;
+
+    let starts = |role, control| {
+        json!({
+            "project_id":project, "role":{"key":role,"title":role},"control":{"set":control},
+            "client":"antigravity","account_id":account.id,"model":MODEL,"cwd":{"kind":"project"}
+        })
+    };
+    let author = owner
+        .mutation("agent.start", starts("author", "worker"), Uuid::now_v7())
+        .await;
+    let (_, process) = vendor.launches.recv_timeout(BOUND).unwrap();
+    let (mut author_peer, _) = core.capability(&process).await;
+    let reviewer = owner
+        .mutation(
+            "agent.start",
+            starts("reviewer", "reviewer"),
+            Uuid::now_v7(),
+        )
+        .await;
+    let reviewer = ok(&reviewer);
+    vendor.launches.recv_timeout(BOUND).unwrap();
+    has_a_session(&core, &account, &reviewer["terminal"]).await;
+    let mut args = stop(reviewer);
+    args["session"] = json!("resume");
+    ok(&owner.mutation("agent.relaunch", args, Uuid::now_v7()).await);
+    vendor.launches.recv_timeout(BOUND).unwrap();
+
+    let created = owner
+        .mutation(
+            "task.create",
+            json!({"project_id":project,"kind":"research","title":"Check the report"}),
+            Uuid::now_v7(),
+        )
+        .await;
+    let task = &ok(&created)["task"]["id"];
+    let delegated = owner
+        .mutation(
+            "task.dispatch",
+            json!({
+                "task_id":task,"to":{"kind":"role","role_id":lead["role"]["id"]},"purpose":"lead"
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    ok(&delegated);
+    let assigned = lead_peer.mutation("task.dispatch", json!({
+        "task_id":task,"to":{"kind":"role","role_id":ok(&author)["role"]["id"]},"purpose":"work"
+    }), Uuid::now_v7()).await;
+    ok(&assigned);
+    let returned = author_peer
+        .mutation(
+            "task.return",
+            json!({
+                "task_id":task,"result":"ready","summary":"Ready","report":"The report"
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    ok(&returned);
+
+    let careful = json!({"step":"careful","by":{"kind":"owner"},"at":timestamp(now())});
+    core.db()
+        .execute(
+            "UPDATE projects SET strictness = ?1 WHERE id = ?2",
+            params![careful.to_string(), project],
+        )
+        .unwrap();
+    plan(&core, &project, &[(&account, None)], &[], false);
+    let review = lead_peer.mutation("task.dispatch", json!({
+        "task_id":task,"to":{"kind":"role","role_id":reviewer["role"]["id"]},"purpose":"review",
+        "same_maker":{"why":"No other maker is available"}
+    }), Uuid::now_v7()).await;
+    assert!(
+        ok(&review)["queued_dispatch"]["op_id"].is_string(),
+        "{review}"
+    );
+
+    let first = pending_review(&mut owner, &project, "strictness").await;
+    assert_eq!(first["reasons"], json!(["strictness"]), "{first}");
+    vendor.silent.store(true, Ordering::Release);
+    let yes = owner
+        .req(
+            "control.approval.decide",
+            json!({
+                "approval_id":first["id"], "decision":"approve"
+            }),
+        )
+        .await;
+    ok(&yes);
+
+    let payer = pending_review(&mut owner, &project, "payer_unknown").await;
+    assert_ne!(first["id"], payer["id"], "{payer}");
+    assert_eq!(
+        payer["subject"]["terms"]["account_id"], account.id,
+        "{payer}"
+    );
+    assert!(vendor.launches.try_recv().is_err());
+    assert!(terminal_generation(&core, &reviewer["terminal"], 3).is_none());
+}
+
+async fn pending_review(owner: &mut Client, project: &str, reason: &str) -> Value {
+    let until = Instant::now() + BOUND;
+    loop {
+        let answer = owner
+            .req("control.approval.list", json!({"project_id":project}))
+            .await;
+        if let Some(card) = ok(&answer)["approvals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|card| {
+                card["state"] == "pending"
+                    && card["op"] == "task.dispatch"
+                    && card["reasons"]
+                        .as_array()
+                        .is_some_and(|reasons| reasons.iter().any(|item| item == reason))
+            })
+        {
+            return card.clone();
+        }
+        assert!(Instant::now() < until, "waiting for {reason}: {answer}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}

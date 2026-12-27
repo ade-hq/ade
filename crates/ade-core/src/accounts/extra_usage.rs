@@ -302,14 +302,20 @@ impl Service {
     /// Callers do this before committing a launch, outside the store lock.
     pub(crate) fn extra_charges_need_reading(&self, account: &AccountRecord) -> bool {
         account.account.kind == AccountKind::Subscription
-            && matches!(
-                account.account.client,
-                AccountClient::ClaudeCode | AccountClient::Codex | AccountClient::Antigravity
-            )
-            && !account
-                .charges
-                .evidence
-                .program
-                .is_some_and(|one| one.fresh(now(), self.accounts.limits.fresh_ms))
+            && match account.account.client {
+                AccountClient::Antigravity => {
+                    account.charges.person(&account.account) == AccountOverage::None
+                        && account.charges.evidence.program.is_some_and(|one| {
+                            one.source == ExtraChargeSource::AntigravitySettings
+                                && one.answer == ProgramAnswer::Possible
+                        })
+                }
+                AccountClient::ClaudeCode | AccountClient::Codex => !account
+                    .charges
+                    .evidence
+                    .program
+                    .is_some_and(|one| one.fresh(now(), self.accounts.limits.fresh_ms)),
+                _ => false,
+            }
     }
 }

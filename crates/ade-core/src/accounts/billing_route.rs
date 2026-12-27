@@ -245,32 +245,42 @@ pub(crate) fn read_antigravity_for_recovery(
     })
 }
 
-/// A named request reads the adapter version and, when eligible, the quota in one budget.
-pub(crate) fn read_named_antigravity(
+pub(crate) struct LaunchAnswer {
+    pub version: Option<agy_usage::LaunchVersion>,
+    pub reading: Result<AntigravityReading, AntigravityRefusal>,
+    pub unanswered: bool,
+}
+
+/// Read the version and quota once, and keep the answer under the same rules as a limits read.
+pub(crate) fn read_launch_antigravity(
     service: &Service,
-    row: &AccountRecord,
-) -> (
-    Option<agy_usage::LaunchVersion>,
-    Result<AntigravityReading, AntigravityRefusal>,
-) {
-    let settings = antigravity_settings(service, row);
-    let (mut version, mut proof) = (None, None);
-    let _ = agy_usage::inspect(
-        &service.platform,
-        row,
-        service.accounts.vendor_timeout,
-        Some(&mut proof),
-        Some(&mut version),
-        settings.is_ok(),
-    );
-    let reading = settings.and_then(|()| {
-        let proof = proof.ok_or(AntigravityRefusal::SubscriptionUnverified)?;
+    row: &mut AccountRecord,
+) -> super::Result<LaunchAnswer> {
+    let lock = service.accounts.limits.probe_lock(&row.account.id);
+    let _probe = lock.lock().expect("account probe poisoned");
+    let mut inspection = agy_usage::LaunchInspection::default();
+    let account = service.probe_sign_in_keeping_agy(
+        row.clone(),
+        None,
+        super::sign_in::After::Request,
+        Some(&mut inspection),
+    )?;
+    row.account.sign_in = account.account.sign_in;
+    let reading = antigravity_settings(service, row).and_then(|()| {
+        let proof = inspection
+            .proof
+            .ok_or(AntigravityRefusal::SubscriptionUnverified)?;
         Ok(AntigravityReading::Proof {
             proof: Box::new(proof),
             until: Instant::now() + Duration::from_millis(super::claude_usage::PROOF_MS as u64),
         })
     });
-    (version, reading)
+    Ok(LaunchAnswer {
+        version: inspection.version,
+        unanswered: inspection.unanswered
+            && matches!(&reading, Err(AntigravityRefusal::SubscriptionUnverified)),
+        reading,
+    })
 }
 
 /// Kept only until this launch commits. Checking it cannot ask the vendor or read the store.
@@ -281,9 +291,35 @@ pub(crate) struct AntigravityPin {
     sign_in: AccountSignIn,
     program_file: FileId,
     program_revision: std::fs::Metadata,
+    env: Environment,
 }
 
 impl AntigravityPin {
+    /// A handover proved this launch before the stop. Pack creation does not spend its proof budget.
+    pub(crate) fn carry(
+        self,
+        service: &Service,
+        row: &AccountRecord,
+        plan: &mut LaunchPlan,
+    ) -> Result<(), AntigravityRefusal> {
+        self.recheck(service, row, &plan.spec.program)?;
+        let mut env = plan.spec.env.clone();
+        agy_usage::command_overrides(&mut env);
+        if self.env.len() != env.len()
+            || self
+                .env
+                .iter()
+                .any(|(name, value)| env.get(name) != Some(value))
+        {
+            return Err(AntigravityRefusal::SubscriptionUnverified);
+        }
+        let settings = plan.settings.as_mut().ok_or(AntigravityRefusal::Version)?;
+        settings["modelProvider"] = Value::String(String::new());
+        settings["useG1Credits"] = Value::Bool(false);
+        plan.antigravity_pin = Some(self);
+        Ok(())
+    }
+
     pub(crate) fn recheck(
         &self,
         service: &Service,
@@ -363,7 +399,7 @@ pub(crate) fn pin_antigravity_subscription(
                 return Err(Version);
             }
             let Some(Answer::Windows(windows)) =
-                agy_usage::read_usage(platform, env, program.as_path().to_owned(), until)
+                agy_usage::read_usage(platform, env.clone(), program.as_path().to_owned(), until)
             else {
                 return Err(SubscriptionUnverified);
             };
@@ -418,6 +454,7 @@ pub(crate) fn pin_antigravity_subscription(
         sign_in: current.account.sign_in,
         program_file: file,
         program_revision: revision,
+        env,
     });
     Ok(())
 }

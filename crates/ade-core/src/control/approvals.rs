@@ -203,6 +203,15 @@ impl Checked {
         self.id.is_some()
     }
 
+    pub(crate) fn approved_payer(&self) -> bool {
+        self.approved()
+            && self
+                .terms
+                .reasons
+                .iter()
+                .any(|reason| matches!(reason, Reason::PayerUnknown | Reason::ApiAccount))
+    }
+
     pub(crate) fn recheck(&self, service: &Service, current: &Terms) -> Result<()> {
         let changed = self.terms.changed(current);
         let Some(id) = &self.id else {

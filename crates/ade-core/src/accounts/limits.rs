@@ -61,7 +61,7 @@ impl Default for Policy {
 }
 
 impl Policy {
-    fn probe_lock(&self, id: &str) -> Arc<Mutex<()>> {
+    pub(super) fn probe_lock(&self, id: &str) -> Arc<Mutex<()>> {
         let mut probes = self.probes.lock().expect("account probes poisoned");
         probes.retain(|_, lock| lock.strong_count() != 0);
         if let Some(lock) = probes.get(id).and_then(Weak::upgrade) {
@@ -377,7 +377,16 @@ impl Service {
         if source == LimitSource::AgyUsage {
             // The one run that checks the sign-in also gives the reading, and both are stored
             // together under the sign-in check's own stale-result rules (accounts.md 1.5, 4.1).
-            let result = self.probe_sign_in_keeping_agy(row, None, After::Request, proof)?;
+            let mut inspection = super::agy_usage::LaunchInspection::default();
+            let result = self.probe_sign_in_keeping_agy(
+                row,
+                None,
+                After::Request,
+                proof.is_some().then_some(&mut inspection),
+            )?;
+            if let Some(proof) = proof {
+                *proof = inspection.proof;
+            }
             return Ok(self.limit_result(id, result.account.limits, now()));
         }
         let mut credits = None;

@@ -811,23 +811,36 @@ async fn two_dispatches_to_a_pristine_resume_launch_only_once() {
     assert!(launches.recv_timeout(Duration::from_secs(1)).is_err());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_queued_antigravity_dispatch_checks_credits_again() {
-    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
-    antigravity_queued_dispatch(&core, false).await;
+#[derive(Clone, Copy)]
+enum AgyDispatch {
+    CreditsOn,
+    SilentLead,
+    SilentPerson,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_silent_antigravity_dispatch_tells_its_dispatcher_after_ten_checks() {
+async fn a_queued_antigravity_dispatch_checks_credits_again() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    antigravity_queued_dispatch(&core, AgyDispatch::CreditsOn).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_antigravity_dispatch_asks_the_person_and_tells_its_dispatcher() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    antigravity_queued_dispatch(&core, AgyDispatch::SilentLead).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_antigravity_dispatch_by_the_person_ends_after_ten_checks() {
     let core = Core::start_fixture(
         FakeContainment::Cgroup,
         "recovery_retry_ms = 10\n",
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
-    antigravity_queued_dispatch(&core, true).await;
+    antigravity_queued_dispatch(&core, AgyDispatch::SilentPerson).await;
 }
 
-async fn antigravity_queued_dispatch(core: &Core, silent: bool) {
+async fn antigravity_queued_dispatch(core: &Core, scene: AgyDispatch) {
     use super::{
         failed_answers::agy,
         unseen_payer::{has_a_session, the_person_starts},
@@ -848,21 +861,23 @@ async fn antigravity_queued_dispatch(core: &Core, silent: bool) {
     launches.recv_timeout(BOUND).unwrap();
 
     plan(core, &team.project, &[(&account, None)], &[], false);
-    if silent {
-        replies.store(1, Ordering::Release);
-    } else {
+    if matches!(scene, AgyDispatch::CreditsOn) {
         fs::write(
             account.home.join("settings.json"),
             r#"{"useG1Credits":true}"#,
         )
         .unwrap();
+    } else {
+        replies.store(1, Ordering::Release);
     }
-    let args = team
-        .assignment(idle, "A task after credits were switched on")
-        .await;
-    let task = args["task_id"].as_str().unwrap().to_owned();
+    let args = team.assignment(idle, "A task for the waiting worker").await;
+    let task = args["task_id"].clone();
     let (mut lead, _) = core.capability(&team.lead_launch).await;
-    let response = dispatch(&mut lead, args).await;
+    let response = if matches!(scene, AgyDispatch::SilentPerson) {
+        dispatch(&mut team.owner, args).await
+    } else {
+        dispatch(&mut lead, args).await
+    };
     let queue = &ok(&response)["queued_dispatch"];
     let op = queue["op_id"].as_str().expect("dispatch was not queued");
     let service = core.service();
@@ -871,52 +886,144 @@ async fn antigravity_queued_dispatch(core: &Core, silent: bool) {
         shared
             .lock()
             .unwrap()
-            .task_dispatches(&task)
+            .task_dispatches(task.as_str().unwrap())
             .unwrap()
             .into_iter()
             .find(|entry| {
                 entry.op_id == op
-                    && entry.state != crate::wire::tasks::TaskDispatchQueueState::Queued
+                    && (entry.state != crate::wire::tasks::TaskDispatchQueueState::Queued
+                        || entry.reason
+                            == Some(crate::wire::tasks::TaskDispatchQueueReason::ApprovalPending))
             })
     })
     .await;
 
-    let reason = if silent {
-        "antigravity_subscription_unverified"
-    } else {
-        "metered"
-    };
-    assert_eq!(
-        dispatch
-            .error
-            .as_ref()
-            .and_then(|error| error.details["reason"].as_str()),
-        Some(reason),
-        "{dispatch:?}"
+    let approval_list = team
+        .owner
+        .req("control.approval.list", json!({"project_id":team.project}))
+        .await;
+    let approval = ok(&approval_list)["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["state"] == "pending" && card["op"] == "task.dispatch");
+    assert!(
+        launches.try_recv().is_err(),
+        "a task went out without consent"
     );
-    if silent {
-        assert_eq!(replies.load(Ordering::Acquire), 11, "ten unanswered reads");
-        let mail = lead
-            .req(
-                "mail.list",
-                json!({
-                    "project_id":team.project,
-                    "task_id":task,
-                    "holder":{"kind":"role","role_id":team.lead["role"]["id"]},
-                }),
-            )
-            .await;
-        let notice = ok(&mail)["messages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|message| message.get("notice"))
-            .find(|notice| notice["queued_dispatch_id"] == op && notice["result"] == "refused")
-            .unwrap_or_else(|| panic!("no refusal notice for the dispatcher: {mail}"));
-        assert_eq!(notice["error"]["details"]["reason"], reason, "{notice}");
-    }
-    assert!(launches.try_recv().is_err());
     assert!(terminal_generation(core, &first["terminal"], 3).is_none());
+
+    match scene {
+        AgyDispatch::SilentLead => {
+            let approval = approval.unwrap_or_else(|| {
+                panic!("no payer request in the waiting list: {approval_list}; {dispatch:?}")
+            });
+            assert_eq!(approval["reasons"], json!(["payer_unknown"]));
+            assert_eq!(approval["subject"]["terms"]["account_id"], account.id);
+            assert_eq!(
+                dispatch.state,
+                crate::wire::tasks::TaskDispatchQueueState::Queued
+            );
+            let mail = lead
+                .req(
+                    "mail.list",
+                    json!({
+                        "project_id":team.project,
+                        "task_id":task,
+                        "holder":{"kind":"role","role_id":team.lead["role"]["id"]},
+                    }),
+                )
+                .await;
+            let notes = ok(&mail)["messages"].as_array().unwrap();
+            assert!(
+                notes.iter().any(|message| {
+                    message["id"] == approval["id"]
+                        && message["text"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("needs a person to approve"))
+                }),
+                "the lead was not told that a person has to answer: {mail}"
+            );
+
+            let decided = team
+                .owner
+                .req(
+                    "control.approval.decide",
+                    json!({"approval_id":approval["id"],"decision":"approve"}),
+                )
+                .await;
+            assert_eq!(ok(&decided)["approval"]["state"], "approved");
+            launches
+                .recv_timeout(BOUND)
+                .expect("the approved task did not start");
+            wait("the approved dispatch starts the third generation", || {
+                terminal_generation(core, &first["terminal"], 3)
+            })
+            .await;
+            let bindings = shared
+                .lock()
+                .unwrap()
+                .terminal_accounts(first["terminal"]["id"].as_str().unwrap())
+                .unwrap();
+            assert!(
+                bindings
+                    .iter()
+                    .any(|binding| binding.account_id == account.id)
+            );
+            let detail = task_detail(&mut lead, &task).await;
+            assert_eq!(detail["queued_dispatches"][0]["state"], "admitted");
+        }
+        AgyDispatch::CreditsOn | AgyDispatch::SilentPerson => {
+            let reason = if matches!(scene, AgyDispatch::CreditsOn) {
+                "metered"
+            } else {
+                "antigravity_subscription_unverified"
+            };
+            assert_eq!(
+                dispatch
+                    .error
+                    .as_ref()
+                    .and_then(|error| error.details.get("reason"))
+                    .and_then(Value::as_str),
+                Some(reason),
+                "{dispatch:?}"
+            );
+            assert!(
+                approval.is_none(),
+                "the dispatch must stay refused: {approval_list}"
+            );
+            if matches!(scene, AgyDispatch::SilentPerson) {
+                assert_eq!(replies.load(Ordering::Acquire), 11, "ten unanswered reads");
+                let detail = task_detail(&mut team.owner, &task).await;
+                assert_eq!(detail["queued_dispatches"][0]["state"], "refused");
+                assert_eq!(
+                    detail["queued_dispatches"][0]["error"]["details"]["reason"],
+                    reason
+                );
+            } else {
+                let mail = lead
+                    .req(
+                        "mail.list",
+                        json!({
+                            "project_id":team.project,
+                            "task_id":task,
+                            "holder":{"kind":"role","role_id":team.lead["role"]["id"]},
+                        }),
+                    )
+                    .await;
+                let notice = ok(&mail)["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|message| message.get("notice"))
+                    .find(|notice| {
+                        notice["queued_dispatch_id"] == op && notice["result"] == "refused"
+                    })
+                    .unwrap_or_else(|| panic!("no refusal notice for the dispatcher: {mail}"));
+                assert_eq!(notice["error"]["details"]["reason"], reason, "{notice}");
+            }
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

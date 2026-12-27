@@ -20,7 +20,7 @@ use crate::{
         AccountRecord, AccountStay, TerminalRecord,
         account_plan::{AccountPlan, AccountPlanSource, EffectiveAccountPlan},
     },
-    supervisor::duty,
+    supervisor::{duty, recovery_reason::RecoveryEndReason},
     wire::{
         accounts::{
             AccountBinding, AccountClient, AccountKind, AccountLimitReading, AccountMoveBlocked,
@@ -447,7 +447,7 @@ pub(super) fn effort(name: &str) -> Option<Effort> {
 struct AccountModels {
     id: String,
     models: Vec<ModelSupport>,
-    unread: Option<&'static str>,
+    blocker: Option<&'static str>,
     pending_version: bool,
 }
 
@@ -552,7 +552,7 @@ impl Criteria {
             return Some(EXCLUDED);
         }
         let account = self.models.iter().find(|account| account.id == id)?;
-        if let Some(reason) = account.unread {
+        if let Some(reason) = account.blocker {
             return Some(reason);
         }
         let Some(model) = account
@@ -1998,7 +1998,7 @@ fn choose_with(
             if let Some(account) = criteria
                 .models
                 .iter()
-                .find(|model| model.unread == Some(crate::pty::ANTIGRAVITY_PROOF))
+                .find(|model| model.blocker == Some(crate::pty::ANTIGRAVITY_PROOF))
             {
                 failure
                     .details
@@ -2326,14 +2326,19 @@ fn prepare(
         let agy_move = client == AccountClient::Antigravity
             && scan.refresh
             && request.purpose == pick::Purpose::Move;
-        let mut agy_wait = None;
+        let mut agy_blocker = None;
         if agy_move {
+            use crate::accounts::moves::RouteFailure;
+
             let env = billing_environment(service, client)?;
             let budget = refresh_until.saturating_duration_since(Instant::now());
             match service.antigravity_move_route(&row, &env, Some(budget)) {
                 Ok(()) => service.refresh_antigravity_for_start(&row, refresh_until),
-                Err(crate::accounts::moves::RouteFailure::Wait(reason)) => agy_wait = Some(reason),
-                Err(crate::accounts::moves::RouteFailure::GiveUp(_)) => {}
+                Err(RouteFailure::Wait(reason)) => agy_blocker = Some(reason),
+                Err(RouteFailure::GiveUp(RecoveryEndReason::Metered)) => {
+                    agy_blocker = Some("metered");
+                }
+                Err(RouteFailure::GiveUp(_)) => {}
             }
         }
         let Ok((mut account_models, unread, pending_version)) = model_support(
@@ -2438,7 +2443,7 @@ fn prepare(
         models.push(AccountModels {
             id: row.account.id,
             models: account_models,
-            unread: agy_wait.or(unread),
+            blocker: agy_blocker.or(unread),
             pending_version,
         });
     }

@@ -110,6 +110,7 @@ struct SeenHome {
     state: HomeState,
     changed: bool,
     signed_in_as: Option<String>,
+    antigravity_google_cloud: bool,
 }
 
 impl SeenHome {
@@ -117,13 +118,15 @@ impl SeenHome {
         state: HomeState::Ok,
         changed: false,
         signed_in_as: None,
+        antigravity_google_cloud: false,
     };
 
-    fn of(home: &AccountHome) -> Self {
+    fn of(account: &Account) -> Self {
         Self {
-            state: home.state,
-            changed: home.changed,
-            signed_in_as: home.signed_in_as.clone(),
+            state: account.home.state,
+            changed: account.home.changed,
+            signed_in_as: account.home.signed_in_as.clone(),
+            antigravity_google_cloud: account.antigravity_google_cloud,
         }
     }
 }
@@ -1102,7 +1105,7 @@ impl Service {
             .observed
             .lock()
             .expect("account states poisoned");
-        let seen = SeenHome::of(&account.home);
+        let seen = SeenHome::of(&account);
         let news = observed.get(&account.id).unwrap_or(&SeenHome::USABLE) != &seen;
         observed.insert(account.id.clone(), seen);
         if news {
@@ -1186,7 +1189,7 @@ impl Service {
             .observed
             .lock()
             .expect("account states poisoned")
-            .insert(account.id.clone(), SeenHome::of(&account.home));
+            .insert(account.id.clone(), SeenHome::of(&account));
         let event = if added {
             SubscriptionData::AccountAdded {
                 account: account.clone(),

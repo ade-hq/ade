@@ -302,7 +302,7 @@ impl Service {
         snapshot: AccountRecord,
         principal: Option<&Principal>,
         after: After,
-        keep: Option<&mut Option<agy_usage::Proof>>,
+        keep: Option<&mut agy_usage::LaunchInspection>,
     ) -> Result<AccountResult> {
         let registered = snapshot.clone();
         self.probe_registered(&registered, snapshot, principal, after, keep, |_| true)?
@@ -317,7 +317,7 @@ impl Service {
         snapshot: AccountRecord,
         principal: Option<&Principal>,
         after: After,
-        keep: Option<&mut Option<agy_usage::Proof>>,
+        keep: Option<&mut agy_usage::LaunchInspection>,
         accept: impl FnOnce(&AccountSignIn) -> bool,
     ) -> Result<Option<AccountResult>> {
         let rebinds =
@@ -326,13 +326,13 @@ impl Service {
         let started = now();
         // Antigravity's one run gives the sign-in and the windows together (accounts.md 1.5).
         let client = snapshot.account.client;
-        let mut proof = None;
+        let mut inspection = agy_usage::LaunchInspection::default();
         let (answer, windows) = if client == AccountClient::Antigravity {
             agy_probe(
                 self,
                 &snapshot,
                 started,
-                keep.is_some().then_some(&mut proof),
+                keep.is_some().then_some(&mut inspection),
             )
         } else if rebinds && client == AccountClient::OpenCode2 {
             // It has no check (accounts.md 1.5), so what the sign-in tab learned stays.
@@ -354,6 +354,9 @@ impl Service {
             None => {
                 if client == AccountClient::Antigravity {
                     self.accounts.limits.note_agy(&snapshot.account.id, started);
+                    if let Some(keep) = keep {
+                        *keep = inspection;
+                    }
                 }
                 let store = self.store_handle().ok_or_else(internal)?;
                 let row = get(&store.lock().expect("store poisoned"), &snapshot.account.id)?;
@@ -487,7 +490,7 @@ impl Service {
             self.accounts.model_catalogs.unbind_api(&row.account.id);
         }
         if let Some(keep) = keep {
-            *keep = proof;
+            *keep = inspection;
         }
         Ok(Some(AccountResult {
             account: self.publish_account_with_limit_answer(&store, row, limit_terms),
@@ -819,14 +822,27 @@ fn agy_probe(
     service: &Service,
     row: &AccountRecord,
     at: i64,
-    keep: Option<&mut Option<agy_usage::Proof>>,
+    keep: Option<&mut agy_usage::LaunchInspection>,
 ) -> (Option<AccountSignIn>, Option<Vec<AccountLimitWindow>>) {
-    match agy_usage::read_for_check(
+    let mut inspection = agy_usage::LaunchInspection::default();
+    let collect = keep.is_some();
+    let answer = agy_usage::inspect(
         &service.platform,
         row,
         service.accounts.vendor_timeout,
-        keep,
-    ) {
+        collect.then_some(&mut inspection.proof),
+        collect.then_some(&mut inspection.version),
+        true,
+    );
+    if let Some(keep) = keep {
+        inspection.unanswered = answer.is_none()
+            && inspection
+                .version
+                .as_ref()
+                .is_some_and(agy_usage::LaunchVersion::supports_subscription_proof);
+        *keep = inspection;
+    }
+    match answer {
         Some(agy_usage::Answer::Windows(windows)) => (
             Some(AccountSignIn {
                 state: SignInState::SignedIn,

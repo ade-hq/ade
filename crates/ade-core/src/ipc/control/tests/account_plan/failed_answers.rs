@@ -1,6 +1,8 @@
 //! A manual check between a fresh reading and the next gate or start.
 use super::*;
 
+mod launch_roads;
+
 async fn check(owner: &mut Client, account: &Account) {
     let response = owner
         .req("account.check_sign_in", json!({"account_id":account.id}))
@@ -80,7 +82,7 @@ async fn a_failed_codex_check_does_not_pass_over_the_first_account_at_start() {
     );
 }
 
-fn agy_usage() -> Vec<u8> {
+pub(super) fn agy_usage() -> Vec<u8> {
     let mut usage: Value = serde_json::from_slice(include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/antigravity/usage/recorded.json"
@@ -242,6 +244,99 @@ async fn a_proved_antigravity_subscription_starts_from_the_plan() {
     assert_eq!(settings["useG1Credits"], false);
     assert_eq!(settings["modelProvider"], "");
     assert_eq!(quota_reads.load(Ordering::Acquire), before + 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_antigravity_start_stores_the_quota_reply_before_applying_the_gates() {
+    for used in [10, 100] {
+        let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+        let mut owner = core.owner().await;
+        let project = core.project("team");
+        let (account, _, _) = agy(&core, &mut owner).await;
+        let seat = all_accounts::unchecked(&core, &mut owner, "seat").await;
+        all_accounts::can_charge(&mut owner, &seat).await;
+        let (_, process) = core
+            .launch(&mut owner, &project, &seat.id, "pm", "pm")
+            .await;
+        let (mut pm, _) = core.capability(&process).await;
+        plan(&core, &project, &[(&account, None)], &[], false);
+        account.reading_at(&core, 20, now() + FIVE_HOURS, now() - 6 * 60_000);
+
+        let mut usage: Value = serde_json::from_slice(&agy_usage()).unwrap();
+        for group in usage["command"]["data"]["groups"].as_array_mut().unwrap() {
+            for bucket in group["buckets"].as_array_mut().unwrap() {
+                bucket["remaining_fraction"] = json!(f64::from(100 - used) / 100.0);
+            }
+        }
+        let (sent, launches) = mpsc::channel();
+        core.machine.register_program(
+            core.root.path().join("bin/agy"),
+            Arc::new(move |ctx: ProcCtx, args| {
+                if args == ["--version"] {
+                    ctx.write_out(b"1.5.32\n").unwrap();
+                } else if args == ["usage", "--json"] {
+                    ctx.write_out(usage.to_string().as_bytes()).unwrap();
+                } else if args == ["--output-format", "json", "models"] {
+                    ctx.exit(1);
+                } else {
+                    sent.send(ctx.pid()).unwrap();
+                    while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                        ctx.next_event(true, BOUND)
+                    {}
+                }
+            }),
+        );
+
+        let started = pm
+            .mutation(
+                "agent.start",
+                json!({
+                    "project_id":project,"role":{"key":"worker","title":"worker"},
+                    "client":"antigravity","account_id":account.id,
+                    "cwd":{"kind":"project"},"control":{"set":"worker"},"prompt":"Count the rows"
+                }),
+                Uuid::now_v7(),
+            )
+            .await;
+        if used == 10 {
+            assert_account(ok(&started), &account);
+            launches.recv_timeout(BOUND).unwrap();
+        } else {
+            assert_eq!(
+                started["error"]["details"]["reason"], "vendor_limit_reached",
+                "{started}"
+            );
+            assert!(launches.try_recv().is_err());
+        }
+        let row = core
+            .service()
+            .store_handle()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .account(&account.id)
+            .unwrap()
+            .unwrap();
+        let reading = row
+            .account
+            .limits
+            .expect("the launch did not keep the quota reply");
+        assert!(!reading.windows.is_empty());
+        assert!(
+            reading.windows.iter().all(|window| {
+                window
+                    .used_percent
+                    .as_ref()
+                    .and_then(serde_json::Number::as_f64)
+                    == Some(f64::from(used))
+            }),
+            "{reading:?}"
+        );
+        let cards = owner
+            .req("control.approval.list", json!({"project_id":project}))
+            .await;
+        assert_eq!(ok(&cards)["approvals"], json!([]), "{cards}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
