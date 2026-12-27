@@ -1,0 +1,79 @@
+name: probe ADE-967 red
+on:
+  push:
+    branches: ["DXVSI/probe-ade-967-red-b"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  clippy:
+    name: Clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+
+  red:
+    name: The red halves on Linux
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: The plan starts, the key starts too
+        run: |
+          export CARGO_TERM_COLOR=never
+          at=ipc::control::tests::account_plan
+          wrong=0
+          for case in \
+            $at::paid_sign_in::unpressed::unasked::no_new_session_begins_after_a_stop_on_a_key_where_the_limits_are_not_asked
+          do
+            for i in 1 2 3; do
+              echo "=== $i ${case##*::}"
+              cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- --no-capture --exact "$case" > one.log 2>&1 || true
+              cat one.log >> red.log
+              grep -aE -A3 'started (true|false)|panicked|test result' one.log | cut -c1-600
+              for line in '(claude.ai|Plan): started true' '(api_key|Key): started true' 'no session starts there: a key pays' '0 passed; 1 failed'; do
+                grep -aqE "$line" one.log || { echo "NOT AS EXPECTED: $line"; wrong=1; }
+              done
+            done
+          done
+          exit $wrong
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: red halves
+          path: red.log
+          retention-days: 7
