@@ -1339,7 +1339,9 @@ for (const [width, height] of [
       const signedOut = stopped(4, "Дежурный разработчик");
       const automatic = stopped(5, "Разработчик интеграций");
       await open(page, [long, refused, failed, signedOut, automatic], {
-        accounts: signedOutAccounts(nightAccount),
+        accounts: signedOutAccounts(nightAccount).map((account) =>
+          account.id === includedAccount.id ? includedAccount : account,
+        ),
         launches: ["started"],
         holdRelaunch: true,
         planPreviews: {
