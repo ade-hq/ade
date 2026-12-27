@@ -47,4 +47,5 @@ jobs:
         run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib extra_usage
       - if: matrix.half == 'checkpoint'
         name: Review points 1 to 3 before the fix
-        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib account_plan::extra_usage::review::
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib 'account_plan::extra_usage::review::'
