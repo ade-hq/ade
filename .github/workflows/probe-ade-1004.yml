@@ -77,8 +77,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {part: review, runner: ubuntu-24.04}
-          - {part: stop-older, runner: ubuntu-24.04}
+          - {part: reopened, runner: ubuntu-24.04}
+          - {part: road, runner: ubuntu-24.04}
+          - {part: halves, runner: ubuntu-24.04}
+          - {part: stop-halves-1, runner: ubuntu-24.04}
+          - {part: stop-halves-2, runner: ubuntu-24.04}
+          - {part: older-plan, runner: ubuntu-24.04}
+          - {part: older-rest, runner: ubuntu-24.04}
           - {part: measure-base, runner: ubuntu-24.04}
           - {part: measure-mend, runner: ubuntu-24.04}
     defaults:

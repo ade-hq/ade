@@ -35,7 +35,7 @@ PY
 w=crates/ade-core/src/supervisor/window_close.rs
 # Says in the log where the mend's own road ran.
 marks() {
-  tell $w "Err(_) => RestoreOutcome::Unavailable,"
+  tell $w "Err(_) => RestoreOutcome::Unavailable { reason: None },"
   change $w "Ok(Returned::Waits) => return Ok(Line::Waits)," "Ok(Returned::Waits) => { eprintln!(\"ROAD {} waits for its client\", entry.title); return Ok(Line::Waits) }"
   change $w "let told = self.pty.ask_who_pays(self, store, first);" "let told = self.pty.ask_who_pays(self, store, first); eprintln!(\"ROAD asked once for {} agents, silent {}, refused {}\", waiting.len(), told.as_ref().is_err_and(no_answer), told.is_err());"
 }
@@ -66,7 +66,7 @@ why-base|why-mend)
   if [ $PART = why-base ]; then
     git checkout -q 244c95d0a320639b6ea11ccbd14ca017f5e9b357 -- $s/pty/lifecycle/roles/window_close.rs $s/store/window_close.rs $s/supervisor || exit 1
   fi
-  tell $s/supervisor/window_close.rs "Err(_) => RestoreOutcome::Unavailable,"
+  tell $s/supervisor/window_close.rs "Err(_) => RestoreOutcome::Unavailable { reason: None },"
   git diff HEAD --stat -- crates | tail -8
   run --no-fail-fast --lib -- unpressed::reopened:: --nocapture --test-threads 2; told ;;
 new-base)
@@ -93,47 +93,44 @@ old-base|old-mend)
   for n in 1 2 3 4 5; do
     run --no-fail-fast --lib -- the_restore_of_the_window_looks_as_strictly_as_before an_agent_that_the_close_finds a_second_close_while --nocapture; grep -aE "ROAD|REFUSED" run.log | cut -c1-300
   done ;;
-dismissed)
-  D=crates/ade-core/src/store/window_close.rs
-  echo "=== THE CASES"; run --no-fail-fast --lib -- unpressed::reopened:: window_close:: notifications::
-  ((failed)) && broken=1
-  change $D "let (mut summary, _) = self.running_summary()?;" "let (mut summary, _) = self.running_summary()?; if self.restore_summary()?.is_none() { return Ok(false); }"
-  half "a dismissed summary hides the silence" a_dismissed_row_comes_back_once_when_its_client_stays_silent
-  change $D "let (mut summary, dismissed) = self.running_summary()?;" "let (mut summary, dismissed) = self.running_summary()?; if dismissed { summary.clear(); }"
-  half "an outcome after a dismissal drops who waits" an_outcome_after_a_dismissal_loses_no_agent_that_still_waits ;;
 halves)
   R=crates/ade-core/src/pty/lifecycle/roles/window_close.rs
   long="a_client_that_is_silent_for_long_is_named_and_asked_on_claude a_client_that_is_silent_for_long_is_named_and_asked_on_codex"
-  change $R "if paid_elsewhere(service, &account, session, cwd).is_some() {" "if false && paid_elsewhere(service, &account, session, cwd).is_some() {"
-  half "the settings of the project are not read" a_key_in_one_project_holds_only_the_agents_of_that_project
+  D=crates/ade-core/src/store/window_close.rs
+  change $R "if let Some(named) = paid_elsewhere(service, &account, session, cwd) {" "if let Some(named) = paid_elsewhere(service, &account, session, cwd).filter(|_| service.accounts.proofs.names_a_key(&account)) {"
+  half "the settings of the project are not read" a_key_in_one_project_holds_only_the_agents_of_that_project the_agents_of_a_reopened_window_go_on_only_where_the_plan_pays_claude
+  change $D "let (mut summary, _) = self.running_summary()?;" "let (mut summary, _) = self.running_summary()?; if self.restore_summary()?.is_none() { return Ok(false); }"
+  half "a dismissed summary hides the silence" a_dismissed_row_comes_back_once_when_its_client_stays_silent
+  change $D "let (mut summary, dismissed) = self.running_summary()?;" "let (mut summary, dismissed) = self.running_summary()?; if dismissed { summary.clear(); }"
+  half "an outcome after a dismissal drops who waits" an_outcome_after_a_dismissal_loses_no_agent_that_still_waits
   change $w "if now() - since >= SILENT_AFTER_MS" "if false && now() - since >= SILENT_AFTER_MS"
   half "a client that stays silent is never named" $long
   change $w "if std::mem::replace(&mut reopened.noticed, true) {" "if false && std::mem::replace(&mut reopened.noticed, true) {"
   half "the notice goes out again" $long
   change $w "        for entry in list.iter().flat_map(|list| &list.roles) {
-            let row = " "        self.notice_reopened(store);
+            // The list" "        self.notice_reopened(store);
         for entry in list.iter().flat_map(|list| &list.roles) {
-            let row = "
+            // The list"
   half "the notice waits for nobody" $long one_notice_tells_of_all_the_agents_once_each_is_settled ;;
 measure-base|measure-mend)
   T=crates/ade-core/src/ipc/control/tests/account_plan/paid_sign_in
   if [ $PART = measure-base ]; then
-    git checkout -q 244c95d0a320639b6ea11ccbd14ca017f5e9b357 -- crates || exit 1
+    # 967's head, without ADE-1004. Only the fake client that can hang comes from the change.
+    git checkout -q 69fb46a0cfbf97cd6100f611ba43335455eecd04 -- crates || exit 1
     git checkout -q HEAD -- $T.rs || exit 1
   fi
   echo 'mod measure;' >> $T/unpressed.rs
-  mkdir -p $T/unpressed; cp scripts/ci/ade-1004-measure.rs $T/unpressed/measure.rs
+  cp scripts/ci/ade-1004-measure.rs $T/unpressed/measure.rs
   git status --short | head -20
-  run --lib -- unpressed::measure:: --nocapture; grep -aE "^MEASURED" run.log
-  if [ $PART = measure-mend ]; then run --lib -- unpressed::reopened::a_close --nocapture; grep -aE "closed and open again|the store is closed|the core has ended" run.log; fi ;;
-review)
-  A=crates/ade-core/src/accounts
+  for n in 1 2 3; do run --lib -- unpressed::measure:: --nocapture; grep -aE "^MEASURED" run.log; done ;;
+reopened)
+  echo "=== THE CASES"; run --no-fail-fast --lib -- unpressed::reopened:: window_close:: notifications:: whole_run:: --nocapture; told
+  grep -aE "closed and open again|the store is closed|the core has ended|open after" run.log ;;
+stop-halves-1)
+  R=crates/ade-core/src/pty/lifecycle/roles/window_close.rs
   D=crates/ade-core/src/store/window_close.rs
-  say() { grep -aE "closed and open again|the store is closed|the core has ended" run.log; }
-  echo "=== THE CASES"; run --no-fail-fast --lib -- unpressed::reopened:: window_close:: notifications:: --nocapture; say
-  ((failed)) && broken=1
   told_by="the_agents_of_a_reopened_window_go_on_only_where_the_plan_pays"
-  change $w "by_key.then_some(UnavailableReason::Key)" "(by_key && false).then_some(UnavailableReason::Key)"
+  change $R "named.is_key().then_some(UnavailableReason::Key)" "(false && named.is_key()).then_some(UnavailableReason::Key)"
   half "the row does not name the key" ${told_by}_claude ${told_by}_codex
   change $D "list.opening.as_deref() == Some(opening)" "!opening.is_empty()"
   half "an answer goes into the list of the next close" an_answer_during_the_next_close_leaves_its_list_alone
@@ -147,15 +144,22 @@ review)
   change $D "if list.roles.len() == waited {" "if false && list.roles.len() == waited {"
   half "any late key puts a row back" a_key_in_hand_at_the_persons_press_puts_no_row_back a_key_named_after_the_persons_press_puts_no_row_back
   change $w "&& !self.is_returning(entry)" "&& (true || !self.is_returning(entry))"
-  half "the look at the rows takes away whom adehq starts" the_look_at_the_rows_takes_no_agent_away_that_adehq_brings_back
+  half "the look at the rows takes away whom adehq starts" the_look_at_the_rows_takes_no_agent_away_that_adehq_brings_back ;;
+stop-halves-2)
+  A=crates/ade-core/src/accounts
   change $A/whole_run.rs "if may_cut && (heeds.stops)() {" "if false && may_cut && (heeds.stops)() {"
   half "a status after a proof is waited for" a_close_waits_for_no_client_that_hangs_claude an_outcome_after_a_dismissal_loses_no_agent_that_still_waits
+  change $A/claude_question.rs "version_at_least(&version, STATUS_RENEWS_NOTHING)" "version_at_least(&version, (2, 1, 0))"
+  half "an older version is cut off too" a_close_cuts_off_no_status_of_a_version_that_renews
   change $A/whole_run.rs "if !left.is_zero() && !folders.stops() => {}" "if !left.is_zero() => {}"
-  half "the wait for an answer goes on after the stop" a_close_waits_only_for_the_process_of_a_client_that_can_renew
+  half "the wait for an answer goes on after the stop" a_close_waits_only_for_the_process_of_a_client_that_can_renew a_close_waits_only_for_the_process_beside_an_introduced_client a_close_cuts_off_no_status_of_a_version_that_renews
   change $A/codex.rs "Err(mpsc::RecvTimeoutError::Timeout) if !stops() => {}" "Err(mpsc::RecvTimeoutError::Timeout) => {}"
   half "Codex is not cut off" a_close_waits_for_no_client_that_hangs_codex ;;
-stop-older)
-  run --no-fail-fast --lib -- accounts:: account_plan:: window_close supervisor:: ;;
+older-plan)
+  run --no-fail-fast --lib -- account_plan:: ;;
+older-rest)
+  run --no-fail-fast --lib -- accounts:: window_close supervisor:: notifications:: recovery duty
+  run --no-fail-fast --test conformance -- accounts_registry:: ;;
 frames)
   s=ui/e2e/reopened-agents.spec.ts
   browser() {

@@ -36,6 +36,6 @@ async fn a_close_beside_a_reading_that_hangs_is_measured() {
         }
         let (stopped, at) = stop.join().unwrap();
         println!("MEASURED {hanging} hang at the limits: store closed after {store:?} ms, another core can start after {} ms, {stopped:?}, cut {}",
-            at.duration_since(asked).as_millis(), homes.iter().filter(|(_, home)| home.join(CUT_AT_LIMITS).exists()).count());
+            at.duration_since(asked).as_millis(), homes.iter().filter(|(_, home)| home.join(CUT_OFF).exists()).count());
     }
 }
