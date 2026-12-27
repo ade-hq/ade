@@ -83,6 +83,7 @@ pub(super) struct Answer {
     pub(super) outcome: Outcome,
     /// When the service gave the numbers of `outcome`.
     pub(super) read_at: Option<i64>,
+    pub(super) asked_at: Option<i64>,
     pub(super) said: Option<Said>,
     /// Numbers of which the client's own copy did not say when they were given.
     pub(super) undated: Option<Vec<AccountLimitWindow>>,
@@ -96,6 +97,7 @@ impl Answer {
         Self {
             outcome: Outcome::Unavailable(why),
             read_at: None,
+            asked_at: None,
             said: None,
             undated: None,
             list: None,
@@ -397,6 +399,7 @@ fn judged(
     }
     if let Outcome::Reading(_, windows) = &answer.outcome {
         answer.read_at = given(windows).filter(|given| *given <= now());
+        answer.asked_at = Some(asked);
         match answer.read_at {
             Some(given) if given >= asked => {
                 answer.said = Some(Said::Fresh);

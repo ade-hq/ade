@@ -781,33 +781,38 @@ impl Manager {
         let input = process.writer.last_write();
         let reset_proved = |db: &Store, source: &str, reset: i64, window: &str| -> Result<bool> {
             let at = now();
-            Ok(db
+            let Some(reading) = db
                 .account(source)
                 .map_err(store_failure)?
                 .and_then(|row| row.account.limits)
-                .is_some_and(|reading| {
-                    reading.verdict_at(at, Some(service.accounts.limits.fresh_ms))
-                        == LimitVerdict::Room
-                        && parse_limit_timestamp(&reading.read_at)
-                            .is_some_and(|read| read > reset && read <= at)
-                        && reading.windows.iter().any(|observed| {
-                            !observed.reached
-                                && observed.used_percent.is_some()
-                                && observed.name == window
-                                && observed
-                                    .resets_at
-                                    .as_deref()
-                                    .and_then(parse_limit_timestamp)
-                                    .zip(
-                                        observed
-                                            .window_minutes
-                                            .and_then(|minutes| i64::try_from(minutes).ok()),
-                                    )
-                                    .is_some_and(|(ends, minutes)| {
-                                        ends.saturating_sub(minutes.saturating_mul(60_000)) == reset
-                                    })
-                        })
-                }))
+            else {
+                return Ok(false);
+            };
+            let proof_at = db
+                .limit_evidence_at(source, &reading)
+                .map_err(store_failure)?;
+            Ok(
+                reading.verdict_at(at, Some(service.accounts.limits.fresh_ms))
+                    == LimitVerdict::Room
+                    && proof_at.is_some_and(|read| read > reset && read <= at)
+                    && reading.windows.iter().any(|observed| {
+                        !observed.reached
+                            && observed.used_percent.is_some()
+                            && observed.name == window
+                            && observed
+                                .resets_at
+                                .as_deref()
+                                .and_then(parse_limit_timestamp)
+                                .zip(
+                                    observed
+                                        .window_minutes
+                                        .and_then(|minutes| i64::try_from(minutes).ok()),
+                                )
+                                .is_some_and(|(ends, minutes)| {
+                                    ends.saturating_sub(minutes.saturating_mul(60_000)) == reset
+                                })
+                    }),
+            )
         };
         // The announced reset, or before it the proof of an early one (accounts.md 5.3, check 2),
         // which this return takes from what was read anyway.

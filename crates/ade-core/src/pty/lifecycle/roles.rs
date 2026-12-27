@@ -4007,14 +4007,20 @@ fn plan_launch(
             if let Some(limit) = limit {
                 // The explicit resume is the person's try after the announced time. Account
                 // admission still decides whether this launch can take place.
-                let can_continue = limit.resets_at <= now()
-                    || store
-                        .account(&account.account_id)
-                        .map_err(store_failure)?
-                        .and_then(|account| account.account.limits)
-                        .is_some_and(|reading| {
-                            crate::agents::standing::proves_reset(&reading, limit.resets_at)
-                        });
+                let can_continue = if limit.resets_at <= now() {
+                    true
+                } else if let Some(reading) = store
+                    .account(&account.account_id)
+                    .map_err(store_failure)?
+                    .and_then(|account| account.account.limits)
+                {
+                    let answer_at = store
+                        .limit_evidence_at(&account.account_id, &reading)
+                        .map_err(store_failure)?;
+                    crate::agents::standing::proves_reset(&reading, answer_at, limit.resets_at)
+                } else {
+                    false
+                };
                 held_dispatch_for_reset = !can_continue;
                 if can_continue {
                     let line = continuation::launch_line(RecoveryCause::Reset);

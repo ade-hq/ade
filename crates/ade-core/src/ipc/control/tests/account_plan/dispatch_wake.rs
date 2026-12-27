@@ -890,6 +890,7 @@ async fn codex_keeps_its_unread_task_at_its_own_limit_on_resume() {
     let launches = fake_codex(&core);
     let mut team = Team::start(&core).await;
     let (account, worker, first) = team.codex(&core, &launches).await;
+    fs::write(account.home.join(TELLS_NO_LIMITS), "").unwrap();
     codex_reaches_limit(&core, &account, &worker, &first).await;
     let reset = now() + 60 * 60_000;
     account.reading(&core, 100, reset);

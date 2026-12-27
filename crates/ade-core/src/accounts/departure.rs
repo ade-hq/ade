@@ -31,7 +31,7 @@ pub(crate) enum By<'a> {
 pub(crate) struct SinceLeft<'a> {
     reading: &'a AccountLimitReading,
     verdict: LimitVerdict,
-    read_at: i64,
+    answer_at: i64,
     /// When the role left, where that time is kept.
     left: Option<i64>,
 }
@@ -61,15 +61,15 @@ impl Service {
         let Some((reading, verdict)) = self.own_answer(reading) else {
             return Ok(None);
         };
-        let Some(read_at) = parse_limit_timestamp(&reading.read_at) else {
+        let Some(answer_at) = store.limit_evidence_at(account, reading)? else {
             return Ok(None);
         };
         let left = store.left_at(role_key, account)?;
-        let before = left.is_some_and(|left| read_at < left);
+        let before = left.is_some_and(|left| answer_at < left);
         Ok((!reading.incomplete && !before).then_some(SinceLeft {
             reading,
             verdict,
-            read_at,
+            answer_at,
             left,
         }))
     }
@@ -85,14 +85,15 @@ impl Service {
         let Some(row) = store.account(account)? else {
             return Ok(false);
         };
-        let answer = self.own_answer(row.account.limits.as_ref());
+        let Some((reading, verdict)) = self.own_answer(row.account.limits.as_ref()) else {
+            return Ok(false);
+        };
         Ok(row.limit_failure.is_none()
-            && answer.is_some_and(|(reading, verdict)| {
-                let read_at = parse_limit_timestamp(&reading.read_at);
-                verdict == LimitVerdict::Full
-                    && !reading.incomplete
-                    && read_at.is_some_and(|read_at| read_at >= since)
-            }))
+            && verdict == LimitVerdict::Full
+            && !reading.incomplete
+            && store
+                .limit_evidence_at(account, reading)?
+                .is_some_and(|at| at >= since))
     }
 
     /// Whether the account's own reading proves that the window the role left it on was reset.
@@ -111,23 +112,25 @@ impl Service {
         let Some(SinceLeft {
             reading,
             verdict,
-            read_at,
+            answer_at,
             left,
         }) = answer
         else {
             return Ok(false);
         };
-        if verdict != LimitVerdict::Room || !shows_room(reading, read_at) {
+        if verdict != LimitVerdict::Room
+            || !parse_limit_timestamp(&reading.read_at).is_some_and(|at| shows_room(reading, at))
+        {
             return Ok(false);
         }
         let project = match by {
-            By::Hand { since } => return Ok(since.is_none_or(|since| read_at >= since)),
+            By::Hand { since } => return Ok(since.is_none_or(|since| answer_at >= since)),
             By::Itself { project } => project,
         };
         let Some(left) = left else {
             return Ok(false);
         };
-        if read_at < left.saturating_add(EARLY_AFTER_MS) {
+        if answer_at < left.saturating_add(EARLY_AFTER_MS) {
             return Ok(false);
         }
         let (limits, at) = (&self.accounts.limits, now());
