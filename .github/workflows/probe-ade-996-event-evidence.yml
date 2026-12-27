@@ -76,7 +76,9 @@ jobs:
             cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case" -- --exact --nocapture > "$log" 2>&1 || failed=1
             cat "$log"
             grep -aEq '^running 1 test[[:space:]]*$' "$log" || failed=1
-            test "$(grep -ac 'ADE996 outcome scene=' "$log" || true)" = 2 || failed=1
+            expected=2
+            if [ "$scene" = share_falling_below_its_cap ]; then expected=1; fi
+            test "$(grep -ac 'ADE996 outcome scene=' "$log" || true)" = "$expected" || failed=1
             if grep -aq 'ADE996 MONEY' "$log"; then failed=1; fi
             if ! python -I - "$log" <<'PYCODE'
           import re

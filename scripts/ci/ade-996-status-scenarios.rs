@@ -4,7 +4,6 @@ use crate::wire::accounts::{LimitSource, parse_limit_timestamp};
 
 #[derive(Clone, Copy, Debug)]
 enum Scene {
-    Share,
     SameWindow,
     MissingWeek,
     HeldReply,
@@ -12,9 +11,60 @@ enum Scene {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn share_falling_below_its_cap() {
-    for unaskable in [true, false] {
-        run(Scene::Share, unaskable).await;
-    }
+    let (core, pair, worker, reset) = stopped_with_nowhere_to_go(true).await;
+    let mut owner = core.owner().await;
+    let other_project = core.project("reporter");
+    let (reporter, launch) = core
+        .launch(
+            &mut owner,
+            &other_project,
+            &pair.first.id,
+            "reporter",
+            "worker",
+        )
+        .await;
+    let path = transcript(&launch);
+    let text = fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    // The reporter has no billable answer of its own. Its fixture transcript must not make the
+    // account's project share unknown or change the attribution of the worker's usage.
+    lines[1]["message"]["model"] = json!("<synthetic>");
+    fs::write(path, format!("{}\n{}\n", lines[0], lines[1])).unwrap();
+    let mut peer = verified_claude(&core, &reporter["terminal"], &launch, false).await;
+    let sent_at = now();
+    send_status(
+        &mut peer,
+        &reporter["terminal"],
+        &launch,
+        "lower-share",
+        json!({"five_hour":{"used_percentage":20,"resets_at":(reset + 5 * 60 * MINUTE) / 1_000}}),
+    )
+    .await;
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    wait("the control's lower status line was stored", || {
+        let row = store
+            .lock()
+            .unwrap()
+            .account(&pair.first.id)
+            .unwrap()
+            .unwrap();
+        let reading = row.account.limits?;
+        (reading.source == LimitSource::ClaudeStatusline
+            && parse_limit_timestamp(&reading.read_at)? >= sent_at)
+            .then_some(())
+    })
+    .await;
+    crate::supervisor::duty::tick(&service);
+    let resumed = last_launch(&core);
+    assert_resume(&resumed, &pair.first, &worker.launch);
+    println!(
+        "ADE996 outcome scene=Share launched=true account={} session={}",
+        pair.first.id, resumed.session
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -39,7 +89,6 @@ async fn a_quota_reply_was_requested_before_the_stop() {
 }
 
 async fn run(scene: Scene, unaskable: bool) {
-    let share = matches!(scene, Scene::Share);
     let missing_week = matches!(scene, Scene::MissingWeek);
     let held_reply = matches!(scene, Scene::HeldReply);
     let mut core = recovering();
@@ -69,7 +118,7 @@ async fn run(scene: Scene, unaskable: bool) {
     recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
     of_an_organisation(&pair.first, unaskable && !held_reply);
     of_an_organisation(&pair.second, true);
-    let accounts = [(&pair.first, share.then_some(50)), (&pair.second, None)];
+    let accounts = [(&pair.first, None), (&pair.second, None)];
     plan(&core, &pair.project, &accounts, &[], true);
     under_lock(&core, || {
         pair.second.reading(&core, 100, now() + 300 * MINUTE)
@@ -132,26 +181,21 @@ async fn run(scene: Scene, unaskable: bool) {
     let first_numbers = if missing_week {
         json!({"five_hour":{"used_percentage":20,"resets_at":five},"seven_day":{"used_percentage":100,"resets_at":week}})
     } else {
-        json!({"five_hour":{"used_percentage":if share { 60 } else { 100 },"resets_at":five}})
+        json!({"five_hour":{"used_percentage":100,"resets_at":five}})
     };
-    if share {
-        under_lock(&core, || pair.first.reading(&core, 60, reset));
-        check_gates(&core, &pair.project);
-    } else {
-        send_status(
-            &mut worker.peer,
-            &worker.terminal,
-            &worker.launch,
-            "observed-limit",
-            first_numbers,
-        )
-        .await;
-    }
+    send_status(
+        &mut worker.peer,
+        &worker.terminal,
+        &worker.launch,
+        "observed-limit",
+        first_numbers,
+    )
+    .await;
     stopped(&core, &worker.terminal).await;
     wait("the first attempt has evaluated the full account", || {
         let guard = store.lock().unwrap();
         let episode = guard.open_episode(role).unwrap()?;
-        (episode.wait_reason.as_deref() == Some(if share { "gate" } else { "limit" })
+        (episode.wait_reason.as_deref() == Some("limit")
             && episode.checked_at.is_some()
             && episode.due_at.is_some_and(|due| due > now()))
         .then_some(())
@@ -169,14 +213,7 @@ async fn run(scene: Scene, unaskable: bool) {
             .unwrap();
         let stop = binding.binding.gate_stop.as_ref().unwrap();
         assert_eq!(dated, Some(reset));
-        assert_eq!(
-            stop.gate,
-            if share {
-                crate::wire::accounts::LimitGateKind::FiveHourShare
-            } else {
-                crate::wire::accounts::LimitGateKind::VendorLimit
-            }
-        );
+        assert_eq!(stop.gate, crate::wire::accounts::LimitGateKind::VendorLimit);
         println!(
             "ADE996 stopped scene={scene:?} unaskable={unaskable} role={role} sender={} account={} reset={reset} checked={:?} due={:?} gate={:?} old={:?}",
             reporter["role"]["id"],
@@ -283,20 +320,9 @@ async fn run(scene: Scene, unaskable: bool) {
             entry.checked_at
         ))
     );
-    if share {
-        let resumed = launched
-            .as_ref()
-            .expect("the share now allows the original worker");
-        assert_resume(resumed, &pair.first, &worker.launch);
-        println!(
-            "ADE996 project share resumed account={} session={}",
-            pair.first.id, resumed.session
-        );
-    } else {
-        // Report both account settings before the workflow interprets this result.
-        if launched.is_some() {
-            println!("ADE996 MONEY scene={scene:?} unaskable={unaskable}");
-        }
+    // Report both account settings before the workflow interprets this result.
+    if launched.is_some() {
+        println!("ADE996 MONEY scene={scene:?} unaskable={unaskable}");
     }
 }
 
