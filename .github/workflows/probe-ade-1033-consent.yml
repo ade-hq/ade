@@ -1,0 +1,105 @@
+name: ADE-1033 consent and Russian frame
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1033-ru-frame"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "1"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  clippy:
+    name: Workspace and loopback Clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: test "$(git rev-parse HEAD^)" = 7c864ec9cd56ec4d421c1df948c55623f6fedd5b
+      - name: Set up Bun and system libraries
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Prepare the pinned source
+        id: prepare
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Workspace Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Loopback and sandbox Clippy
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+  core:
+    name: ADE-1033 core (${{ matrix.group }})
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [cases, changed-terms, foreign-operation, extra-charge]
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: test "$(git rev-parse HEAD^)" = 7c864ec9cd56ec4d421c1df948c55623f6fedd5b
+      - name: Set up Bun and system libraries
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Prepare the pinned source
+        id: prepare
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/ci/tests-in-memory.sh
+      - name: Prove the selected case or control
+        env:
+          ADE_1033_CASES: ${{ matrix.group }}
+        run: bash scripts/ci/probe-ade-1033.sh "$ADE_1033_CASES"
+  frame:
+    name: WebKit Russian frame at 390 px
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: node scripts/check-public.mjs
+      - run: test "$(git rev-parse HEAD^)" = 7c864ec9cd56ec4d421c1df948c55623f6fedd5b
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - name: TypeScript
+        run: bun run types
+      - run: bun run build
+      - run: bash scripts/browser-e2e.sh --pull-image
+      - run: bun run e2e:browser --project=webkit --reporter=list ui/e2e/unknown-limit-frame.spec.ts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-1033-unknown-limit-ru-390
+          path: artifacts/ade-1033-unknown-limit-ru-390.png
+          if-no-files-found: error

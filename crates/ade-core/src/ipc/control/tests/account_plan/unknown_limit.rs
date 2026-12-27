@@ -132,6 +132,10 @@ async fn a_named_unknown_limit_asks_once_and_binds_the_consent_to_one_start() {
 
     let foreign = consent(&case.args("another", Some(&account)), &account, id.clone());
     let refused = case.press("agent.start", &foreign).await;
+    assert_eq!(
+        refused["ok"], false,
+        "a foreign operation must get its own question: {refused}"
+    );
     assert_ne!(
         case.offered(&refused, &account),
         id,
@@ -163,6 +167,10 @@ async fn an_unknown_limit_offer_is_replaced_after_a_term_change_and_cannot_be_re
     let stale = case
         .press("agent.start", &consent(&args, &account, first.clone()))
         .await;
+    assert_eq!(
+        stale["ok"], false,
+        "changed account terms must get a new question: {stale}"
+    );
     let second = case.offered(&stale, &account);
     assert_ne!(first, second);
     assert_eq!(stale["error"]["details"][OFFER]["account_name"], "Renamed");
@@ -355,4 +363,32 @@ async fn a_core_restart_requires_another_unknown_limit_question() {
         .press("agent.start", &consent(&args, &account, first.clone()))
         .await;
     assert_ne!(case.offered(&old, &account), first);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_limit_yes_alone_does_not_allow_possible_extra_charges() {
+    let mut case = Case::new().await;
+    let account = case.account("work").await;
+    case.plan(&[(&account, None)]);
+    case.unknown(&account);
+    let args = case.args("worker", Some(&account));
+    let question = case.press("agent.start", &args).await;
+    let id = case.offered(&question, &account);
+
+    let mut limit_only = consent(&args, &account, id.clone());
+    limit_only[OFFER]
+        .as_object_mut()
+        .unwrap()
+        .remove("confirm_extra_charge");
+    let refused = case.press("agent.start", &limit_only).await;
+    assert_eq!(
+        refused["ok"], false,
+        "a limit-only yes cannot authorize possible extra charges: {refused}"
+    );
+    let latest_offer = case.offered(&refused, &account);
+    assert_ne!(latest_offer, id);
+
+    let accepted = consent(&args, &account, latest_offer);
+    let result = case.press("agent.start", &accepted).await;
+    case.started(&result, &account);
 }
