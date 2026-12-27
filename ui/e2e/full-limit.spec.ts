@@ -285,7 +285,13 @@ test(
     }, address);
     await expect(page.locator("#project-title")).toHaveText(singleProject.name);
     await expect(dialog).toHaveCount(0);
-    await expect(press).not.toBeFocused();
+    await expect
+      .poll(() =>
+        press.evaluateAll((buttons) =>
+          buttons.some((button) => button === document.activeElement),
+        ),
+      )
+      .toBe(false);
     expect(
       (await controlRequests(page))
         .filter(({ op }) => op === "agent.relaunch")
