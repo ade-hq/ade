@@ -236,13 +236,24 @@ export function DialoguePane(props: {
             {text.noRecord}
           </p>
         </Match>
-        <Match when={dialogue.state().phase === "failed"}>
-          <div class="dialogue-status core-error" aria-live="polite">
-            <p>{text.failed}</p>
-            <button type="button" class="quiet" onClick={dialogue.retry}>
-              {text.retry}
-            </button>
-          </div>
+        <Match
+          when={(() => {
+            const current = dialogue.state();
+            return current.phase === "failed" ? current : undefined;
+          })()}
+        >
+          {(failure) => (
+            <div class="dialogue-status core-error" aria-live="polite">
+              <p>
+                {failure().silent
+                  ? strings.core.noCore.desktop.no_answer[0]
+                  : text.failed}
+              </p>
+              <button type="button" class="quiet" onClick={dialogue.retry}>
+                {text.retry}
+              </button>
+            </div>
+          )}
         </Match>
         <Match
           when={(() => {

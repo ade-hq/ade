@@ -10,6 +10,7 @@ import type { CoreClient } from "../ipc/client";
 import type { Args, Result } from "../ipc/wire";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
 import { strings } from "../strings";
+import { createPacer } from "../usage/refresh";
 import { finishBranchPick } from "./branch-choice";
 import { BranchLabel } from "./BranchLabel";
 import "./branch-picker.css";
@@ -184,7 +185,12 @@ export function BranchPicker(props: {
       let sub: number | undefined;
       let searchTimer: ReturnType<typeof setTimeout> | undefined;
       let revision = 0;
-      const receive = async (refresh: Refresh = "none", search = "") => {
+      const visit = new AbortController();
+      const receive = async (
+        refresh: Refresh = "none",
+        search = "",
+        background = false,
+      ) => {
         const requested = search ? ++searchSeq : ++fullSeq;
         const current = () =>
           active &&
@@ -192,14 +198,20 @@ export function BranchPicker(props: {
             ? requested === searchSeq && search === searchText()
             : requested === fullSeq);
         try {
-          const result = await client.request("project.branches", {
-            project_id: id,
-            refresh,
-            search,
-          });
+          const result = await client.request(
+            "project.branches",
+            {
+              project_id: id,
+              refresh,
+              search,
+            },
+            undefined,
+            { read: true, background, signal: visit.signal },
+          );
           if (!current()) return;
           if (result.revision < revision) {
-            void receive("none", search);
+            if (background) void updates.poke();
+            else void receive("none", search);
             return;
           }
           if (search) setSearched({ search, result });
@@ -210,6 +222,11 @@ export function BranchPicker(props: {
           if (current()) setReadFailure(true);
         }
       };
+      const updates = createPacer(0, async () => {
+        await receive("none", "", true);
+        const search = searchText();
+        if (active && search) await receive("none", search, true);
+      });
       const unsubscribe = (id: number) => {
         void client
           .request("events.unsubscribe", { sub: id })
@@ -247,9 +264,7 @@ export function BranchPicker(props: {
           event.data.project_id === id
         ) {
           revision = Math.max(revision, event.data.revision);
-          void receive();
-          const search = searchText();
-          if (search) void receive("none", search);
+          void updates.poke();
         }
       });
       load = (refresh = "none") => {
@@ -265,6 +280,8 @@ export function BranchPicker(props: {
       void subscribe();
       return () => {
         active = false;
+        visit.abort();
+        updates.stop();
         clearTimeout(searchTimer);
         load = undefined;
         stop();

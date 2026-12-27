@@ -301,11 +301,16 @@ function ProposalList(props: {
     createPage<Proposal>(
       () => [props.client(), props.version()],
       async (cursor) => {
-        const reply = await props.client().request("proposal.list", {
-          project_id: props.project,
-          state,
-          cursor,
-        });
+        const reply = await props.client().request(
+          "proposal.list",
+          {
+            project_id: props.project,
+            state,
+            cursor,
+          },
+          undefined,
+          { background: true },
+        );
         return { items: reply.proposals, next: reply.next_cursor };
       },
     );
@@ -417,7 +422,9 @@ function DecisionLog(props: {
             view: withdrawn() ? "withdrawn" : "current",
             cursor,
           };
-      const reply = await props.client().request("decision.list", args);
+      const reply = await props
+        .client()
+        .request("decision.list", args, undefined, { background: true });
       return { items: reply.decisions, next: reply.next_cursor };
     },
   );
@@ -578,12 +585,16 @@ function ProjectStatus(props: {
         // A failed read must not start the next batch while its siblings are
         // still answering.
         const [roles, terminals, run, ci] = await Promise.allSettled([
-          client.request("role.list", args),
-          client.request("terminal.list", args),
+          client.request("role.list", args, undefined, { background: true }),
+          client.request("terminal.list", args, undefined, {
+            background: true,
+          }),
           client.welcome.features.includes("project_run")
-            ? client.request("project.run.show", args)
+            ? client.request("project.run.show", args, undefined, {
+                background: true,
+              })
             : undefined,
-          client.request("project.ci", args),
+          client.request("project.ci", args, undefined, { background: true }),
         ]);
         if (current?.reads !== reads) return;
         if (
