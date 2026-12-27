@@ -1,0 +1,36 @@
+--- a/crates/ade-core/src/pty/lifecycle/gates.rs
++++ b/crates/ade-core/src/pty/lifecycle/gates.rs
+@@ -748,3 +748,5 @@
+                     drop(moving);
+-                    self.publish_limit_answer_change(service, &db, before);
++                    if std::env::var("ADE_997_REVIEW_CONTROL").ok().as_deref() != Some("gate") {
++                        self.publish_limit_answer_change(service, &db, before);
++                    }
+                 }
+--- a/crates/ade-core/src/supervisor/duty.rs
++++ b/crates/ade-core/src/supervisor/duty.rs
+@@ -2280,3 +2280,3 @@
+     };
+-    if !tab_sent {
++    if !tab_sent && std::env::var("ADE_997_REVIEW_CONTROL").ok().as_deref() != Some("deadline") {
+         service
+@@ -2749,5 +2749,7 @@
+     }
+-    service
+-        .pty
+-        .publish_limit_answer_change(service, store, before);
++    if std::env::var("ADE_997_REVIEW_CONTROL").ok().as_deref() != Some("cancel") {
++        service
++            .pty
++            .publish_limit_answer_change(service, store, before);
++    }
+     Ok(episode.is_some())
+--- a/crates/ade-core/src/tasks/ended/way_on.rs
++++ b/crates/ade-core/src/tasks/ended/way_on.rs
+@@ -191,3 +191,5 @@
+ ) -> Result<bool, StoreError> {
+-    if duty::moving_after_stop(service, store, role, terminal)? {
++    if duty::moving_after_stop(service, store, role, terminal)?
++        && std::env::var("ADE_997_REVIEW_CONTROL").ok().as_deref() != Some("in-flight")
++    {
+         return Ok(true);
