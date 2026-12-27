@@ -9459,6 +9459,7 @@ async function openChargeSettings(
   await open(page, language, width, {
     accounts: [active, spare],
     planOf: [active, spare],
+    previews: [],
   });
   await page.goto("/?section=settings&settings=accounts");
   const text = catalogs[language].accounts;

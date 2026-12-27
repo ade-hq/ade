@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 env:
-  ADE_CASE_HEAD: 05312465173ebcfdca45364b4b1fe0e047045bac
+  ADE_CASE_HEAD: 216c50246ec6e4e578011b76971b42f62a9c0fd1
   ADE_PLAYWRIGHT_CONTAINER: "1"
   ADE_CONTAINER_ENGINE: docker
   LIBGL_ALWAYS_SOFTWARE: "1"
@@ -33,7 +33,7 @@ jobs:
       - name: Check public content and the exact cases-only cut
         run: |
           node scripts/check-public.mjs
-          test "$(git rev-parse HEAD^)" = "$ADE_CASE_HEAD"
+          test "$(git rev-parse HEAD^2)" = "$ADE_CASE_HEAD"
           git diff --exit-code "$ADE_CASE_HEAD" HEAD -- . ':!.github/workflows/ade-1079-red-probe.yml' ':!.github/workflows/quick.yml'
       - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - run: bun install --frozen-lockfile
