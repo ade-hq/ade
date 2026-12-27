@@ -1,0 +1,273 @@
+name: ADE-996 review fixes on the joined tree
+on:
+  push:
+    branches: ["DXVSI/probe-ade-996-r4-r5-join"]
+
+permissions:
+  contents: read
+
+env:
+  ADE_996_JOIN: 888f569601fb5ac5742332933e21fd632bad8b2e
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  NO_COLOR: "1"
+
+jobs:
+  linux:
+    name: Joined Clippy, review cases and four controls on Linux
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 68
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: git diff --exit-code "$ADE_996_JOIN" HEAD -- . ':!.github/workflows'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies and build the web UI
+        run: |
+          node scripts/check-public.mjs
+          bun install --frozen-lockfile
+          bun run build
+      - name: Clippy with warnings denied
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - name: Run the four review regressions
+        run: |
+          mkdir -p artifacts/ade-996
+          failed=0
+          for case in \
+            claude_without_a_quota_reader_offers_a_personal_resume_with_mail \
+            unknown_billing_keeps_an_undated_stop_until_a_key_is_known \
+            a_manual_codex_resume_keeps_mail_held_on_a_stale_reached_reply \
+            a_leads_resume_does_not_promise_automatic_mail_without_a_quota_reader
+          do
+            log="artifacts/ade-996/$case.log"
+            if ! cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case" -- --show-output > "$log" 2>&1; then
+              tail -n 60 "$log"
+              failed=1
+              continue
+            fi
+            grep -aE '^running 1 test$' "$log" || failed=1
+            grep -aE '^test result: ok\. 1 passed;' "$log" || failed=1
+            grep -aF "Claude's quota probe is already unavailable on Windows" "$log" || true
+          done
+          test "$failed" = 0
+      - name: Remove each fix in isolation
+        if: runner.os == 'Linux'
+        run: |
+          control() {
+            local case="$1" file="$2" before="$3" after="$4" expected="$5"
+            local log="artifacts/ade-996/without-$case.log"
+            node --input-type=module - "$file" "$before" "$after" <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const [file, before, after] = process.argv.slice(2);
+          const text = readFileSync(file, "utf8");
+          if (text.split(before).length !== 2) throw new Error(`Expected precisely one change in ${file}`);
+          writeFileSync(file, text.replace(before, after));
+          JS
+            local status=0
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case" -- --show-output > "$log" 2>&1 || status=$?
+            git restore --source=HEAD -- "$file"
+            tail -n 55 "$log"
+            test "$status" != 0
+            grep -aE '^running 1 test$' "$log"
+            grep -aE '^test result: FAILED\. 0 passed; 1 failed;' "$log"
+            grep -aF -- "$expected" "$log"
+          }
+          control claude_without_a_quota_reader_offers_a_personal_resume_with_mail \
+            crates/ade-core/src/store/undated_limits.rs \
+            ' && limits::claude_probe_unavailable(self).is_none()' '' 'sign-in signed_in, Some("oauth_token")'
+          control unknown_billing_keeps_an_undated_stop_until_a_key_is_known \
+            crates/ade-core/src/store/undated_limits.rs \
+            '!self.account.has_no_plan()' 'self.account.kind != crate::wire::accounts::AccountKind::ApiKey && self.account.payer() != crate::wire::accounts::Payer::Key' 'Prepaid'
+          control a_manual_codex_resume_keeps_mail_held_on_a_stale_reached_reply \
+            crates/ade-core/src/agents/standing.rs \
+            $'.or_else(|| used_up_reset(reading))\n        .filter(|reset| *reset > at)' '.or_else(|| used_up_reset(reading).filter(|reset| *reset > at))' \
+            'a reached reply with a past reset must keep the letter out of the first prompt'
+          control a_leads_resume_does_not_promise_automatic_mail_without_a_quota_reader \
+            crates/ade-core/src/pty/lifecycle/roles.rs \
+            $'(limit.resets_at.is_some() || record.reads_undated_limits())\n                                    && crate::accounts::moves::metered_refusal' 'crate::accounts::moves::metered_refusal' \
+            'a resume without a quota reader must not promise automatic dispatch'
+      - name: Upload the native logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-review-${{ runner.os }}
+          path: artifacts/ade-996/
+          if-no-files-found: ignore
+          retention-days: 7
+  windows:
+    name: Joined Clippy and review cases on Windows
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: git diff --exit-code "$ADE_996_JOIN" HEAD -- . ':!.github/workflows'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies and build the web UI
+        run: |
+          node scripts/check-public.mjs
+          bun install --frozen-lockfile
+          bun run build
+      - name: Clippy with warnings denied
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - name: Run the four review regressions
+        run: |
+          mkdir -p artifacts/ade-996
+          failed=0
+          for case in \
+            claude_without_a_quota_reader_offers_a_personal_resume_with_mail \
+            unknown_billing_keeps_an_undated_stop_until_a_key_is_known \
+            a_manual_codex_resume_keeps_mail_held_on_a_stale_reached_reply \
+            a_leads_resume_does_not_promise_automatic_mail_without_a_quota_reader
+          do
+            log="artifacts/ade-996/$case.log"
+            if ! cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case" -- --show-output > "$log" 2>&1; then
+              tail -n 60 "$log"
+              failed=1
+              continue
+            fi
+            grep -aE '^running 1 test$' "$log" || failed=1
+            grep -aE '^test result: ok\. 1 passed;' "$log" || failed=1
+            grep -aF "Claude's quota probe is already unavailable on Windows" "$log" || true
+          done
+          test "$failed" = 0
+      - name: Upload the native logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-review-${{ runner.os }}
+          path: artifacts/ade-996/
+          if-no-files-found: ignore
+          retention-days: 7
+  macos:
+    name: Joined Clippy and review cases on macOS
+    if: github.repository == 'ade-hq/ade'
+    needs: linux
+    runs-on: macos-15
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: git diff --exit-code "$ADE_996_JOIN" HEAD -- . ':!.github/workflows'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies and build the web UI
+        run: |
+          node scripts/check-public.mjs
+          bun install --frozen-lockfile
+          bun run build
+      - name: Clippy with warnings denied
+        run: cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - name: Run the four review regressions
+        run: |
+          mkdir -p artifacts/ade-996
+          failed=0
+          for case in \
+            claude_without_a_quota_reader_offers_a_personal_resume_with_mail \
+            unknown_billing_keeps_an_undated_stop_until_a_key_is_known \
+            a_manual_codex_resume_keeps_mail_held_on_a_stale_reached_reply \
+            a_leads_resume_does_not_promise_automatic_mail_without_a_quota_reader
+          do
+            log="artifacts/ade-996/$case.log"
+            if ! cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case" -- --show-output > "$log" 2>&1; then
+              tail -n 60 "$log"
+              failed=1
+              continue
+            fi
+            grep -aE '^running 1 test$' "$log" || failed=1
+            grep -aE '^test result: ok\. 1 passed;' "$log" || failed=1
+            grep -aF "Claude's quota probe is already unavailable on Windows" "$log" || true
+          done
+          test "$failed" = 0
+      - name: Upload the native logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-review-${{ runner.os }}
+          path: artifacts/ade-996/
+          if-no-files-found: ignore
+          retention-days: 7
+  page:
+    name: Whole page unit suite after the wording join
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: git diff --exit-code "$ADE_996_JOIN" HEAD -- . ':!.github/workflows'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: |
+          node scripts/check-public.mjs
+          bun install --frozen-lockfile
+      - name: Run Vitest
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          mkdir -p artifacts/ade-996
+          log=artifacts/ade-996/page-units.log
+          if ! bun run test:ui > "$log" 2>&1; then
+            tail -n 90 "$log"
+            exit 1
+          fi
+          grep -aE 'Test Files +[1-9][0-9]* passed' "$log"
+          grep -aE 'Tests +[1-9][0-9]* passed' "$log"
+      - name: Upload the page unit log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ade-996-review-page-units
+          path: artifacts/ade-996/
+          if-no-files-found: ignore
+          retention-days: 7
