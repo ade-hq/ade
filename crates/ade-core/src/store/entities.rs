@@ -272,8 +272,8 @@ impl Store {
     pub(crate) fn stopped_at_limit_between(
         &self,
         account: &str,
-        from: Option<Millis>,
-        to: Millis,
+        from: Option<i64>,
+        to: i64,
     ) -> Result<bool, StoreError> {
         Ok(self.connection.query_row(
             "SELECT EXISTS (SELECT 1 FROM terminals t JOIN generations g
