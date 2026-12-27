@@ -1983,9 +1983,11 @@ export function RoleTabHeader(props: {
       {(entry) => <RestoreTabNote entry={entry()} />}
     </Show>
   );
-  /** A letter that lies unread is no state that the header names. */
+  /** A letter that lies unread is no state that the header names, and another payer has its line. */
   const ownWait = () =>
-    props.terminal.waits && props.terminal.waits.reason !== "unread";
+    props.terminal.waits &&
+    props.terminal.waits.reason !== "unread" &&
+    props.terminal.waits.reason !== "payer_changed";
   /** A wait of the tab itself comes first (docs/contracts/tasks.md 9.2). */
   const deaf = () => props.terminal.deaf && !ownWait();
   const accountLabel = (id: string) =>

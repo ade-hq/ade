@@ -7,6 +7,7 @@ import type {
   Common_Terminal,
   Common_Waits,
 } from "../ipc/wire.generated";
+import { heldLine } from "../core/letters-held";
 import { moveBlockedText } from "../core/moves";
 import { strings } from "../strings";
 
@@ -28,6 +29,7 @@ const titles: Record<
   limit_reset: strings.waiting.limitReset,
   unread: strings.waiting.idleUnread,
   try_failed: strings.waiting.tryFailed,
+  payer_changed: strings.waiting.payerChanged,
 };
 
 /** Nobody can say who pays there: the whole sentence, with what to do. */
@@ -78,6 +80,8 @@ export function waitReason(
   wait: Common_Waits,
   client?: Common_AccountClient,
 ): string | undefined {
+  // The line of the tab, word for word.
+  if (wait.reason === "payer_changed") return heldLine(wait, client);
   if (keptLetter(wait))
     return payerUnknown(wait) ?? strings.waiting.payer.letterByKey;
   const unknown =
@@ -85,8 +89,10 @@ export function waitReason(
   return unknown ?? restartObstacle(wait, client);
 }
 
-/** The title where no small line stands under it: a kept letter says why there too. */
+/** The title where no small line stands under it: what keeps the letters is said there too. */
 export function waitSentence(terminal: Common_Terminal, wait: Common_Waits) {
   const title = waitTitle(terminal, wait);
-  return keptLetter(wait) ? `${title}. ${waitReason(wait)}` : title;
+  return keptLetter(wait) || wait.reason === "payer_changed"
+    ? `${title}. ${waitReason(wait, terminal.agent?.client)}`
+    : title;
 }

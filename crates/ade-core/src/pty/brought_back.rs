@@ -66,6 +66,15 @@ impl Read {
     fn holds_event(&self) -> bool {
         (self.event_held_at).is_some_and(|at| (0..LOOK_AGAIN_MS).contains(&(now() - at)))
     }
+
+    /// The change of the payer that keeps the letters from this generation.
+    fn changed(&self, generation: u64) -> Option<LettersHeld> {
+        (self.keeps && !self.rests).then(|| LettersHeld {
+            id: format!("payer:{generation}:{}", self.changes),
+            since: timestamp(self.since),
+            paid_elsewhere: self.elsewhere.clone(),
+        })
+    }
 }
 
 /// The person let this session go on, whoever pays for it.
@@ -353,12 +362,9 @@ fn held(
     if read.rests {
         return None;
     }
-    if read.keeps {
-        return Some(LettersHeld {
-            id: format!("payer:{generation}:{}", read.changes),
-            since: timestamp(read.since),
-            paid_elsewhere: read.elsewhere.clone(),
-        });
+    let changed = read.changed(generation);
+    if changed.is_some() {
+        return changed;
     }
     let waiting = letters || read.holds_event();
     let row = row.filter(|row| waiting && row.account.client == AccountClient::ClaudeCode)?;
@@ -396,9 +402,10 @@ impl Running {
         }
     }
 
-    /// Whether the last look kept them, for a caller that holds the open wait.
-    pub(super) fn keeps_letters(&self) -> bool {
-        self.payer.read.lock().expect("payer poisoned").keeps
+    /// The change of the payer that kept them at the last look.
+    pub(super) fn payer_changed(&self) -> Option<LettersHeld> {
+        let read = self.payer.read.lock().expect("payer poisoned");
+        read.changed(self.generation)
     }
 
     /// What kept the letters from this session at the last look.
@@ -419,6 +426,20 @@ impl Running {
             None => self.writer.owner_input().submissions > 0,
         }
     }
+}
+
+/// Whether a letter for this session waits only because its client does not say who pays. The tab says
+/// so, and writing to the agent would not help.
+pub(super) fn waits_for_an_answer(
+    service: &Service,
+    store: &Store,
+    terminal: &str,
+    process: &Running,
+    adapter: &Generation,
+) -> bool {
+    let row = seat(store, terminal, adapter).ok().flatten();
+    held(service, row.as_ref().map(|(row, _)| row), process, true)
+        .is_some_and(|held| held.paid_elsewhere.is_none())
 }
 
 /// What the clients were asked for letters that wait, by account.

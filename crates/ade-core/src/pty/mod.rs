@@ -1234,8 +1234,8 @@ impl Manager {
                         )
                 })
                 .map(|reading| reading.wait);
-            // Whatever waits for the person goes first. A letter does not: the tab's header keeps
-            // the agent's state beside it (waiting.md 2).
+            // Whatever waits for the person goes first. A letter does not, and another payer has a
+            // line of its own: the tab's header keeps the agent's state beside them (waiting.md 2).
             let waits = &terminal.waits;
             terminal.background = adapter
                 .turn
@@ -1244,9 +1244,9 @@ impl Manager {
                     terminal.state == State::Running
                         && adapter.binding.client == AccountClient::ClaudeCode
                         && adapter.binding.state == AdapterState::WaitingInput
-                        && waits
-                            .as_ref()
-                            .is_none_or(|wait| wait.reason == WaitReason::Unread)
+                        && waits.as_ref().is_none_or(|wait| {
+                            matches!(wait.reason, WaitReason::Unread | WaitReason::PayerChanged)
+                        })
                 })
                 .map(|(kind, since)| Background {
                     kind,

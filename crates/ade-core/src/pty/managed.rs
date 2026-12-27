@@ -374,6 +374,7 @@ impl Manager {
         });
         (asked.obstacle, asked.paid_elsewhere) = self.obstacle(terminal, generation);
         asked.letters_kept = process.letters_kept();
+        asked.payer_changed = process.payer_changed();
         asked.by_room = self.by_room(terminal, generation);
         asked.limit_of = self.limit_of(terminal, generation);
         let open_wait = process.open_wait.lock().expect("open wait poisoned");

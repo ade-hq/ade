@@ -407,6 +407,8 @@ export class CoreClient {
         "unread_wait_routing",
         // waiting.md 2: the one try after a reset failed and nobody else heard.
         "try_failed_wait",
+        // waiting.md 2: another payer came during the agent's work.
+        "payer_changed_wait",
         "limit_goes_on",
       ],
       ...(auth ? { auth } : {}),

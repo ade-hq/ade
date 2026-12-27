@@ -2366,6 +2366,7 @@ export const en = {
         limit_room: "The limit has room again, write to the agent",
         limit_refused: "The limit refused again, write to the agent",
         try_failed: "the try after the limit reset failed, start the agent",
+        payer_changed: "Work may not be on the subscription",
       },
       limits: "Agent limits",
       limitsLoading: "Finding the account…",
@@ -2956,6 +2957,8 @@ export const en = {
     limitRefused: (role: string) =>
       `${role}: the limit refused again, write to the agent`,
     tryFailed: (role: string) => `${role}: the try failed, start the agent`,
+    payerChanged: (role: string) =>
+      `${role}: work may not be on the subscription, decide whether to go on`,
     idleUnread: (role: string, count: number) =>
       `${role}: unread messages: ${numbers.format(count)}. Write to the agent so that it goes on`,
     /**
@@ -5000,6 +5003,7 @@ export const en = {
         limit_room: "the limit has room again, needs a message",
         limit_refused: "the limit refused again, needs a message",
         try_failed: "the try failed, start the agent",
+        payer_changed: "work may not be on the subscription",
         unread: "has unread messages",
       },
     },

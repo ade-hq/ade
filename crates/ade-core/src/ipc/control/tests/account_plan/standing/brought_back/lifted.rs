@@ -1,7 +1,7 @@
 //! The person lets an agent go on whose payer changed during its work (docs/contracts/accounts.md
 //! 1.7): what the tab offers, what comes then, and when that word is over.
 use super::{
-    changed_payer::{By, asked_who, later, some_looks, starts},
+    changed_payer::{By, asked_who, changed_row, later, some_looks, starts},
     changed_wait::{at_rest, client_names, queued, still_open, waits},
     *,
 };
@@ -74,6 +74,12 @@ async fn the_letters_come_once_after_the_person_lets_the_agent_go_on() {
         ok(&press(&core, &role, &why).await);
         is_told(&dialogue, 3).await;
         assert_eq!(held(&core, &role).await, Value::Null, "after the press");
+        wait("the letters to be taken", || {
+            (queued(&core, &role) == 0).then_some(())
+        })
+        .await;
+        let entry = changed_row(&core, &role).await;
+        assert_eq!(entry, Value::Null, "the entry after the press");
         ok(&press(&core, &role, &why).await);
         some_looks().await;
         assert_eq!(dialogue.told(), 3, "a letter came twice");
@@ -186,7 +192,8 @@ async fn the_person_lets_the_agent_go_on_while_the_client_is_silent() {
     let silent = held(&core, &role).await;
     assert!(silent["id"].is_string(), "silence is not shown: {silent}");
     assert_eq!(silent["paid_elsewhere"], Value::Null, "{silent}");
-    assert_eq!(row(&core, &role).await["paid_elsewhere"], Value::Null);
+    let entry = changed_row(&core, &role).await;
+    assert_eq!(entry, Value::Null, "a row while the client is silent");
 
     ok(&press(&core, &role, &silent).await);
     is_told(&dialogue, 1).await;
