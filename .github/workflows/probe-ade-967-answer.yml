@@ -1,0 +1,89 @@
+name: probe ADE-967 from the answer to the start
+on:
+  push:
+    branches: ["DXVSI/probe-ade-967-answer-b"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  four:
+    name: ${{ matrix.part }}, ${{ matrix.tree }}, ${{ matrix.clock }}, on Windows
+    if: github.repository == 'ade-hq/ade'
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: "the two alone", tree: "the join alone", clock: "no clock" }
+          - { part: "the two alone", tree: "the join alone", clock: "clock" }
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - if: matrix.tree == 'the join alone'
+        run: |
+          git checkout -q 0ad5dd2e04bc3320e5d6f585ca480253ea980d69 -- crates contracts docs ui
+          git diff --stat 0ad5dd2e04bc3320e5d6f585ca480253ea980d69 -- crates | tail -5
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - env:
+          CLOCK: ${{ matrix.clock }}
+        run: python answer_steps.py "$CLOCK"
+      - run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: The two alone, ten rounds
+        if: matrix.part == 'the two alone'
+        run: |
+          grep_shown() { grep "$@" || [ $? = 1 ]; }
+          red=0
+          export CARGO_TERM_COLOR=never
+          at=ipc::control::tests::account_plan
+          for name in standing::stopped_work::orderly_stop::silent_sign_in::an_answer_within_the_hour_starts_the_stopped_agent_once old_numbers::a_recovery_leaves_an_account_without_a_sign_in_in_either_state; do
+            for round in 1 2 3 4 5 6 7 8 9 10; do
+              cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- --exact "$at::$name" --nocapture > one.log 2>&1 || red=1
+              echo "ALONE | $name | round $round | $(grep -a '^test result' one.log || echo 'NO RESULT')"
+              grep_shown -aE 'probe:|step:' one.log | cut -c1-240
+              grep_shown -aE -A1 'panicked at' one.log | cut -c1-600
+              cat one.log >> change.log
+            done
+          done
+          exit $red
+      - name: The group once
+        if: matrix.part != 'the two alone'
+        env:
+          GROUP: ${{ matrix.part == 'the whole group' && 'account_plan --skip account_plan::standing' || 'account_plan::standing' }}
+        run: |
+          grep_shown() { grep "$@" || [ $? = 1 ]; }
+          red=0
+          read -ra cases <<< "$GROUP"
+          export CARGO_TERM_COLOR=never
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "${cases[@]}" --nocapture > change.log 2>&1 || red=1
+          grep -aE '^test result|^error' change.log || { echo 'NO RESULT'; exit 1; }
+          grep_shown -aoE 'test ipc::[a-z_:0-9]+ \.\.\. (ok|FAILED|ignored)' change.log | sort
+          grep_shown -a 'probe:' change.log | cut -c1-300
+          grep_shown -aE -A1 'panicked at' change.log | cut -c1-600
+          exit $red
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.part }}, ${{ matrix.tree }}, ${{ matrix.clock }}
+          path: |
+            change.log
+          retention-days: 7
