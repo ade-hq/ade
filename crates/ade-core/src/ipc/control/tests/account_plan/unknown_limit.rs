@@ -69,13 +69,18 @@ impl Case {
         let details = &refused["details"];
         assert_eq!(refused["admitted"], false, "{response}");
         assert_eq!(details["account_id"], account.id, "{response}");
-        assert!(
-            matches!(
-                details["reason"].as_str(),
-                Some("vendor_limit_unknown") | Some("restore_limit") | Some("metered") | None
-            ),
-            "{response}"
-        );
+        let reason = details["reason"].as_str();
+        if refused["code"] == "no_account" {
+            assert_eq!(reason, Some("no_eligible_option"), "{response}");
+        } else {
+            assert!(
+                matches!(
+                    reason,
+                    Some("vendor_limit_unknown") | Some("restore_limit") | Some("metered") | None
+                ),
+                "{response}"
+            );
+        }
         assert!(
             self.launches
                 .recv_timeout(Duration::from_millis(100))
@@ -204,6 +209,12 @@ async fn a_plan_offers_one_unknown_account_and_leaves_several_to_the_picker() {
 
     case.plan(&[(&first, None)]);
     let question = case.press("agent.start", &args).await;
+    assert_eq!(question["error"]["code"], "no_account", "{question}");
+    assert_eq!(
+        question["error"]["details"]["candidates"][0]["reasons"],
+        json!(["vendor_limit_unknown", "limits_unknown"]),
+        "{question}"
+    );
     let id = case.offered(&question, &first);
     args["account_id"] = json!(first.id);
     let started = case.press("agent.start", &consent(&args, &first, id)).await;
