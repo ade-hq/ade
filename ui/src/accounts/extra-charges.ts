@@ -9,6 +9,7 @@ import type {
 import { isFullReason } from "../core/holds";
 import { strings } from "../strings";
 import { clientFacts, reportedKind } from "./clients";
+import { paidBilling } from "./paid-billing";
 
 /** The programs whose own pages say whether extra use can be charged, in the window's order. */
 export const chargePages = {
@@ -102,6 +103,56 @@ export const signedInByToken = ({ client, kind, sign_in }: Common_Account) =>
 /** Nothing shows there who pays for a session, whatever the person has said of extra charges. */
 export const payerUnseen = ({ client }: Pick<Common_Account, "client">) =>
   !clientFacts[client].payerShown;
+
+/** A subscription whose extra charges the person can check on the account. */
+export const canCheckUnknownCharges = (account: Common_Account) =>
+  account.overage === "unknown" &&
+  account.sign_in.state === "signed_in" &&
+  !paidBilling(account) &&
+  !payerUnseen(account) &&
+  !signedInByToken(account) &&
+  askedAccounts([account]).length > 0;
+
+export const formatMoveQuota = (remaining: number) =>
+  remaining < 1
+    ? strings.core.limitLeft.lessThanOne
+    : strings.percentOf(Math.floor(remaining));
+
+/** The core names a usable account for which the charge check is the only blocker. */
+export function moveChargeCheck(
+  evidence: unknown,
+  accounts: readonly Common_Account[],
+) {
+  if (
+    !evidence ||
+    typeof evidence !== "object" ||
+    !("charge_check" in evidence)
+  )
+    return undefined;
+  const check = evidence.charge_check;
+  if (
+    !check ||
+    typeof check !== "object" ||
+    !("account_id" in check) ||
+    !("remaining_percent" in check)
+  )
+    return undefined;
+  const { remaining_percent: remaining } = check;
+  if (typeof remaining !== "number" || !(remaining > 0 && remaining <= 100))
+    return undefined;
+  const account = accounts.find(({ id }) => id === check.account_id);
+  if (!account || !canCheckUnknownCharges(account)) return undefined;
+  const last = lastNoWithoutCurrentAnswer(account);
+  if (programChecksCharges(account) && last && !last.check_failed)
+    return undefined;
+  const quota = formatMoveQuota(remaining);
+  return {
+    accountId: account.id,
+    line: programChecksCharges(account)
+      ? strings.core.launchAccount.moveChecksProgram(account.label, quota)
+      : strings.core.launchAccount.moveNeedsChargeCheck(account.label, quota),
+  };
+}
 
 /** One account that the core passed over, with the first reason against it. */
 export interface PassedOver {

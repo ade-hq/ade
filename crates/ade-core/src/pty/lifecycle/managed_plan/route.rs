@@ -1037,6 +1037,14 @@ impl Press {
                 Err(mut cause) => {
                     if let Some(check) = own_charge_check {
                         cause.details.insert(CHARGE_CHECK.into(), check);
+                    } else if self.source.is_some()
+                        && let Some(target) = cause
+                            .details
+                            .get(CHARGE_CHECK)
+                            .and_then(|check| check["account_id"].as_str())
+                        && !self.carries(service, db, target)?
+                    {
+                        cause.details.remove(CHARGE_CHECK);
                     }
                     return Err(forbidden.unwrap_or(cause));
                 }

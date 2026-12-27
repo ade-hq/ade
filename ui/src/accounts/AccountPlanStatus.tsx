@@ -282,6 +282,8 @@ export function AccountPlanStatus(props: {
   name: (account: string) => string;
   showUsage?: boolean;
   showBlocked?: boolean;
+  /** A more specific account-check message already explains the block. */
+  chargeBlockSaid?: boolean;
   /** A line beside this one says what the next start takes. */
   nextSaid?: boolean;
   editHref?: string;
@@ -305,8 +307,9 @@ export function AccountPlanStatus(props: {
               (row) => row.account_id === value().active?.account_id,
             );
           const reason = () =>
-            props.showBlocked !== false ||
-            activeLimit()?.gates.some((gate) => gate.gate.state === "at")
+            !props.chargeBlockSaid &&
+            (props.showBlocked !== false ||
+              activeLimit()?.gates.some((gate) => gate.gate.state === "at"))
               ? value().reason
               : undefined;
           const actionHref = () => {
@@ -426,6 +429,12 @@ export function PlanGate(props: { value: Gate }) {
   const amount = () => gate().percent;
   const windowName = () =>
     props.value.kind === "five_hour_share" ? text.shortWindow : text.weekWindow;
+  const note = () => {
+    if (gate().state === "at") return text.spent;
+    if (gate().state === "unknown") return text.noWindow;
+    if (amount() === null && notCounted(props.value))
+      return strings.accounts.unmeasured.notCounted;
+  };
   return (
     <div class="account-plan-usage">
       <Show when={amount() !== null}>
@@ -443,23 +452,7 @@ export function PlanGate(props: { value: Gate }) {
       >
         <span>{text.total(props.value.vendor_percent ?? 0)}</span>
       </Show>
-      <Show
-        when={
-          gate().state === "at" ||
-          gate().state === "unknown" ||
-          amount() === null
-        }
-      >
-        <span>
-          {gate().state === "at"
-            ? text.spent
-            : gate().state === "unknown"
-              ? text.noWindow
-              : notCounted(props.value)
-                ? strings.accounts.unmeasured.notCounted
-                : text.unknown}
-        </span>
-      </Show>
+      <Show when={note()}>{(line) => <span>{line()}</span>}</Show>
       <Show when={gate().resets_at}>
         {(at) => <span>{text.reset(strings.usage.moment(at()))}</span>}
       </Show>

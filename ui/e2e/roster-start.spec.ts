@@ -41,6 +41,30 @@ const recoveryText = ru.control.recovery;
 const id = (number: number) =>
   `01a254bc-f780-7887-8887-${String(number).padStart(12, "0")}`;
 
+function anyAccountCharge(format: (account: string) => string): RegExp {
+  const slot = "\uFFFC";
+  const parts = format(slot)
+    .split(slot)
+    .map((part) => part.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&"));
+  return new RegExp("^" + parts.join(".+") + "$", "u");
+}
+
+function accountChargeLines(
+  words: Pick<
+    typeof en.core.launchAccount,
+    "overagePossible" | "overageUnknown"
+  >,
+  account: string,
+  warning?: string,
+) {
+  return [words.overagePossible, words.overageUnknown].map((format) => {
+    const exact = format(account);
+    return warning === exact
+      ? ([exact, 1] as const)
+      : ([anyAccountCharge(format), 0] as const);
+  });
+}
+
 function stopped(position: number, title: string, resumable = false) {
   const source = terminals[0]!;
   return {
@@ -266,12 +290,20 @@ for (const language of ["en", "ru"] as const) {
       const copy = language === "en" ? en : ru;
       const paid = copy.core.launchAccount.paidStart;
       const maybe = copy.core.launchAccount.maybePaidStart;
-      const extra = copy.core.launchAccount.overageStart;
+      const charge = copy.core.launchAccount;
       const cases = [
         { kind: "api_key", overage: "none", warning: paid },
         { kind: "prepaid", overage: "none", warning: paid },
-        { kind: "subscription", overage: "possible", warning: extra },
-        { kind: "subscription", overage: "unknown", warning: extra },
+        {
+          kind: "subscription",
+          overage: "possible",
+          warning: charge.overagePossible,
+        },
+        {
+          kind: "subscription",
+          overage: "unknown",
+          warning: charge.overageUnknown,
+        },
         { kind: "subscription", overage: "none", warning: undefined },
         {
           kind: "subscription",
@@ -288,7 +320,7 @@ for (const language of ["en", "ru"] as const) {
         {
           kind: "subscription",
           overage: "possible",
-          warning: extra,
+          warning: charge.overagePossible,
           method: "oauth_token",
         },
         {
@@ -350,7 +382,14 @@ for (const language of ["en", "ru"] as const) {
         row(page, tab).getByRole("button", {
           name: copy.team.roster.live.start(tab.title),
         });
-      for (const { tab, account, warning } of targets) {
+      for (const { tab, account, warning: expected } of targets) {
+        const warning =
+          typeof expected === "function" ? expected(account.label) : expected;
+        const lines = [
+          [paid, warning === paid ? 1 : 0] as const,
+          [maybe, warning === maybe ? 1 : 0] as const,
+          ...accountChargeLines(charge, account.label, warning),
+        ];
         await expect(startInRow(tab)).toHaveAccessibleDescription(
           new RegExp(account.label),
         );
@@ -358,20 +397,20 @@ for (const language of ["en", "ru"] as const) {
           await expect(startInRow(tab)).toHaveAccessibleDescription(
             new RegExp(warning),
           );
-        for (const words of [paid, maybe, extra])
+        for (const [words, count] of lines)
           await expect(
             row(page, tab).getByText(words, { exact: true }),
             `${account.sign_in.method}, ${account.kind}, overage ${account.overage}: the row names the chosen account's cost`,
-          ).toHaveCount(warning === words ? 1 : 0);
+          ).toHaveCount(count);
         await opener(page, tab).click();
         await expect(heading.locator("[data-launch-account]")).toContainText(
           account.label,
         );
-        for (const words of [paid, maybe, extra])
+        for (const [words, count] of lines)
           await expect(
             heading.getByText(words, { exact: true }),
             "the tab gives the same cost hint",
-          ).toHaveCount(warning === words ? 1 : 0);
+          ).toHaveCount(count);
         if (warning)
           await expect(startOnTab).toHaveAccessibleDescription(
             new RegExp(warning),
@@ -398,7 +437,10 @@ for (const language of ["en", "ru"] as const) {
         account: { ...updatedAccount, overage: "possible" },
       });
       await expect(
-        row(page, updated).getByText(extra, { exact: true }),
+        row(page, updated).getByText(
+          charge.overagePossible(updatedAccount.label),
+          { exact: true },
+        ),
       ).toBeVisible();
       await answerWith(
         page,
@@ -411,9 +453,14 @@ for (const language of ["en", "ru"] as const) {
       await expect(
         row(page, updated).getByText(paid, { exact: true }),
       ).toBeVisible();
-      await expect(
-        row(page, updated).getByText(extra, { exact: true }),
-      ).toHaveCount(0);
+      for (const [words, count] of accountChargeLines(
+        charge,
+        updatedAccount.label,
+      )) {
+        await expect(
+          row(page, updated).getByText(words, { exact: true }),
+        ).toHaveCount(count);
+      }
     },
   );
 }
@@ -445,6 +492,7 @@ test(
       client,
       label: "OpenCode по подписке",
     };
+    const subscriptionWarning = words.overageUnknown(subscription.label);
     const setups = [
       {
         title: "Подписка по плану без доплаты",
@@ -476,7 +524,7 @@ test(
         previewModel: local,
         roleModel: hosted,
         chosen: true,
-        warning: words.overageStart,
+        warning: subscriptionWarning,
       },
       {
         title: "Модель не указана",
@@ -484,7 +532,7 @@ test(
         previewModel: local,
         roleModel: null,
         chosen: true,
-        warning: words.overageStart,
+        warning: subscriptionWarning,
       },
     ];
     const targets = setups.map((setup, index) => {
@@ -534,21 +582,35 @@ test(
       await expect(start(page, tab)).toHaveAccessibleDescription(
         new RegExp(account.label),
       );
-      for (const line of [words.paidStart, words.overageStart]) {
+      const lines = [
+        [words.paidStart, warning === words.paidStart ? 1 : 0] as const,
+        ...accountChargeLines(words, account.label, warning),
+      ];
+      if (warning === subscriptionWarning) {
+        await expect(start(page, tab)).toHaveAccessibleDescription(
+          new RegExp(subscriptionWarning),
+        );
+      }
+      for (const [line, count] of lines) {
+        // Both starts can refer to the one visible warning for their shared subscription.
+        const scope =
+          line === subscriptionWarning
+            ? page.locator(".roster-start")
+            : row(page, tab);
         await expect(
-          row(page, tab).getByText(line, { exact: true }),
+          scope.getByText(line, { exact: true }),
           `${tab.title}: the row uses the model for the next launch`,
-        ).toHaveCount(line === warning ? 1 : 0);
+        ).toHaveCount(count);
       }
       await opener(page, tab).click();
       await expect(header.locator("[data-launch-account]")).toContainText(
         account.label,
       );
-      for (const line of [words.paidStart, words.overageStart]) {
+      for (const [line, count] of lines) {
         await expect(
           header.getByText(line, { exact: true }),
           `${tab.title}: the tab uses the model for the next launch`,
-        ).toHaveCount(line === warning ? 1 : 0);
+        ).toHaveCount(count);
       }
       await projectTab(page, ru.team.roster.title).click();
     }
@@ -657,7 +719,7 @@ for (const [width, height] of [
           });
           const extraItem = row(extraPage, tab);
           const extraCost = extraItem.getByText(
-            ru.core.launchAccount.overageStart,
+            ru.core.launchAccount.overagePossible(overage.label),
             { exact: true },
           );
           await expect(extraCost).toBeVisible();
