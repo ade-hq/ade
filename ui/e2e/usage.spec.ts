@@ -488,7 +488,7 @@ const readings: {
   { label: "gemini-1", row: /сброс /, bars: "some" },
   {
     label: "gemini-2",
-    row: "Лимитов нет. Проверьте установку agy и вход. Нажмите «Обновить».",
+    row: "Лимитов нет. Проверьте установку agy и вход. Откройте аккаунт и нажмите «Обновить».",
     detail: [
       /Проверка .+ через agy usage: лимиты не получены/,
       "Antigravity не найден или устарел, папка аккаунта не подходит, запуск не удался или отчёт неполный. adehq не может определить причину точнее.",
@@ -5594,4 +5594,21 @@ test("ADE-947 keeps long matrix headings compact and readable by keyboard @webki
   ).toBeLessThanOrEqual(await sort.evaluate((element) => element.clientWidth));
   await page.keyboard.press("Enter");
   await expect(heading).toHaveAttribute("aria-sort", "descending");
+});
+
+test("ADE-947 tells the phone user where to refresh Antigravity limits @webkit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, "section=limits");
+  await fold(page, "accounts").click();
+  const line = accountRow(page, "gemini-2");
+  await expect(line.locator("[data-account-status]")).toHaveText(
+    "Лимитов нет. Проверьте установку agy и вход. Откройте аккаунт и нажмите «Обновить».",
+  );
+  await expect(opener(line)).toHaveAttribute("aria-expanded", "false");
+  await opener(line).click();
+  await expect(
+    line.getByRole("button", { name: "Обновить лимиты: gemini-2" }),
+  ).toBeEnabled();
 });

@@ -5831,6 +5831,8 @@ export const en = {
       reading: "reading…",
       read: "Refresh",
       readLabel: (account: string) => `Refresh limits: ${account}`,
+      agyOpenForRefresh:
+        "No limits. Check that agy is installed and signed in. Open the account, then select Refresh.",
       usedLabel: "used",
       readFailed: "Could not read this account's limits.",
       qwenOpen: "Open Qwen window",

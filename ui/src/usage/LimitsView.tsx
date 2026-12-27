@@ -630,10 +630,23 @@ function AccountLimits(
     const current = reading();
     return "completeness" in current && current.completeness === "incomplete";
   };
-  const status = () =>
-    signedOut()
-      ? readingText({ state: "none", why: "signed_out" }, props.account.client)
-      : limitStatus(props.account);
+  const status = () => {
+    if (signedOut())
+      return readingText(
+        { state: "none", why: "signed_out" },
+        props.account.client,
+      );
+    const current = reading();
+    if (
+      !props.open &&
+      current.state === "none" &&
+      current.why === "agy_no_windows" &&
+      canExpand(props.account) &&
+      readBar(props.account) === null
+    )
+      return { text: text.agyOpenForRefresh, detail: null };
+    return limitStatus(props.account);
+  };
   const statusDetail = () => {
     const current = reading();
     return props.showStatusDetail &&
