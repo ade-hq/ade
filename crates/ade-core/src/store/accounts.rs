@@ -424,6 +424,24 @@ impl Store {
         if row.profile_retired || !self.account_can_observe(&row.account.id)? {
             return Ok(false);
         }
+        // A reply cannot replace quota evidence newer than the question that produced it.
+        // Charge evidence has its own ordering and can still be saved independently.
+        let evidence_at = asked_at.map(|asked| {
+            reading
+                .as_ref()
+                .and_then(|reading| parse_limit_timestamp(&reading.read_at))
+                .map_or(asked, |sample| sample.min(asked))
+        });
+        if let (Some(incoming), Some(current)) = (evidence_at, row.account.limits.as_ref())
+            && self
+                .limit_evidence_at(&row.account.id, current)?
+                .is_some_and(|current| current > incoming)
+        {
+            return match program.flatten() {
+                Some(observation) => self.save_charge_observation(row, observation, at),
+                None => Ok(false),
+            };
+        }
         let observation = match program {
             Some(Some(answer)) => Some(answer),
             Some(None) => row

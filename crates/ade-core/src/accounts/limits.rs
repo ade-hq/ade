@@ -762,6 +762,10 @@ mod qwen_tests {
 
     /// A stored Qwen Code account whose home is `<root>/home`.
     fn fixture() -> Fixture {
+        account_fixture(AccountClient::QwenCode)
+    }
+
+    fn account_fixture(client: AccountClient) -> Fixture {
         let root = tempfile::tempdir().unwrap();
         let (platform, _) = fake::platform(FakeConfig::new(root.path())).unwrap();
         let guard = platform.lifetime.acquire_instance().unwrap();
@@ -772,7 +776,7 @@ mod qwen_tests {
         let row = AccountRecord {
             account: Account {
                 id: "01a254bc-f780-7003-8003-5eed00000003".into(),
-                client: AccountClient::QwenCode,
+                client,
                 label: "Qwen".into(),
                 kind: AccountKind::Subscription,
                 limit_ceiling_percent: None,
@@ -837,6 +841,75 @@ mod qwen_tests {
             let sign_in = &self.row.account.sign_in;
             (sign_in.state, sign_in.source)
         }
+    }
+
+    fn keeps_the_stop(client: AccountClient, source: LimitSource) {
+        use crate::agents::standing::Standing;
+
+        let mut fx = account_fixture(client);
+        let reading = |percent: u32, at| {
+            Policy::default().reading(
+                source,
+                vec![AccountLimitWindow {
+                    name: "primary".into(),
+                    model: None,
+                    used_percent: Some(Number::from(percent)),
+                    resets_at: Some(timestamp(AT + 60_000)),
+                    window_minutes: None,
+                    reached: percent == 100,
+                }],
+                true,
+                at,
+            )
+        };
+        let full = reading(100, AT + 10);
+        fx.store
+            .save_limit_answer(&mut fx.row, full.clone(), None, AT + 8, AT + 10)
+            .unwrap();
+        let late = reading(20, AT + 20);
+        fx.store
+            .save_limit_answer(&mut fx.row, late.clone(), None, AT - 1, AT + 20)
+            .unwrap();
+
+        let id = fx.row.account.id.clone();
+        let mut stored = fx.store.account(&id).unwrap().unwrap();
+        assert_eq!(stored.account.limits.as_ref(), Some(&full));
+        assert_eq!(fx.store.limits_asked_at(&id).unwrap(), Some(AT + 8));
+        let mut standing = Standing::new(1, AT);
+        standing.observe(Some(&late), Some(AT - 1), AT + 20);
+        assert!(!standing.proved());
+        standing.observe(stored.account.limits.as_ref(), Some(AT + 8), AT + 20);
+        assert!(!standing.proved());
+
+        let room = reading(20, AT + 30);
+        fx.store
+            .save_limit_answer(&mut stored, room.clone(), None, AT + 24, AT + 30)
+            .unwrap();
+        let saved = fx.store.account(&id).unwrap().unwrap().account.limits;
+        assert_eq!(saved.as_ref(), Some(&room));
+        let evidence = fx.store.limit_evidence_at(&id, &room).unwrap();
+        standing.observe(saved.as_ref(), evidence, AT + 30);
+        assert!(standing.proved());
+    }
+
+    #[test]
+    fn codex_room_asked_before_the_stop_does_not_replace_it() {
+        keeps_the_stop(AccountClient::Codex, LimitSource::CodexAppServer);
+    }
+
+    #[test]
+    fn claude_room_asked_before_the_stop_does_not_replace_it() {
+        keeps_the_stop(AccountClient::ClaudeCode, LimitSource::ClaudeUsageControl);
+    }
+
+    #[test]
+    fn antigravity_room_asked_before_the_stop_does_not_replace_it() {
+        keeps_the_stop(AccountClient::Antigravity, LimitSource::AgyUsage);
+    }
+
+    #[test]
+    fn opencode_room_asked_before_the_stop_does_not_replace_it() {
+        keeps_the_stop(AccountClient::OpenCode2, LimitSource::OpenCode2Console);
     }
 
     /// Event: another program holds the store for a moment, and the quota answer comes then. The

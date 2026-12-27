@@ -1,4 +1,4 @@
-name: ADE-996 forced late Codex answer
+name: ADE-996 question-time quota evidence
 on:
   push:
     branches: ["DXVSI/probe-ade-996-late-answer"]
@@ -13,10 +13,14 @@ env:
 
 jobs:
   late-answer:
-    name: Force the Codex answer order on Windows
+    name: Quota answers by question time (${{ matrix.os }})
     if: github.repository == 'ade-hq/ade'
-    runs-on: windows-2025
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
     defaults:
       run:
         shell: bash
@@ -29,37 +33,48 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - name: Install pinned Bun
+      - name: Install pinned Bun and Linux build libraries
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
         run: bash scripts/ci/hosted-setup.sh bun
       - name: Install locked dependencies and build the web UI
         run: |
           bun install --frozen-lockfile
           bun run build
-      - name: Read the unchanged case and the forced order
+      - name: Read the intact Codex cases and the quota readers
         run: |
-          module=ipc::control::tests::account_plan::dispatch_wake
+          core=ipc::control::tests::account_plan::dispatch_wake
+          readers=accounts::limits::qwen_tests
           run_case() {
-            cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
-              "$module::$1" -- --exact --show-output > "$2" 2>&1
+            local name="$1"
+            if ! cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+                "$name" -- --exact --show-output > case.log 2>&1; then
+              tail -n 90 case.log
+              return 1
+            fi
+            grep -aF "test $name ... ok" case.log
           }
-          control=codex_keeps_its_unread_task_at_its_own_limit_on_resume
-          forced=codex_resume_at_its_limit_with_a_late_account_answer
-          if run_case "$forced" forced.log; then
+          run_case "$core::codex_resume_at_its_limit_with_a_late_account_answer"
+          grep -aF "ADE996 forced order" case.log
+          run_case "$core::codex_keeps_its_unread_task_at_its_own_limit_on_resume"
+          for vendor in codex claude antigravity opencode; do
+            run_case "$readers::${vendor}_room_asked_before_the_stop_does_not_replace_it"
+          done
+      - name: Restore the original quota write and verify the forced failure
+        run: |
+          base=a13fe633cf9b3362822092fe4b1326be079def48
+          git fetch --depth=1 origin "$base"
+          git restore --source="$base" -- crates/ade-core/src/store/accounts.rs
+          forced=ipc::control::tests::account_plan::dispatch_wake::codex_resume_at_its_limit_with_a_late_account_answer
+          if cargo test --locked -p ade-core --features test-loopback,sandbox --lib \
+              "$forced" -- --exact --show-output > forced.log 2>&1; then
             tail -n 50 forced.log
-            grep -aF "test $module::$forced ... ok" forced.log
-            grep -aF "ADE996 forced order" forced.log
-            echo "The forced order did not reproduce the report."
-          else
-            tail -n 100 forced.log
-            grep -aF "test $module::$forced ... FAILED" forced.log
-            grep -aF "ADE996 forced order" forced.log
-            grep -aF "Codex must receive no first prompt at its limit" forced.log
-            grep -aF 'left: Some("You have 1 unread message. Read it: ade mail inbox.' forced.log
-            echo "The forced order reproduced the reported assertion and prompt."
-          fi
-          if run_case "$control" control.log; then
-            grep -aF "test $module::$control ... ok" control.log
-          else
-            tail -n 80 control.log
             exit 1
           fi
+          tail -n 55 forced.log
+          grep -aF "test $forced ... FAILED" forced.log
+          grep -aF "ADE996 forced order" forced.log
+          grep -aF "Codex must receive no first prompt at its limit" forced.log
+          grep -aF 'left: Some("You have 1 unread message. Read it: ade mail inbox.' forced.log
