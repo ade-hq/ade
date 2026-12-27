@@ -1037,6 +1037,21 @@ pub(super) fn move_skips(
     }
 }
 
+/// The plan calls an account stored as a key `metered`, as work there costs money. The reason of a
+/// move that nobody pressed keeps that word for the extra charges of a subscription (accounts.md
+/// 5.1).
+pub(super) fn name_payers(store: &Store, skipped: &mut [AccountMoveSkip]) -> Result<()> {
+    for skip in skipped {
+        if skip.reason == MoveSkipReason::Metered {
+            let row = store.account(&skip.account_id).map_err(store_failure)?;
+            if row.is_some_and(|row| row.account.has_no_plan()) {
+                skip.reason = MoveSkipReason::BillingRouteUnknown;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Whether some model has only such reasons in its way on the account (accounts.md 5.3), and the
 /// first time they lift, absent while one of them has no known time.
 fn free_at(

@@ -1068,13 +1068,19 @@ fn passed_over(cause: &super::super::Failure) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// The reason that stands in the way, for a refusal of the plan the first of its accounts.
+/// The reason that stands in the way, for a refusal of the plan the first of its accounts, always in
+/// the words of the plan.
 pub(super) fn reason_of(cause: &super::super::Failure) -> String {
     let first = weighed(cause).next().map(|(_, reason)| reason);
     first
         .or_else(|| cause.details.get("reason")?.as_str())
         // A refused move target names its reason per account.
         .or_else(|| cause.details.get("skipped")?["reason"].as_str())
+        .map(|reason| match reason {
+            "billing_route_unknown" => "billing_unverified",
+            reason => reason,
+        })
+        .or(accounts::moves::no_plan_pays(cause).then_some("billing_unverified"))
         .or((cause.code == ErrorCode::MeteredTarget).then_some("metered"))
         .unwrap_or("unavailable")
         .to_owned()

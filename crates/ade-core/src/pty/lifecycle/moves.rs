@@ -20,7 +20,7 @@ use crate::{
     accounts::{
         billing_route,
         gate::Gates,
-        moves::{BillingCheck, TargetRequest, skipped},
+        moves::{BillingCheck, TargetRequest, no_plan_pays, skipped},
     },
     agents::{
         codex::resume_rights::ResumeRights, codex_binding, continuation::Cut, turn_end::OwnWork,
@@ -390,8 +390,19 @@ fn billing_changed(account: &str) -> Failure {
     )
 }
 
+/// A move that nobody pressed has no word for a key of its own: no subscription is known to pay
+/// there (accounts.md 5.1).
+fn unproven_payer(account: &str, refusal: Failure) -> Failure {
+    if no_plan_pays(&refusal) {
+        skipped(account, MoveSkipReason::BillingRouteUnknown)
+    } else {
+        refusal
+    }
+}
+
 fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
     let reason = match error.code {
+        ErrorCode::MeteredTarget if no_plan_pays(error) => MoveSkipReason::BillingRouteUnknown,
         ErrorCode::MeteredTarget => MoveSkipReason::Metered,
         ErrorCode::MoveNotSupported
             if error
@@ -751,6 +762,10 @@ impl Manager {
                 Err(cause) => {
                     let mut skipped = Vec::new();
                     managed_plan::move_skips(&cause, &excluded, &waited, &mut skipped);
+                    managed_plan::name_payers(
+                        &store.lock().expect("store poisoned"),
+                        &mut skipped,
+                    )?;
                     let waits = managed_plan::waits_for(&skipped).is_some();
                     let used_up = cause.code == ErrorCode::NoAccount
                         && adapter.binding.gate_stop.as_ref().is_some_and(|stop| {
@@ -1505,6 +1520,10 @@ impl Manager {
                                 &waited,
                                 &mut skipped_targets,
                             );
+                            managed_plan::name_payers(
+                                &store.lock().expect("store poisoned"),
+                                &mut skipped_targets,
+                            )?;
                             break;
                         }
                         Err(error) => return Err(error),
@@ -2692,7 +2711,8 @@ impl Run {
         let target = if rollback {
             None
         } else {
-            Some(self.recheck_target(true)?)
+            let target = self.recheck_target(true);
+            Some(target.map_err(|exit| self.by_payer(account, exit))?)
         };
         // The planning resolves the account through the store: it runs
         // without the store's lock held.
@@ -2831,7 +2851,7 @@ impl Run {
                 (launch, turn),
                 true,
             )
-            .map_err(Exit::Failed)?;
+            .map_err(|cause| self.by_payer(account, Exit::Failed(cause)))?;
         self.spawned = Some(generation);
         Ok(generation)
     }
@@ -2887,6 +2907,16 @@ impl Run {
 
     /// The whole rule of accounts.md 5.3 again, since the account may have changed since
     /// admission. Once the agent has `stopped`, only by what the core knows.
+    /// A key that became known between the admission and the start (accounts.md 5.1).
+    fn by_payer(&self, account: &str, exit: Exit) -> Exit {
+        match exit {
+            Exit::Failed(cause) if self.automatic.is_some() || self.plan_pick.is_some() => {
+                Exit::Failed(unproven_payer(account, cause))
+            }
+            exit => exit,
+        }
+    }
+
     fn recheck_target(&self, stopped: bool) -> Step<crate::store::AccountRecord> {
         self.check_automatic_setting()?;
         let (row, permission) = {

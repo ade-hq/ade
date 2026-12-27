@@ -177,9 +177,34 @@ pub(crate) fn skipped(
     )
 }
 
+/// In the details of a metered target: no plan pays there at all.
+const NO_PLAN: &str = "no_plan";
+
+/// Whether the target was refused since a key pays there, and not for a plan's extra charges.
+pub(crate) fn no_plan_pays(refusal: &crate::wire::common::Error<ErrorCode>) -> bool {
+    refusal.code == ErrorCode::MeteredTarget && refusal.details.contains_key(NO_PLAN)
+}
+
+/// The refusal of a target by what is stored of it.
+fn metered(row: &AccountRecord, confirm_spend: bool) -> crate::wire::common::Error<ErrorCode> {
+    let refusal = may_spend(&row.account.id, confirm_spend);
+    if row.account.has_no_plan() {
+        by_key(refusal)
+    } else {
+        refusal
+    }
+}
+
+fn by_key(
+    mut refusal: crate::wire::common::Error<ErrorCode>,
+) -> crate::wire::common::Error<ErrorCode> {
+    refusal.details.insert(NO_PLAN.into(), json!(true));
+    refusal
+}
+
 /// Before S4 enforces a project cap, no cap exists and none is enforced
 /// (accounts.md 5.1), so `enforced_cap` is always missing.
-fn metered(account: &str, confirm_spend: bool) -> crate::wire::common::Error<ErrorCode> {
+fn may_spend(account: &str, confirm_spend: bool) -> crate::wire::common::Error<ErrorCode> {
     let mut missing = vec!["enforced_cap"];
     if !confirm_spend {
         missing.push("confirm_spend");
@@ -219,7 +244,7 @@ fn non_metered(row: &AccountRecord) -> bool {
 pub(crate) fn metered_refusal(
     row: &AccountRecord,
 ) -> Option<crate::wire::common::Error<ErrorCode>> {
-    (!non_metered(row)).then(|| metered(&row.account.id, false))
+    (!non_metered(row)).then(|| metered(row, false))
 }
 
 /// A subscription of which nobody can say yet whether it charges extra. One that is known to is
@@ -524,7 +549,7 @@ impl Service {
         // 4. Non-metered is a positive finding: a subscription whose owner
         // said it has no overage, and the sign-in the client reports now.
         if !non_metered(&row) {
-            return Err(metered(id, request.confirm_spend));
+            return Err(metered(&row, request.confirm_spend));
         }
         if let Some(billing) = request.billing
             && !self.move_billing_verified(&row, request.cwd, billing)
@@ -564,7 +589,10 @@ impl Service {
                 Live::SignIn(live) if live.method.as_deref() == Some("oauth_token") => {
                     return said(skipped(id, MoveSkipReason::BillingRouteUnknown));
                 }
-                Live::SignIn(_) => return said(metered(id, request.confirm_spend)),
+                Live::SignIn(live) if live.state != SignInState::SignedIn => {
+                    return said(skipped(id, MoveSkipReason::SignedOut));
+                }
+                Live::SignIn(_) => return said(by_key(may_spend(id, request.confirm_spend))),
                 Live::Nobody => return said(skipped(id, MoveSkipReason::SignedOut)),
                 Live::NoNumbers => return Err(skipped(id, MoveSkipReason::ReadingUnknown)),
                 live @ (Live::NoAnswer | Live::Silent) => {
@@ -594,10 +622,15 @@ impl Service {
                 self.accounts.vendor_timeout,
                 now(),
             );
-            if !live.is_some_and(|live| {
-                live.state == SignInState::SignedIn && live.method.as_deref() == Some("chatgpt")
-            }) {
-                return Err(metered(id, request.confirm_spend));
+            let live = live.filter(|live| live.state == SignInState::SignedIn);
+            let method = live.as_ref().and_then(|live| live.method.as_deref());
+            if method != Some("chatgpt") {
+                let refusal = may_spend(id, request.confirm_spend);
+                return Err(if method.is_some() {
+                    by_key(refusal)
+                } else {
+                    refusal
+                });
             }
         }
         // 3. A reading taken now, fresh for a move (accounts.md 4.2, 4.3).
@@ -610,7 +643,7 @@ impl Service {
         // The owner can edit the account while its limits are read, and the
         // row after the reading is the one the move goes by.
         if !non_metered(&row) {
-            return Err(metered(id, request.confirm_spend));
+            return Err(metered(&row, request.confirm_spend));
         }
         let verdict = if request.billing.is_some()
             && request.client == AccountClient::QwenCode
