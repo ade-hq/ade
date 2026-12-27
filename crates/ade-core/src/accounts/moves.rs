@@ -677,7 +677,8 @@ impl Service {
     pub(crate) fn account_home(&self, row: &AccountRecord) -> Option<PathBuf> {
         self.require_account_home(row).ok()?;
         if row.account.home.location == HomeLocation::ClientDefault {
-            Some(self.platform.paths.home().join(".claude"))
+            let client = row.account.client;
+            Some(self.platform.paths.home().join(client.plain_home()))
         } else {
             row.account
                 .home
