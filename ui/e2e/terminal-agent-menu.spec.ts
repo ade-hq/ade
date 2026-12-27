@@ -40,6 +40,8 @@ async function openMenu(
     missingAccount?: boolean;
     missingProgram?: boolean;
     key?: boolean;
+    codexOverage?: "possible" | "unknown";
+    codexPayerUnknown?: boolean;
     qwenKey?: boolean;
     accountless?: boolean;
     longAccount?: boolean;
@@ -77,14 +79,21 @@ async function openMenu(
             ? `${name}${"LongAccount".repeat(20)}`
             : `${name} test account`,
         is_default: true,
-        overage: client === "antigravity" ? "possible" : "none",
+        overage:
+          client === "antigravity"
+            ? "possible"
+            : client === "codex"
+              ? (options.codexOverage ?? "none")
+              : "none",
         sign_in: {
           ...accounts[0]!.sign_in,
           method:
             client === "codex"
               ? options.key
                 ? "apiKey"
-                : "chatgpt"
+                : options.codexPayerUnknown
+                  ? null
+                  : "chatgpt"
               : client === "qwen_code" && options.qwenKey
                 ? "apiKey"
                 : null,
@@ -175,6 +184,29 @@ const creates = async (page: Page) =>
   (await controlRequests(page)).filter(
     (request) => request.op === "terminal.create",
   );
+
+const restarts = async (page: Page) =>
+  (await controlRequests(page)).filter(
+    (request) => request.op === "terminal.respawn",
+  );
+
+async function openCodexFromPalette(page: Page) {
+  await page.keyboard.press("Control+K");
+  const palette = page.getByRole("dialog", { name: "Command palette" });
+  await palette.getByRole("combobox").fill(launchButton("Codex"));
+  await palette
+    .getByRole("option", { name: launchButton("Codex"), exact: true })
+    .click();
+}
+
+async function startAgainFromTab(page: Page) {
+  await page.keyboard.press("Escape");
+  await page
+    .locator(".terminal-standalone-menu")
+    .getByRole("button", { name: "More actions", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Start again", exact: true }).click();
+}
 
 for (const [language, notInstalled, addAccount] of [
   ["en", /not installed/i, "No account in adehq. Add one"],
@@ -345,12 +377,7 @@ test("the Overview palette asks before starting Codex on a paid key", async ({
   page,
 }) => {
   await openMenu(page, { width: 1200, key: true, overview: true });
-  await page.keyboard.press("Control+K");
-  const palette = page.getByRole("dialog", { name: "Command palette" });
-  await palette.getByRole("combobox").fill(launchButton("Codex"));
-  await palette
-    .getByRole("option", { name: launchButton("Codex"), exact: true })
-    .click();
+  await openCodexFromPalette(page);
   const dialog = page.getByRole("dialog", {
     name: `${launchButton("Codex")}?`,
   });
@@ -359,6 +386,64 @@ test("the Overview palette asks before starting Codex on a paid key", async ({
     dialog.getByRole("button", { name: "Cancel", exact: true }),
   ).toBeFocused();
   expect(await creates(page)).toEqual([]);
+});
+
+test("the Overview palette shows possible extra charges even with no past sessions", async ({
+  page,
+}) => {
+  await openMenu(page, {
+    width: 1200,
+    overview: true,
+    codexOverage: "possible",
+  });
+  await openCodexFromPalette(page);
+
+  const dialog = page.getByRole("dialog", {
+    name: `${launchButton("Codex")}?`,
+  });
+  await expect(
+    dialog.getByText("Use beyond the plan may cost extra."),
+  ).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Cancel", exact: true }),
+  ).toBeFocused();
+  expect(await creates(page)).toEqual([]);
+  await dialog
+    .getByRole("button", { name: "Start Codex", exact: true })
+    .click();
+  await expect
+    .poll(() => creates(page))
+    .toMatchObject([
+      {
+        args: {
+          agent: {
+            account_id: codexAccount,
+            terms: { payer: "subscription", overage: "possible" },
+          },
+        },
+      },
+    ]);
+  await expect(dialog).toBeHidden();
+});
+
+test("the Overview palette starts a subscription without a question when there is no cost line", async ({
+  page,
+}) => {
+  await openMenu(page, { width: 1200, overview: true });
+  await openCodexFromPalette(page);
+  await expect
+    .poll(() => creates(page))
+    .toMatchObject([
+      {
+        args: {
+          agent: {
+            account_id: codexAccount,
+            terms: { payer: "subscription", overage: "none" },
+          },
+        },
+      },
+    ]);
+  await expect(page.getByRole("dialog", { name: /Codex/ })).toBeHidden();
 });
 
 test("a changed payer asks again for the same named account", async ({
@@ -492,58 +577,120 @@ for (const width of [390, 1200]) {
   });
 }
 
-test(
-  "the OpenCode tab waits for the person's model",
-  { tag: ["@chromium", "@nightly-webkit"] },
-  async ({ page }) => {
-    const menu = await openMenu(page, { width: 1200 });
-    await menu
-      .getByRole("button", { name: launchButton("OpenCode 2"), exact: true })
-      .click();
-    const dialog = page.getByRole("dialog", {
-      name: `${launchButton("OpenCode 2")}?`,
-    });
-    const start = dialog.getByRole("button", {
-      name: "Start OpenCode 2",
-      exact: true,
-    });
-    await expect(start).toBeDisabled();
-    await expect
-      .poll(() => controlRequests(page))
-      .toContainEqual(
-        expect.objectContaining({
-          op: "account.model_options",
-          args: expect.objectContaining({
+test("the OpenCode tab waits for the person's model", async ({ page }) => {
+  const menu = await openMenu(page, { width: 1200 });
+  await menu
+    .getByRole("button", { name: launchButton("OpenCode 2"), exact: true })
+    .click();
+  const dialog = page.getByRole("dialog", {
+    name: `${launchButton("OpenCode 2")}?`,
+  });
+  const start = dialog.getByRole("button", {
+    name: "Start OpenCode 2",
+    exact: true,
+  });
+  await expect(dialog.getByText("This account may cost money.")).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: "Cancel", exact: true }),
+  ).toBeFocused();
+  await expect(start).toBeDisabled();
+  await expect
+    .poll(() => controlRequests(page))
+    .toContainEqual(
+      expect.objectContaining({
+        op: "account.model_options",
+        args: expect.objectContaining({
+          client: "open_code2",
+          account_id: openCodeAccount,
+          project_id: singleId,
+        }),
+      }),
+    );
+  const model = dialog.getByRole("textbox", {
+    name: "Model ID",
+    exact: true,
+  });
+  await model.fill("no-provider");
+  await expect(start).toBeDisabled();
+  expect(await creates(page)).toEqual([]);
+  await model.fill("fixture/model");
+  await start.click();
+  await expect
+    .poll(() => creates(page))
+    .toMatchObject([
+      {
+        args: {
+          agent: {
             client: "open_code2",
             account_id: openCodeAccount,
-            project_id: singleId,
-          }),
-        }),
-      );
-    const model = dialog.getByRole("textbox", {
-      name: "Model ID",
-      exact: true,
-    });
-    await model.fill("no-provider");
-    await expect(start).toBeDisabled();
-    expect(await creates(page)).toEqual([]);
-    await model.fill("fixture/model");
-    await start.click();
-    await expect
-      .poll(() => creates(page))
-      .toMatchObject([
-        {
-          args: {
-            agent: {
-              client: "open_code2",
-              account_id: openCodeAccount,
-              model: "fixture/model",
-            },
+            model: "fixture/model",
           },
         },
-      ]);
+      },
+    ]);
+});
+
+for (const { label, fixture, payer, overage, cost } of [
+  {
+    label: "possible extra charges",
+    fixture: { codexOverage: "possible" },
+    payer: "subscription",
+    overage: "possible",
+    cost: "Use beyond the plan may cost extra.",
   },
-);
+  {
+    label: "an unknown payer",
+    fixture: { codexPayerUnknown: true },
+    payer: "unknown",
+    overage: "none",
+    cost: "This account may cost money.",
+  },
+] as const) {
+  test(`a terminal restart asks when the account has ${label}`, async ({
+    page,
+  }) => {
+    await openMenu(page, { width: 1200, restart: true, ...fixture });
+    await startAgainFromTab(page);
+
+    const dialog = page.getByRole("dialog", {
+      name: `${launchButton("Codex")}?`,
+    });
+    await expect(dialog.getByText(cost)).toBeVisible();
+    await expect(
+      dialog.getByRole("button", { name: "Cancel", exact: true }),
+    ).toBeFocused();
+    expect(await restarts(page)).toEqual([]);
+    await dialog
+      .getByRole("button", { name: "Start again", exact: true })
+      .click();
+    await expect
+      .poll(() => restarts(page))
+      .toMatchObject([
+        {
+          args: { terminal_id: stoppedTab.id, agent_terms: { payer, overage } },
+        },
+      ]);
+    await expect(dialog).toBeHidden();
+  });
+}
+
+test("a terminal subscription restarts without a question when there is no cost line", async ({
+  page,
+}) => {
+  await openMenu(page, { width: 1200, restart: true });
+  await startAgainFromTab(page);
+  await expect
+    .poll(() => restarts(page))
+    .toMatchObject([
+      {
+        args: {
+          terminal_id: stoppedTab.id,
+          agent_terms: { payer: "subscription", overage: "none" },
+        },
+      },
+    ]);
+  await expect(page.getByRole("dialog", { name: /Codex/ })).toBeHidden();
+});
 
 test("Enter cancels a paid terminal restart and returns focus to the tab actions", async ({
   page,
@@ -573,10 +720,6 @@ test(
   async ({ page }) => {
     await openMenu(page, { width: 1200, key: true, restart: true });
     await page.keyboard.press("Escape");
-    const restarts = async () =>
-      (await controlRequests(page)).filter(
-        (request) => request.op === "terminal.respawn",
-      );
     const dialog = page.getByRole("dialog", { name: "Codex" });
     await page
       .locator(".terminal-standalone-menu")
@@ -586,7 +729,7 @@ test(
       .getByRole("button", { name: "Start again", exact: true })
       .click();
     await expect(dialog.getByText(/work costs money/)).toBeVisible();
-    expect(await restarts()).toEqual([]);
+    expect(await restarts(page)).toEqual([]);
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
 
     await page.keyboard.press("Control+K");
@@ -596,7 +739,7 @@ test(
       .getByRole("option", { name: "Start again", exact: true })
       .click();
     await expect(dialog.getByText(/work costs money/)).toBeVisible();
-    expect(await restarts()).toEqual([]);
+    expect(await restarts(page)).toEqual([]);
     await expect(
       dialog.getByRole("button", { name: "Cancel", exact: true }),
     ).toBeFocused();
@@ -604,7 +747,7 @@ test(
       .getByRole("button", { name: "Start again", exact: true })
       .click();
     await expect
-      .poll(restarts)
+      .poll(() => restarts(page))
       .toMatchObject([
         { args: { terminal_id: stoppedTab.id, expect_generation: 1 } },
       ]);

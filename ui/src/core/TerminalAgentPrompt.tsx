@@ -100,9 +100,7 @@ export function TerminalAgentPrompt(props: {
             type="button"
             class="quiet"
             ref={(element) => (cancelButton = element)}
-            autofocus={Boolean(
-              props.choices.confirmKey || props.choices.changed,
-            )}
+            autofocus={Boolean(props.choices.cost || props.choices.changed)}
             onClick={cancel}
           >
             {strings.terminal.role.cancel}

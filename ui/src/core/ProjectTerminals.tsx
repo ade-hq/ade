@@ -968,7 +968,7 @@ export function createProjectTerminals(
             account,
             ...(terms ? terminalAgentPayment(terms) : {}),
           };
-          if (choice.confirmKey) {
+          if (choice.cost) {
             setRespawnPrompt({ terminal: current, choice, onConsentRoute });
             return;
           }
@@ -1283,6 +1283,7 @@ export function ProjectTerminals(props: {
     choice: TerminalAgentChoice;
     worktree: string | null;
     onConsentRoute: () => boolean;
+    needsConsent: boolean;
   }>();
   const [team, setTeam] = createSignal(false);
   let teamTrigger: HTMLButtonElement | undefined;
@@ -1381,18 +1382,25 @@ export function ProjectTerminals(props: {
       ?.find((entry) => entry.client === client)?.start;
     return start ? startHint(client, start) : undefined;
   };
-  function beginLaunch(program: TerminalAgentProgram) {
+  function beginLaunch(
+    program: TerminalAgentProgram,
+    from: "menu" | "palette",
+  ) {
     const choice = menu.available() ? menu.choice(program) : undefined;
     if (choice && choice.state !== "ready") return;
+    const needsConsent = Boolean(
+      choice?.confirmKey || (from === "palette" && choice?.cost),
+    );
     if (choice)
       setFreshStart({
         program,
         choice,
         worktree: props.controls.worktreeId() || null,
         onConsentRoute: captureConsentRoute(),
+        needsConsent,
       });
     if (program === "claude" || program === "codex") setChoosing(program);
-    else if (program === "opencode2" || choice?.confirmKey) setPrompt(program);
+    else if (program === "opencode2" || needsConsent) setPrompt(program);
     else void launchFresh(program);
   }
   async function launchFresh(program: TerminalAgentProgram, model?: string) {
@@ -1909,7 +1917,7 @@ export function ProjectTerminals(props: {
                   .closest(".more-menu")
                   ?.querySelector<HTMLButtonElement>(":scope > button") ??
                 undefined;
-              beginLaunch(program);
+              beginLaunch(program, "menu");
             };
             return (
               <button
@@ -2276,7 +2284,7 @@ export function ProjectTerminals(props: {
       whenTrue(startsRead, () => {
         if (!host.visible()) return;
         launchTrigger = undefined;
-        if (!launchBlocked(program) && !busy()) beginLaunch(program);
+        if (!launchBlocked(program) && !busy()) beginLaunch(program, "palette");
         else focusHeading();
       });
     },
@@ -2347,15 +2355,15 @@ export function ProjectTerminals(props: {
                 freshStart()?.program === program
                   ? {
                       get confirmation() {
-                        const choice = freshStart()?.choice;
-                        return choice?.confirmKey
+                        const selection = freshStart();
+                        return selection?.needsConsent
                           ? {
                               question: launchQuestion(program),
                               label: text.single.startClient(
                                 launchClientName(program),
                               ),
-                              note: choice.hint,
-                              cost: choice.cost,
+                              note: selection.choice.hint,
+                              cost: selection.choice.cost,
                             }
                           : undefined;
                       },
