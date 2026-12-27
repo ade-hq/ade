@@ -229,7 +229,10 @@ impl Episode {
     pub(crate) fn says_its_own_wait(&self) -> bool {
         self.waits_for_a_person()
             || self.state == EpisodeState::Waiting
-                && self.wait_reason.as_deref() == Some("account_held")
+                && matches!(
+                    self.wait_reason.as_deref(),
+                    Some("account_held" | crate::pty::EXTRA_CHARGES_UNANSWERED)
+                )
     }
 }
 

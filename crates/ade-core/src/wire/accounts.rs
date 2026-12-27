@@ -424,6 +424,10 @@ impl PaidElsewhere {
         }
     }
 
+    pub(crate) fn is_unnamed(&self) -> bool {
+        !self.is_key() && self.path.is_none() && self.variable.is_none()
+    }
+
     /// Something hides who pays, and there is no file or variable to name for it.
     pub(crate) fn unnamed() -> Self {
         Self {

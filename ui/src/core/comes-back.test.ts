@@ -84,6 +84,23 @@ const shown = (own: Common_RoleRecovery, terminal = stopped) => {
 /** Every sentence that promises a start by adehq itself. */
 const promises = [text.next(at(5)), text.later];
 
+test("silence about extra charges names the program without promising a timed start", () => {
+  const pending = waits("extra_charges_unanswered");
+  const back = comesBack(stopped, pending)!;
+  expect(comesBackLabel(back)).toBe(words.states.waiting);
+  expect(comesBackNote(back, "claude_code")).toBe(
+    text.waitingForCharges("Claude Code"),
+  );
+  expect(recoveryStatus(pending, "codex")).toBe(
+    text.waitingForCharges("Codex"),
+  );
+});
+
+test("when the program cannot be asked the tab says what the person can do", () => {
+  const reason = ended("failed", "extra_charges_unchecked");
+  expect(shown(reason).note).toBe(text.chargesUnchecked);
+});
+
 describe("the core tries again by itself", () => {
   test.each([
     "limit",

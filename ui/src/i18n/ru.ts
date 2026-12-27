@@ -2874,6 +2874,7 @@ export const ru: typeof en = {
           : "программу агента нельзя перезапустить с сообщением",
       unverified: "сессия не подтверждена",
       metered: "работа на этом аккаунте может стоить денег",
+      extra_charges_unchecked: "не удалось проверить, возможна ли доплата",
       account_held: "аккаунт на паузе",
       home: "папка аккаунта недоступна",
       already_restarted: "после этого сброса его уже перезапускали",
@@ -8439,6 +8440,7 @@ export const ru: typeof en = {
         settling: "конца старого процесса",
         duty: "просьбы дежурной роли",
         sign_in_check: "проверки входа в аккаунт",
+        extra_charges_unanswered: "ответа о доплате",
         sign_in: "входа в аккаунт",
         account_held: "конца паузы аккаунта",
         model_overloaded: "пока модель у поставщика освободится",
@@ -8455,6 +8457,10 @@ export const ru: typeof en = {
       tryFailed: "попытка не удалась, запустите агента",
       /** In place of a stopped agent's state (ADE-750). */
       comesBack: {
+        waitingForCharges: (program: string) =>
+          `Агент вернётся, когда ${program} ответит, есть ли доплата.`,
+        chargesUnchecked:
+          "Не удалось проверить, возможна ли доплата. Запустите агента сами.",
         starting: "adehq запускает агента снова",
         next: (at: string) =>
           `adehq запустит агента снова, следующая попытка: ${moment(at)}`,

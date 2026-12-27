@@ -2886,6 +2886,8 @@ export const en = {
           : "the agent program cannot be restarted with a message",
       unverified: "the session is not confirmed",
       metered: "work on this account can cost money",
+      extra_charges_unchecked:
+        "could not check whether there are extra charges",
       account_held: "the account is on hold",
       home: "the account's folder is not usable",
       already_restarted: "it was already restarted after this reset",
@@ -8409,6 +8411,7 @@ export const en = {
         settling: "for the old process to end",
         duty: "for the duty role to ask",
         sign_in_check: "for the account's sign-in check",
+        extra_charges_unanswered: "for an answer about extra charges",
         sign_in: "for a sign-in to the account",
         account_held: "for the account's hold to end",
         model_overloaded: "for the provider's model to have capacity",
@@ -8424,6 +8427,10 @@ export const en = {
       tryFailed: "the try failed, start the agent",
       /** In place of a stopped agent's state (ADE-750). */
       comesBack: {
+        waitingForCharges: (program: string) =>
+          `The agent comes back once ${program} says whether there are extra charges.`,
+        chargesUnchecked:
+          "Could not check whether there are extra charges. Start the agent yourself.",
         starting: "adehq is starting the agent again",
         next: (at: string) =>
           `adehq will start the agent again, next try: ${moment(at)}`,
@@ -8486,7 +8493,8 @@ export const en = {
         account_policy: "the account is not allowed here",
         account_removed: "the account was removed",
         metered: "work on this account can cost money",
-        extra_charges_unchecked: "could not check whether there are extra charges",
+        extra_charges_unchecked:
+          "could not check whether there are extra charges",
         sign_in: "the account needs a sign-in",
         checkout: "the worktree is gone",
         identity_mismatch: "another session answered",

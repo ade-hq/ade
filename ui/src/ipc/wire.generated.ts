@@ -7309,6 +7309,7 @@ export type Common_RestartObstacle =
   | "unsupported"
   | "unverified"
   | "metered"
+  | "extra_charges_unchecked"
   | "account_held"
   | "home"
   | "already_restarted"

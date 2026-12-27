@@ -77,6 +77,7 @@ wire_enum!(RestartObstacle {
     Unsupported,
     Unverified,
     Metered,
+    ExtraChargesUnchecked,
     AccountHeld,
     Home,
     AlreadyRestarted,
