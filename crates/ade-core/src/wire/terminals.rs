@@ -9,6 +9,7 @@ use super::{
 /// Where a file is that a program named in its terminal (core-ipc 4.5.14).
 pub(crate) const FILE_FEATURE: &str = "terminal_files";
 pub(crate) const FILE_OP: &str = "terminal.file";
+pub(crate) const AGENT_LAUNCH_FEATURE: &str = "terminal_agent_launch";
 /// A tab can wait with the reason `unread` (docs/contracts/waiting.md 2).
 pub(crate) const UNREAD_WAIT_FEATURE: &str = "unread_wait";
 pub(crate) const UNREAD_WAIT_ROUTING_FEATURE: &str = "unread_wait_routing";
@@ -342,6 +343,8 @@ pub struct EnvEntry {
 #[serde(deny_unknown_fields)]
 pub struct CreateArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentLaunchArgs>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_past: Option<super::agents::PastSessionRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_account_id: Option<Uuid7>,
@@ -356,6 +359,15 @@ pub struct CreateArgs {
     pub size: Option<Size>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentLaunchArgs {
+    pub client: super::accounts::AccountClient,
+    pub account_id: Uuid7,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

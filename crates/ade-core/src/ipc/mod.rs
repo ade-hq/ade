@@ -404,6 +404,7 @@ struct Features {
     worktree_commits: bool,
     project_branches: bool,
     terminal_files: bool,
+    terminal_agent_launch: bool,
     agent_answer: bool,
     late_waits: LateWaits,
 }
@@ -438,6 +439,7 @@ impl Features {
             worktree_commits: has(crate::wire::worktrees::COMMITS_FEATURE),
             project_branches: has(crate::wire::projects::BRANCHES_FEATURE),
             terminal_files: has(crate::wire::terminals::FILE_FEATURE),
+            terminal_agent_launch: has(crate::wire::terminals::AGENT_LAUNCH_FEATURE),
             agent_answer: has(crate::wire::agents::ANSWER_FEATURE),
             late_waits: LateWaits {
                 unread: has(crate::wire::terminals::UNREAD_WAIT_FEATURE),
@@ -474,6 +476,7 @@ fn grants(principal: &Principal, features: Features) -> Vec<Grant> {
         worktree_commits,
         project_branches,
         terminal_files: _,
+        terminal_agent_launch: _,
         agent_answer,
         late_waits: _,
     } = features;
@@ -601,6 +604,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
         && account_profile_status
         && principal.kind == PrincipalKind::Owner
         && principal.via == AuthScheme::Peer;
+    let terminal_agent_launch = requested.terminal_agent_launch && accounts && owner;
     let account_plan = requested.account_plan && accounts && owner;
     let account_plan_all = requested.account_plan_all && account_plan;
     // The owner and paired phones need `agents` and `accounts` to create projects (projects.md 2).
@@ -679,6 +683,10 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
             .chain(worktree_commits.then(|| crate::wire::worktrees::COMMITS_FEATURE.to_owned()))
             .chain(project_branches.then(|| crate::wire::projects::BRANCHES_FEATURE.to_owned()))
             .chain(terminal_files.then(|| crate::wire::terminals::FILE_FEATURE.to_owned()))
+            .chain(
+                terminal_agent_launch
+                    .then(|| crate::wire::terminals::AGENT_LAUNCH_FEATURE.to_owned()),
+            )
             .chain(agent_answer.then(|| crate::wire::agents::ANSWER_FEATURE.to_owned()))
             .chain(
                 (late_waits.unread).then(|| crate::wire::terminals::UNREAD_WAIT_FEATURE.to_owned()),
@@ -722,6 +730,7 @@ fn welcome_with(service: &Service, principal: &Principal, requested: Features) -
                 worktree_commits,
                 project_branches,
                 terminal_files,
+                terminal_agent_launch,
                 agent_answer,
                 late_waits,
             },

@@ -165,6 +165,23 @@ pub(crate) fn sign_in_environment(env: Environment, home: &Path) -> Environment 
     env
 }
 
+pub(crate) fn terminal_environment(
+    env: Environment,
+    home: &Path,
+    model: &str,
+) -> io::Result<Environment> {
+    let model = Model::picked(Some(model), None)?.ok_or(io::ErrorKind::InvalidInput)?;
+    let configured = env
+        .get(OsStr::new(CONTENT))
+        .map_or(Some("{}"), OsStr::to_str);
+    let content = configured
+        .and_then(|configured| Switches::for_model(&model).write(configured))
+        .ok_or(io::ErrorKind::InvalidData)?;
+    let mut env = isolated_environment(env, home);
+    env.set(CONTENT, content);
+    Ok(env)
+}
+
 pub(crate) fn valid_id(id: &str) -> bool {
     id.len() <= 200
         && id.strip_prefix("ses_").is_some_and(|suffix| {

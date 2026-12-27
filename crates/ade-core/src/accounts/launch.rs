@@ -203,12 +203,8 @@ impl Service {
                     Ok(row)
                 })
             };
-            let result = result.and_then(|row| {
-                let runtime = self.qwen_runtime(&row.account)?;
-                let sqlite = self.codex_sqlite(&row)?;
-                Ok((row, runtime, sqlite))
-            });
-            let (row, runtime, sqlite) = match result {
+            let result = result.and_then(|row| self.apply_account_environment(env, &row));
+            match result {
                 Err(error) if skip_unusable(&binding, error.code) => {
                     let reason = if error.code == ErrorCode::NotFound {
                         "account_removed"
@@ -227,16 +223,26 @@ impl Service {
                 }
                 result => result?,
             };
-            apply_environment(env, &row);
-            if let Some(runtime) = runtime {
-                env.set(QWEN_RUNTIME_VARIABLE, runtime.as_os_str());
-            }
-            if let Some(sqlite) = sqlite {
-                env.set(CODEX_SQLITE_VARIABLE, sqlite.as_os_str());
-            }
             applied.push(binding);
         }
         Ok(applied)
+    }
+
+    pub(crate) fn apply_account_environment(
+        &self,
+        env: &mut Environment,
+        row: &AccountRecord,
+    ) -> Result<()> {
+        let runtime = self.qwen_runtime(&row.account)?;
+        let sqlite = self.codex_sqlite(row)?;
+        apply_environment(env, row);
+        if let Some(runtime) = runtime {
+            env.set(QWEN_RUNTIME_VARIABLE, runtime.as_os_str());
+        }
+        if let Some(sqlite) = sqlite {
+            env.set(CODEX_SQLITE_VARIABLE, sqlite.as_os_str());
+        }
+        Ok(())
     }
 
     /// The presence check of a Qwen account before a role starts on it, when the stored check is

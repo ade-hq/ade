@@ -301,6 +301,7 @@ export class CoreClient {
         "worktree_commits",
         "project_branches",
         "terminal_files",
+        "terminal_agent_launch",
         "project_run",
         "owner_pages",
         "worktree_cleanup",

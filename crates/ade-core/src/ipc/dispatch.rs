@@ -877,6 +877,16 @@ impl Service {
                 json!({"pointer": "/args/accounts"}),
             ));
         }
+        if !call.features.terminal_agent_launch
+            && matches!(request, Request::TerminalCreate(call) if call.args.agent.is_some())
+        {
+            return Err(error(
+                ErrorCode::InvalidArgument,
+                "Negotiate terminal_agent_launch before starting a client with an account",
+                false,
+                json!({"pointer": "/args/agent"}),
+            ));
+        }
         if !call.features.worktree_cleanup
             && matches!(request, Request::WorktreeRemove(call) if call.args.cleanup.is_some())
         {

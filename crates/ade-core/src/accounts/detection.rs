@@ -52,6 +52,11 @@ fn find(
         return Err(None);
     }
     start::find(platform, client, env).or_else(|unusable| {
+        if client == AccountClient::OpenCode2
+            && let Ok(alias) = platform.shells.resolve_program(OsStr::new("opencode"), env)
+        {
+            return Ok(alias);
+        }
         start::vendor_place(client, platform.paths.home(), env)
             .filter(|path| is_runnable_file(path))
             .ok_or(unusable)
