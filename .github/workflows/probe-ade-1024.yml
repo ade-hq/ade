@@ -1,4 +1,4 @@
-name: probe ADE-1024 the slow line names tables only
+name: probe ADE-1024 the agent on its way and the copy, on group 80
 on:
   push:
     branches: ["DXVSI/probe-ade-1024"]
@@ -10,7 +10,7 @@ env:
   CARGO_TERM_COLOR: never
 jobs:
   clippy:
-    name: the slow line, format and Clippy
+    name: format, Clippy and the policy
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -25,11 +25,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/f_1024slow2.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 684e51bc7e6b0245ca805a175c4c63badaae5283
-          git apply "$RUNNER_TEMP/f_1024slow2.patch"
+          cp .github/f_1024r.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 082ceae0bbadf8187d24f8cf3c3a5ff6221339a8
+          git apply "$RUNNER_TEMP/f_1024r.patch"
           git add -A crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = d7218d4e4edf22556f3510d1e1f53faab3ad52d3 ]
+          [ "$(git write-tree)" = a4047b407e0ac5f487ff9cedd8cef509e971c9e1 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -47,8 +47,8 @@ jobs:
       - run: cargo clippy --locked -p ade-core --all-targets -- -D warnings
       - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
       - run: node scripts/check-policy.mjs
-  lin:
-    name: the slow line, Linux
+  page:
+    name: the page
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -63,11 +63,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/f_1024slow2.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 684e51bc7e6b0245ca805a175c4c63badaae5283
-          git apply "$RUNNER_TEMP/f_1024slow2.patch"
+          cp .github/f_1024r.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 082ceae0bbadf8187d24f8cf3c3a5ff6221339a8
+          git apply "$RUNNER_TEMP/f_1024r.patch"
           git add -A crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = d7218d4e4edf22556f3510d1e1f53faab3ad52d3 ]
+          [ "$(git write-tree)" = a4047b407e0ac5f487ff9cedd8cef509e971c9e1 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -80,46 +80,139 @@ jobs:
       - run: bun run build
       - if: runner.os == 'Linux'
         run: bash scripts/ci/tests-in-memory.sh
-      - name: The cases of the slow line, three rounds, and the logging
-        run: |
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --test logging --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
-          red=0
-          for i in 1 2 3; do
-            echo "##### round $i"
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- store::slow > r.log 2>&1 || red=1
-            { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|store (write|wait) slow' r.log || true; } | cut -c1-600 | head -40
-            grep -aqE '^test result: ok\. 6 passed' r.log || red=1
-          done
-          cargo test --locked -p ade-core --features test-loopback,sandbox --test logging > r.log 2>&1 || red=1
-          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|store (write|wait) slow' r.log || true; } | cut -c1-600 | head -40
-          [ "$red" = 0 ]
-      - name: Red half, any word is taken for a table
-        if: always()
-        run: |
-          sed -i 's/^        .map(String::as_str)$/        .map(String::as_str)\n        .or_else(|| Some(\&*Box::leak(word[..end.unwrap_or(word.len())].to_owned().into_boxed_str())))/' crates/ade-core/src/store/slow.rs
-          git diff | grep '^[-+] '
-          [ "$(git diff | grep -c '^+ .*Box::leak')" = 1 ]
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- store::slow::tests::a_word_of_a_text > r.log 2>&1 || true
-          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|store (write|wait) slow' r.log || true; } | cut -c1-600 | head -40
-          grep -aqE 'op=update marker' r.log
-          grep -aqE '^test result: FAILED\. 0 passed; 1 failed' r.log
-          git checkout -- crates
-      - name: Red half, a transaction that is rolled back counts
-        if: always()
-        run: |
-          git checkout -- crates
-          sed -i 's/if rolls_back || op.is_empty() {/if op.is_empty() {/' crates/ade-core/src/store/slow.rs
-          git diff | grep '^[-+] '
-          [ "$(git diff | grep -c '^+ .*if op.is_empty')" = 1 ]
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- store::slow::tests::a_transaction_that_is_rolled_back > r.log 2>&1 || true
-          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|store (write|wait) slow' r.log || true; } | cut -c1-600 | head -40
-          grep -aqE '^ +left: true' r.log && grep -aqE '^ +right: false' r.log
-          git checkout -- crates
-  win:
-    name: the slow line, Windows
+      - run: bun run format:check
+      - run: bun run lint
+      - run: bun run types
+      - run: bun x vitest run --config ui/vite.config.ts ui/src/core/conversation-open.test.ts
+  waylin:
+    name: the agent on its way, Linux
     if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/f_1024r.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 082ceae0bbadf8187d24f8cf3c3a5ff6221339a8
+          git apply "$RUNNER_TEMP/f_1024r.patch"
+          git add -A crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = a4047b407e0ac5f487ff9cedd8cef509e971c9e1 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The agent on its way, five rounds, and the person's move ten rounds more
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
+          red=0
+          for i in 1 2 3 4 5; do
+            echo "##### round $i"
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::under_way::" --nocapture > r.log 2>&1 || red=1
+            { grep -aE '^(Asks|Moves|told|on the work|the press|beside the person)|^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^NO START|^LATE|^NEVER|waits for the copy|nothing was copied' r.log || true; } | cut -c1-600 | head -60
+            { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+            grep -aqE '^test result: ok\. 5 passed' r.log || red=1
+          done
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            echo "##### alone $i"
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::under_way::a_try_that_finds_nobody_tells_no_end_while_a_person_moves_the_agent" --nocapture > r.log 2>&1 || red=1
+            { grep -aE '^(Asks|Moves|told|on the work|the press|beside the person)|^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^NO START|^LATE|^NEVER|waits for the copy|nothing was copied' r.log || true; } | cut -c1-600 | head -30
+            { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+            grep -aqE '^test result: ok\. 1 passed' r.log || red=1
+          done
+          [ "$red" = 0 ]
+      - name: The whole group of the silent client
+        if: always()
+        run: |
+          red=0
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::" --nocapture > r.log 2>&1 || red=1
+          { grep -aE '^test .*FAILED$|^test result|panicked at|^assertion|^NO START|^LATE|^NEVER|^  [+-][0-9]+ ms ' r.log || true; } | cut -c1-700 | head -200
+          { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+          [ "$red" = 0 ]
+      - name: Red half, the wait does not look whether the agent is on its way
+        if: always()
+        run: |
+          git checkout -- crates
+          sed -i 's/if service.pty.on_its_way(&block.terminal_id) {/if false \&\& service.pty.on_its_way(\&block.terminal_id) {/' crates/ade-core/src/pty/lifecycle/managed_plan.rs
+          git diff | grep '^[-+] '
+          [ "$(git diff -- crates/ade-core/src/pty/lifecycle/managed_plan.rs | grep -c '^+ .*if false')" = 1 ]
+          sed -i 's/for finds in \[Finds::Silent, Finds::Full\] {/for finds in [Finds::Silent, Finds::Full].into_iter().filter(|one| std::env::var("ONLY").is_ok_and(|only| only == format!("{one:?}"))) {/' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/under_way.rs
+          grep -q 'var("ONLY")' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/under_way.rs
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
+          red=0
+          ONLY=Silent cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::under_way::a_night_in_the_middle_of_a_try_tells_no_end_of_an_agent_that_is_starting" --nocapture > r.log 2>&1 || true
+          echo "##### only Silent"
+          { grep -aE '^(Asks|Moves|told|on the work|the press|beside the person)|^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^NO START|^LATE|^NEVER|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -60
+          { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+          grep -aqE '^assertion .left == right. failed: Asks' r.log && echo "FELL ON Asks" || { echo "DID NOT FALL ON Asks"; red=1; }
+          git checkout -- crates
+          [ "$red" = 0 ]
+      - name: Red half, the try that finds nobody does not look at the move of the person
+        if: always()
+        run: |
+          git checkout -- crates
+          sed -i 's/if at_limit && self.moves(terminal_id) {/if false \&\& at_limit \&\& self.moves(terminal_id) {/' crates/ade-core/src/pty/lifecycle/moves.rs
+          git diff | grep '^[-+] '
+          [ "$(git diff -- crates/ade-core/src/pty/lifecycle/moves.rs | grep -c '^+ .*if false')" = 1 ]
+          sed -i 's/for finds in \[Finds::Silent, Finds::Full\] {/for finds in [Finds::Silent, Finds::Full].into_iter().filter(|one| std::env::var("ONLY").is_ok_and(|only| only == format!("{one:?}"))) {/' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/under_way.rs
+          grep -q 'var("ONLY")' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/under_way.rs
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
+          red=0
+          ONLY=Silent cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::under_way::a_try_that_finds_nobody_tells_no_end_while_a_person_moves_the_agent" --nocapture > r.log 2>&1 || true
+          echo "##### only Silent"
+          { grep -aE '^(Asks|Moves|told|on the work|the press|beside the person)|^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^NO START|^LATE|^NEVER|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -60
+          { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+          grep -aqE '^assertion .left == right. failed: Silent' r.log && echo "FELL ON Silent" || { echo "DID NOT FALL ON Silent"; red=1; }
+          ONLY=Full cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::under_way::a_try_that_finds_nobody_tells_no_end_while_a_person_moves_the_agent" --nocapture > r.log 2>&1 || true
+          echo "##### only Full"
+          { grep -aE '^(Asks|Moves|told|on the work|the press|beside the person)|^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^NO START|^LATE|^NEVER|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -60
+          { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+          grep -aqE '^assertion .left == right. failed: Full' r.log && echo "FELL ON Full" || { echo "DID NOT FALL ON Full"; true; }
+          git checkout -- crates
+          [ "$red" = 0 ]
+      - name: Red half, the word on the work does not look at the move of the person
+        if: always()
+        run: |
+          git checkout -- crates
+          sed -i 's/if ends && service.pty.moves(terminal) {/if false \&\& ends \&\& service.pty.moves(terminal) {/' crates/ade-core/src/tasks/ended/way_on.rs
+          git diff | grep '^[-+] '
+          [ "$(git diff -- crates/ade-core/src/tasks/ended/way_on.rs | grep -c '^+ .*if false')" = 1 ]
+          sed -i 's/for finds in \[Finds::Silent, Finds::Full\] {/for finds in [Finds::Silent, Finds::Full].into_iter().filter(|one| std::env::var("ONLY").is_ok_and(|only| only == format!("{one:?}"))) {/' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/under_way.rs
+          grep -q 'var("ONLY")' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/under_way.rs
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
+          red=0
+          ONLY=Silent cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::under_way::a_try_that_finds_nobody_tells_no_end_while_a_person_moves_the_agent" --nocapture > r.log 2>&1 || true
+          echo "##### only Silent"
+          { grep -aE '^(Asks|Moves|told|on the work|the press|beside the person)|^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^NO START|^LATE|^NEVER|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -60
+          { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+          grep -aqE '^assertion .left == right. failed: Silent' r.log && echo "FELL ON Silent" || { echo "DID NOT FALL ON Silent"; red=1; }
+          ONLY=Full cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::under_way::a_try_that_finds_nobody_tells_no_end_while_a_person_moves_the_agent" --nocapture > r.log 2>&1 || true
+          echo "##### only Full"
+          { grep -aE '^(Asks|Moves|told|on the work|the press|beside the person)|^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^NO START|^LATE|^NEVER|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -60
+          { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+          grep -aqE '^assertion .left == right. failed: Full' r.log && echo "FELL ON Full" || { echo "DID NOT FALL ON Full"; red=1; }
+          git checkout -- crates
+          [ "$red" = 0 ]
+  waywin:
+    name: the agent on its way, Windows
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
     runs-on: windows-2025
     timeout-minutes: 120
     defaults:
@@ -133,11 +226,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/f_1024slow2.patch "$RUNNER_TEMP/"
-          git checkout -q --detach 684e51bc7e6b0245ca805a175c4c63badaae5283
-          git apply "$RUNNER_TEMP/f_1024slow2.patch"
+          cp .github/f_1024r.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 082ceae0bbadf8187d24f8cf3c3a5ff6221339a8
+          git apply "$RUNNER_TEMP/f_1024r.patch"
           git add -A crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = d7218d4e4edf22556f3510d1e1f53faab3ad52d3 ]
+          [ "$(git write-tree)" = a4047b407e0ac5f487ff9cedd8cef509e971c9e1 ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -150,40 +243,238 @@ jobs:
       - run: bun run build
       - if: runner.os == 'Linux'
         run: bash scripts/ci/tests-in-memory.sh
-      - name: The cases of the slow line, three rounds, and the logging
+      - name: The agent on its way, five rounds, and the person's move ten rounds more
         run: |
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --test logging --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
           red=0
-          for i in 1 2 3; do
+          for i in 1 2 3 4 5; do
             echo "##### round $i"
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- store::slow > r.log 2>&1 || red=1
-            { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|store (write|wait) slow' r.log || true; } | cut -c1-600 | head -40
-            grep -aqE '^test result: ok\. 6 passed' r.log || red=1
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::under_way::" --nocapture > r.log 2>&1 || red=1
+            { grep -aE '^(Asks|Moves|told|on the work|the press|beside the person)|^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^NO START|^LATE|^NEVER|waits for the copy|nothing was copied' r.log || true; } | cut -c1-600 | head -60
+            { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+            grep -aqE '^test result: ok\. 5 passed' r.log || red=1
           done
-          cargo test --locked -p ade-core --features test-loopback,sandbox --test logging > r.log 2>&1 || red=1
-          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|store (write|wait) slow' r.log || true; } | cut -c1-600 | head -40
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            echo "##### alone $i"
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::under_way::a_try_that_finds_nobody_tells_no_end_while_a_person_moves_the_agent" --nocapture > r.log 2>&1 || red=1
+            { grep -aE '^(Asks|Moves|told|on the work|the press|beside the person)|^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^NO START|^LATE|^NEVER|waits for the copy|nothing was copied' r.log || true; } | cut -c1-600 | head -30
+            { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+            grep -aqE '^test result: ok\. 1 passed' r.log || red=1
+          done
           [ "$red" = 0 ]
-      - name: Red half, any word is taken for a table
+      - name: The whole group of the silent client
         if: always()
         run: |
-          sed -i 's/^        .map(String::as_str)$/        .map(String::as_str)\n        .or_else(|| Some(\&*Box::leak(word[..end.unwrap_or(word.len())].to_owned().into_boxed_str())))/' crates/ade-core/src/store/slow.rs
-          git diff | grep '^[-+] '
-          [ "$(git diff | grep -c '^+ .*Box::leak')" = 1 ]
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- store::slow::tests::a_word_of_a_text > r.log 2>&1 || true
-          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|store (write|wait) slow' r.log || true; } | cut -c1-600 | head -40
-          grep -aqE 'op=update marker' r.log
-          grep -aqE '^test result: FAILED\. 0 passed; 1 failed' r.log
-          git checkout -- crates
-      - name: Red half, a transaction that is rolled back counts
+          red=0
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::" --nocapture > r.log 2>&1 || red=1
+          { grep -aE '^test .*FAILED$|^test result|panicked at|^assertion|^NO START|^LATE|^NEVER|^  [+-][0-9]+ ms ' r.log || true; } | cut -c1-700 | head -200
+          { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+          [ "$red" = 0 ]
+      - name: Red half, the wait does not look whether the agent is on its way
         if: always()
         run: |
           git checkout -- crates
-          sed -i 's/if rolls_back || op.is_empty() {/if op.is_empty() {/' crates/ade-core/src/store/slow.rs
+          sed -i 's/if service.pty.on_its_way(&block.terminal_id) {/if false \&\& service.pty.on_its_way(\&block.terminal_id) {/' crates/ade-core/src/pty/lifecycle/managed_plan.rs
           git diff | grep '^[-+] '
-          [ "$(git diff | grep -c '^+ .*if op.is_empty')" = 1 ]
+          [ "$(git diff -- crates/ade-core/src/pty/lifecycle/managed_plan.rs | grep -c '^+ .*if false')" = 1 ]
+          sed -i 's/for finds in \[Finds::Silent, Finds::Full\] {/for finds in [Finds::Silent, Finds::Full].into_iter().filter(|one| std::env::var("ONLY").is_ok_and(|only| only == format!("{one:?}"))) {/' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/under_way.rs
+          grep -q 'var("ONLY")' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/under_way.rs
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
-          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- store::slow::tests::a_transaction_that_is_rolled_back > r.log 2>&1 || true
-          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|store (write|wait) slow' r.log || true; } | cut -c1-600 | head -40
-          grep -aqE '^ +left: true' r.log && grep -aqE '^ +right: false' r.log
+          red=0
+          ONLY=Silent cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::under_way::a_night_in_the_middle_of_a_try_tells_no_end_of_an_agent_that_is_starting" --nocapture > r.log 2>&1 || true
+          echo "##### only Silent"
+          { grep -aE '^(Asks|Moves|told|on the work|the press|beside the person)|^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^NO START|^LATE|^NEVER|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -60
+          { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+          grep -aqE '^assertion .left == right. failed: Asks' r.log && echo "FELL ON Asks" || { echo "DID NOT FALL ON Asks"; red=1; }
+          git checkout -- crates
+          [ "$red" = 0 ]
+      - name: Red half, the try that finds nobody does not look at the move of the person
+        if: always()
+        run: |
+          git checkout -- crates
+          sed -i 's/if at_limit && self.moves(terminal_id) {/if false \&\& at_limit \&\& self.moves(terminal_id) {/' crates/ade-core/src/pty/lifecycle/moves.rs
+          git diff | grep '^[-+] '
+          [ "$(git diff -- crates/ade-core/src/pty/lifecycle/moves.rs | grep -c '^+ .*if false')" = 1 ]
+          sed -i 's/for finds in \[Finds::Silent, Finds::Full\] {/for finds in [Finds::Silent, Finds::Full].into_iter().filter(|one| std::env::var("ONLY").is_ok_and(|only| only == format!("{one:?}"))) {/' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/under_way.rs
+          grep -q 'var("ONLY")' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/under_way.rs
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
+          red=0
+          ONLY=Silent cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::under_way::a_try_that_finds_nobody_tells_no_end_while_a_person_moves_the_agent" --nocapture > r.log 2>&1 || true
+          echo "##### only Silent"
+          { grep -aE '^(Asks|Moves|told|on the work|the press|beside the person)|^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^NO START|^LATE|^NEVER|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -60
+          { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+          grep -aqE '^assertion .left == right. failed: Silent' r.log && echo "FELL ON Silent" || { echo "DID NOT FALL ON Silent"; red=1; }
+          ONLY=Full cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::under_way::a_try_that_finds_nobody_tells_no_end_while_a_person_moves_the_agent" --nocapture > r.log 2>&1 || true
+          echo "##### only Full"
+          { grep -aE '^(Asks|Moves|told|on the work|the press|beside the person)|^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^NO START|^LATE|^NEVER|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -60
+          { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+          grep -aqE '^assertion .left == right. failed: Full' r.log && echo "FELL ON Full" || { echo "DID NOT FALL ON Full"; true; }
+          git checkout -- crates
+          [ "$red" = 0 ]
+      - name: Red half, the word on the work does not look at the move of the person
+        if: always()
+        run: |
+          git checkout -- crates
+          sed -i 's/if ends && service.pty.moves(terminal) {/if false \&\& ends \&\& service.pty.moves(terminal) {/' crates/ade-core/src/tasks/ended/way_on.rs
+          git diff | grep '^[-+] '
+          [ "$(git diff -- crates/ade-core/src/tasks/ended/way_on.rs | grep -c '^+ .*if false')" = 1 ]
+          sed -i 's/for finds in \[Finds::Silent, Finds::Full\] {/for finds in [Finds::Silent, Finds::Full].into_iter().filter(|one| std::env::var("ONLY").is_ok_and(|only| only == format!("{one:?}"))) {/' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/under_way.rs
+          grep -q 'var("ONLY")' crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/under_way.rs
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
+          red=0
+          ONLY=Silent cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::under_way::a_try_that_finds_nobody_tells_no_end_while_a_person_moves_the_agent" --nocapture > r.log 2>&1 || true
+          echo "##### only Silent"
+          { grep -aE '^(Asks|Moves|told|on the work|the press|beside the person)|^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^NO START|^LATE|^NEVER|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -60
+          { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+          grep -aqE '^assertion .left == right. failed: Silent' r.log && echo "FELL ON Silent" || { echo "DID NOT FALL ON Silent"; red=1; }
+          ONLY=Full cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::under_way::a_try_that_finds_nobody_tells_no_end_while_a_person_moves_the_agent" --nocapture > r.log 2>&1 || true
+          echo "##### only Full"
+          { grep -aE '^(Asks|Moves|told|on the work|the press|beside the person)|^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^NO START|^LATE|^NEVER|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -60
+          { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+          grep -aqE '^assertion .left == right. failed: Full' r.log && echo "FELL ON Full" || { echo "DID NOT FALL ON Full"; red=1; }
+          git checkout -- crates
+          [ "$red" = 0 ]
+  copylin:
+    name: the copy outside the lock, Linux
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/f_1024r.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 082ceae0bbadf8187d24f8cf3c3a5ff6221339a8
+          git apply "$RUNNER_TEMP/f_1024r.patch"
+          git add -A crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = a4047b407e0ac5f487ff9cedd8cef509e971c9e1 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The past sessions, the copy and the moves that carry one
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
+          red=0
+          for i in 1 2; do
+            echo "##### round $i"
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::past_sessions::" claude::carry:: > r.log 2>&1 || red=1
+            { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -120
+            { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+            [ "$(grep -acE '^test .*changed_meanwhile.* ok$' r.log)" = 2 ] || red=1
+            [ "$(grep -acE '^test .*carry::.* ok$' r.log)" = 5 ] || red=1
+          done
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- ipc::control::tests::account_plan:: --skip standing:: > r.log 2>&1 || red=1
+          { grep -aE '^test .*FAILED$|^test result|panicked at' r.log || true; } | cut -c1-600 | head -80
+          { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+          [ "$red" = 0 ]
+      - name: Red half, the copy is made under the lock of the store
+        if: always()
+        run: |
+          sed -i 's/^        let staged = (past.as_ref())$/        let busy = store.lock().unwrap();\n&/; s/^            selection.pass_copied(service);$/&\n        }\n        drop(busy);\n        {/' crates/ade-core/src/pty/lifecycle/roles.rs
+          sed -i 's/^        let staged = self.stage_history(&home);$/        let _busy = store.lock().unwrap();\n&/' crates/ade-core/src/pty/lifecycle/past.rs
+          git diff | grep '^[-+] '
+          [ "$(git diff | grep -c '^+ .*busy = store.lock')" = 2 ]
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::past_sessions::changed_meanwhile::" > r.log 2>&1 || true
+          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -60
+          { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+          grep -aq 'another window waits for the copy' r.log
+          git checkout -- crates
+      - name: Red half, nobody looks whether the conversation went on
+        if: always()
+        run: |
+          sed -i '/^    staged.check().map_err(moves::carry_failure)?;$/d' crates/ade-core/src/pty/lifecycle/past.rs
+          [ "$(git diff | grep -c '^- .*staged.check')" = 1 ]
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::past_sessions::changed_meanwhile::" > r.log 2>&1 || true
+          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -60
+          { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+          grep -aqE '^test result: FAILED. 0 passed; 2 failed' r.log
+          git checkout -- crates
+  copywin:
+    name: the copy outside the lock, Windows
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/f_1024r.patch "$RUNNER_TEMP/"
+          git checkout -q --detach 082ceae0bbadf8187d24f8cf3c3a5ff6221339a8
+          git apply "$RUNNER_TEMP/f_1024r.patch"
+          git add -A crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = a4047b407e0ac5f487ff9cedd8cef509e971c9e1 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The past sessions, the copy and the moves that carry one
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | head -120; exit 1; }
+          red=0
+          for i in 1 2; do
+            echo "##### round $i"
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::past_sessions::" claude::carry:: > r.log 2>&1 || red=1
+            { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -120
+            { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+            [ "$(grep -acE '^test .*changed_meanwhile.* ok$' r.log)" = 2 ] || red=1
+            [ "$(grep -acE '^test .*carry::.* ok$' r.log)" = 5 ] || red=1
+          done
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- ipc::control::tests::account_plan:: --skip standing:: > r.log 2>&1 || red=1
+          { grep -aE '^test .*FAILED$|^test result|panicked at' r.log || true; } | cut -c1-600 | head -80
+          { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+          [ "$red" = 0 ]
+      - name: Red half, the copy is made under the lock of the store
+        if: always()
+        run: |
+          sed -i 's/^        let staged = (past.as_ref())$/        let busy = store.lock().unwrap();\n&/; s/^            selection.pass_copied(service);$/&\n        }\n        drop(busy);\n        {/' crates/ade-core/src/pty/lifecycle/roles.rs
+          sed -i 's/^        let staged = self.stage_history(&home);$/        let _busy = store.lock().unwrap();\n&/' crates/ade-core/src/pty/lifecycle/past.rs
+          git diff | grep '^[-+] '
+          [ "$(git diff | grep -c '^+ .*busy = store.lock')" = 2 ]
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::past_sessions::changed_meanwhile::" > r.log 2>&1 || true
+          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -60
+          { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+          grep -aq 'another window waits for the copy' r.log
+          git checkout -- crates
+      - name: Red half, nobody looks whether the conversation went on
+        if: always()
+        run: |
+          sed -i '/^    staged.check().map_err(moves::carry_failure)?;$/d' crates/ade-core/src/pty/lifecycle/past.rs
+          [ "$(git diff | grep -c '^- .*staged.check')" = 1 ]
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::past_sessions::changed_meanwhile::" > r.log 2>&1 || true
+          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|waits for the copy|nothing was copied' r.log || true; } | cut -c1-900 | head -60
+          { grep -aA40 'the core did not stop by itself' r.log || true; } | cut -c1-500 | head -120
+          grep -aqE '^test result: FAILED. 0 passed; 2 failed' r.log
           git checkout -- crates
