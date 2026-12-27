@@ -1,0 +1,43 @@
+name: ADE-1033 limit dialog
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1033-dialog"]
+permissions:
+  contents: read
+jobs:
+  dialog:
+    name: Page checks and three limit dialog cases
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Check the product tree against the parent
+        run: git diff --exit-code HEAD^ HEAD -- crates ui docs contracts package.json bun.lock Cargo.toml Cargo.lock
+      - run: node scripts/check-public.mjs
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run types
+      - run: bun run test:ui
+      - run: bun run build
+      - name: Unknown limits and changed charges in WebKit
+        shell: bash
+        run: |
+          bash scripts/browser-e2e.sh --pull-image
+          bun run e2e:browser --project=webkit --reporter=list \
+            --grep 'an unknown limit asks once|leaving an unknown-limit question|a second question names changed charges' \
+            ui/e2e/unknown-limit.spec.ts ui/e2e/full-limit.spec.ts | tee dialog.log
+          grep -F '3 passed' dialog.log
