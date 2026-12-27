@@ -57,6 +57,7 @@ import {
   projectPlanHasNoAccounts,
 } from "./empty-project-plan";
 import { ExtraChargesDialog } from "./ExtraCharges";
+import { moveChargeCheck } from "./extra-charges";
 import { unmeasured, unmeasuredName } from "./unmeasured";
 
 const text = strings.accounts.plan;
@@ -145,7 +146,7 @@ export function AccountPlanEditor(props: {
   const [readAfterConflict, setReadAfterConflict] = createSignal(false);
   const [limitOpen, setLimitOpen] = createSignal<string>();
   const [all, setAll] = createSignal(false);
-  const [asking, setAsking] = createSignal(false);
+  const [asking, setAsking] = createSignal<{ accountId?: string }>();
   const [drag, setDrag] = createSignal<string>();
 
   const projectId = () => props.projectId;
@@ -661,6 +662,10 @@ export function AccountPlanEditor(props: {
     now() || !projectId()
       ? null
       : chargesLine(accountsOf(choice(), accounts()), strings.accounts);
+  const moveCheck = () =>
+    choice().autoMove
+      ? moveChargeCheck(dirty() ? preview.result() : saved(), accounts())
+      : undefined;
   const moveHint = () => {
     if (!choice().autoMove) return words.moveOff;
     const open = accountsOf(choice(), accounts()).filter(
@@ -852,6 +857,9 @@ export function AccountPlanEditor(props: {
                           <span class="muted">
                             {one ? words.allHint : words.chosenHint}
                           </span>
+                          <Show when={one && projectId()}>
+                            <span class="muted">{words.allAppliesNow}</span>
+                          </Show>
                         </span>
                       </label>
                     )}
@@ -864,7 +872,7 @@ export function AccountPlanEditor(props: {
                   <Show when={dirty() && choice().autoMove && !movesNow()}>
                     <span class="muted">{words.moveUnsaved}</span>
                   </Show>
-                  <span class="muted">{moveHint()}</span>
+                  <span class="muted">{moveCheck()?.line ?? moveHint()}</span>
                   <Show when={choice().autoMove && staysWithClient()}>
                     <span class="muted">{text.staysWithClient}</span>
                   </Show>
@@ -880,16 +888,31 @@ export function AccountPlanEditor(props: {
                   }}
                 />
               </label>
+              <Show when={moveCheck()}>
+                {(check) => (
+                  <div class="account-choice-buttons">
+                    <button
+                      type="button"
+                      class="ov-button"
+                      onClick={() =>
+                        setAsking({ accountId: check().accountId })
+                      }
+                    >
+                      {strings.accounts.extraCharges.check}
+                    </button>
+                  </div>
+                )}
+              </Show>
               <Show when={few()}>
                 {(line) => (
                   <div class="account-choice-few">
                     <p>{line()}</p>
                     {/* An answer changes nothing for a token or where nothing shows who pays. */}
-                    <Show when={charges().unchecked > 0}>
+                    <Show when={charges().unchecked > 0 && !moveCheck()}>
                       <button
                         type="button"
                         class="ov-button"
-                        onClick={() => setAsking(true)}
+                        onClick={() => setAsking({})}
                       >
                         {strings.accounts.extraCharges.check}
                       </button>
@@ -1080,10 +1103,13 @@ export function AccountPlanEditor(props: {
         )}
       </Show>
       <Show when={asking()}>
-        <ExtraChargesDialog
-          actions={props.actions}
-          onClose={() => setAsking(false)}
-        />
+        {(question) => (
+          <ExtraChargesDialog
+            actions={props.actions}
+            accountId={question().accountId}
+            onClose={() => setAsking(undefined)}
+          />
+        )}
       </Show>
     </section>
   );

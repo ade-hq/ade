@@ -96,10 +96,17 @@ export function describeResolution(
   if (!hasBinding(resolution)) return undefined;
   return {
     line: resolutionLine(resolution, session),
-    cost: isOwnServerModel(model ?? undefined)
-      ? undefined
-      : accountCostHint(resolution.account),
+    cost: accountCostHint(resolutionCostAccount(resolution, model)),
   };
+}
+
+export function resolutionCostAccount(
+  resolution: AccountResolution | undefined,
+  model?: string | null,
+) {
+  return hasBinding(resolution) && !isOwnServerModel(model ?? undefined)
+    ? resolution.account
+    : undefined;
 }
 
 /** The same refreshed answer feeds the retry sentence, the account line and the next press. */

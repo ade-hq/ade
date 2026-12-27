@@ -147,11 +147,18 @@ export function launchCostHint(
   role: LaunchPair,
   listed: readonly Common_Account[] | undefined,
 ): string | undefined {
+  return accountCostHint(launchCostAccount(preview, role, listed));
+}
+
+export function launchCostAccount(
+  preview: LaunchPreview | undefined,
+  role: LaunchPair,
+  listed: readonly Common_Account[] | undefined,
+): Common_Account | undefined {
   if (preview?.choice?.applies && preview.choice.reason) return undefined;
   if (isOwnServerModel(newSessionPair(preview, role)?.model)) return undefined;
   const accountId = shownAccount(preview);
-  const account = listed?.find((entry) => entry.id === accountId);
-  return accountCostHint(account);
+  return listed?.find((entry) => entry.id === accountId);
 }
 
 export function accountCostHint(
@@ -161,8 +168,9 @@ export function accountCostHint(
   const billing = paidBilling(account);
   if (billing === "paid") return text.paidStart;
   if (billing === "unknown") return text.maybePaidStart;
-  if (account.overage === "possible" || account.overage === "unknown")
-    return text.overageStart;
+  if (account.overage === "possible")
+    return text.overagePossible(account.label);
+  if (account.overage === "unknown") return text.overageUnknown(account.label);
 }
 
 /**

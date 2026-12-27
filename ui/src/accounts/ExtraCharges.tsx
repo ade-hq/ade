@@ -29,6 +29,7 @@ const answers = ["none", "possible", "unknown"] as const;
  */
 export function ExtraChargesDialog(props: {
   actions: Pick<AccountActions, "list" | "update">;
+  accountId?: string;
   onClose: () => void;
 }) {
   const text = strings.accounts.extraCharges;
@@ -40,7 +41,10 @@ export function ExtraChargesDialog(props: {
   let gone = false;
   onSettled(() => dialog?.showModal());
   onCleanup(() => (gone = true));
-  const accounts = () => askedAccounts(props.actions.list());
+  const accounts = () =>
+    askedAccounts(props.actions.list()).filter(
+      (account) => !props.accountId || account.id === props.accountId,
+    );
   const of = (client: (typeof chargedClients)[number]) =>
     accounts().filter((account) => account.client === client);
   /** Until the person answers here, the saved answer stands, also one from another window. */

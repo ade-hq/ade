@@ -1155,7 +1155,14 @@ export const ru: typeof en = {
       newPair: (pair: string) => `Программа и модель: ${pair}.`,
       paidStart: "Аккаунт платный: работа тратит деньги.",
       maybePaidStart: "Аккаунт может быть платным.",
-      overageStart: "Сверх подписки возможна доплата.",
+      overageUnknown: (account: string) =>
+        `Не проверено, берёт ли «${account}» деньги, когда лимит подписки кончится.`,
+      overagePossible: (account: string) =>
+        `Когда лимит подписки кончится, «${account}» может тратить деньги сверх неё.`,
+      moveNeedsChargeCheck: (account: string, quota: string) =>
+        `На аккаунте «${account}» осталось ${quota}, но adehq туда не перейдёт, пока вы не подтвердите, что там нет доплаты.`,
+      currentLimitNearlyUsed: (account: string) =>
+        `Лимит «${account}» почти кончился.`,
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `Модель выберет план: ${model}.`,
       newByPlan: (account: string) =>
@@ -6463,6 +6470,7 @@ export const ru: typeof en = {
       all: "На всех подключённых подписках",
       allHint:
         "И на тех, что вы подключите потом. Платные ключи сюда не входят.",
+      allAppliesNow: "Действует сразу, и для агентов, которые уже работают.",
       chosen: "Только на выбранных",
       chosenHint: "Отметьте нужные и расставьте по порядку.",
       pick: "adehq выбирает модель под задачу и берёт первый сверху аккаунт, где она есть и остался лимит.",

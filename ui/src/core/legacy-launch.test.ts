@@ -110,8 +110,8 @@ describe("ADE-913 a launch outside the plan describes the resolved binding", () 
 
   test.each([
     [{ kind: "prepaid" }, words.paidStart],
-    [{ overage: "possible" }, words.overageStart],
-    [{ overage: "unknown" }, words.overageStart],
+    [{ overage: "possible" }, words.overagePossible(account.label)],
+    [{ overage: "unknown" }, words.overageUnknown(account.label)],
     [
       { sign_in: { ...account.sign_in, state: "unknown", method: null } },
       words.maybePaidStart,

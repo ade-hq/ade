@@ -6440,6 +6440,71 @@ function resolvedLaunch(
   };
 }
 
+test(
+  "ADE-1021 the launch-order account shows its saved quota in the single-agent form",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    const next: Common_Account = {
+      ...claude,
+      kind: "subscription",
+      sign_in: { ...claude.sign_in, method: "claude.ai", state: "signed_in" },
+      limits: {
+        source: "claude_usage_control",
+        verdict: "room",
+        read_at: new Date().toISOString(),
+        windows: [
+          {
+            name: "seven_day",
+            used_percent: 10,
+            resets_at: null,
+            window_minutes: 10_080,
+            reached: false,
+          },
+        ],
+      },
+    };
+    await open(
+      page,
+      "ru",
+      390,
+      {
+        previews: byPlan,
+        unplanned: true,
+        resolves: true,
+        control: true,
+        project: { ...teamProject, agent_mode: "single" },
+        accounts: [next],
+        roles: [],
+        terminal: terminals[1]!,
+      },
+      "agents",
+    );
+    await page.goto(`/?project=${teamProject.id}`);
+    const text = ru.terminal.single;
+    await page.getByRole("button", { name: text.open, exact: true }).click();
+    const form = page.locator(".single-agent-start");
+    const client = form.getByRole("combobox", {
+      name: text.client,
+      exact: true,
+    });
+    await client.click();
+    await page
+      .getByRole("option", { name: "Claude Code", exact: true })
+      .click();
+    const field = form.getByRole("combobox", {
+      name: text.account,
+      exact: true,
+    });
+    const label = text.launchOrderAccount(next.label);
+    const quota = `Сейчас: ${next.label}, осталось 90 % недели`;
+    await expect(field).toHaveText(label);
+    await expect(field).toHaveAccessibleDescription(quota);
+    await field.click();
+    const option = page.getByRole("option", { name: label, exact: true });
+    await expect(option).toHaveAccessibleDescription(quota);
+  },
+);
+
 const legacyKey: Common_Account = {
   ...planned,
   kind: "api_key",
@@ -6481,6 +6546,65 @@ function savedLegacyRole(terminal: Common_Terminal) {
     title: terminal.title,
   } satisfies Common_AdapterRole;
 }
+
+test(
+  "ADE-1021 an unchecked subscription opens Check for just that account",
+  { tag: "@webkit" },
+  async ({ page }) => {
+    await addLateAnswers(page, "account.resolve");
+    const terminal = legacyStopped(false);
+    const unchecked: Common_Account = {
+      ...legacyIncluded,
+      overage: "unknown",
+    };
+    const other: Common_Account = {
+      ...unchecked,
+      id: planned.id,
+      label: planned.label,
+    };
+    const view = await open(
+      page,
+      "en",
+      390,
+      {
+        previews: byPlan,
+        unplanned: true,
+        terminal,
+        accounts: [unchecked, other],
+        roles: [savedLegacyRole(terminal)],
+      },
+      "terminals",
+      false,
+    );
+    await answerIsLate(page);
+    await answerWith(
+      page,
+      "account.resolve",
+      resolvedLaunch(unchecked, "client_default"),
+    );
+    await releaseAnswers(page);
+    await expect(
+      page.getByText(
+        `Not checked: whether “${unchecked.label}” charges extra once the plan's limit is used up.`,
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Check", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(
+      dialog.getByRole("group", { name: unchecked.label, exact: true }),
+    ).toBeVisible();
+    await expect(
+      dialog.getByRole("group", { name: other.label, exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      dialog.getByRole("radio", {
+        name: en.accounts.extraCharges.answers.unknown,
+      }),
+    ).toBeChecked();
+    expect(await view.changed()).toEqual([]);
+  },
+);
 
 test(
   "ADE-913 resolves a legacy saved role before first Start and sends the shown account",

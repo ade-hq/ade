@@ -9,6 +9,7 @@ import {
   leftReason,
   leftToPerson,
   leftWithStart,
+  moveChargeCheck,
   someFull,
 } from "./extra-charges";
 import { strings } from "../strings";
@@ -29,6 +30,31 @@ const account = (
   }) as Common_Account;
 const passed = (...ids: string[]) =>
   ids.map((account_id) => ({ account_id, reason: "metered" }));
+
+test("shows the account named by the core alone and clears it when the answer is known", () => {
+  const amber = account("Amber", "unknown");
+  const other = account("Cedar", "unknown");
+  const proof = {
+    move_charge_check: { account_id: amber.id, remaining_percent: 90 },
+  };
+  expect(
+    moveChargeCheck({ skipped: passed(amber.id) }, [amber]),
+  ).toBeUndefined();
+  expect(moveChargeCheck(proof, [other, amber])).toEqual({
+    accountId: amber.id,
+    line: strings.core.launchAccount.moveNeedsChargeCheck(
+      amber.label,
+      strings.percentOf(90),
+    ),
+  });
+  expect(
+    moveChargeCheck(proof, [other, { ...amber, overage: "none" }]),
+  ).toBeUndefined();
+  expect(
+    moveChargeCheck(proof, [other, { ...amber, kind: "api_key" }]),
+  ).toBeUndefined();
+  expect(moveChargeCheck(proof, [other])).toBeUndefined();
+});
 
 test("only a subscription marked as able to charge is left to the person", () => {
   const paid = account("paid", "possible");
