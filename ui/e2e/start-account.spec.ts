@@ -9302,6 +9302,13 @@ for (const [language, width] of liveChargeSizes) {
           exact: true,
         }),
       ).toHaveCount(0);
+      const status = header.locator(".account-plan-status");
+      await expect(
+        status.getByText(words.accounts.plan.current, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        status.getByText(words.accounts.plan.checking, { exact: true }),
+      ).toHaveCount(0);
       await shot(page, {
         path: info.outputPath(`ade-1068-${language}-${width}-key.png`),
       });
@@ -9354,6 +9361,25 @@ for (const [language, width] of liveChargeSizes) {
         `${spare.label} · ${words.terminal.role.moveSkipped.signed_out}`,
       );
       await expect(check).toHaveCount(0);
+      const status = header.locator(".account-plan-status");
+      const signIn = status.getByRole("link", {
+        name: words.accounts.plan.signIn,
+        exact: true,
+      });
+      await expect(signIn).toHaveAttribute(
+        "href",
+        new RegExp(`#account-${spare.id}$`),
+      );
+      await expect(
+        status
+          .getByRole("status")
+          .filter({ hasText: words.accounts.plan.signedOut }),
+      ).toBeVisible();
+      await expect(
+        status
+          .getByRole("status")
+          .filter({ hasText: words.accounts.plan.metered }),
+      ).toHaveCount(0);
       await shot(page, {
         path: info.outputPath(`ade-1068-${language}-${width}-signed-out.png`),
       });
