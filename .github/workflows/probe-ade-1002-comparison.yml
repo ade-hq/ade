@@ -1,0 +1,128 @@
+name: ADE-1002 captured screen comparisons
+on:
+  push:
+    branches: ["real/DXVSI/dev-ade-1002-terminal-screen-comparison"]
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  BASE: 3bd91ed75a2824b7a77546f67aa5887feab68560
+  FIX: 8ecef4416e1cb628b28844e3c706ff906916a356
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+jobs:
+  compare:
+    name: Compare real frames, Ultraviolet and five client streams
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: antigravity-loopback-frames
+          run-id: 52077632070
+          github-token: ${{ github.token }}
+          path: artifacts/ade-1002-loopback/capture
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ade-1002-terminal-evidence
+          run-id: 52077492814
+          github-token: ${{ github.token }}
+          path: artifacts/ade-1002-prior
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unauthenticated-terminal-pty
+          run-id: 52075305576
+          github-token: ${{ github.token }}
+          path: artifacts/ade-1002/inputs
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - name: Verify that the pinned xterm and width addon load in Node
+        run: |
+          node --input-type=module <<'JS'
+          import xterm from "@xterm/xterm";
+          import { useWideSigns } from "./ui/src/terminal/sign-width.ts";
+          const { Terminal } = xterm;
+          const t = new Terminal({ cols: 8, rows: 4 });
+          useWideSigns(t);
+          await new Promise((done) => t.write("abcdefgh\x1b[DX", done));
+          if (t.buffer.active.getLine(0)?.translateToString(true) !== "abcdefXh") {
+            throw new Error("The xterm cursor smoke check did not draw the expected row");
+          }
+          t.dispose();
+          JS
+      - name: Build both core revisions once
+        id: build
+        run: |
+          bun run build
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-compare-target"
+          for variant in base fixed; do
+            case "$variant" in base) sha=$BASE ;; fixed) sha=$FIX ;; esac
+            tree="$RUNNER_TEMP/ade-$variant"
+            git worktree add --detach "$tree" "$sha"
+            test "$(git -C "$tree" rev-parse HEAD)" = "$sha"
+            cp -R ui/dist "$tree/ui/dist"
+            target="$tree/crates/ade-core/src/pty"
+            cp .github/probe-ade-1002/frames.rs "$target/ade_1002_frames.rs"
+            cp .github/probe-ade-1002/render.rs "$target/ade_1002_probe.rs"
+            cat >> "$target/screen.rs" <<'RS'
+
+          #[cfg(test)]
+          #[path = "ade_1002_frames.rs"]
+          mod ade_1002_frames;
+          #[cfg(test)]
+          #[path = "ade_1002_probe.rs"]
+          mod ade_1002_probe;
+          RS
+            (
+              cd "$tree"
+              cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run \
+                --message-format=json-render-diagnostics > "$RUNNER_TEMP/$variant.json"
+            )
+            exe=$(jq -r 'select(.target.name? == "ade_core" and .profile.test and .executable != null) | .executable' "$RUNNER_TEMP/$variant.json")
+            test -x "$exe"
+            cp "$exe" "$RUNNER_TEMP/$variant-screen"
+          done
+      - name: Compare the real Antigravity frames and focused streams first
+        run: |
+          node ui/e2e/ade-1002-frames.mjs artifacts/ade-1002-loopback/capture artifacts/ade-1002-loopback/result \
+            "$RUNNER_TEMP/base-screen" "$RUNNER_TEMP/fixed-screen" |
+            tee artifacts/ade-1002-loopback/replay.jsonl
+          test "$(wc -l < artifacts/ade-1002-loopback/replay.jsonl)" = 12
+      - name: Compare Ultraviolet and the five first screens at both widths
+        if: '!cancelled() && steps.build.outcome == ''success'''
+        run: |
+          cp artifacts/ade-1002-prior/ade-1002/inputs/* artifacts/ade-1002/inputs/
+          export ADE_1002_INPUT="$PWD/artifacts/ade-1002/inputs"
+          for variant in base fixed; do
+            ADE_1002_RESULT="$PWD/artifacts/ade-1002/$variant" \
+              "$RUNNER_TEMP/$variant-screen" pty::screen::ade_1002_probe::export_screens --exact --nocapture |
+              tee "$RUNNER_TEMP/$variant-exports.log"
+            test "$(grep -c '^screen exported ' "$RUNNER_TEMP/$variant-exports.log")" = 13
+            test "$(grep -c '^test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/$variant-exports.log")" = 1
+          done
+          node ui/e2e/ade-1002-compare.mjs artifacts/ade-1002/{inputs,base,fixed} artifacts/ade-1002
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-1002-screen-comparisons
+          path: |
+            artifacts/ade-1002-loopback/replay.jsonl
+            artifacts/ade-1002-loopback/result/comparison.json
+            artifacts/ade-1002/cells.json
+          if-no-files-found: error

@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { Terminal } from "@xterm/xterm";
+import xterm from "@xterm/xterm";
 import { useWideSigns } from "../src/terminal/sign-width.ts";
+
+const { Terminal } = xterm;
 
 const [inputs, base, fixed, output] = process.argv.slice(2);
 const read = (dir, file) => fs.readFileSync(path.join(dir, file));
