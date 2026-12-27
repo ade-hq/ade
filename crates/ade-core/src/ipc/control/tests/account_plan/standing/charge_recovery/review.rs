@@ -136,7 +136,8 @@ async fn a_new_wait_after_switching_off_the_last_waiter_gets_its_own_minute() {
     );
     let blocked = episode(&core, &new);
     assert_eq!(blocked.wait_reason.as_deref(), Some("account_held"));
-    assert_eq!(blocked.wait_due_at, Some(millis(&held["until"])));
+    let until = parse_limit_timestamp(held["until"].as_str().unwrap()).unwrap();
+    assert_eq!(blocked.wait_due_at, Some(until));
     assert_eq!(
         vendor.asked_of(account),
         before,
