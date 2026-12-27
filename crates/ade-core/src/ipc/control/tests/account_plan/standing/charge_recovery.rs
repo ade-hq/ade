@@ -41,50 +41,73 @@ fn move_due_look_into_the_past(core: &Core, account: &Account, ago: i64) {
     .unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn silent_charge_read_retries_once_for_two_recoveries_after_a_restart() {
-    if !has_a_probe() {
-        return;
-    }
+async fn claude_wait_scene() -> (Core, Arc<Vendor>, Client, Pair) {
     let core = Core::start_fixture(
         FakeContainment::Cgroup,
         "recovery_tick_ms = 600000\nreading_min_interval_ms = 1\n",
         Some(SAFE_CLAUDE_MANAGED_SETTINGS),
     );
-    let (mut core, vendor, mut owner, pair) = with_pair(core).await;
-    vendor.updated.store(true, Ordering::SeqCst);
-    vendor.says(30, now() + 60 * MINUTE);
-    let account = &pair.first;
-    let mut agents = Vec::new();
-    for key in ["first", "second"] {
-        let (started, launch) = core
-            .launch(&mut owner, &pair.project, &account.id, key, "worker")
-            .await;
-        let terminal = &started["terminal"];
-        let mut peer = verified_claude(&core, terminal, &launch, false).await;
-        idle(&core, &mut peer, terminal, &launch).await;
-        recover_after_reboot(&mut owner, &started).await;
-        agents.push((started, peer));
-    }
+    let scene = with_pair(core).await;
+    scene.1.updated.store(true, Ordering::SeqCst);
+    scene.1.says(30, now() + 60 * MINUTE);
+    scene
+}
+
+async fn start_claude_for_reboot(
+    core: &Core,
+    owner: &mut Client,
+    pair: &Pair,
+    key: &str,
+) -> (Value, Client) {
+    let (started, launch) = core
+        .launch(owner, &pair.project, &pair.first.id, key, "worker")
+        .await;
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(core, terminal, &launch, false).await;
+    idle(core, &mut peer, terminal, &launch).await;
+    recover_after_reboot(owner, &started).await;
+    (started, peer)
+}
+
+async fn know_charges(owner: &mut Client, account: &Account, answer: &str) {
     ok(&owner
         .req(
             "account.update",
-            json!({"account_id":account.id, "overage":"unknown"}),
+            json!({"account_id":account.id, "overage":answer}),
         )
         .await);
+}
+
+fn waiting_role(core: &Core, started: &Value) -> crate::store::Episode {
+    let id = started["role"]["id"].as_str().unwrap();
+    let waiting = store(core)
+        .lock()
+        .unwrap()
+        .open_episode(id)
+        .unwrap()
+        .expect("silence keeps the recovery open");
+    assert_eq!(waiting.wait_reason.as_deref(), Some(WAIT));
+    waiting
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn silent_charge_read_retries_once_for_two_recoveries_after_a_restart() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, vendor, mut owner, pair) = claude_wait_scene().await;
+    let account = &pair.first;
+    let mut agents = Vec::new();
+    for key in ["first", "second"] {
+        agents.push(start_claude_for_reboot(&core, &mut owner, &pair, key).await);
+    }
+    know_charges(&mut owner, account, "unknown").await;
     let before = vendor.asked_of(account);
     core.restart();
     look(&core);
 
     for (started, _) in &agents {
-        let id = started["role"]["id"].as_str().unwrap();
-        let record = store(&core)
-            .lock()
-            .unwrap()
-            .open_episode(id)
-            .unwrap()
-            .expect("silence keeps the recovery open");
-        assert_eq!(record.wait_reason.as_deref(), Some(WAIT));
+        let record = waiting_role(&core, started);
         assert_eq!(record.attempts, 0);
         assert!(terminal_generation(&core, &started["terminal"], 2).is_none());
     }
@@ -158,6 +181,107 @@ async fn silent_charge_read_retries_once_for_two_recoveries_after_a_restart() {
         before + 3,
         "the clean answer also serves both roles"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switching_off_the_waiting_recovery_prevents_its_charge_notice() {
+    if !has_a_probe() {
+        return;
+    }
+    let (mut core, _, mut owner, pair) = claude_wait_scene().await;
+    let account = &pair.first;
+    let (started, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "worker").await;
+    know_charges(&mut owner, account, "unknown").await;
+    core.restart();
+    look(&core);
+    let waiting = waiting_role(&core, &started);
+    let mut owner = core.owner().await;
+    ok(&owner
+        .req(
+            "role.recovery.set",
+            json!({
+                "role_id":waiting.role_id, "on_reboot":false, "on_reset":false, "on_crash":false,
+                "authority":"ade", "expect_revision":waiting.revision
+            }),
+        )
+        .await);
+    let old = now() - 31 * MINUTE;
+    core.db()
+        .execute(
+            "UPDATE accounts SET extra_charge_evidence = json_set(extra_charge_evidence,
+            '$.recovery_wait.started_at', ?2) WHERE id = ?1",
+            params![account.id, old],
+        )
+        .unwrap();
+    look(&core);
+    let last = store(&core)
+        .lock()
+        .unwrap()
+        .episode_of(&waiting.role_id, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(last.reason.as_deref(), Some("policy_off"));
+    assert_eq!(
+        traced(&core, "notifications.recovery_waiting_for_charges"),
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_or_removing_the_last_waiter_resets_the_charge_retry_interval() {
+    if !has_a_probe() {
+        return;
+    }
+    for remove in [false, true] {
+        let (mut core, vendor, mut owner, pair) = claude_wait_scene().await;
+        let account = &pair.first;
+        let (old, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "old").await;
+        know_charges(&mut owner, account, "unknown").await;
+        core.restart();
+        look(&core);
+        let old_episode = waiting_role(&core, &old);
+        move_due_look_into_the_past(&core, account, 1);
+        look(&core);
+        let (asked_at, next_at) = next_look(&core, account);
+        assert_eq!(next_at - asked_at, 5 * MINUTE);
+        let mut owner = core.owner().await;
+        let (op, args) = if remove {
+            ("role.remove", json!({"role_id":old_episode.role_id}))
+        } else {
+            (
+                "agent.stop",
+                json!({"role_id":old_episode.role_id, "expect_generation":old["terminal"]["generation"], "grace_ms":0}),
+            )
+        };
+        ok(&owner.mutation(op, args, Uuid::now_v7()).await);
+        assert!(
+            store(&core)
+                .lock()
+                .unwrap()
+                .open_episode(&old_episode.role_id)
+                .unwrap()
+                .is_none()
+        );
+
+        know_charges(&mut owner, account, "none").await;
+        let (new, _peer) = start_claude_for_reboot(&core, &mut owner, &pair, "new").await;
+        know_charges(&mut owner, account, "unknown").await;
+        let before = vendor.asked_of(account);
+        core.restart();
+        look(&core);
+        waiting_role(&core, &new);
+        let (asked_at, next_at) = next_look(&core, account);
+        assert_eq!(
+            vendor.asked_of(account),
+            before + 1,
+            "the new wait gets its first question"
+        );
+        assert_eq!(
+            next_at - asked_at,
+            MINUTE,
+            "the new wait starts at one minute"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
