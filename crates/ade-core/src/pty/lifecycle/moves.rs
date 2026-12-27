@@ -138,7 +138,7 @@ pub(super) struct PromptKey {
     at: i64,
     pub(super) input: Option<i64>,
     /// Claude Code may be waiting for the reset by itself: it has not said that it is idle.
-    may_wait: bool,
+    pub(super) may_wait: bool,
 }
 
 /// The automatic moves of one generation. Each stop at a limit gives one try, and more of them only
@@ -387,7 +387,7 @@ fn unproven_payer(account: &str, refusal: Failure) -> Failure {
     }
 }
 
-fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
+pub(super) fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
     let reason = match error.code {
         ErrorCode::MeteredTarget if no_plan_pays(error) => MoveSkipReason::BillingRouteUnknown,
         ErrorCode::MeteredTarget => MoveSkipReason::Metered,
@@ -1125,6 +1125,7 @@ impl Manager {
         let limit = adapter.binding.limit.as_ref();
         let until = limit.and_then(|limit| limit.resets_at.as_deref());
         tries.begin(prompt, until.and_then(parse_limit_timestamp));
+        let attempt = tries.again;
         drop(tries);
         let shared = shared.clone();
         let service = service.clone();
@@ -1134,7 +1135,7 @@ impl Manager {
         drop(tokio::task::spawn_blocking(move || {
             let apart = Apart::default();
             let unanswered = apart.unanswered.clone();
-            let automatic = Some((prompt, apart));
+            let automatic = Some((prompt, apart, attempt));
             let result =
                 (service.pty).move_from_prompt(&service, &store, &id, generation, None, automatic);
             {
@@ -1192,7 +1193,7 @@ impl Manager {
         drop(tokio::task::spawn_blocking(move || {
             let tried = match prompt {
                 Some(prompt) => {
-                    let automatic = Some((prompt, apart));
+                    let automatic = Some((prompt, apart, 0));
                     (service.pty)
                         .move_from_prompt(&service, &store, &id, generation, None, automatic)
                         .map(drop)
@@ -1277,8 +1278,10 @@ impl Manager {
         terminal_id: &str,
         generation: u64,
         manual: Option<(&Receipt, &MoveArgs)>,
-        automatic: Option<(PromptKey, Apart)>,
+        automatic: Option<(PromptKey, Apart, usize)>,
     ) -> Result<JsonObject> {
+        let attempt = automatic.as_ref().map_or(0, |(_, _, attempt)| *attempt);
+        let automatic = automatic.map(|(key, apart, _)| (key, apart));
         let (automatic, apart) = automatic.unzip();
         // Without a checked account such an agent stays: it may go on by itself after the reset.
         let stays = automatic.is_some_and(|prompt| prompt.may_wait);
@@ -1445,6 +1448,7 @@ impl Manager {
         };
         let mut settings_at_admission = None;
         let mut plan_pick = None;
+        let mut cut_targets = BTreeSet::new();
         let mut seen = managed_plan::history::Seen::default();
         let target = if let Some((_, args)) = manual {
             if args.to_account_id == source.account_id {
@@ -1514,7 +1518,20 @@ impl Manager {
                     )
                 };
                 seen = asked.seen();
+                let (other_clients, targets) = if stays {
+                    let db = store.lock().expect("store poisoned");
+                    super::limit_handover::candidates(&db, &plan)?
+                } else {
+                    (BTreeSet::new(), BTreeSet::new())
+                };
+                cut_targets = targets;
+                let mut only_claude = !cut_targets.is_empty();
                 loop {
+                    let scan = if only_claude {
+                        excluded.union(&other_clients).cloned().collect()
+                    } else {
+                        excluded.clone()
+                    };
                     let pick = match managed_plan::choose(
                         service,
                         store,
@@ -1522,20 +1539,46 @@ impl Manager {
                         request.clone(),
                         review.clone(),
                         row.cwd_canonical.as_path(),
-                        (excluded.clone(), Some(asked.clone())),
+                        (scan.clone(), Some(asked.clone())),
                     ) {
                         Ok(pick) => pick,
                         Err(error) if error.code == ErrorCode::NoAccount => {
-                            managed_plan::move_skips(
-                                &error,
-                                &excluded,
-                                &waited,
-                                &mut skipped_targets,
-                            );
+                            managed_plan::move_skips(&error, &scan, &waited, &mut skipped_targets);
                             managed_plan::name_causes(
                                 &store.lock().expect("store poisoned"),
                                 &mut skipped_targets,
                             )?;
+                            if only_claude {
+                                if attempt < AGAIN_MS.len() {
+                                    let db = store.lock().expect("store poisoned");
+                                    let mut unanswered = false;
+                                    for skip in &skipped_targets {
+                                        unanswered |=
+                                            crate::accounts::moves::unanswered(&db, skip, None)?;
+                                    }
+                                    if unanswered {
+                                        break;
+                                    }
+                                }
+                                if super::limit_handover::reset(&adapter).is_some_and(|reset| {
+                                    reset.saturating_sub(now())
+                                        >= super::limit_handover::MIN_REMAINING_MS
+                                }) {
+                                    if !still_there(&plan)? {
+                                        return Err(unsupported("not_at_limit"));
+                                    }
+                                    only_claude = false;
+                                    excluded
+                                        .extend(other_clients.difference(&cut_targets).cloned());
+                                    continue;
+                                }
+                                for account in cut_targets.difference(&excluded) {
+                                    skipped_targets.push(skip_for(
+                                        account.clone(),
+                                        &skipped(account, MoveSkipReason::ResetSoon),
+                                    ));
+                                }
+                            }
                             break;
                         }
                         Err(error) => return Err(error),
@@ -1546,7 +1589,7 @@ impl Manager {
                             check_history(&account)?;
                             Ok(Some(account))
                         })
-                    } else if stays {
+                    } else if stays && !cut_targets.contains(account_id) {
                         Err(unsupported("no_resume"))
                     } else {
                         Ok(None)
@@ -1558,8 +1601,7 @@ impl Manager {
                             break;
                         }
                         Err(error) if error.code == ErrorCode::Internal => return Err(error),
-                        // Work that starts anew elsewhere can still be refused after this agent is
-                        // stopped, and the agent may go on by itself. So only its session moves.
+                        // Keep looking when this account cannot take the original session.
                         Err(error) if stays => {
                             if !managed_plan::held_since_choice(&error) {
                                 skip(account_id.clone(), &error, &mut skipped_targets);
@@ -1590,21 +1632,22 @@ impl Manager {
                                     continue;
                                 }
                             }
-                            let result = self.managed_handover(
-                                service,
-                                store,
-                                super::handovers::ManagedHandover {
-                                    role_id: &role.id,
-                                    generation,
-                                    source: super::handovers::ManagedSource::Prompt(
-                                        automatic.ok_or_else(internal)?,
-                                    ),
-                                    pick: Arc::new(pick),
-                                    recovery: None,
-                                    recovery_receipt: None,
-                                    recovery_op_id: None,
-                                },
-                            );
+                            let handover = super::handovers::ManagedHandover {
+                                role_id: &role.id,
+                                generation,
+                                source: super::handovers::ManagedSource::Prompt(
+                                    automatic.ok_or_else(internal)?,
+                                ),
+                                pick: Arc::new(pick),
+                                recovery: None,
+                                recovery_receipt: None,
+                                recovery_op_id: None,
+                            };
+                            let result = if stays {
+                                super::limit_handover::run(service, store, handover)
+                            } else {
+                                self.managed_handover(service, store, handover)
+                            };
                             let error = match result {
                                 Ok(result) => return Ok(result),
                                 Err(error) => error,
@@ -1764,7 +1807,7 @@ impl Manager {
                             chose_again,
                             end_told,
                         };
-                        (key, apart)
+                        (key, apart, attempt)
                     }),
                 );
             }
@@ -1810,6 +1853,12 @@ impl Manager {
                 .account(&source.account_id)
                 .map_err(store_failure)?
                 .and_then(|account| account.account.limits);
+            let cut_handover = !cut_targets.is_empty();
+            if cut_handover {
+                skipped_targets.sort_by_key(|skip| !cut_targets.contains(&skip.account_id));
+                let mut named = BTreeSet::new();
+                skipped_targets.retain(|skip| named.insert(skip.account_id.clone()));
+            }
             let evidence = if let Some(reset) = restore_limit {
                 limit_until = reset.as_deref().and_then(parse_limit_timestamp);
                 let signal = match client {
@@ -1834,20 +1883,32 @@ impl Manager {
                     reading,
                 }
             } else {
-                let (evidence, until) = limit_prompt_evidence(resets, reading);
+                let (mut evidence, until) = limit_prompt_evidence(resets, reading);
+                if cut_handover && target.is_none() {
+                    evidence.signal = MoveSignal::ClaudeCutTurnHandover;
+                }
                 limit_until = until;
                 evidence
             };
             let Some(target) = target else {
-                let keys = managed_plan::kept_off::named_keys(
-                    service,
-                    &store,
-                    &source.account_id,
-                    &BTreeSet::new(),
-                    &skipped_targets,
-                )?;
-                let tab = (row.id.as_str(), generation);
-                managed_plan::kept_off::tell(service, &store, &role, tab, &keys, &skipped_targets)?;
+                if !cut_handover {
+                    let keys = managed_plan::kept_off::named_keys(
+                        service,
+                        &store,
+                        &source.account_id,
+                        &BTreeSet::new(),
+                        &skipped_targets,
+                    )?;
+                    let tab = (row.id.as_str(), generation);
+                    managed_plan::kept_off::tell(
+                        service,
+                        &store,
+                        &role,
+                        tab,
+                        &keys,
+                        &skipped_targets,
+                    )?;
+                }
                 let gate_stop = prompt_gate_stop(&adapter, evidence.reading.as_ref(), limit_until);
                 let block = AccountMoveBlocked {
                     block_id: Uuid::now_v7().to_string(),
@@ -1878,7 +1939,7 @@ impl Manager {
                         chose_again: true,
                         end_told,
                     };
-                    let again = automatic.map(|key| (key, apart));
+                    let again = automatic.map(|key| (key, apart, attempt));
                     return self.move_from_prompt(
                         service,
                         shared_store,
@@ -1913,15 +1974,17 @@ impl Manager {
                     store
                         .record_move_block(&block, &role.id, at)
                         .map_err(store_failure)?;
-                    crate::tasks::ended::no_account(
-                        service,
-                        &mut store,
-                        &role.id,
-                        (&row.id, generation),
-                        Some(&block),
-                        false,
-                        at,
-                    )?;
+                    if !cut_handover {
+                        crate::tasks::ended::no_account(
+                            service,
+                            &mut store,
+                            &role.id,
+                            (&row.id, generation),
+                            Some(&block),
+                            false,
+                            at,
+                        )?;
+                    }
                     service.hub.publish(
                         SubscriptionData::AccountMoveBlocked {
                             block: block.clone(),
@@ -2274,6 +2337,7 @@ impl Run {
                             excluded,
                             ..Apart::default()
                         },
+                        0,
                     )),
                 )
                 .map(|_| ())

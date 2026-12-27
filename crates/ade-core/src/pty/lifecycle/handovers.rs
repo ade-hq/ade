@@ -547,7 +547,13 @@ impl Manager {
                 (ManagedSource::Ended, None) => check_respawn(&current, args.generation)?,
                 _ => return Err(stale()),
             }
-            let row = unattended_record(&args, id, &terminal.id, snapshot, pack_dir);
+            let row = super::limit_handover::record_cut(
+                &db,
+                &args,
+                &source,
+                process.as_deref(),
+                unattended_record(&args, id, &terminal.id, snapshot, pack_dir),
+            )?;
             let flow = Flow {
                 service,
                 store,

@@ -204,6 +204,7 @@ wire_enum!(InstallFailure {
     NotFoundAfter
 });
 wire_enum!(MoveSignal {
+    ClaudeCutTurnHandover,
     ClaudeStopFailureRateLimit,
     ClaudeUsageLimitLine,
     CodexUsageLimitExceeded,
@@ -243,6 +244,8 @@ wire_enum!(MoveSkipReason {
     Home,
     SignedOut,
     LeftOnLimit,
+    ResetSoon,
+    SuccessorDidNotStart,
     ReadingFull,
     ReadingUnknown,
     Metered,

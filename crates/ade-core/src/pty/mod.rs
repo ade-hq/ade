@@ -806,6 +806,12 @@ impl Manager {
         }
         Ok(if accepted && verified && state.profile.current() {
             process.launch_evidence(report, at);
+            if report.source == AdapterReportSource::AntigravityHook
+                && report.event.as_deref() == Some("PreInvocation")
+                && lifecycle::limit_handover::worked(service, store, &report.terminal_id, &state)?
+            {
+                process.adapter_dirty.store(true, Ordering::Release);
+            }
             process.return_stop_report(report, &state);
             ClaudeReport::Admitted
         } else if accepted || report.truncated {

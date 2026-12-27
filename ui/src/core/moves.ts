@@ -346,7 +346,14 @@ function blockedText(
 
 /** The same with what stopped the agent, for a place that has no other line on it. */
 export function moveBlockedText(terminal: Common_Terminal): string {
-  const { title } = terminal;
+  const { title, agent, account_move_blocked: block } = terminal;
+  if (block?.evidence.signal === "claude_cut_turn_handover") {
+    const reset = agent?.limit?.resets_at ?? agent?.gate_stop?.resets_at;
+    const reason = block.skipped[0]?.reason;
+    const why = (reason && moveSkipText(reason)) || text.moveNowhere;
+    if (reset) return text.moveCutTurn(title, reset, why);
+    return `${title}: ${text.moveCutTurnResetUnknown} ${why}`;
+  }
   const stop = stoppedByPlan(terminal);
   const silent = silence(terminal);
   if (silent) return `${title}: ${silent}`;

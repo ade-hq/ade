@@ -683,12 +683,6 @@ export function AccountPlanEditor(props: {
     legacy()
       ? oldList().length > 1 && !!old()?.auto_move
       : !!saved()?.plan?.auto_move;
-  const staysWithClient = () => {
-    const clients = new Set(
-      accountsOf(choice(), accounts()).map(({ client }) => client),
-    );
-    return clients.size > 1 && clients.has("claude_code");
-  };
   const failed = () =>
     conflict() || cutShort(action.error()) ? null : action.error();
 
@@ -878,9 +872,6 @@ export function AccountPlanEditor(props: {
                     <span class="muted">{words.moveUnsaved}</span>
                   </Show>
                   <span class="muted">{moveHint()}</span>
-                  <Show when={choice().autoMove && staysWithClient()}>
-                    <span class="muted">{text.staysWithClient}</span>
-                  </Show>
                 </span>
                 <input
                   type="checkbox"

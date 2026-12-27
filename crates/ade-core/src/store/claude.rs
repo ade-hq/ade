@@ -435,7 +435,29 @@ impl Store {
         };
         let mut by_person = false;
         let mut resets_at = None;
+        let interrupted = if binding.client == AccountClient::ClaudeCode {
+            self.role_id(terminal)?
+                .map(|role| self.latest_handover(&role))
+                .transpose()?
+                .flatten()
+                .filter(|handover| {
+                    handover.request.cut_limit.is_some()
+                        && handover.phase != crate::wire::agents::AdapterHandoverPhase::Done
+                        && handover.terminal_id == terminal
+                        && handover.to_generation == generation.checked_sub(1)
+                        && handover.from_generation.checked_add(2) == Some(generation)
+                        && handover.request.from.client == binding.client
+                        && handover.request.from.session_id == binding.id
+                        && handover.request.from.account_id.as_deref() == account
+                })
+                .and_then(|handover| handover.to_generation)
+        } else {
+            None
+        };
         for n in (1..generation).rev() {
+            if interrupted == Some(n) {
+                continue;
+            }
             let (Some(row), Some(past)) = (
                 self.generation(terminal, n)?,
                 self.claude_generation(terminal, n)?,

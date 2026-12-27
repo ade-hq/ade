@@ -4341,7 +4341,7 @@
       "type": "object",
       "required": ["signal", "detail", "reading"],
       "properties": {
-        "signal": { "enum": ["claude_stop_failure_rate_limit", "claude_usage_limit_line", "codex_usage_limit_exceeded", "codex_usage_limit_line", "qwen_quota_exhausted", "account_held", "model_overloaded", "slowed"] },
+        "signal": { "enum": ["claude_cut_turn_handover", "claude_stop_failure_rate_limit", "claude_usage_limit_line", "codex_usage_limit_exceeded", "codex_usage_limit_line", "qwen_quota_exhausted", "account_held", "model_overloaded", "slowed"] },
         "detail": { "type": "string", "maxLength": 512 },
         "reading": { "oneOf": [{ "$ref": "#/$defs/AccountLimitReading" }, { "type": "null" }] }
       }
@@ -4387,7 +4387,7 @@
       "required": ["account_id", "reason"],
       "properties": {
         "account_id": { "$ref": "#/$defs/Uuid7" },
-        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "slowed", "model_overloaded", "unavailable"] },
+        "reason": { "enum": ["home", "signed_out", "left_on_limit", "reset_soon", "successor_did_not_start", "reading_full", "reading_unknown", "metered", "billing_route_unknown", "codex_trust_pending", "account_held", "slowed", "model_overloaded", "unavailable"] },
         "until": { "description": "account_held: when the hold ends (pick.md). Absent once that hold is lifted or has run out. slowed: when a start is possible there again, and the core tries the move again (accounts.md 5.3). Absent when no reset is known, when the project does not move its agents there, and once the core has tried. model_overloaded: when the core tries the move again (pick.md). Absent once it has. reading_unknown: the next try for an account whose kept reserve has ended and whose limits are still unread (accounts.md 5.3). With `unanswered`: when the core asks that account's client again. Absent otherwise.", "$ref": "#/$defs/Timestamp" },
         "unanswered": { "description": "reading_unknown: the account's client did not say who is signed in, so nobody was started there (accounts.md 5.3). With `until` the core asks it again then. Without it the core asks no more, and a person has to start the agent.", "type": "object", "required": ["client", "since"], "properties": { "client": { "$ref": "#/$defs/AccountClient" }, "since": { "description": "When the client was silent for the first time.", "$ref": "#/$defs/Timestamp" } } },
         "client_version": { "description": "reading_unknown: the installed Claude Code does not tell how much of the account's limit is left (accounts.md 5.3). too_old: older than the question. blocked: this version is not asked any more. The core tries the move again when another version is installed.", "enum": ["too_old", "blocked"] },

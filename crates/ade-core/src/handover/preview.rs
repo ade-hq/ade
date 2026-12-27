@@ -73,6 +73,7 @@ pub(crate) struct Snapshot {
     to_account: Option<AccountRecord>,
     role_brief: Option<String>,
     previous_pack: Option<crate::store::HandoverRecord>,
+    cut_turn: bool,
     generation: Option<Generation>,
     terminal: Option<TerminalRecord>,
     resume: Resume,
@@ -205,7 +206,12 @@ impl Snapshot {
             tasks: service,
             messages: service,
         }
-        .pack()
+        .pack(self.cut_turn.then(|| {
+            match crate::notifications::Language::chosen(service) {
+                crate::notifications::Language::English => "The usage limit cut this turn short.",
+                crate::notifications::Language::Russian => "Лимит использования прервал этот ход.",
+            }
+        }))
     }
 }
 
@@ -325,6 +331,7 @@ impl Snapshot {
             from_account,
             to_account,
             previous_pack,
+            cut_turn: fixed.is_some_and(|row| row.request.cut_limit.is_some()),
             generation,
             terminal,
         })

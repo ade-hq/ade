@@ -1973,6 +1973,9 @@ export const en = {
       /** `stop`: the board's reason, where it was no limit; so in the next ones. */
       moveBlocked: (role: string, stop = "limit reached") =>
         `${role}: ${stop}. ${noMoveTarget}`,
+      moveCutTurn: (role: string, until: string, reason: string) =>
+        `${role} is waiting for Claude Code's limit to reset ${at(until)}. It did not move to another program: ${reason}`,
+      moveCutTurnResetUnknown: "The reset time is unavailable.",
       moveNowhere: noMoveTarget,
       moveTriesAgain: (role: string, until: string, stop = "limit reached") =>
         `${role}: ${stop}, ${appName} will try again after ${moment(until)}`,
@@ -2028,6 +2031,8 @@ export const en = {
         metered: "Work on this account can cost money.",
       } as Partial<Record<string, string>>,
       autoMoveSkipped: {
+        reset_soon: "Less than 30 minutes remain before the reset.",
+        successor_did_not_start: "The new program did not begin work.",
         billing_route_unknown: "Subscription billing could not be verified.",
         codex_trust_pending: `Codex has not approved ${appName}'s hooks in this account. Start an agent in it and trust the hooks when Codex asks.`,
         account_held: "This account is on hold.",
@@ -6540,8 +6545,6 @@ export const en = {
       automatic: "Switch when the project limit or account limit is reached",
       handover:
         "Switching programs starts a new session with the role’s context.",
-      staysWithClient:
-        "If a Claude Code agent hits its account limit mid-task, it stays in Claude Code and waits for the reset or an available Claude account.",
       weekly: "Weekly project limit",
       short: "5-hour project limit",
       window: "Limit period",

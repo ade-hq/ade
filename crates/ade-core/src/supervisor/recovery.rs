@@ -228,7 +228,11 @@ fn recover_generations(
         let ended = handover_ends.remove(&row.id);
         let mut changes = vec![Change::PutHandover(&failed)];
         if let Some((generation, terminal)) = &ended {
-            let after = super::duty::after_exit(store, generation, &drains, false)?;
+            let after = if crate::pty::lifecycle::limit_handover::pending(&row) {
+                AfterExit::MoveTells
+            } else {
+                super::duty::after_exit(store, generation, &drains, false)?
+            };
             changes.push(Change::EndGeneration(generation, after));
             if let Some(terminal) = terminal {
                 changes.push(Change::PutTerminal(terminal));

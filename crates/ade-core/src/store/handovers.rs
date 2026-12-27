@@ -63,6 +63,10 @@ pub struct HandoverRequestRecord {
     /// it, or the project has no plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) account_from: Option<HandoverAccount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cut_limit: Option<Millis>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) cut_rollback_settled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +98,8 @@ impl HandoverRequestRecord {
             owner_note_set: request.owner_note.is_some(),
             explicit_account: false,
             account_from: None,
+            cut_limit: None,
+            cut_rollback_settled: false,
             sandbox: None,
             sandbox_saved: None,
             profile: None,
@@ -335,7 +341,7 @@ pub(super) fn put_handover(
           pack_bytes, pack_kept, failure, created_at, ended_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
                  ?19, ?20, ?21)
-         ON CONFLICT(id) DO UPDATE SET
+         ON CONFLICT(id) DO UPDATE SET request = excluded.request,
           confirm_op_id = excluded.confirm_op_id, to_generation = excluded.to_generation,
           phase = excluded.phase, phase_started_at = excluded.phase_started_at,
           deadline_at = excluded.deadline_at, note = excluded.note, parts = excluded.parts,

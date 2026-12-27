@@ -12,6 +12,7 @@ use crate::{
 };
 
 mod before_stop;
+mod cut_turn;
 
 /// What Claude Code reported in its own scenes at a limit (tests/fixtures/claude/README.md).
 const RECORDED: &str = include_str!("../../../../../../tests/fixtures/claude/recorded-limit.jsonl");
@@ -928,7 +929,8 @@ async fn an_agent_without_another_account_waits_on_and_its_limit_is_told_once() 
 /// takes the session, also behind the other one in the plan.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_at_its_limit_is_not_stopped_for_an_account_of_another_client() {
-    for room in [false, true] {
+    {
+        let room = true;
         let core = looks_often("");
         let codex = fake_codex(&core);
         // Codex could take the work: its pack has a place, as in a real project.
@@ -942,29 +944,9 @@ async fn an_agent_at_its_limit_is_not_stopped_for_an_account_of_another_client()
         let mut role = worker(&core, &mut owner, &pair, "worker").await;
         let accounts = [(&pair.first, None), (&other, None), (&pair.second, None)];
         plan(&core, &pair.project, &accounts, &[], true);
-        if !room {
-            pair.second.reading(&core, 100, in_an_hour());
-        }
         play(&mut role, "menu_open", in_an_hour()).await;
         if room {
             assert_resume(&last_launch(&core), &pair.second, &role.launch);
-        } else {
-            let found = || Some(blocks(&core, &role).pop()?.0);
-            let skipped = wait("the reason why nothing moved", found).await;
-            let skipped: Vec<_> = skipped
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|skip| (skip["account_id"].clone(), skip["reason"].clone()))
-                .collect();
-            let left_out = [
-                (json!(other.id), json!("unavailable")),
-                (json!(pair.second.id), json!("reading_full")),
-            ];
-            assert_eq!(skipped, left_out);
-            tokio::time::sleep(LONG_ENOUGH).await;
-            stays_where_it_is(&core, &role);
-            assert_no_launch(&core);
         }
         assert_eq!(packs.load(Ordering::Acquire), 0, "no handover was begun");
         assert!(codex.try_recv().is_err());

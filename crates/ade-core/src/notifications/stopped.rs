@@ -19,6 +19,8 @@ pub(crate) enum Stopped<'a> {
     Removed(Option<&'a str>),
     /// The client stood at its limit, and the plan had no account for it.
     NoSuccessor,
+    /// The next program did not start work and the previous session could not be restored.
+    CutTurnHandover,
     /// The same stop, which also ended a command of the agent's own.
     WithCommand(&'a Stopped<'a>),
     /// The same, where nothing waited for the command since one more turn could cost money.
@@ -74,7 +76,7 @@ impl Notifications {
     }
 
     /// The notice opens the agent's tab.
-    pub(super) fn agent_stopped(
+    pub(crate) fn agent_stopped(
         &self,
         service: &Arc<Service>,
         (project, agent): (&str, &str),
@@ -229,6 +231,9 @@ impl Stopped<'_> {
     fn english(&self) -> String {
         use LimitGateKind as Gate;
         let why = match self {
+            Self::CutTurnHandover => {
+                return "The new program did not begin work and the Claude Code session could not be restored".into();
+            }
             Self::NoSuccessor => {
                 return "Stopped at the account limit: the project plan has no account to move to"
                     .into();
@@ -261,6 +266,9 @@ impl Stopped<'_> {
     fn russian(&self) -> String {
         use LimitGateKind as Gate;
         let why = match self {
+            Self::CutTurnHandover => {
+                return "Новая программа не начала работу, а сеанс Claude Code не удалось восстановить".into();
+            }
             Self::NoSuccessor => {
                 return "Остановлен на лимите аккаунта: в плане проекта нет аккаунта для переноса"
                     .into();

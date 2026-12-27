@@ -687,6 +687,9 @@ impl Service {
                 if self.restore_window_close(&store, false).is_err() {
                     self.trace("window_close.restore_failed");
                 }
+                if crate::pty::lifecycle::limit_handover::recover(self, &store).is_err() {
+                    self.trace("account.limit_handover_recovery_failed");
+                }
                 // The window-close result is settled; the recovery writer
                 // reconciles before Ready and launches only after it.
                 let reconciled = duty::reconcile(self, &store);

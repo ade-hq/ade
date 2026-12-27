@@ -214,12 +214,16 @@ fn heading(text: &mut String, heading: &str, body: &str) {
 }
 
 impl Build<'_> {
-    pub fn pack(&self) -> Pack {
+    fn pack(&self, notice: Option<&str>) -> Pack {
         let mut files = Files::new();
         let mut parts = Vec::new();
         let mut main = String::new();
 
-        let (header, state) = bounded(&self.header(), SMALL);
+        let mut header = self.header();
+        if let Some(notice) = notice {
+            let _ = writeln!(header, "\n{notice}");
+        }
+        let (header, state) = bounded(&header, SMALL);
         parts.push(Part::Header(plain("handover.md", state, header.len())));
         main.push_str(&header);
         main.push_str("\n\nRead this file first and then the files listed below in order. Check the worktree yourself before making changes.\n");

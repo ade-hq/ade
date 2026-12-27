@@ -5,6 +5,7 @@ mod client_prompts;
 mod codex_rights;
 mod gates;
 mod handovers;
+pub(crate) mod limit_handover;
 pub(crate) mod managed_plan;
 mod moves;
 mod past;
@@ -1314,7 +1315,9 @@ impl Manager {
         commit: &mut handovers::SpawnCommit,
     ) -> Result<JsonObject> {
         use crate::wire::agents::{AdapterHandoverPhase, HandoverConfirmResult};
-        handovers::end(&mut commit.row, AdapterHandoverPhase::Done);
+        if !limit_handover::pending(&commit.row) {
+            handovers::end(&mut commit.row, AdapterHandoverPhase::Done);
+        }
         let mut changes = vec![
             Change::PutGeneration(generation),
             Change::PutTerminal(row),
@@ -2551,6 +2554,10 @@ fn update_adapter(
             .save_claude(&session.id, &adapter)
             .map_err(store_failure)?;
     }
+    let cut_work = turn_started.is_some()
+        && adapter.profile.current()
+        && limit_handover::worked(service, &mut store, &session.id, &adapter)
+            .map_err(store_failure)?;
     let reread = (adapter.compaction_reread, adapter.compaction_observed_at);
     let reread_changed = reread != (before.compaction_reread, before.compaction_observed_at);
     if reread_changed {
@@ -2603,6 +2610,7 @@ fn update_adapter(
         || adapter.session_model != before.session_model
         || reread_changed
         || launch_changed
+        || cut_work
     {
         let row = terminal(&store, &session.id)?;
         publish_role(

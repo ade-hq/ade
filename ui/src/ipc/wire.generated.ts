@@ -7249,6 +7249,7 @@ export type Common_AdapterModelChange = {
 
 export type Common_AccountMoveEvidence = {
   signal:
+    | "claude_cut_turn_handover"
     | "claude_stop_failure_rate_limit"
     | "claude_usage_limit_line"
     | "codex_usage_limit_exceeded"
@@ -7267,6 +7268,8 @@ export type Common_AccountMoveSkip = {
     | "home"
     | "signed_out"
     | "left_on_limit"
+    | "reset_soon"
+    | "successor_did_not_start"
     | "reading_full"
     | "reading_unknown"
     | "metered"

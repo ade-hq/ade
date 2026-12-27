@@ -376,6 +376,8 @@ async function open(
     reviewerTab?: boolean;
     /** The only other account of the plan is on hold until this moment. */
     heldUntil?: string;
+    /** Claude is waiting after a refused handover of its cut turn. */
+    cutTurnReset?: string;
   } = {},
 ) {
   const source = terminals[0];
@@ -402,6 +404,34 @@ async function open(
       },
     },
   };
+  const reset = options.cutTurnReset;
+  if (reset && terminal.agent) {
+    terminal.accounts = [
+      { client: "claude_code", account_id: claude.id, resolved_by: "explicit" },
+    ];
+    terminal.agent = {
+      ...terminal.agent,
+      client: "claude_code",
+      model: "claude-opus-4-8",
+      state: "at_limit",
+      session: { ...terminal.agent.session, client: "claude_code" },
+      limit: { kind: "usage_limit", resets_at: reset, source: "forwarder" },
+    };
+    terminal.account_move_blocked = {
+      block_id: "01a254bc-f780-7004-8004-5eed00000075",
+      terminal_id: terminal.id,
+      role_id: terminal.agent.role_id,
+      client: "claude_code",
+      from_account_id: claude.id,
+      evidence: {
+        signal: "claude_cut_turn_handover",
+        detail: "The limit cut the turn",
+        reading: null,
+      },
+      skipped: [{ account_id: active.id, reason: "billing_route_unknown" }],
+      created_at: reset,
+    };
+  }
   const worker = roles.find((role) => role.id === agent.role_id);
   const reviewer = roles.find(
     (role) => role.project_id === teamProject.id && role.id !== agent.role_id,
@@ -1053,7 +1083,7 @@ test("Keyboard and drag reorder, addition, removal and revision conflict", async
   );
 });
 
-// ADE-715: at its limit, a Claude Code agent keeps its own session.
+// A mixed plan no longer promises that a cut turn always stays in Claude Code.
 for (const [language, line] of [
   [
     "ru",
@@ -1065,20 +1095,20 @@ for (const [language, line] of [
   ],
 ] as const)
   for (const width of [390, 1440])
-    test(`A plan with Claude and another client says who keeps its client, ${language} ${width}`, async ({
+    test(`A mixed plan omits the temporary Claude-only sentence, ${language} ${width}`, async ({
       page,
     }, info) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 960 });
       await open(page, language, projectSettings);
       const editor = page.locator(".account-plan");
       const said = editor.getByText(line, { exact: true });
-      await expect(said).toBeVisible();
+      await expect(said).toHaveCount(0);
       await editor
         .locator("h4")
         .evaluate((element) => element.scrollIntoView({ block: "start" }));
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       await shot(page, {
-        path: info.outputPath(`ade-715-plan-${language}-${width}.png`),
+        path: info.outputPath(`ade-744-plan-${language}-${width}.png`),
         animations: "disabled",
       });
       expect(
@@ -1088,6 +1118,48 @@ for (const [language, line] of [
       await tickOf(page, claude).uncheck();
       await expect(said).toHaveCount(0);
     });
+
+for (const language of ["ru", "en"] as const)
+  for (const [width, height] of [
+    [390, 844],
+    [800, 600],
+    [1024, 900],
+    [1200, 900],
+    [1440, 960],
+  ]) {
+    test(`Overview shows a refused Claude handover, ${language} ${width}`, async ({
+      page,
+    }, info) => {
+      await page.setViewportSize({ width, height });
+      const reset = new Date(Date.now() + 3_600_000).toISOString();
+      await open(page, language, `/?project=${teamProject.id}&tab=overview`, {
+        cutTurnReset: reset,
+      });
+      const copy = language === "ru" ? ru : en;
+      const role = copy.terminal.role;
+      const reason = role.autoMoveSkipped.billing_route_unknown;
+      if (!reason)
+        throw new Error("The billing refusal must have a translation");
+      const waiting = page.getByText(
+        role.moveCutTurn("Worker 1", reset, reason),
+        {
+          exact: true,
+        },
+      );
+      await expect(waiting).toBeVisible();
+      await waiting.scrollIntoViewIfNeeded();
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await shot(page, {
+        path: info.outputPath(
+          `ade-744-overview-${language}-${width}x${height}.png`,
+        ),
+        animations: "disabled",
+      });
+    });
+  }
 
 test("Phone row menu and named blocked role", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
