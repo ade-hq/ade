@@ -2281,6 +2281,7 @@ for (const token of ["unknown", "none"] as const)
       ),
     ).toBeVisible();
     await expect(form).not.toContainText("нет аккаунта с запасом");
+    await field.scrollIntoViewIfNeeded();
     await capture(page, info, `token-pm-form-${token}`);
 
     // Without a choice the press says what is missing, and starts nobody.

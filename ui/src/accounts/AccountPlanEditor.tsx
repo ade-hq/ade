@@ -277,8 +277,11 @@ export function AccountPlanEditor(props: {
     (dirty() ? preview.result()?.limits : saved()?.limits)?.find(
       (row) => row.account_id === id,
     );
-  // The account's own ceiling and sign-in do not change with the draft: they stand until the next
-  // answer about the same accounts, so the lines under them keep their places.
+  /** The core is asked about the draft and has not answered. A refusal is an answer too. */
+  const awaited = () =>
+    !!sent() && !!saved()?.roles[0] && !preview.result() && !preview.error();
+  // The account's own ceiling and sign-in do not change with the draft: they stand while the answer
+  // about the same accounts is awaited, so the lines under them keep their places.
   const lastLimits = createMemo<
     | { accounts: ReturnType<typeof accounts>; rows: readonly Limits[] }
     | undefined
@@ -286,7 +289,7 @@ export function AccountPlanEditor(props: {
     const now = accounts();
     const rows = dirty() ? preview.result()?.limits : saved()?.limits;
     if (rows) return { accounts: now, rows };
-    return previous?.accounts === now ? previous : undefined;
+    return awaited() && previous?.accounts === now ? previous : undefined;
   });
   const known = (id: string) =>
     lastLimits()?.rows.find((row) => row.account_id === id);
@@ -301,14 +304,7 @@ export function AccountPlanEditor(props: {
       element.style.minBlockSize = height > 0 ? `${height}px` : "";
   };
   createEffect(
-    () =>
-      [
-        draft(),
-        !!sent() &&
-          !!saved()?.roles[0] &&
-          !preview.result() &&
-          !preview.error(),
-      ] as const,
+    () => [draft(), awaited()] as const,
     ([, waits]) => {
       if (waits) return;
       for (const element of rowElements()) element.style.minBlockSize = "";
