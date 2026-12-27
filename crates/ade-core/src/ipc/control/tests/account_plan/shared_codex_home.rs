@@ -442,3 +442,65 @@ async fn a_named_continuation_asks_when_the_configured_database_is_unreadable() 
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_automatic_account_preview_refuses_the_same_subscription_as_the_plan() {
+    let core = Core::start(FakeContainment::Cgroup);
+    let requests = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&requests);
+    let launches = fake_codex_with_requests(&core, move |_, _| {
+        observed.fetch_add(1, Ordering::SeqCst);
+    });
+    let mut owner = core.owner().await;
+    let refused =
+        Account::register(&core, &mut owner, "refused", AccountClient::Codex, false).await;
+    let eligible =
+        Account::register(&core, &mut owner, "eligible", AccountClient::Codex, false).await;
+    let project = core.project("team");
+    for account in [&refused, &eligible] {
+        ok(&owner
+            .req("account.check_sign_in", json!({"account_id":account.id}))
+            .await);
+        account.catalogue(&[MODEL]);
+        account.reading(&core, 20, now() + FIVE_HOURS);
+    }
+    write_config(
+        &refused,
+        &format!("{CATALOGUE}\nopenai_base_url = 'https://billing-fixture.invalid/v1'"),
+    );
+    plan(
+        &core,
+        &project,
+        &[(&refused, None), (&eligible, None)],
+        &[],
+        false,
+    );
+    let mut picker = directory_test_picker(&core).await;
+
+    let before = requests.load(Ordering::SeqCst);
+    let preview = picker
+        .req(
+            "account.plan.preview",
+            json!({"project_id":project, "target":"automatic_accounts"}),
+        )
+        .await;
+    let rows = ok(&preview)["automatic_accounts"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{preview}");
+    let reason = |account: &Account| {
+        &rows
+            .iter()
+            .find(|row| row["account_id"] == account.id)
+            .unwrap()["reason"]
+    };
+    assert_eq!(reason(&refused), "billing_unverified", "{preview}");
+    assert!(reason(&eligible).is_null(), "{preview}");
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        before,
+        "the preview asked Codex"
+    );
+    assert!(launches.try_recv().is_err(), "the preview launched Codex");
+
+    let response = planned_start(&mut owner, &project).await;
+    assert_account(ok(&response), &eligible);
+}
