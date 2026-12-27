@@ -100,6 +100,19 @@ pub(super) async fn agy(
     core: &Core,
     owner: &mut Client,
 ) -> (Account, Arc<AtomicUsize>, mpsc::Receiver<u32>) {
+    agy_with_kind(
+        core,
+        owner,
+        crate::wire::accounts::AccountKind::Subscription,
+    )
+    .await
+}
+
+pub(super) async fn agy_with_kind(
+    core: &Core,
+    owner: &mut Client,
+    kind: crate::wire::accounts::AccountKind,
+) -> (Account, Arc<AtomicUsize>, mpsc::Receiver<u32>) {
     let program = core.root.path().join("bin/agy");
     fs::write(&program, "").unwrap();
     let failed = Arc::new(AtomicUsize::new(0));
@@ -117,6 +130,8 @@ pub(super) async fn agy(
                     count.fetch_add(1, Ordering::AcqRel);
                     ctx.exit(1);
                 }
+            } else if args == ["--output-format", "json", "models"] {
+                ctx.exit(1);
             } else {
                 send.send(ctx.pid()).unwrap();
                 while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
@@ -133,10 +148,248 @@ pub(super) async fn agy(
         .join(".gemini/antigravity-cli");
     fs::create_dir_all(&home).unwrap();
     let registration = owner.mutation("account.register", json!({
-        "client":"antigravity", "kind":"subscription", "path":home, "label":"agy-one", "overage":"none"
+        "client":"antigravity", "kind":kind, "path":home, "label":"agy-one", "overage":"none"
     }), Uuid::now_v7()).await;
     let account = Account::from_response(&registration, AccountClient::Antigravity);
     (account, failed, receive)
+}
+
+/// A named model in the plan starts through the agent's ordinary control entry point.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proved_antigravity_subscription_starts_from_the_plan() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let (account, _, _) = agy(&core, &mut owner).await;
+    let seat = all_accounts::unchecked(&core, &mut owner, "seat").await;
+    all_accounts::can_charge(&mut owner, &seat).await;
+    let (_, process) = core
+        .launch(&mut owner, &project, &seat.id, "pm", "pm")
+        .await;
+    let (mut pm, _) = core.capability(&process).await;
+    plan(&core, &project, &[(&account, None)], &[], true);
+
+    fs::write(
+        account.home.join("settings.json"),
+        r#"{"useG1Credits":false}"#,
+    )
+    .unwrap();
+    let (send, launches) = mpsc::channel();
+    let quota_reads = Arc::new(AtomicUsize::new(0));
+    let usage_calls = quota_reads.clone();
+    core.machine.register_program(
+        core.root.path().join("bin/agy"),
+        Arc::new(move |ctx: ProcCtx, args| {
+            if args == ["--version"] {
+                ctx.write_out(b"1.5.32\n").unwrap();
+            } else if args == ["usage", "--json"] {
+                usage_calls.fetch_add(1, Ordering::AcqRel);
+                ctx.write_out(&agy_usage()).unwrap();
+            } else if args == ["--output-format", "json", "models"] {
+                let answer = json!({"status":"SUCCESS", "num_turns":0,
+                "usage":{"total_tokens":0}, "command":{"name":"models","data":{"models":[
+                    {"id":"gemini-4-neon-high","label":"Gemini 4 Neon High"}
+                ]}}});
+                ctx.write_out(answer.to_string().as_bytes()).unwrap();
+            } else {
+                let settings = args
+                    .windows(2)
+                    .find(|pair| pair[0] == "--settings")
+                    .unwrap();
+                let settings: Value =
+                    serde_json::from_slice(&fs::read(&settings[1]).unwrap()).unwrap();
+                send.send(settings).unwrap();
+                while let Ok(Event::Input(_) | Event::Resize(_) | Event::Tick) =
+                    ctx.next_event(true, BOUND)
+                {}
+            }
+        }),
+    );
+    let features = [FEATURES, &["account_model_catalog"]].concat();
+    let (mut catalog_window, _) = core.hello(core.owner_pid, None, &features).await;
+    let catalog = catalog_window
+        .req(
+            "account.model_options_refresh",
+            json!({
+                "client":"antigravity", "account_id":account.id, "mode":"force"
+            }),
+        )
+        .await;
+    assert_eq!(
+        ok(&catalog)["models"][0]["id"],
+        "gemini-4-neon-high",
+        "{catalog}"
+    );
+
+    let before = quota_reads.load(Ordering::Acquire);
+    let started = pm
+        .mutation(
+            "agent.start",
+            json!({
+                "project_id":project, "role":{"key":"worker", "title":"worker"},
+                "client":"antigravity", "model":"gemini-4-neon-high",
+                "cwd":{"kind":"project"}, "control":{"set":"worker"}, "prompt":"Count the rows"
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    assert_eq!(
+        started["ok"], true,
+        "the proved subscription should start: {started}"
+    );
+    assert_account(ok(&started), &account);
+    let settings = launches.recv_timeout(BOUND).unwrap();
+    assert_eq!(settings["useG1Credits"], false);
+    assert_eq!(settings["modelProvider"], "");
+    assert_eq!(quota_reads.load(Ordering::Acquire), before + 1);
+}
+
+#[derive(Clone, Copy)]
+enum AgyRefused {
+    Key,
+    OldVersion,
+    UnknownVersion,
+    Credits,
+    Settings,
+    GoogleCloud,
+    NoReply,
+}
+
+async fn refuses_antigravity(change: AgyRefused, expected: &str) {
+    use crate::{
+        accounts::billing_route::pin_antigravity_subscription,
+        agents::{
+            antigravity,
+            claude::{LaunchAccount, LaunchRequest},
+        },
+        wire::accounts::{AccountKind, ResolvedBy},
+    };
+    use ade_platform::Environment;
+
+    let core = Core::start(FakeContainment::Cgroup);
+    let mut owner = core.owner().await;
+    let (account, _, launches) = agy(&core, &mut owner).await;
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    let mut row = store.lock().unwrap().account(&account.id).unwrap().unwrap();
+    assert!(
+        row.account.limits.is_some(),
+        "the initial reading must have room"
+    );
+    let home = service.platform.paths.home();
+    let inspected = core.root.path().join("bin/agy");
+    let env = Environment::new();
+    let configured = LaunchAccount {
+        account_id: account.id.clone(),
+        resolved_by: ResolvedBy::Project,
+        kind: AccountKind::Subscription,
+        program: inspected.clone(),
+        home: None,
+        client_version: Some("1.5.32".into()),
+    };
+    let terminal = Uuid::now_v7().to_string();
+    let role = Uuid::now_v7().to_string();
+    let mut launch = antigravity::launch(
+        LaunchRequest {
+            terminal_id: &terminal,
+            role_id: &role,
+            generation: 1,
+            cwd: home,
+            owner_home: home,
+            account: &configured,
+            resume: None,
+            model: Some("gemini-4-neon-high"),
+            effort: None,
+            prompt: None,
+            title: "Worker",
+            forwarder: &inspected,
+            generation_dir: core.root.path(),
+        },
+        env,
+        now(),
+    )
+    .unwrap();
+
+    match change {
+        AgyRefused::Key => row.account.kind = AccountKind::ApiKey,
+        AgyRefused::Credits => {
+            fs::write(
+                account.home.join("settings.json"),
+                r#"{"useG1Credits":true}"#,
+            )
+            .unwrap();
+        }
+        AgyRefused::Settings => {
+            fs::write(account.home.join("settings.json"), b"{").unwrap();
+        }
+        AgyRefused::GoogleCloud => {
+            let config = home.join(".gemini/config");
+            fs::create_dir_all(&config).unwrap();
+            fs::write(
+                config.join("config.json"),
+                r#"{"userSettings":{"enableAdc":true}}"#,
+            )
+            .unwrap();
+        }
+        AgyRefused::OldVersion | AgyRefused::UnknownVersion | AgyRefused::NoReply => {
+            core.machine.register_program(
+                inspected,
+                Arc::new(move |ctx: ProcCtx, args| {
+                    if args == ["--version"] {
+                        match change {
+                            AgyRefused::OldVersion => ctx.write_out(b"1.5.31\n").unwrap(),
+                            AgyRefused::UnknownVersion => ctx.write_out(b"no version\n").unwrap(),
+                            _ => ctx.write_out(b"1.5.32\n").unwrap(),
+                        }
+                    } else if args == ["usage", "--json"] && !matches!(change, AgyRefused::NoReply)
+                    {
+                        ctx.write_out(&agy_usage()).unwrap();
+                    } else {
+                        ctx.exit(1);
+                    }
+                }),
+            );
+        }
+    }
+    let refused = pin_antigravity_subscription(&service, &row, &mut launch, None);
+    assert_eq!(refused.err().map(|cause| cause.reason()), Some(expected));
+    assert!(launch.antigravity_pin.is_none());
+    assert!(launches.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_antigravity_key_cannot_pay_as_a_subscription() {
+    refuses_antigravity(AgyRefused::Key, "paid_key").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_below_1_5_32_cannot_prove_subscription_billing() {
+    refuses_antigravity(AgyRefused::OldVersion, "antigravity_version").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_with_unknown_version_cannot_prove_subscription_billing() {
+    refuses_antigravity(AgyRefused::UnknownVersion, "antigravity_version").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_with_credits_on_does_not_start_automatically() {
+    refuses_antigravity(AgyRefused::Credits, "metered").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_with_unreadable_settings_does_not_start_automatically() {
+    refuses_antigravity(AgyRefused::Settings, "antigravity_settings").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_with_google_cloud_does_not_start_automatically() {
+    refuses_antigravity(AgyRefused::GoogleCloud, "antigravity_adc").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_does_not_take_a_stored_reading_when_this_start_gets_no_reply() {
+    refuses_antigravity(AgyRefused::NoReply, "antigravity_subscription_unverified").await;
 }
 
 async fn start_agy(owner: &mut Client, project: &str, account: &Account) -> Value {

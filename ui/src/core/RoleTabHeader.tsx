@@ -59,6 +59,10 @@ import { growAbove, MoreMenu, placeUnder } from "../shell/MoreMenu";
 import { PHONE_QUERY } from "../shell/phone";
 import { createPress } from "../shell/press";
 import {
+  createChargeProgress,
+  pressChargeAccount,
+} from "./launch-charge-check";
+import {
   LaunchNotice,
   RoleCompactionForm,
   RoleControlLine,
@@ -318,9 +322,11 @@ export function ManagedLaunchNotice(props: {
           <Show
             when={refusal()}
             fallback={
-              <p class="core-progress" role="status">
-                {composer.preparing}
-              </p>
+              <Show when={!props.controls.checkingCharges()}>
+                <p class="core-progress" role="status">
+                  {composer.preparing}
+                </p>
+              </Show>
             }
           >
             {(failure) => (
@@ -558,7 +564,21 @@ export function RoleTabHeader(props: {
     warning?: string;
     /** The account it starts on, in a project with a plan. */
     account?: string;
+    checksCharges?: () => boolean;
   }>();
+  const [confirmedCharge, setConfirmedCharge] = createSignal(false);
+  const chargeProgress = createChargeProgress(
+    props.controls.busy,
+    props.controls.trackChargeCheck,
+  );
+  createEffect(
+    () => confirmedCharge() && !props.controls.busy(),
+    (settled) => {
+      if (!settled) return;
+      setConfirmedCharge(false);
+      setPending(undefined);
+    },
+  );
   const [restarted, setRestarted] = createSignal(false);
   let confirmButton: HTMLButtonElement | undefined;
   const guarded =
@@ -567,6 +587,7 @@ export function RoleTabHeader(props: {
       run: (target: RoleTarget) => void,
       warning?: string,
       account?: string,
+      checksCharges?: () => boolean,
     ) =>
     () => {
       setRestarted(false);
@@ -575,19 +596,29 @@ export function RoleTabHeader(props: {
         run(shown);
         return;
       }
-      setPending({ label, target: shown, run, warning, account });
+      setPending({
+        label,
+        target: shown,
+        run,
+        warning,
+        account,
+        checksCharges,
+      });
       onSettled(() => focusQuietly(confirmButton));
     };
   const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
-    setPending(undefined);
+    if (props.controls.busy()) return;
     const now = target();
     if (
       now.role_id !== action.target.role_id ||
       now.expect_generation !== action.target.expect_generation
     ) {
+      setPending(undefined);
       setRestarted(true);
       return;
     }
+    if (action.checksCharges?.()) setConfirmedCharge(true);
+    else setPending(undefined);
     action.run(action.target);
   };
   const agent = () => props.terminal.agent!;
@@ -1165,6 +1196,7 @@ export function RoleTabHeader(props: {
   const previewOf = (session: LaunchSession) =>
     createLaunchPreview({
       actions: props.controls.accounts,
+      checkCharges: () => menuOpen(),
       args: () =>
         !local() &&
         accountPlan.enabled() &&
@@ -1280,7 +1312,7 @@ export function RoleTabHeader(props: {
       legacyVisible = () => false,
     ) =>
     () => {
-      if (naming(session)) return;
+      if (props.controls.busy() || naming(session)) return;
       const resolution = legacyVisible()
         ? resolutions[session].shown()
         : undefined;
@@ -1309,6 +1341,14 @@ export function RoleTabHeader(props: {
         return;
       }
       const shown = request(target());
+      const checksCharges = () =>
+        Boolean(
+          pressChargeAccount(
+            launchPreviews[session].preview(),
+            props.controls.accounts()?.list(),
+            session === "resume" ? agent().client : undefined,
+          ),
+        );
       const account =
         accountPlan.mode() === "none" && !resolution
           ? undefined
@@ -1316,15 +1356,18 @@ export function RoleTabHeader(props: {
       then(
         guarded(
           label,
-          (at) =>
+          (at) => {
+            chargeProgress.begin(checksCharges());
             props.controls.relaunch(
               { ...shown, ...at },
               props.rosterStart ? true : undefined,
               undefined,
               resolution,
-            ),
+            );
+          },
           undefined,
           account,
+          checksCharges,
         ),
       );
     };
@@ -1830,11 +1873,13 @@ export function RoleTabHeader(props: {
   const startAction = () => (
     <RoleAction
       label={
-        props.startOnly && !props.rosterStart
-          ? startsResume()
-            ? text.resume
-            : text.newSession
-          : text.start
+        startProgress() && chargeProgress.active()
+          ? strings.core.launchAccount.checkingCharges
+          : props.startOnly && !props.rosterStart
+            ? startsResume()
+              ? text.resume
+              : text.newSession
+            : text.start
       }
       accessibleName={props.rosterStart}
       icon={<PlayIcon />}
@@ -2184,7 +2229,9 @@ export function RoleTabHeader(props: {
             disabled={Boolean(busyReason())}
             onClick={() => confirm(action())}
           >
-            {text.confirmYes(action().label)}
+            {confirmedCharge() && chargeProgress.active()
+              ? strings.core.launchAccount.checkingCharges
+              : text.confirmYes(action().label)}
           </button>
           <button
             type="button"

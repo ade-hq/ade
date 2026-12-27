@@ -710,9 +710,32 @@ impl Service {
         if matches!(answer.said, Some(Said::Named | Said::Fresh)) {
             self.accounts.answers.note(&current, answer.undated);
         }
+        let previous = current.account.overage;
+        let positive = answer
+            .asked_at
+            .filter(|_| answer.extra_usage == Some(true))
+            .map(|asked| super::extra_usage::Observation::claude(true, asked));
+        let observation = positive.or_else(|| {
+            let given = answer.read_at?;
+            let asked = answer.asked_at?;
+            (answer.extra_usage == Some(false)
+                && matches!(&answer.outcome, Outcome::Reading(..))
+                && at - given <= PROOF_MS)
+                .then(|| super::extra_usage::Observation::claude(false, given.min(asked)))
+        });
         if current.account.limits != row.account.limits
             || ask != Ask::Beside && store.has_live_claude_account(id).map_err(store_error)?
         {
+            // The current session owns its numbers. The same sign-in can still have given a
+            // charge answer independently, including after a pressed start stopped waiting.
+            if let Some(observation) = observation
+                && store
+                    .save_charge_observation(&mut current, observation, at)
+                    .map_err(store_error)?
+            {
+                self.notify_extra_charges(previous, &current.account);
+                self.publish_account(current, false);
+            }
             return Ok(());
         }
         let changed = match (answer.outcome, answer.read_at, answer.asked_at) {
@@ -722,17 +745,27 @@ impl Service {
                     .as_ref()
                     .and_then(|kept| parse_limit_timestamp(&kept.read_at))
                     .is_none_or(|kept| kept < given);
-                if ask == Ask::Beside && !newer {
-                    return Ok(());
-                }
                 // Numbers from the client's own copy: the service gave nothing new.
                 let old = (ask != Ask::Beside && at - given > PROOF_MS)
                     .then_some(UsageNoneWhy::ClaudeNoAnswer);
                 if newer {
                     let reading = self.accounts.limits.reading(source, windows, true, given);
-                    store.save_limit_answer(&mut current, reading, old, asked_at, at)
+                    store.save_limit_answer_and_charges(
+                        &mut current,
+                        reading,
+                        old,
+                        (asked_at, at),
+                        observation,
+                    )
+                } else if let Some(observation) = observation {
+                    store.save_charge_observation(&mut current, observation, at)
+                } else if ask == Ask::Beside {
+                    return Ok(());
                 } else {
-                    store.save_claude_limits(&mut current, kept, old, at)
+                    match old {
+                        Some(why) => store.save_claude_limit_failure(&mut current, why, at),
+                        None => store.save_claude_limits(&mut current, kept, None, at),
+                    }
                 }
             }
             (Outcome::Unavailable(why @ UsageNoneWhy::ClaudeVersionUnsupported), _, _)
@@ -741,12 +774,20 @@ impl Service {
                 let kept = current.account.limits.clone();
                 store.save_claude_limits(&mut current, kept, Some(why), at)
             }
+            (Outcome::Unavailable(_), _, _) if ask == Ask::Beside && positive.is_some() => positive
+                .map_or(Ok(false), |observation| {
+                    store.save_charge_observation(&mut current, observation, at)
+                }),
+            (Outcome::Unavailable(why), _, _) if positive.is_some() => {
+                store.save_claude_failure_and_charges(&mut current, why, at, positive)
+            }
             (Outcome::Unavailable(why) | Outcome::Block(why), _, _) if ask != Ask::Beside => {
                 store.save_claude_limit_failure(&mut current, why, at)
             }
             _ => return Ok(()),
         };
         if changed.map_err(store_error)? {
+            self.notify_extra_charges(previous, &current.account);
             self.publish_account(current, false);
         }
         Ok(())
@@ -811,7 +852,10 @@ impl Service {
             return Ok(Live::SignIn(by_answer(now())));
         }
         // These starts ask below who is signed in, so numbers from before this run serve them too.
-        let fresh = start != Start::Again && self.claude_proved(&current);
+        let fresh = start != Start::Again
+            && self.claude_proved(&current)
+            && (!matches!(start, Start::Automatic | Start::Unpressed)
+                || !self.extra_charges_need_reading(&current));
         let asked = if current.file_id == row.file_id && fresh {
             Asked::Said(Some(Said::Fresh), Some(turn))
         } else {

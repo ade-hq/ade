@@ -2154,6 +2154,7 @@ fn codex_limits_read_uses_a_fresh_exchange_and_maps_buckets() {
     let platform = &fx.core.client;
     let row = AccountRecord {
         account,
+        charges: Default::default(),
         limit_failure: None,
         canonical: platform.paths.canonicalize(&home).unwrap(),
         file_id: platform.paths.file_id(&home).unwrap(),

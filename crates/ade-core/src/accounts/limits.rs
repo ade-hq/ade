@@ -50,7 +50,7 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             room_percent: Room::default(),
-            fresh_ms: 300_000,
+            fresh_ms: super::extra_usage::DEFAULT_FRESH_MS,
             min_interval_ms: 60_000,
             probes: Mutex::default(),
             beside: Mutex::default(),
@@ -290,7 +290,24 @@ impl Service {
         self.read_limits(id, Beside::Start)
     }
 
+    pub(super) fn read_pressed_limits(
+        &self,
+        id: &str,
+        proof: &mut Option<super::agy_usage::Proof>,
+    ) -> Result<ReadLimitsResult> {
+        self.read_limits_keeping_agy(id, Beside::Start, Some(proof))
+    }
+
     fn read_limits(&self, id: &str, beside: Beside) -> Result<ReadLimitsResult> {
+        self.read_limits_keeping_agy(id, beside, None)
+    }
+
+    fn read_limits_keeping_agy(
+        &self,
+        id: &str,
+        beside: Beside,
+        proof: Option<&mut Option<super::agy_usage::Proof>>,
+    ) -> Result<ReadLimitsResult> {
         let handle = self.store_handle().ok_or_else(internal)?;
         {
             let store = handle.lock().expect("store poisoned");
@@ -320,7 +337,10 @@ impl Service {
                 return Ok(self.limit_result(id, row.account.limits, at));
             };
             self.require_account_home(&row)?;
-            if source == LimitSource::AgyUsage && self.accounts.limits.asked_agy(id, at) {
+            if source == LimitSource::AgyUsage
+                && proof.is_none()
+                && self.accounts.limits.asked_agy(id, at)
+            {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
             // A first check or authentication error stores its time with unknown.
@@ -340,9 +360,11 @@ impl Service {
                     source != LimitSource::OpenCode2Console || !reading.windows.is_empty()
                 })
                 .and_then(|reading| reading.age_ms(at));
-            if failure_age
-                .or(reading_age)
-                .is_some_and(|age| age < self.accounts.limits.min_interval_ms)
+            // A press can keep only the answer it asked for. Polls can reuse a stored reading.
+            if !(source == LimitSource::AgyUsage && proof.is_some())
+                && failure_age
+                    .or(reading_age)
+                    .is_some_and(|age| age < self.accounts.limits.min_interval_ms)
             {
                 return Ok(self.limit_result(id, row.account.limits, at));
             }
@@ -355,7 +377,7 @@ impl Service {
         if source == LimitSource::AgyUsage {
             // The one run that checks the sign-in also gives the reading, and both are stored
             // together under the sign-in check's own stale-result rules (accounts.md 1.5, 4.1).
-            let result = self.probe_sign_in(row, None, After::Request)?;
+            let result = self.probe_sign_in_keeping_agy(row, None, After::Request, proof)?;
             return Ok(self.limit_result(id, result.account.limits, now()));
         }
         let mut credits = None;
@@ -381,20 +403,32 @@ impl Service {
         // A reading taken across a sign-in change belongs to neither sign-in.
         let same_home = current.file_id == row.file_id
             && current.canonical == row.canonical
-            && current.account.sign_in.state == row.account.sign_in.state
-            && current.account.sign_in.identity == row.account.sign_in.identity;
+            && current.account.kind == row.account.kind
+            && current.account.sign_in == row.account.sign_in;
         if same_home {
             let complete = windows.is_some();
             let mut reading =
                 self.accounts
                     .limits
                     .reading(source, windows.unwrap_or_default(), complete, at);
+            let evidence = credits
+                .as_ref()
+                .filter(|_| complete)
+                .and_then(|credits| super::extra_usage::Observation::codex(credits, asked_at));
             reading.codex_credits = credits;
             reading.codex_reset_grants = reset_grants;
+            let previous = current.account.overage;
             if store
-                .save_limit_answer(&mut current, reading, None, asked_at, at)
+                .save_limit_answer_and_charges(
+                    &mut current,
+                    reading,
+                    None,
+                    (asked_at, at),
+                    evidence,
+                )
                 .map_err(store_error)?
             {
+                self.notify_extra_charges(previous, &current.account);
                 self.publish_account(current.clone(), false);
             }
         }
@@ -766,6 +800,8 @@ mod qwen_tests {
                 kind: AccountKind::Subscription,
                 limit_ceiling_percent: None,
                 overage: AccountOverage::Unknown,
+                extra_charges: None,
+                antigravity_google_cloud: false,
                 home: AccountHome {
                     path: home.to_str().unwrap().into(),
                     canonical_path: Some(canonical.as_str().into()),
@@ -785,6 +821,7 @@ mod qwen_tests {
                 updated_at: timestamp(AT),
             },
             limit_failure: None,
+            charges: Default::default(),
             file_id: platform.paths.file_id(&home).unwrap(),
             canonical,
             sole_writer_confirmed_at: None,

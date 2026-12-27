@@ -670,13 +670,16 @@ fn an_older_store_migrates_with_every_role_off() {
              DROP TABLE recovery_drains; DROP TABLE role_recovery;
              DROP INDEX accounts_live_home;
              ALTER TABLE accounts DROP COLUMN profile_retired;
+             ALTER TABLE accounts DROP COLUMN codex_top_up;
+             ALTER TABLE accounts DROP COLUMN extra_charge_contradicted;
+             ALTER TABLE accounts DROP COLUMN extra_charge_evidence;
              CREATE UNIQUE INDEX accounts_live_home ON accounts(client, home_canonical) WHERE removed_at IS NULL;
              PRAGMA user_version = 19;",
         )
         .unwrap();
     let platform = fixture.machine.another_instance();
     (fixture.core, fixture.connection) = connect(platform, &fixture.machine, &fixture.bin);
-    assert_eq!(fixture.count("PRAGMA user_version"), 41);
+    assert_eq!(fixture.count("PRAGMA user_version"), 42);
     assert_eq!(fixture.count("SELECT COUNT(*) FROM role_recovery"), 0);
     assert!(fixture.role_view(&role).get("recovery").is_none());
 

@@ -1650,6 +1650,7 @@ function controlBridge(setup: BridgeSetup) {
       op === "role.set_profile" ||
       op === "role.apply_permission_default" ||
       op === "role.recovery.set" ||
+      op === "account.read_limits" ||
       op === "project.set_agent_mode" ||
       (op === "settings.set" &&
         (args.id === "terminal_history_lines" ||
