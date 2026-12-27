@@ -463,3 +463,29 @@ async fn a_dismissed_codex_top_up_question_stays_dismissed_and_unchecked() {
     assert_ne!(account["extra_charges"]["ask_codex_top_up"], true);
     assert_eq!(account["extra_charges"]["codex_top_up"], "dont_know");
 }
+
+/// Restore a previously confirmed program answer without changing the stored quota or sign-in.
+pub(super) fn store_program_no(core: &Core, account: &Account, at: i64) {
+    let program = match account.client {
+        AccountClient::ClaudeCode => json!({"source":"claude_usage","answer":"none","at":at}),
+        AccountClient::Codex => json!({"source":"codex_credits","answer":"zero_credits","at":at}),
+        _ => unreachable!(),
+    };
+    let handle = store(core);
+    let _held = handle.lock().unwrap();
+    let changed = core
+        .db()
+        .execute(
+            "UPDATE accounts SET overage = 'unknown', codex_top_up = ?1,
+                extra_charge_evidence = json_set(COALESCE(extra_charge_evidence, '{}'),
+                    '$.program', json(?2))
+                WHERE id = ?3",
+            params![
+                (account.client == AccountClient::Codex).then_some("off"),
+                program.to_string(),
+                account.id
+            ],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+}

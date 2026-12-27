@@ -203,3 +203,76 @@ async fn a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer() {
         "the unsuccessful Claude read must tell the stopped tab once"
     );
 }
+
+async fn a_read_after_the_stopped_tabs_charge_answer_aged_out(credits: Value, expected: &str) {
+    let core = Core::start_fixture(FakeContainment::Cgroup, RECOVERY, None);
+    let launches = fake_codex(&core);
+    core.service().pty.test_queue_turn_gates();
+    let mut owner = core.owner().await;
+    let project = core.project("team");
+    let account = Account::create_codex(&mut owner, "only").await;
+    account.catalogue(&["gpt-6.2-sol"]);
+    crate::ipc::control::tests::account_plan::paid_sign_in::trust_hooks(&core, &account);
+    account.reading(&core, 20, now() + HOUR);
+    plan(&core, &project, &[(&account, None)], &[], false);
+    let started = start_codex(&mut owner, &project, &account, "worker").await;
+    let terminal = &started["terminal"];
+    let launch = launches.recv_timeout(BOUND).unwrap();
+    write_codex_rollout(&account, &launch);
+    prove_codex(&core, terminal, &launch, false).await;
+    codex_notify(&mut owner, terminal, &launch.session).await;
+    set_reset_recovery(&core, &mut owner, &started["role"]["id"], true).await;
+
+    use crate::ipc::control::tests::account_plan::extra_usage::store_program_no;
+    store_program_no(&core, &account, now() - MINUTE);
+    let reset = now() + 3 * HOUR;
+    account.reading(&core, 100, reset);
+    check_gates(&core, &project);
+    stopped(&core, terminal).await;
+    waits_for(&core, "limit").await;
+    let confirmed = listed_account(&mut owner, &account).await;
+    assert_eq!(confirmed["overage"], "none", "{confirmed}");
+    assert_eq!(
+        confirmed["extra_charges"]["source"], "codex_credits",
+        "{confirmed}"
+    );
+    shows_automatic_recovery(&core, &project, terminal).await;
+    let mut events = limit_tab_events(&core).await;
+
+    let aged = now() - 6 * MINUTE;
+    store_program_no(&core, &account, aged);
+    under_lock(&core, || account.reading_at(&core, 100, reset, aged));
+    let expired = listed_account(&mut owner, &account).await;
+    assert_eq!(expired["overage"], "unknown", "{expired}");
+    let requests = codex_probe(&core, credits);
+    ok(&owner
+        .req("account.read_limits", json!({"account_id":account.id}))
+        .await);
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    let after = listed_account(&mut owner, &account).await;
+    assert_eq!(after["overage"], expected, "{after}");
+    assert_eq!(
+        after["extra_charges"]["last_known"]["check_failed"],
+        expected == "unknown",
+        "{after}"
+    );
+    assert_eq!(
+        limit_answers_for(&mut events, terminal).await,
+        vec![json!(false)],
+        "the read must update the subscribed tab after charge evidence expires"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_reporting_credits_updates_the_stopped_tab_after_charge_evidence_expires() {
+    a_read_after_the_stopped_tabs_charge_answer_aged_out(
+        json!({"hasCredits":true, "balance":"14", "unlimited":false}),
+        "possible",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_charge_check_updates_the_stopped_tab_after_charge_evidence_expires() {
+    a_read_after_the_stopped_tabs_charge_answer_aged_out(Value::Null, "unknown").await;
+}
