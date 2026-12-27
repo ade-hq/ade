@@ -192,6 +192,9 @@ export function SpendMatrix(props: {
                 {({ column }) => (
                   <th
                     scope="col"
+                    data-account-heading={
+                      column.key.kind === "account" ? "" : undefined
+                    }
                     aria-sort={
                       sort() === keyId(column.key) ? "descending" : undefined
                     }

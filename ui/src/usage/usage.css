@@ -1082,7 +1082,7 @@
   cursor: pointer;
 }
 
-.usage-matrix-table thead th:nth-child(n + 3) > .usage-matrix-sort {
+.usage-matrix-table [data-account-heading] > .usage-matrix-sort {
   min-inline-size: 0;
   max-inline-size: min(9rem, 25vi);
   overflow: hidden;
@@ -1091,10 +1091,7 @@
   white-space: nowrap;
 }
 
-.usage-matrix-table
-  thead
-  th:nth-child(n + 3)
-  > .usage-matrix-sort:focus-visible {
+.usage-matrix-table [data-account-heading] > .usage-matrix-sort:focus-visible {
   overflow-wrap: anywhere;
   white-space: normal;
 }
