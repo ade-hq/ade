@@ -1,0 +1,60 @@
+name: ADE-1000 terminal tab focus
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-1000-terminal-focus"]
+
+permissions:
+  contents: read
+
+env:
+  ADE_1000_HEAD: 8b57ce8d009711c63f5166fd0ecc5ada753d030e
+
+jobs:
+  browser:
+    name: Terminal tab focus in WebKit
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 30
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: |
+          git diff --exit-code "$ADE_1000_HEAD" HEAD -- crates ui/src
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Check focus after a pending terminal-tab request
+        run: bun run e2e:browser --project=webkit ui/e2e/full-limit.spec.ts --grep 'dismissal restores the pressed button'
+      - name: Remove explicit focus restoration
+        run: |
+          source=ui/src/core/ProjectTerminals.tsx
+          trap 'git restore -- "$source"' EXIT
+          python3 - "$source" <<'PYTHON'
+          from pathlib import Path
+          from sys import argv
+
+          path = Path(argv[1])
+          source = path.read_text()
+          restore = "opener.focus({ preventScroll: true });"
+          assert source.count(restore) == 1
+          path.write_text(source.replace(restore, "return;"), newline="\n")
+          PYTHON
+          bun run build
+          result=0
+          bun run e2e:browser --project=webkit ui/e2e/full-limit.spec.ts --grep 'dismissal restores the pressed button' > focus-red.log 2>&1 || result=$?
+          cat focus-red.log
+          test "$result" != 0
+          grep -F '1 failed' focus-red.log
+          grep -F 'await expect(press).toBeFocused()' focus-red.log

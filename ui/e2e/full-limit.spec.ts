@@ -81,11 +81,11 @@ test(
   async ({ page }) => {
     const { dialog, press, text, show, snapshot } = await openFullLimit(
       page,
-      390,
+      1200,
       "en",
       false,
       undefined,
-      "global",
+      "terminals",
       "keyboard",
     );
     const lastView = page.url();
@@ -110,6 +110,8 @@ test(
     await dialog
       .getByRole("button", { name: text.resume, exact: true })
       .click();
+    await expect.poll(() => heldRelaunches(page)).toBe(1);
+    expect(await heldRelaunches(page, true)).toBe(1);
     await expect
       .poll(async () => {
         const requests = (await controlRequests(page)).filter(
