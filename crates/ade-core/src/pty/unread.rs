@@ -238,6 +238,8 @@ impl Unwoken {
             let due = || {
                 // Where the core itself wakes the agent, it has had the time to.
                 let from = match waker(adapter) {
+                    // An open wait that hands nothing over wakes nobody.
+                    Waker::ItsWait if !deaf && process.keeps_letters() => idle.max(sent),
                     Waker::ItsWait => return deaf,
                     Waker::Core if adapter.binding.client == AccountClient::OpenCode2 => {
                         idle.max(sent).max(mail_wake::person_acted(process))

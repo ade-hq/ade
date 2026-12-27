@@ -4,6 +4,7 @@ use super::{
     changed_payer::{By, asked_who, later, some_looks},
     *,
 };
+use crate::wire::control::ControlApprovalLetter;
 
 /// An agent at rest on the plan, which hears its letters in its own wait.
 pub(super) async fn at_rest(core: &Core, owner: &mut Client, pair: &Pair) -> Role {
@@ -19,6 +20,22 @@ pub(super) async fn at_rest(core: &Core, owner: &mut Client, pair: &Pair) -> Rol
         launch,
         peer,
     }
+}
+
+/// The client is asked who is signed in, says this, and adehq knows it. Its answer about the limits
+/// comes first where it is asked for them, and has to be one.
+pub(super) async fn client_names(
+    vendor: &Vendor,
+    owner: &mut Client,
+    pair: &Pair,
+    method: &'static str,
+) {
+    vendor.says(2, now() + 300 * MINUTE);
+    *vendor.method.lock().unwrap() = Some(method);
+    let check = json!({"account_id": pair.first.id});
+    let checked = owner.req("account.check_sign_in", check).await;
+    let told = &ok(&checked)["account"]["sign_in"];
+    assert_eq!(told["method"], method, "the scene: {checked}");
 }
 
 /// `ade event wait` for the mail, open in the core once this returns.
@@ -110,6 +127,15 @@ async fn an_open_wait_hands_over_no_letter_after_the_change() {
             said["reason"], "unread",
             "{by:?}: the row is silent: {said}"
         );
+        assert!(said["paid_elsewhere"].is_object(), "{by:?}: why: {said}");
+        let service = core.service();
+        let store = service.store_handle().unwrap();
+        let reader = (service.pty).letter_reader(&service, &store.lock().unwrap(), &role.id);
+        assert_eq!(
+            reader,
+            ControlApprovalLetter::Unwoken,
+            "{by:?}: who reads a letter"
+        );
 
         *vendor.method.lock().unwrap() = None;
         if let Some(file) = file {
@@ -143,8 +169,7 @@ async fn a_wait_that_runs_out_says_whether_its_end_is_held() {
         let role = at_rest(&core, &mut owner, &pair).await;
         *vendor.method.lock().unwrap() = method;
         if method == Some("api_key") {
-            let check = json!({"account_id": pair.first.id});
-            ok(&owner.req("account.check_sign_in", check).await);
+            client_names(&vendor, &mut owner, &pair, "api_key").await;
         }
         later(&core, 2 * MINUTE);
         if with_a_letter {
@@ -190,8 +215,7 @@ async fn a_single_look_hands_nothing_over_and_asks_nobody() {
         let role = at_rest(&core, &mut owner, &pair).await;
         *vendor.method.lock().unwrap() = Some(method);
         if held {
-            let check = json!({"account_id": pair.first.id});
-            ok(&owner.req("account.check_sign_in", check).await);
+            client_names(&vendor, &mut owner, &pair, method).await;
         }
         later(&core, 2 * MINUTE);
         letter(&core, &pair, &role);
@@ -218,9 +242,7 @@ async fn the_word_of_a_delivery_comes_only_while_the_turn_runs() {
     let (mut agent, _) = core.capability(&role.launch).await;
     let inbox = agent.req("mail.inbox", json!({})).await;
     let message = ok(&inbox)["messages"][0]["id"].clone();
-    *vendor.method.lock().unwrap() = Some("api_key");
-    let check = json!({"account_id": pair.first.id});
-    ok(&owner.req("account.check_sign_in", check).await);
+    client_names(&vendor, &mut owner, &pair, "api_key").await;
     later(&core, 2 * MINUTE);
     let args = json!({"for": [{"kind": "delivered", "message_id": message}], "wait_ms": 700});
 

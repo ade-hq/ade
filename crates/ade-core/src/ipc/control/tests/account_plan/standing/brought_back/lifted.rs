@@ -2,7 +2,7 @@
 //! 1.7): what the tab offers, what comes then, and when that word is over.
 use super::{
     changed_payer::{By, asked_who, later, some_looks, starts},
-    changed_wait::{at_rest, queued, still_open, waits},
+    changed_wait::{at_rest, client_names, queued, still_open, waits},
     *,
 };
 
@@ -110,11 +110,9 @@ async fn the_word_is_over_once_the_plan_has_paid_again() {
     let asked = asked_who(&vendor) - before;
     assert_eq!(asked, seen, "questions about the renewed sign-in");
 
-    *vendor.method.lock().unwrap() = None;
     signs_in_anew(&pair, "{  }");
     later(&core, 2 * MINUTE);
-    let check = json!({"account_id": pair.first.id});
-    ok(&owner.req("account.check_sign_in", check.clone()).await);
+    client_names(&vendor, &mut owner, &pair, "claude.ai").await;
     core.service().pty.reads_the_payer_again();
     letter(&core, &pair, &role);
     is_told(&dialogue, 3).await;

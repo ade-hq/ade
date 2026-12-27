@@ -340,7 +340,8 @@ fn the_word(
 }
 
 /// Why the letters and events for a session wait since its payer changed during the work. `letters`:
-/// some are there. An event is known from the wait that holds it. While the client only does not answer, nothing is known to have changed.
+/// some are there. An event is known from the wait that holds it. While the client only does not
+/// answer, nothing is known to have changed.
 fn held(
     service: &Service,
     row: Option<&AccountRecord>,
@@ -393,6 +394,11 @@ impl Running {
             read.event_held_at = None;
             self.adapter_dirty.store(true, Ordering::Release);
         }
+    }
+
+    /// Whether the last look kept them, for a caller that holds the open wait.
+    pub(super) fn keeps_letters(&self) -> bool {
+        self.payer.read.lock().expect("payer poisoned").keeps
     }
 
     /// What kept the letters from this session at the last look.
