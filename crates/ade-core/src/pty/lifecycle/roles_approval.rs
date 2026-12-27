@@ -195,11 +195,19 @@ impl LaunchApproval {
             subject.terms.account_kind = Some(account.account.kind);
             subject.terms.overage = Some(account.account.overage);
             let mut reasons = consent::launch_reasons(store, &role.project_id, &account)?;
-            // The client has named a key, and what is stored does not say it yet.
-            if !reasons.contains(&ControlApprovalReason::ApiAccount)
-                && service.accounts.proofs.names_a_key(&account)
-            {
-                reasons = vec![ControlApprovalReason::ApiAccount];
+            // What is stored does not say it yet: the client has named a key, or the settings do.
+            if !reasons.contains(&ControlApprovalReason::ApiAccount) {
+                let cwd = row.cwd_canonical.as_path();
+                match super::moves::paid_elsewhere(service, &account, None, cwd) {
+                    None => {}
+                    Some(named) if named.is_key() => {
+                        reasons = vec![ControlApprovalReason::ApiAccount];
+                    }
+                    named => {
+                        subject.terms.paid_elsewhere = named;
+                        reasons.push(ControlApprovalReason::PayerUnknown);
+                    }
+                }
             }
             terms.reasons.extend(reasons);
         }
