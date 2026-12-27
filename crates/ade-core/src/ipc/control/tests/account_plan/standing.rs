@@ -103,8 +103,13 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                     assert_eq!(request["request"]["subtype"], "get_usage");
                     let folder = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
                     let folder = folder.map(PathBuf::from).unwrap_or_default();
+                    double.asked.lock().unwrap().push(folder.clone());
+                    while double.silent.load(Ordering::SeqCst) {
+                        if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {
+                            return;
+                        }
+                    }
                     let charges = double.extra_usage.lock().unwrap().get(&folder).copied();
-                    double.asked.lock().unwrap().push(folder);
                     if let Some(enabled) = charges {
                         let age = double.charge_reading_age.load(Ordering::SeqCst);
                         let limits = claude_answers::Limits::recorded(now() - age);
@@ -113,11 +118,6 @@ fn with_readings(core: &mut Core) -> Arc<Vendor> {
                         claude_answers::keep(&ctx, kept);
                         claude_answers::reply(&ctx, &request, reply);
                         return;
-                    }
-                    while double.silent.load(Ordering::SeqCst) {
-                        if !matches!(ctx.sleep(Duration::from_millis(20)), Ok(None)) {
-                            return;
-                        }
                     }
                     let Some((used, reset)) = *double.five_hour.lock().unwrap() else {
                         ctx.write_out(b"unreadable\n").unwrap();

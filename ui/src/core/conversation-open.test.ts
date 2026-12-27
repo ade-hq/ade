@@ -23,6 +23,8 @@ const texts = {
   ru: {
     open: "Этот разговор открыт в терминале «Codex · 3». Завершите его там, потом продолжите здесь.",
     held: "Эту сессию сейчас нельзя продолжить",
+    changed:
+      "Разговор изменился, пока adehq его копировал. Запустите ещё раз. Если он открыт где-то ещё, сначала остановите его там.",
     tooOld:
       "Сессия не продолжена: версия Antigravity слишком старая или не определена. Обновите Antigravity и начните новую сессию.",
     waiting: "Ждёт, пока разговор не завершат в терминале проекта",
@@ -34,6 +36,8 @@ const texts = {
   en: {
     open: "This conversation is open in the terminal “Codex · 3”. End it there, then continue here.",
     held: "This session cannot be resumed right now",
+    changed:
+      "The conversation changed while adehq was copying it. Start it again. If it is open somewhere else, stop it there first.",
     tooOld:
       "The session was not resumed: the Antigravity version is too old or unknown. Update Antigravity and start a new session.",
     waiting: "Waiting until the conversation ends in the project terminal",
@@ -64,6 +68,21 @@ describe.each(["ru", "en"] as const)(
         details: { reason: "lease_held", ...(terminal ? { terminal } : {}) },
       });
       expect(describeError(refused).text).toBe(line);
+    });
+
+    // ADE-1024: the words stand also where a screen of moves has words of its own.
+    test("the refusal of a conversation that changed while it was copied", async () => {
+      const { CoreError, describeError } = await load(lang);
+      const { moveErrorText } = await import("./moves");
+      const refused = new CoreError({
+        code: "not_resumable",
+        message: "The core's words",
+        retryable: false,
+        admitted: false,
+        details: { reason: "changed" },
+      });
+      for (const texts of [undefined, moveErrorText])
+        expect(describeError(refused, false, texts).text).toBe(words.changed);
     });
 
     // ADE-644: the client is older than the versions that can resume the session.

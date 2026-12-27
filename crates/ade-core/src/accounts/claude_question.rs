@@ -149,6 +149,8 @@ pub(crate) struct Proofs {
     /// What the client last named where that was another sign-in than the plan's, or none. Numbers
     /// prove nothing there until it names the plan again.
     denied: Mutex<HashMap<String, (FileId, AccountSignIn)>>,
+    /// Where the client last named the plan, whatever is stored.
+    plans: Mutex<HashMap<String, FileId>>,
 }
 
 struct ChargeQuestion {
@@ -165,6 +167,7 @@ impl Default for Proofs {
             logins: Mutex::default(),
             charge_questions: Mutex::default(),
             denied: Mutex::default(),
+            plans: Mutex::default(),
         }
     }
 }
@@ -220,9 +223,12 @@ impl Proofs {
         let plan = live.state == SignInState::SignedIn && live.method.as_deref() == Some(word);
         let id = &row.account.id;
         let mut denied = self.denied.lock().expect("proofs poisoned");
+        let mut plans = self.plans.lock().expect("proofs poisoned");
         if plan {
             denied.remove(id);
+            plans.insert(id.clone(), row.file_id.clone());
         } else {
+            plans.remove(id);
             denied.insert(id.clone(), (row.file_id.clone(), live.clone()));
         }
     }
@@ -231,6 +237,13 @@ impl Proofs {
         let denied = self.denied.lock().expect("proofs poisoned");
         let (folder, live) = denied.get(&row.account.id)?;
         (*folder == row.file_id).then(|| live.clone())
+    }
+
+    /// Whether the client named the plan when it was last asked who is signed in. Numbers alone do
+    /// not say it.
+    pub(super) fn names_the_plan(&self, row: &AccountRecord) -> bool {
+        let plans = self.plans.lock().expect("proofs poisoned");
+        plans.get(&row.account.id) == Some(&row.file_id)
     }
 
     /// Whether the client has named a key since it last named the plan, whatever is stored.
@@ -273,6 +286,13 @@ impl Proofs {
     pub(crate) fn age(&self, by: i64) {
         let mut proofs = self.given.lock().expect("proofs poisoned");
         proofs.values_mut().for_each(|(_, given)| *given -= by);
+    }
+
+    /// As if adehq had been started again since: what the clients named before is forgotten.
+    #[cfg(test)]
+    pub(crate) fn forget_names(&self) {
+        self.denied.lock().expect("proofs poisoned").clear();
+        self.plans.lock().expect("proofs poisoned").clear();
     }
 }
 
@@ -659,7 +679,7 @@ impl Service {
                 .save_claude_limit_failure(&mut current, UsageNoneWhy::ClaudeNoAnswer, now())
                 .map_err(store_error)?
         {
-            self.publish_account(current, false);
+            self.publish_account_after_limit_answer(&store, current);
         }
         Ok(())
     }
@@ -726,14 +746,13 @@ impl Service {
         if let Some(said @ (Said::Nobody | Said::Refused)) = answer.said {
             self.forget_claude_models(id);
             let sign_in = ended(&current.account.sign_in, said == Said::Refused, at);
-            let limit_terms = crate::tasks::ended::limit_account_terms(&current);
             store
                 .save_account_sign_in(&mut current, sign_in, at)
                 .map_err(store_error)?;
             store
                 .save_account_limits(&mut current, None, at)
                 .map_err(store_error)?;
-            self.publish_account_with_limit_answer(&store, current, limit_terms);
+            self.publish_account_after_limit_answer(&store, current);
             return Ok(());
         }
         let answer = if answer
@@ -774,7 +793,7 @@ impl Service {
                     .map_err(store_error)?
             {
                 self.notify_extra_charges(previous, &current.account);
-                self.publish_account(current, false);
+                self.publish_account_after_limit_answer(&store, current);
             }
             return Ok(());
         }
@@ -828,7 +847,7 @@ impl Service {
         };
         if changed.map_err(store_error)? {
             self.notify_extra_charges(previous, &current.account);
-            self.publish_account(current, false);
+            self.publish_account_after_limit_answer(&store, current);
         }
         Ok(())
     }

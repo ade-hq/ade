@@ -483,7 +483,7 @@ impl Hub {
         Some(output)
     }
 
-    #[cfg(test)]
+    /// The number of the last event.
     pub(crate) fn head(&self) -> Seq {
         self.lock().head
     }

@@ -174,6 +174,58 @@ export function moveSkipText(reason: string, until?: string) {
   return text.moveSkipped[reason] ?? text.autoMoveSkipped[reason];
 }
 
+export function returnDelayText(
+  delay: Common_Terminal["account_return_delay"],
+  accountLabel: (id: string) => string,
+  now: number,
+): string | undefined {
+  if (!delay || Date.parse(delay.show_at) > now) return undefined;
+  const account = accountLabel(delay.account_id);
+  const reason = delay.reason;
+  const words = text.returnDelay;
+  switch (reason.kind) {
+    case "working":
+    case "unfinished_task":
+    case "unsent":
+      return text.onSpare(words[reason.kind]);
+    case "no_reading":
+      return text.onSpare(words.noReading(account));
+    case "retry":
+      return text.onSpare(words.retry(account));
+    case "blocked": {
+      const until =
+        reason.until && Date.parse(reason.until) > now
+          ? reason.until
+          : undefined;
+      switch (reason.reason) {
+        case "reading_full":
+          return text.onSpare(words.noRoom(account, until));
+        case "reading_unknown":
+          return text.onSpare(words.noReading(account));
+        case "account_held":
+          return text.onSpare(words.held(account, until));
+        case "billing_route_unknown":
+        case "metered":
+          return text.onSpare(words.billing(account));
+        case "signed_out":
+          return text.onSpare(words.signIn(account));
+        case "home":
+          return text.onSpare(words.home(account));
+        case "left_on_limit":
+          return text.onSpare(words.leftOnLimit(account));
+        case "codex_trust_pending":
+          return text.onSpare(words.codexTrust(account));
+        case "slowed":
+          return text.onSpare(words.slowed(account));
+        case "model_overloaded":
+          return text.onSpare(words.overloaded(account));
+        case "unavailable":
+          return undefined;
+      }
+    }
+  }
+}
+
 /** Where two end at once, the first one here has the words. */
 const passing = [
   "account_held",

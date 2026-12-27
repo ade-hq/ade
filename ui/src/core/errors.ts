@@ -111,6 +111,15 @@ function clientName(client: unknown): string | undefined {
   return Object.entries(clientNames).find(([key]) => key === client)?.[1];
 }
 
+/** Somebody went on with the conversation while a start copied it (past-sessions.md). */
+const conversationChanged = (
+  code: string,
+  details: Record<string, unknown>,
+): string | undefined =>
+  code === "not_resumable" && details.reason === "changed"
+    ? text.conversationChanged
+    : undefined;
+
 /** What about the client keeps a session from its resume (adapters.md 4.1, 4.4, 4.5). */
 function clientRefusalText(
   details: Record<string, unknown>,
@@ -214,6 +223,7 @@ export function reasonText(
     unusableText(code, details) ??
     openCodeModelText(details) ??
     conversationOpenText(details) ??
+    conversationChanged(code, details) ??
     clientRefusalText(details) ??
     antigravityRouteText(details) ??
     (details.what === "permission_profile_blocked"
