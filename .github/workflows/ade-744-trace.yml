@@ -26,8 +26,12 @@ jobs:
           package-manager-cache: false
       - name: Private-content check
         run: node scripts/check-public.mjs
-      - name: Set up embedded asset directory
-        run: mkdir -p ui/dist
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Install locked dependencies
+        run: bun install --frozen-lockfile
+      - name: Build web assets
+        run: bun run build
       - name: Trace the three joined fixtures
         shell: bash
         run: |
