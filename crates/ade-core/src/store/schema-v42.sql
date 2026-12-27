@@ -1,0 +1,1 @@
+-- Diagnostics probe only. ADE-1027 supplies migration 42 on the product branch.
