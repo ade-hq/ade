@@ -1,0 +1,64 @@
+name: ADE-1062 remaining reset proof comparisons
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1062-reset-remaining]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  native:
+    name: ${{ matrix.control }} (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, control: no-upper }
+          - { os: ubuntu-24.04, control: no-lower }
+          - { os: ubuntu-24.04, control: wrong-window }
+          - { os: ubuntu-24.04, control: no-length }
+          - { os: windows-2025, control: no-upper }
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Keep Windows fixture paths short
+        if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Install pinned Bun and build libraries
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            bash scripts/ci/hosted-setup.sh bun build
+          else
+            bash scripts/ci/hosted-setup.sh bun
+          fi
+      - name: Install locked dependencies and build web assets
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Run one product case and its control
+        env:
+          ADE_1062_COMPARISON: ${{ matrix.control }}
+        run: node scripts/ci/ade-1062-reset.mjs "$ADE_1062_COMPARISON"
