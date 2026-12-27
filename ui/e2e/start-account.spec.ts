@@ -7425,7 +7425,6 @@ for (const gesture of ["double click", "held Enter"] as const) {
   test(
     `ADE-1010 a ${gesture} cannot confirm a newly shown paid key`,
     {
-      tag: ["@chromium", "@webkit"],
       annotation: {
         type: "why-engines",
         description:
