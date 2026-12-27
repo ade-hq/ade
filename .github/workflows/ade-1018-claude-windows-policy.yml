@@ -1,0 +1,50 @@
+name: ADE-1018 Claude Code Windows policy
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1018-claude-windows-policy]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-policy:
+    name: Windows policy and signed-out usage transport
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Measure the managed pin and the current release without an account
+        shell: pwsh
+        run: |
+          $managed = (Get-Content -Raw crates/ade-core/runtime/claude-managed-version.txt).Trim()
+          if ($managed -ne '2.1.345') { throw 'The managed pin moved. Check its published hash before probing.' }
+          # Windows x64 digests from each release's official downloads.claude.ai manifest.json.
+          $releases = [ordered]@{
+            '2.1.345' = '80e6fb7edc7adc550fb0845e47e0b260ab1b94bd7a32c12e501966723a0da6e2'
+            '2.1.358' = '3aa9da6362ba934b2fd096415918aab8281aa8c9d0fd03341477de9fbfaf5454'
+          }
+          foreach ($release in $releases.GetEnumerator()) {
+            $version = $release.Key
+            $binary = Join-Path $env:RUNNER_TEMP "ade-1018-claude-$version.exe"
+            try {
+              $url = "https://downloads.claude.ai/claude-code-releases/$version/win32-x64/claude.exe"
+              & curl.exe --fail --location --silent --show-error --proto '=https' $url -o $binary
+              if ($LASTEXITCODE -ne 0) { throw "Download failed for $version" }
+              if ((Get-FileHash -Algorithm SHA256 $binary).Hash -ne $release.Value) {
+                throw "Unexpected executable hash for $version"
+              }
+              & scripts/ci/ade-1018-claude-windows-policy.ps1 -Claude $binary -Version $version
+            } finally {
+              Remove-Item -LiteralPath $binary -Force -ErrorAction SilentlyContinue
+            }
+          }
