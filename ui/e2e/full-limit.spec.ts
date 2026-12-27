@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { controlRequests } from "./support/control-core";
+import { controlRequests, heldRelaunches } from "./support/control-core";
 import { openFullLimit } from "./support/full-limit";
 
 test(
@@ -39,3 +39,28 @@ test(
     await expect(press).toHaveCount(0);
   },
 );
+
+for (const place of ["agents", "overview"] as const) {
+  test(
+    `${place} shows launch progress only after the full-limit confirmation`,
+    { tag: "@webkit" },
+    async ({ page }) => {
+      const { dialog, press, progress, text } = await openFullLimit(
+        page,
+        1200,
+        "ru",
+        true,
+        undefined,
+        place,
+      );
+      await dialog
+        .getByRole("button", { name: text.resume, exact: true })
+        .click();
+      await expect(dialog).toHaveCount(0);
+      await expect.poll(() => heldRelaunches(page)).toBe(1);
+      await expect(progress).toBeVisible();
+      expect(await heldRelaunches(page, true)).toBe(1);
+      await expect(press).toHaveCount(0);
+    },
+  );
+}

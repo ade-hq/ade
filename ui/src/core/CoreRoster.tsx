@@ -244,6 +244,8 @@ function RoleRow(props: {
   );
   const managed = () =>
     requestedHere() && controls.managedLaunchFor(props.terminal, true);
+  const showingProgress = () =>
+    running() && !managed() && !controls.awaitingFullLimit();
   const answer = createAnswerView(
     () => refusal() ?? (managed() && controls.action.error()),
     running,
@@ -458,7 +460,9 @@ function RoleRow(props: {
           />
         </div>
       </Show>
-      <Show when={!props.under && (managed() || running() || refusal())}>
+      <Show
+        when={!props.under && (managed() || showingProgress() || refusal())}
+      >
         <div
           class="press-answer"
           onClick={(event) => {
@@ -471,7 +475,7 @@ function RoleRow(props: {
             roster
             answer={answer}
           />
-          <Show when={running() && !managed()}>
+          <Show when={showingProgress()}>
             <Progress
               action={controls.action}
               what={strings.terminal[controls.activity()]}
