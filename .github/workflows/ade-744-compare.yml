@@ -34,5 +34,9 @@ jobs:
         run: bun run build
       - name: Clippy for core and fixture targets
         run: cargo clippy --locked -p ade-core --all-targets --features sandbox,test-loopback -- -D warnings
-      - name: Trace the cut-turn restart case
+      - name: Trace the silent Codex restart
+        id: silent
         run: cargo test --locked -p ade-core --features sandbox --lib a_refused_cut_turn_return_stays_due_through_a_core_restart -- --nocapture
+      - name: Trace the interrupted Codex restart
+        if: ${{ !cancelled() && (steps.silent.outcome == 'success' || steps.silent.outcome == 'failure') }}
+        run: cargo test --locked -p ade-core --features sandbox --lib a_cut_turn_return_after_restart_waits_for_the_resumed_codex_turn -- --nocapture
