@@ -1,0 +1,1959 @@
+diff --git a/crates/ade-core/src/agents/claude/carry.rs b/crates/ade-core/src/agents/claude/carry.rs
+index 17b84cc2f..0a8f7ef73 100644
+--- a/crates/ade-core/src/agents/claude/carry.rs
++++ b/crates/ade-core/src/agents/claude/carry.rs
+@@ -9,6 +9,7 @@ use std::{
+     fs::{self, File},
+     io::{self, Read, Write},
+     path::{Path, PathBuf},
++    time::SystemTime,
+ };
+ 
+ use sha2::{Digest, Sha256};
+@@ -23,6 +24,8 @@ pub enum CarryError {
+     Missing,
+     /// The target home would hold two different files for the session.
+     Conflict,
++    /// The session's file, or the one that the target already had, is not as it was copied.
++    Changed,
+     Io(io::Error),
+ }
+ 
+@@ -45,6 +48,28 @@ pub struct Carried {
+ pub struct Route {
+     pub source: PathBuf,
+     pub target: PathBuf,
++    /// The file that the target already had, as it was before it was compared.
++    held: Option<Seen>,
++}
++
++/// A file as it stood at one look. A client only appends to its transcript.
++#[derive(Debug, Clone, PartialEq, Eq)]
++struct Seen {
++    bytes: u64,
++    modified: SystemTime,
++}
++
++impl Seen {
++    fn at(path: &Path) -> io::Result<Option<Self>> {
++        match fs::metadata(path) {
++            Ok(file) => Ok(Some(Self {
++                bytes: file.len(),
++                modified: file.modified()?,
++            })),
++            Err(cause) if cause.kind() == io::ErrorKind::NotFound => Ok(None),
++            Err(cause) => Err(cause),
++        }
++    }
+ }
+ 
+ /// The read-only part of a carry: find the source and decide the target, and
+@@ -60,6 +85,7 @@ pub fn route(source_home: &Path, target_home: &Path, id: &str) -> Result<Route,
+         .map_err(|_| CarryError::Missing)?
+         .to_owned();
+     let target = target_home.join("projects").join(relative);
++    let held = Seen::at(&target)?;
+     match Transcript::find(target_home, id) {
+         Ok(None) => {}
+         Ok(Some(found)) if found.path == target => {
+@@ -69,55 +95,120 @@ pub fn route(source_home: &Path, target_home: &Path, id: &str) -> Result<Route,
+         }
+         Ok(Some(_)) | Err(_) => return Err(CarryError::Conflict),
+     }
+-    Ok(Route { source, target })
++    Ok(Route {
++        source,
++        target,
++        held,
++    })
+ }
+ 
+ /// Copy the transcript and report what the target now holds. A target that
+ /// already holds the same bytes, or a prefix of them, is replaced atomically.
+ pub fn carry(route: &Route) -> Result<Carried, CarryError> {
++    stage(route)?.place()
++}
++
++/// A whole copy that lies beside its target under a name that no client reads. It goes when it is
++/// dropped before it is put in place.
++pub struct Staged {
++    route: Route,
++    staging: PathBuf,
++    /// The source before the copy began.
++    copied: Option<Seen>,
++    bytes: u64,
++    sha256: String,
++    /// The folder of the project was made for this copy.
++    made_folder: bool,
++    placed: bool,
++}
++
++impl Drop for Staged {
++    fn drop(&mut self) {
++        if self.placed {
++            return;
++        }
++        let _ = fs::remove_file(&self.staging);
++        if self.made_folder
++            && let Some(folder) = self.staging.parent()
++        {
++            // Only an empty one goes.
++            let _ = fs::remove_dir(folder);
++        }
++    }
++}
++
++impl Staged {
++    /// Whether the disk gives back what was copied. It reads the whole copy.
++    pub fn verified(&self) -> io::Result<bool> {
++        Ok(digest(&self.staging)? == (self.bytes, self.sha256.clone()))
++    }
++
++    /// Whether both files are still as they were copied and compared: two looks at the disk, which
++    /// read no file.
++    pub fn check(&self) -> Result<(), CarryError> {
++        let source = Seen::at(&self.route.source)?;
++        if source != self.copied
++            || source.is_none_or(|source| source.bytes != self.bytes)
++            || Seen::at(&self.route.target)? != self.route.held
++        {
++            return Err(CarryError::Changed);
++        }
++        Ok(())
++    }
++
++    /// The copy becomes the target's file.
++    pub fn place(mut self) -> Result<Carried, CarryError> {
++        fs::rename(&self.staging, &self.route.target)?;
++        self.placed = true;
++        Ok(Carried {
++            path: self.route.target.canonicalize()?,
++            bytes: self.bytes,
++            sha256: std::mem::take(&mut self.sha256),
++        })
++    }
++}
++
++/// Copy the transcript to the disk beside its target. Two starts of one session can do so at once,
++/// so each copy has a name of its own.
++pub fn stage(route: &Route) -> Result<Staged, CarryError> {
+     let parent = route.target.parent().ok_or(CarryError::Missing)?;
++    let made_folder = !parent.exists();
+     fs::create_dir_all(parent)?;
+     let mut name = route
+         .target
+         .file_name()
+         .ok_or(CarryError::Missing)?
+         .to_owned();
+-    name.push(".ade-carry");
+-    let staging = parent.join(name);
++    name.push(format!(".{}.ade-carry", uuid::Uuid::now_v7()));
++    let copied = Seen::at(&route.source)?;
+     let mut source = File::open(&route.source)?;
+-    let mut copy = File::create(&staging)?;
++    let mut staged = Staged {
++        route: route.clone(),
++        staging: parent.join(name),
++        copied,
++        bytes: 0,
++        sha256: String::new(),
++        made_folder,
++        placed: false,
++    };
++    let mut copy = File::create_new(&staged.staging)?;
+     let mut hasher = Sha256::new();
+-    let mut bytes = 0_u64;
+     let mut buffer = vec![0; CHUNK];
+-    let written = (|| -> io::Result<()> {
+-        loop {
+-            let read = source.read(&mut buffer)?;
+-            if read == 0 {
+-                break;
+-            }
+-            hasher.update(&buffer[..read]);
+-            copy.write_all(&buffer[..read])?;
+-            bytes += read as u64;
++    loop {
++        let read = source.read(&mut buffer)?;
++        if read == 0 {
++            break;
+         }
+-        copy.sync_all()
+-    })();
+-    if let Err(cause) = written {
+-        let _ = fs::remove_file(&staging);
+-        return Err(cause.into());
++        hasher.update(&buffer[..read]);
++        copy.write_all(&buffer[..read])?;
++        staged.bytes += read as u64;
+     }
+-    drop(copy);
++    copy.sync_all()?;
+     // The target keeps the source's mode, as a copy of a transcript should.
+-    fs::set_permissions(&staging, source.metadata()?.permissions())?;
+-    if let Err(cause) = fs::rename(&staging, &route.target) {
+-        let _ = fs::remove_file(&staging);
+-        return Err(cause.into());
+-    }
+-    let path = route.target.canonicalize()?;
+-    Ok(Carried {
+-        path,
+-        bytes,
+-        sha256: hex(&hasher.finalize()),
+-    })
++    drop(copy);
++    fs::set_permissions(&staged.staging, source.metadata()?.permissions())?;
++    staged.sha256 = hex(&hasher.finalize());
++    Ok(staged)
+ }
+ 
+ /// The length and SHA-256 of the whole file.
+@@ -237,6 +328,71 @@ mod tests {
+         ));
+     }
+ 
++    /// Every file under the home.
++    fn files(home: &Path) -> Vec<PathBuf> {
++        let folders = fs::read_dir(home.join("projects")).unwrap();
++        folders
++            .flat_map(|folder| fs::read_dir(folder.unwrap().path()).unwrap())
++            .map(|file| file.unwrap().path())
++            .collect()
++    }
++
++    #[test]
++    fn a_staged_copy_shows_only_once_it_is_placed_and_leaves_nothing_when_it_is_dropped() {
++        let root = tempfile::tempdir().unwrap();
++        let (from, to) = (home(root.path(), "from"), root.path().join("to"));
++        fs::create_dir_all(to.join("projects")).unwrap();
++        put(&from, b"one\ntwo\n");
++        let route = route(&from, &to, ID).unwrap();
++        let (first, second) = (stage(&route).unwrap(), stage(&route).unwrap());
++        assert!(Transcript::find(&to, ID).unwrap().is_none());
++        assert_eq!(files(&to).len(), 2);
++        assert!(first.verified().unwrap() && second.verified().unwrap());
++        first.check().unwrap();
++        first.place().unwrap();
++        assert!(matches!(second.check(), Err(CarryError::Changed)));
++        drop(second);
++        assert_eq!(files(&to), std::slice::from_ref(&route.target));
++        assert_eq!(fs::read(&route.target).unwrap(), b"one\ntwo\n");
++
++        fs::remove_dir_all(to.join("projects/work")).unwrap();
++        let route = super::route(&from, &to, ID).unwrap();
++        drop(stage(&route).unwrap());
++        assert!(!to.join("projects/work").exists());
++    }
++
++    #[test]
++    fn a_copy_is_refused_where_either_file_has_changed_since() {
++        let root = tempfile::tempdir().unwrap();
++        let (from, to) = (home(root.path(), "from"), home(root.path(), "to"));
++        let source = put(&from, b"one\ntwo\n");
++        let earlier = put(&to, b"one\n");
++        let staged = || stage(&route(&from, &to, ID).unwrap()).unwrap();
++        let changed = |staged: &Staged| matches!(staged.check(), Err(CarryError::Changed));
++
++        let copy = staged();
++        assert!(!changed(&copy));
++        fs::write(&source, b"one\ntwo\nthree\n").unwrap();
++        assert!(changed(&copy));
++        drop(copy);
++
++        let copy = staged();
++        fs::write(&earlier, b"one\ntwo\n").unwrap();
++        assert!(changed(&copy));
++        drop(copy);
++
++        // The same length at another time.
++        let copy = staged();
++        let file = File::options().write(true).open(&source).unwrap();
++        file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
++        assert!(changed(&copy));
++        drop(copy);
++
++        let copy = staged();
++        fs::remove_file(&source).unwrap();
++        assert!(changed(&copy));
++    }
++
+     #[test]
+     fn refuses_a_copy_under_another_project_folder_and_a_missing_source() {
+         let root = tempfile::tempdir().unwrap();
+diff --git a/crates/ade-core/src/ipc/control/tests.rs b/crates/ade-core/src/ipc/control/tests.rs
+index cefc49ddd..0c869a347 100644
+--- a/crates/ade-core/src/ipc/control/tests.rs
++++ b/crates/ade-core/src/ipc/control/tests.rs
+@@ -125,6 +125,8 @@ struct Core {
+     lifetime: Arc<dyn CoreLifetime>,
+     thread: Option<thread::JoinHandle<Result<(), StartError>>>,
+     launches: mpsc::Receiver<Launch>,
++    /// What the fixture's own Claude was asked beside its sessions, when, and what it said.
++    asked: Arc<Mutex<Vec<(i64, String)>>>,
+     trace: Arc<Trace>,
+     root: tempfile::TempDir,
+     store: PathBuf,
+@@ -212,13 +214,22 @@ impl Core {
+         fs::write(&claude, "").unwrap();
+         let (send, launches) = mpsc::channel();
+         let installed = bin.join("claude-version");
++        let asked = Arc::<Mutex<Vec<(i64, String)>>>::default();
++        let notes = asked.clone();
+         machine.register_program(
+             claude,
+             Arc::new(move |ctx: ProcCtx, args| {
++                let note = |what: &str| {
++                    let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
++                    let folder = home.and_then(|home| Path::new(home).file_name());
++                    let line = format!("{what}, in {folder:?}");
++                    notes.lock().unwrap().push((now(), line));
++                };
+                 if args == ["--version"] {
+                     // Another version than the usual one, where a case has installed it.
+                     let version = fs::read_to_string(&installed);
+                     let version = version.unwrap_or_else(|_| "2.1.341".into());
++                    note(&format!("its version: {version}"));
+                     ctx.write_out(format!("{version} (Claude Code)\n").as_bytes())
+                         .unwrap();
+                     return;
+@@ -241,6 +252,7 @@ impl Core {
+                         std::io::Write::write_all(&mut file, b".").unwrap();
+                     }
+                     let method = method.as_deref().unwrap_or("claude.ai");
++                    note(&format!("who is signed in: {method}"));
+                     if method == "silent" {
+                         return;
+                     }
+@@ -262,6 +274,7 @@ impl Core {
+                     return;
+                 }
+                 if claude_answers::asked(&args) {
++                    note("its limits");
+                     claude_answers::answer(&ctx);
+                     return;
+                 }
+@@ -300,6 +313,7 @@ impl Core {
+             lifetime,
+             thread: Some(thread),
+             launches,
++            asked,
+             trace,
+             root,
+             store,
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan.rs b/crates/ade-core/src/ipc/control/tests/account_plan.rs
+index ffa2e2b47..80cb3bc9f 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan.rs
+@@ -14,6 +14,7 @@ mod introduction;
+ mod keep_model;
+ mod kept_client;
+ mod kept_reserve;
++mod late_or_never;
+ mod mail_wake;
+ mod model_rows;
+ mod named_model;
+@@ -233,10 +234,15 @@ fn assert_model(launch: &Launch, model: &str) {
+     );
+ }
+ 
++/// A start that does not come within the bound fails the case. What the core decided is printed
++/// then, and whether the start came late or never.
+ fn last_launch(core: &Core) -> Launch {
+-    core.launches
+-        .recv_timeout(BOUND)
+-        .expect("the selected Claude generation started")
++    let began = now();
++    let launch = core.launches.recv_timeout(BOUND);
++    if launch.is_err() {
++        late_or_never::print(core, began);
++    }
++    launch.expect("the selected Claude generation started")
+ }
+ 
+ fn assert_no_launch(core: &Core) {
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/late_or_never.rs b/crates/ade-core/src/ipc/control/tests/account_plan/late_or_never.rs
+new file mode 100644
+index 000000000..4a534e446
+--- /dev/null
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/late_or_never.rs
+@@ -0,0 +1,107 @@
++//! What is printed where a start that a case waits for does not come within the bound: what the core
++//! did and decided until then, and whether the start came late or never. The case has failed by then,
++//! and nothing here changes that.
++use super::*;
++
++/// How long the core is watched after the bound.
++const LOOKS_ON: Duration = Duration::from_secs(60);
++/// How much of the time before the wait is printed.
++const BEFORE: i64 = 30_000;
++const MARK: &str = "test.no_start_within_the_bound";
++
++/// `began`: when the case began to wait. Every time is counted from there.
++pub(super) fn print(core: &Core, began: i64) {
++    let bound = now();
++    println!(
++        "NO START within {} ms from {}",
++        bound - began,
++        timestamp(began)
++    );
++    stands(core);
++    steps(core, began, (began - BEFORE, bound));
++    let started = core.launches.recv_timeout(LOOKS_ON).is_ok();
++    let verdict = if started { "LATE" } else { "NEVER" };
++    println!("{verdict}, {} ms from the same time", now() - began);
++    stands(core);
++    steps(core, began, (bound, i64::MAX));
++}
++
++/// The rows of a query with a time and a text, or why there are none: a failed read must not hide
++/// the case's own failure.
++fn rows(core: &Core, query: &str) -> Vec<(i64, String)> {
++    let read = || -> rusqlite::Result<Vec<(i64, String)>> {
++        let db = Connection::open(&core.store)?;
++        db.busy_timeout(BOUND)?;
++        let mut rows = db.prepare(query)?;
++        let rows = rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
++        rows.collect()
++    };
++    read().unwrap_or_else(|cause| vec![(now(), format!("not read: {cause}"))])
++}
++
++/// What keeps the agents waiting now, and what is stored of the accounts' limits.
++fn stands(core: &Core) {
++    let blocks = "SELECT created_at, skipped FROM account_move_blocks WHERE cleared_at IS NULL";
++    let readings = "SELECT read_at, account_id || ' ' || reading FROM account_readings";
++    for (what, query) in [("a wait", blocks), ("a reading", readings)] {
++        for (at, row) in rows(core, query) {
++            let row: String = row.chars().take(1_500).collect();
++            println!("  {what} since {}: {row}", timestamp(at));
++        }
++    }
++}
++
++/// Each step with its time: the questions to the client, the decisions of the plan with their
++/// reasons, the moves, what stands on the work, and the marks of the trace, which has the notices to
++/// the person too.
++fn steps(core: &Core, zero: i64, (from, to): (i64, i64)) {
++    let mut steps: Vec<(i64, String)> = Vec::new();
++    for (at, asked) in core.asked.lock().unwrap().iter() {
++        steps.push((*at, format!("Claude is asked {asked}")));
++    }
++    for (what, query) in [
++        ("the plan decides", "SELECT at, data FROM pick_history"),
++        (
++            "a move begins",
++            "SELECT created_at, move_id FROM account_moves",
++        ),
++        (
++            "a move stands",
++            "SELECT updated_at, json_array(move_id, state, outcome, failure) FROM account_moves",
++        ),
++        (
++            "the work",
++            "SELECT at, kind || ' ' || data FROM task_events WHERE kind LIKE 'worker_%'",
++        ),
++    ] {
++        steps
++            .extend((rows(core, query).into_iter()).map(|(at, row)| (at, format!("{what} {row}"))));
++    }
++    // The times of a trace begin anew with each core, so a mark of now tells what they mean.
++    if let Some(service) = core.service.upgrade() {
++        service.trace(MARK);
++        let at = now();
++        let trace = core.trace.0.lock().unwrap().clone();
++        let last = |mark| (trace.iter()).rposition(|event| event.stage == Stage::Core(mark));
++        let ms = |time: Duration| i64::try_from(time.as_millis()).unwrap();
++        let mark = ms(trace[last(MARK).unwrap()].at);
++        for event in &trace[last("endpoint.serving").unwrap_or(0)..] {
++            let stage = match &event.stage {
++                Stage::Core(mark) => (*mark).to_owned(),
++                Stage::SpawnBegin | Stage::ProcessCreated | Stage::Exit(_) => {
++                    format!("{:?}", event.stage)
++                }
++                _ => continue,
++            };
++            steps.push((at + ms(event.at) - mark, format!("{stage} {}", event.tag)));
++        }
++    } else {
++        println!("  the core does not run");
++    }
++    steps.retain(|(at, _)| (from..to).contains(at));
++    steps.sort_by_key(|(at, _)| *at);
++    for (at, step) in steps {
++        let step: String = step.chars().take(2_500).collect();
++        println!("  {:+} ms {step}", at - zero);
++    }
++}
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/past_sessions.rs b/crates/ade-core/src/ipc/control/tests/account_plan/past_sessions.rs
+index 10ce0a751..be9eb8e7d 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/past_sessions.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/past_sessions.rs
+@@ -1,4 +1,5 @@
+ //! Continue a hand-started conversation through the owner's real start operations.
++mod changed_meanwhile;
+ mod one_process;
+ 
+ use super::*;
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/past_sessions/changed_meanwhile.rs b/crates/ade-core/src/ipc/control/tests/account_plan/past_sessions/changed_meanwhile.rs
+new file mode 100644
+index 000000000..c3ae269fc
+--- /dev/null
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/past_sessions/changed_meanwhile.rs
+@@ -0,0 +1,137 @@
++//! A conversation goes on under another account, and copying it takes its time
++//! (docs/contracts/past-sessions.md). The rest of adehq goes on meanwhile, and a conversation that
++//! somebody continues in that time is not started from half of it.
++use std::io::Write as _;
++
++use super::*;
++
++struct Scene {
++    core: Core,
++    owner: Client,
++    pair: Pair,
++    source: Value,
++    file: PathBuf,
++    target: PathBuf,
++}
++
++impl Scene {
++    async fn new() -> Self {
++        let core = Core::start(FakeContainment::Cgroup);
++        let mut owner = core.owner().await;
++        let pair = Pair::claude(&core, &mut owner, false).await;
++        let (source, file) = past(&core, &pair.first.home, Some(&pair.first.id));
++        let target = file.strip_prefix(&pair.first.home).unwrap();
++        let target = pair.second.home.join(target);
++        Self {
++            core,
++            owner,
++            pair,
++            source,
++            file,
++            target,
++        }
++    }
++
++    /// The person starts the conversation on the second account, as an agent or in a terminal.
++    fn start(&self, agent: bool) -> (&'static str, Value) {
++        let (project, account) = (&self.pair.project, &self.pair.second.id);
++        if agent {
++            let role = json!({"key": "worker", "title": "Worker"});
++            let args = json!({"project_id": project, "role": role, "client": "claude_code",
++                "account_id": account, "resume_past": self.source});
++            ("agent.start", args)
++        } else {
++            let cwd = json!({"kind": "project", "project_id": project});
++            let args = json!({"cwd": cwd, "resume_past": self.source,
++                "target_account_id": account});
++            ("terminal.create", args)
++        }
++    }
++
++    /// Starts it and lets `meanwhile` happen once the conversation is copied. Another window is
++    /// answered in that time.
++    async fn starts(&mut self, agent: bool, meanwhile: impl FnOnce(&Self)) -> Value {
++        let id = self.source["session_id"].as_str().unwrap();
++        let gate = self.core.service().pty.park_copy_of(id);
++        let (op, args) = self.start(agent);
++        let mut person = self.core.owner().await;
++        let pressed = tokio::spawn(async move { person.mutation(op, args, Uuid::now_v7()).await });
++        let parked = gate.parks_within(BOUND);
++        let roles = json!({"project_id": self.pair.project});
++        let other = self.owner.req("role.list", roles);
++        let other = tokio::time::timeout(Duration::from_secs(5), other).await;
++        meanwhile(self);
++        gate.open();
++        let answer = pressed.await.unwrap();
++        assert!(parked, "nothing was copied: {answer}");
++        ok(&other.expect("another window waits for the copy"));
++        answer
++    }
++
++    /// No copy, and nothing of one, is left in the second account's folder.
++    fn leftovers(&self) -> Vec<PathBuf> {
++        let folder = fs::read_dir(self.target.parent().unwrap());
++        let files = folder.into_iter().flatten();
++        files.map(|file| file.unwrap().path()).collect()
++    }
++}
++
++fn goes_on(file: &std::path::Path) {
++    let mut file = fs::OpenOptions::new().append(true).open(file).unwrap();
++    writeln!(file, r#"{{"type":"user","message":"one more line"}}"#).unwrap();
++}
++
++/// Event: Claude Code goes on with the conversation outside adehq while it is copied.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_conversation_that_goes_on_while_it_is_copied_starts_nothing_and_is_taken_whole_next_time()
++ {
++    for agent in [true, false] {
++        let mut scene = Scene::new().await;
++        let refused = scene.starts(agent, |scene| goes_on(&scene.file)).await;
++        assert_eq!(refused["error"]["code"], "not_resumable", "{refused}");
++        assert_eq!(
++            refused["error"]["details"]["reason"], "changed",
++            "{refused}"
++        );
++        assert_no_launch(&scene.core);
++        assert_eq!(scene.leftovers(), [] as [PathBuf; 0], "agent {agent}");
++
++        let started = scene.starts(agent, |_| ()).await;
++        ok(&started);
++        let launch = last_launch(&scene.core);
++        assert_home(&launch, &scene.pair.second);
++        assert_eq!(scene.source["session_id"], launch.session);
++        assert_eq!(scene.leftovers(), std::slice::from_ref(&scene.target));
++        let whole = fs::read(&scene.file).unwrap();
++        assert_eq!(fs::read(&scene.target).unwrap(), whole);
++        assert_eq!(whole.iter().filter(|byte| **byte == b'\n').count(), 2);
++    }
++}
++
++/// Event: the second account has an earlier copy, and somebody goes on with that one meanwhile.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_copy_that_somebody_continues_meanwhile_is_not_replaced() {
++    for agent in [true, false] {
++        let mut scene = Scene::new().await;
++        fs::create_dir_all(scene.target.parent().unwrap()).unwrap();
++        fs::copy(&scene.file, &scene.target).unwrap();
++        // The list goes by the newer of the two files, which stays the first account's.
++        let earlier = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
++        let copy = fs::OpenOptions::new().write(true).open(&scene.target);
++        copy.unwrap().set_modified(earlier).unwrap();
++        goes_on(&scene.file);
++        let refused = scene.starts(agent, |scene| goes_on(&scene.target)).await;
++        assert_eq!(
++            refused["error"]["details"]["reason"], "changed",
++            "{refused}"
++        );
++        assert_no_launch(&scene.core);
++        assert_eq!(
++            scene.leftovers(),
++            std::slice::from_ref(&scene.target),
++            "agent {agent}"
++        );
++        let kept = fs::read_to_string(&scene.target).unwrap();
++        assert_eq!(kept.matches("one more line").count(), 1);
++    }
++}
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop.rs
+index 1ddaee2ca..d8d7b972c 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop.rs
+@@ -9,6 +9,7 @@ use crate::pty::tests_hook::Gate;
+ 
+ mod after_reset;
+ mod drain;
++mod failed_press;
+ mod silent_sign_in;
+ 
+ const ENDED: &str = "Its process ended and the task is not handed in.";
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/failed_press.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/failed_press.rs
+new file mode 100644
+index 000000000..f17708bc2
+--- /dev/null
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/failed_press.rs
+@@ -0,0 +1,146 @@
++//! A person presses start on another account for an agent that adehq has stopped, and it starts
++//! nowhere (docs/contracts/tasks.md 2.4). The stop from before the press is still why it is down.
++use super::*;
++use crate::ipc::control::tests::account_plan::choice::nearly_used;
++
++const HOUR: i64 = 60 * MINUTE;
++const LONG: Duration = Duration::from_secs(60);
++
++/// A worker that adehq stopped at the limit of its account. The second one keeps the rest of its
++/// limit for two hours, and adehq is to try it then.
++async fn waits_for_the_reserve() -> (Team, Role, Work) {
++    let mut team = Team::of("recovery_tick_ms = 50\nmove_confirm_ms = 1000\n").await;
++    let service = team.core.service();
++    service.notifications.test_capture(&service);
++    drop(service);
++    let (role, work) = team.works("worker").await;
++    under_lock(&team.core, || {
++        nearly_used(&team.core, &team.pair.second, 94, now() + 2 * HOUR);
++        team.pair.first.reading(&team.core, 100, now() + 3 * HOUR);
++    });
++    check_gates(&team.core, &team.pair.project);
++    wait("the word about the stop", || {
++        let ended = work.ended(&team.core);
++        (ended["goes_on"] == true && !work.told(&team.core).is_empty()).then_some(())
++    })
++    .await;
++    let record = work.ended(&team.core);
++    assert_eq!(record["reason"], "no_account", "{record}");
++    assert_eq!(work.told(&team.core).len(), 1);
++    assert_no_launch(&team.core);
++    (team, role, work)
++}
++
++fn starts(team: &Team, role: &Role) -> u64 {
++    let starts = "SELECT count(*) FROM generations WHERE terminal_id = ?1";
++    let terminal = role.terminal["id"].as_str();
++    let db = team.core.db();
++    db.query_row(starts, [terminal], |row| row.get(0)).unwrap()
++}
++
++/// The person presses start on the second account.
++async fn press(team: &Team, role: &Role) -> tokio::task::JoinHandle<Value> {
++    under_lock(&team.core, || {
++        team.pair.second.reading(&team.core, 20, now() + 2 * HOUR);
++    });
++    let args = json!({"role_id": role.id, "expect_generation": starts(team, role),
++        "session": "resume", "grace_ms": 0, "account_id": team.pair.second.id});
++    let mut person = team.core.owner().await;
++    tokio::spawn(async move {
++        person
++            .mutation("agent.relaunch", args, Uuid::now_v7())
++            .await
++    })
++}
++
++/// The same, and no client shows the session: neither on the second account nor back on the first.
++async fn presses_in_vain(team: &Team, role: &Role) {
++    let before = starts(team, role);
++    let pressed = press(team, role).await;
++    let answer = tokio::time::timeout(LONG, pressed).await.unwrap().unwrap();
++    println!("the press: {answer}");
++    assert_eq!(answer["ok"], false, "{answer}");
++    assert_eq!(starts(team, role), before + 2, "one start on each account");
++    while team.core.launches.try_recv().is_ok() {}
++    two_looks(&team.core).await;
++}
++
++fn shown(team: &Team) -> Vec<String> {
++    team.core.service().notifications.test_shown()
++}
++
++/// Event: the start fails on the second account and then on the first one.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_press_that_starts_nobody_keeps_the_reason_and_sends_one_letter() {
++    let (team, role, work) = waits_for_the_reserve().await;
++    let (before, shown_before) = (work.ended(&team.core), shown(&team));
++    presses_in_vain(&team, &role).await;
++    let after = work.ended(&team.core);
++    let told = work.told(&team.core);
++    println!("on the work: {after}, told: {told:?}");
++    assert_eq!(after["reason"], "no_account", "the reason is lost: {after}");
++    assert_eq!(after["at"], before["at"]);
++    assert_eq!(after["goes_on"], Value::Null, "still promised: {after}");
++    assert_eq!(after["until"], Value::Null, "still promised: {after}");
++    assert_eq!(told.len(), 2, "{told:?}");
++    let stays = "Its limit is used up and no other account has room.";
++    assert!(told[1].1.contains(stays), "{told:?}");
++    assert_eq!(
++        shown(&team),
++        shown_before,
++        "the person is told nothing more"
++    );
++}
++
++/// Event: the person presses once more, and it ends the same way.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_second_press_with_the_same_end_sends_no_second_letter() {
++    let (team, role, work) = waits_for_the_reserve().await;
++    presses_in_vain(&team, &role).await;
++    let (after, told) = (work.ended(&team.core), work.told(&team.core));
++    presses_in_vain(&team, &role).await;
++    assert_eq!(work.ended(&team.core), after);
++    assert_eq!(work.told(&team.core), told);
++    assert_eq!(told.len(), 2, "{told:?}");
++}
++
++/// Event: the next press starts the agent.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_start_that_works_after_a_failed_press_takes_the_reason_away() {
++    let (team, role, work) = waits_for_the_reserve().await;
++    presses_in_vain(&team, &role).await;
++    assert_eq!(work.ended(&team.core)["reason"], "no_account");
++    let pressed = press(&team, &role).await;
++    let launch = last_launch(&team.core);
++    assert_resume(&launch, &team.pair.second, &role.launch);
++    let next = json!({"id": role.terminal["id"], "generation": 4});
++    let _proof = verified_claude(&team.core, &next, &launch, true).await;
++    ok(&tokio::time::timeout(LONG, pressed).await.unwrap().unwrap());
++    two_looks(&team.core).await;
++    assert_eq!(work.ended(&team.core), Value::Null);
++    assert_eq!(work.told(&team.core).len(), 2);
++}
++
++/// Event: the reserve of the second account is over after the failed press. Before it adehq was to
++/// try that account then.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn after_a_failed_press_adehq_starts_nobody_by_itself() {
++    let (team, role, work) = waits_for_the_reserve().await;
++    presses_in_vain(&team, &role).await;
++    let (after, starts_before) = (work.ended(&team.core), starts(&team, &role));
++    under_lock(&team.core, || {
++        let over = "UPDATE account_move_blocks SET skipped = json_set(skipped, '$[0].until', ?2)
++                    WHERE terminal_id = ?1 AND cleared_at IS NULL";
++        let past = timestamp(now() - 1);
++        let values = params![role.terminal["id"].as_str(), past];
++        let blocks = team.core.db().execute(over, values).unwrap();
++        println!("blocks that still stand: {blocks}");
++    });
++    check_gates(&team.core, &team.pair.project);
++    for _ in 0..3 {
++        two_looks(&team.core).await;
++    }
++    assert_no_launch(&team.core);
++    assert_eq!(starts(&team, &role), starts_before);
++    assert_eq!(work.ended(&team.core), after);
++}
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in.rs
+index 08db1fc31..ccc027ea4 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in.rs
+@@ -8,6 +8,7 @@ use crate::ipc::control::tests::account_plan::choice::nearly_used;
+ 
+ mod asked_once;
+ mod by_name;
++mod under_way;
+ 
+ const ASKED_LAST: &str = "notifications.sign_in_unanswered";
+ /// A try of the core that found no account.
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/under_way.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/under_way.rs
+new file mode 100644
+index 000000000..686c16493
+--- /dev/null
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/under_way.rs
+@@ -0,0 +1,308 @@
++//! A try to bring the stopped agent back lasts longer than the time that was written before it, as
++//! where the computer sleeps in the middle (docs/contracts/accounts.md 5.3). Nobody is told that the
++//! agent stays down while it is on its way.
++use super::*;
++
++/// Where the computer falls asleep.
++#[derive(Clone, Copy, Debug)]
++enum Step {
++    /// Before the client is asked: no move is written yet.
++    Asks,
++    /// The conversation is copied, and nothing has started.
++    Moves,
++}
++
++/// The clock goes on for nine hours, which the case does not wait for: the stored times of the wait
++/// go back by as much.
++fn nine_hours_pass(core: &Core, terminal: &Value) {
++    let ago = |ms| timestamp(now() - ms);
++    let (since, until) = (ago(9 * HOUR), ago(9 * HOUR - MINUTE));
++    let mut waits = skipped(core, terminal);
++    for skip in &mut waits {
++        assert!(skip["unanswered"].is_object(), "{skip}");
++        skip["unanswered"]["since"] = json!(since);
++        skip["until"] = json!(until);
++    }
++    assert_eq!(waits.len(), 1, "{waits:?}");
++    writes_skipped(core, terminal, &waits);
++}
++
++fn writes_skipped(core: &Core, terminal: &Value, skipped: &[Value]) {
++    let changed = "UPDATE account_move_blocks SET skipped = ?2
++                   WHERE terminal_id = ?1 AND cleared_at IS NULL";
++    let values = params![terminal["id"].as_str(), json!(skipped).to_string()];
++    let rows = under_lock(core, || core.db().execute(changed, values).unwrap());
++    assert_eq!(rows, 1);
++}
++
++/// What everybody has heard: the letters of whoever gave out the work, the last word to the person,
++/// and whether the work still says that the agent goes on.
++fn heard(team: &Team, work: &Work) -> (usize, usize, Value) {
++    (
++        work.told(&team.core).len(),
++        traced(&team.core, ASKED_LAST),
++        work.ended(&team.core)["goes_on"].clone(),
++    )
++}
++
++/// The held agent starts once on the second account, and nothing says any more that it is down.
++async fn starts_once(team: &Team, role: &Role, work: &Work) {
++    let launch = last_launch(&team.core);
++    assert_resume(&launch, &team.pair.second, &role.launch);
++    let next = json!({"id": role.terminal["id"], "generation": 2});
++    let _proof = verified_claude(&team.core, &next, &launch, true).await;
++    wait("the end of the move", || {
++        (move_states(&team.core, &role.terminal) == ["done"]).then_some(())
++    })
++    .await;
++    looks_pass(&team.core).await;
++    assert_no_launch(&team.core);
++    assert!(terminal_generation(&team.core, &role.terminal, 2).is_some());
++    assert!(terminal_generation(&team.core, &role.terminal, 3).is_none());
++    assert_eq!(skipped(&team.core, &role.terminal), [] as [Value; 0]);
++    assert!(work.ended(&team.core).is_null());
++}
++
++/// The core looks at the waits on a clock of its own beside the limits.
++async fn looks_pass(core: &Core) {
++    two_looks(core).await;
++    tokio::time::sleep(Duration::from_secs(1)).await;
++}
++
++/// Event: the computer sleeps in the middle of the try.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_night_in_the_middle_of_a_try_tells_no_end_of_an_agent_that_is_starting() {
++    for step in [Step::Asks, Step::Moves] {
++        let (team, role, work) = waits_for_the_client().await;
++        let terminal = role.terminal["id"].as_str().unwrap();
++        let gate = match step {
++            Step::Asks => team.core.service().pty.park_try_of(terminal),
++            Step::Moves => team.core.service().pty.park_carried_of(terminal),
++        };
++        client_says(&team.pair.second, "claude.ai");
++        assert!(gate.parks_within(LONG), "{step:?}: no try");
++        nine_hours_pass(&team.core, &role.terminal);
++        looks_pass(&team.core).await;
++        let meanwhile = heard(&team, &work);
++        gate.open();
++        println!("{step:?}: {meanwhile:?}");
++        assert_eq!(meanwhile, (1, 0, json!(true)), "{step:?}");
++        starts_once(&team, &role, &work).await;
++        assert_eq!(heard(&team, &work), (1, 0, Value::Null), "{step:?}");
++    }
++}
++
++/// Event: the same night, and the start then fails, since the copy of the conversation is gone.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_try_that_fails_after_the_night_is_told_once() {
++    let (team, role, work) = waits_for_the_client().await;
++    let terminal = role.terminal["id"].as_str().unwrap();
++    let gate = team.core.service().pty.park_carried_of(terminal);
++    client_says(&team.pair.second, "claude.ai");
++    assert!(gate.parks_within(LONG), "no try");
++    nine_hours_pass(&team.core, &role.terminal);
++    looks_pass(&team.core).await;
++    let meanwhile = heard(&team, &work);
++    let copy: String = (team.core.db())
++        .query_row(
++            "SELECT json_extract(carried, '$[0].path') FROM account_moves WHERE terminal_id = ?1",
++            [terminal],
++            |row| row.get(0),
++        )
++        .unwrap();
++    fs::remove_file(copy).unwrap();
++    gate.open();
++    assert_eq!(meanwhile, (1, 0, json!(true)));
++    wait("the word about the failed try", || {
++        (work.told(&team.core).len() > 1).then_some(())
++    })
++    .await;
++    looks_pass(&team.core).await;
++    println!("told: {:?}", work.told(&team.core));
++    println!("on the work: {}", work.ended(&team.core));
++    assert_eq!(move_states(&team.core, &role.terminal), ["failed"]);
++    assert_eq!(work.told(&team.core).len(), 2);
++    assert!(traced(&team.core, ASKED_LAST) <= 1);
++    assert_eq!(work.ended(&team.core)["reason"], "no_account");
++    assert_eq!(work.ended(&team.core)["goes_on"], Value::Null);
++    assert_no_launch(&team.core);
++}
++
++/// Event: the person presses start while adehq brings the agent back. The answer names the move
++/// that is under way, and no second agent starts.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_person_who_presses_start_meanwhile_gets_no_second_agent() {
++    let (mut team, role, work) = waits_for_the_client().await;
++    let terminal = role.terminal["id"].as_str().unwrap();
++    let gate = team.core.service().pty.park_carried_of(terminal);
++    client_says(&team.pair.second, "claude.ai");
++    assert!(gate.parks_within(LONG), "no try");
++    nine_hours_pass(&team.core, &role.terminal);
++    let args = json!({"role_id": role.id, "expect_generation": 1, "session": "resume",
++        "grace_ms": 0});
++    let order = team.owner.mutation("agent.relaunch", args, Uuid::now_v7());
++    let answer = tokio::time::timeout(BOUND, order).await;
++    gate.open();
++    let answer = answer.expect("the press is answered while the agent is on its way");
++    println!("the press: {answer}");
++    assert_eq!(answer["error"]["code"], "conflict", "{answer}");
++    assert_eq!(answer["error"]["details"]["state"], "moving", "{answer}");
++    starts_once(&team, &role, &work).await;
++}
++
++/// Event: an adehq without this rule has written the end while the agent was on its way.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn an_end_that_was_written_too_early_goes_when_the_agent_works() {
++    let (team, role, work) = waits_for_the_client().await;
++    let terminal = role.terminal["id"].as_str().unwrap();
++    let gate = team.core.service().pty.park_carried_of(terminal);
++    client_says(&team.pair.second, "claude.ai");
++    assert!(gate.parks_within(LONG), "no try");
++    let mut waits = skipped(&team.core, &role.terminal);
++    for skip in &mut waits {
++        skip.as_object_mut().unwrap().remove("until");
++    }
++    writes_skipped(&team.core, &role.terminal, &waits);
++    let ends = "UPDATE task_assignments
++                SET worker_ended = json_remove(worker_ended, '$.goes_on', '$.until')
++                WHERE worker_ended IS NOT NULL";
++    let rows = under_lock(&team.core, || team.core.db().execute(ends, []).unwrap());
++    let written = work.ended(&team.core);
++    gate.open();
++    assert_eq!(rows, 1);
++    assert_eq!(written["reason"], "no_account", "{written}");
++    assert_eq!(written["goes_on"], Value::Null, "{written}");
++    starts_once(&team, &role, &work).await;
++}
++
++/// The copy of the conversation that the move under way has made.
++fn carried_copy(core: &Core, terminal: &str) -> String {
++    let copy =
++        "SELECT json_extract(carried, '$[0].path') FROM account_moves WHERE terminal_id = ?1";
++    (core.db())
++        .query_row(copy, [terminal], |row| row.get(0))
++        .unwrap()
++}
++
++/// Event: the person has sent the agent to the second account themselves, the computer sleeps in the
++/// middle, and the start then fails. The conversation is gone at the first account too, so nothing
++/// starts there either. Nothing of adehq tells of that stop, so the work stops saying that the agent
++/// goes on.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_persons_press_that_fails_after_the_night_leaves_no_promise_on_the_work() {
++    let (team, role, work) = waits_for_the_client().await;
++    let terminal = role.terminal["id"].as_str().unwrap();
++    // The try of adehq itself stands still, so that only the person's move has the agent.
++    let asks = team.core.service().pty.park_try_of(terminal);
++    let moves = team.core.service().pty.park_carried_of(terminal);
++    client_says(&team.pair.second, "claude.ai");
++    assert!(asks.parks_within(LONG), "no try");
++    let args = json!({"role_id": role.id, "expect_generation": 1, "session": "resume",
++        "grace_ms": 0, "account_id": team.pair.second.id});
++    let mut person = team.core.owner().await;
++    let pressed = tokio::spawn(async move {
++        person
++            .mutation("agent.relaunch", args, Uuid::now_v7())
++            .await
++    });
++    let parked = moves.parks_within(BOUND);
++    nine_hours_pass(&team.core, &role.terminal);
++    looks_pass(&team.core).await;
++    let meanwhile = heard(&team, &work);
++    let copy = parked.then(|| carried_copy(&team.core, terminal));
++    if let Some(copy) = &copy {
++        fs::remove_file(copy).unwrap();
++        fs::remove_file(transcript(&role.launch)).unwrap();
++    }
++    moves.open();
++    let answer = tokio::time::timeout(BOUND, pressed).await;
++    let after = work.ended(&team.core);
++    let starts: i64 = (team.core.db())
++        .query_row(
++            "SELECT count(*) FROM generations WHERE terminal_id = ?1",
++            [terminal],
++            |row| row.get(0),
++        )
++        .unwrap();
++    asks.open();
++    println!("the press: {answer:?}, starts: {starts}, on the work: {after}");
++    assert!(parked, "the person's move did not begin");
++    assert_eq!(meanwhile, (1, 0, json!(true)));
++    assert_eq!(move_states(&team.core, &role.terminal)[0], "failed");
++    assert_eq!(starts, 1, "the agent was started again");
++    assert_eq!(after["reason"], "no_account", "{after}");
++    assert_eq!(after["goes_on"], Value::Null, "still promised: {after}");
++}
++
++/// What a try of adehq finds at the second account while the person's move has the agent.
++#[derive(Clone, Copy, Debug)]
++enum Finds {
++    /// Its client says nothing, and that was the last question.
++    Silent,
++    /// Its limit is used up, and nobody knows until when.
++    Full,
++}
++
++/// Event: the person has sent the agent to the second account themselves. A try of adehq that began
++/// before finds nobody.
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn a_try_that_finds_nobody_tells_no_end_while_a_person_moves_the_agent() {
++    for finds in [Finds::Silent, Finds::Full] {
++        let (team, role, work) = waits_for_the_client().await;
++        let terminal = role.terminal["id"].as_str().unwrap();
++        let asks = team.core.service().pty.park_try_of(terminal);
++        let moves = team.core.service().pty.park_carried_of(terminal);
++        client_says(&team.pair.second, "claude.ai");
++        assert!(asks.parks_within(LONG), "no try");
++        assert_eq!(traced(&team.core, TRIED), 0, "a try is over already");
++        let args = json!({"role_id": role.id, "expect_generation": 1, "session": "resume",
++            "grace_ms": 0, "account_id": team.pair.second.id});
++        let mut person = team.core.owner().await;
++        let pressed = tokio::spawn(async move {
++            person
++                .mutation("agent.relaunch", args, Uuid::now_v7())
++                .await
++        });
++        let parked = moves.parks_within(BOUND);
++        client_says(&team.pair.second, "silent");
++        team.core.service().accounts.proofs.age(MINUTE);
++        nine_hours_pass(&team.core, &role.terminal);
++        if let Finds::Full = finds {
++            under_lock(&team.core, || {
++                team.pair.second.reading(&team.core, 100, now() + 2 * HOUR);
++            });
++        }
++        asks.open();
++        if parked {
++            // The try is over when the core says that it found nobody.
++            wait("the end of the try", || {
++                (traced(&team.core, TRIED) > 0).then_some(())
++            })
++            .await;
++        }
++        looks_pass(&team.core).await;
++        // Whatever else looks at the work meanwhile, as after a change of a hold.
++        let store = team.core.service().store_handle().unwrap();
++        crate::tasks::ended::account_follows(
++            &team.core.service(),
++            &mut store.lock().unwrap(),
++            terminal,
++        );
++        let meanwhile = heard(&team, &work);
++        println!(
++            "beside the person's move, {finds:?}: {meanwhile:?}, {:?}",
++            skipped(&team.core, &role.terminal)
++        );
++        client_says(&team.pair.second, "claude.ai");
++        under_lock(&team.core, || {
++            team.pair.second.reading(&team.core, 20, now() + 2 * HOUR);
++        });
++        moves.open();
++        if !parked {
++            panic!("the person's move did not begin: {:?}", pressed.await);
++        }
++        assert_eq!(meanwhile, (1, 0, json!(true)), "{finds:?}");
++        starts_once(&team, &role, &work).await;
++        ok(&pressed.await.unwrap());
++    }
++}
+diff --git a/crates/ade-core/src/pty/lifecycle.rs b/crates/ade-core/src/pty/lifecycle.rs
+index d6856f744..6c6b0f27f 100644
+--- a/crates/ade-core/src/pty/lifecycle.rs
++++ b/crates/ade-core/src/pty/lifecycle.rs
+@@ -428,6 +428,12 @@ impl Manager {
+         }
+         let progress = progress("spawning");
+         let generation = spawning(service, &row, Some(&receipt));
++        // The copy of a long conversation takes its time, and nobody waits for the store meanwhile.
++        let staged = if let Accounts::Past(selection) = &start.accounts {
++            selection.stage_for_shell(service, store)
++        } else {
++            None
++        };
+         {
+             let mut store = store.lock().expect("store poisoned");
+             if let Some(result) = receipt.check(&*store)? {
+@@ -477,7 +483,7 @@ impl Manager {
+             }
+             let bindings = service.apply_bindings(&store, &mut spec.env, bindings, signing_in)?;
+             if let Accounts::Past(selection) = &start.accounts {
+-                selection.check_shell(service, &store, &row, &mut spec.env)?;
++                selection.check_shell(service, &store, &row, &mut spec.env, staged)?;
+             } else if let Some(session) = saved_session(&row.shell) {
+                 // A tab that starts again keeps its arguments, and another tab or an agent can have
+                 // its session by now.
+diff --git a/crates/ade-core/src/pty/lifecycle/gates.rs b/crates/ade-core/src/pty/lifecycle/gates.rs
+index 93e47a8f3..1beb396de 100644
+--- a/crates/ade-core/src/pty/lifecycle/gates.rs
++++ b/crates/ade-core/src/pty/lifecycle/gates.rs
+@@ -3,7 +3,7 @@
+ //! of every account a role runs on at the reading interval (accounts.md 4.4).
+ 
+ use std::{
+-    collections::{HashMap, HashSet},
++    collections::HashMap,
+     sync::{Condvar, Weak},
+ };
+ 
+@@ -39,8 +39,9 @@ const CLOCK_NAP: Duration = Duration::from_secs(60);
+ pub(crate) struct GateClock {
+     state: Mutex<Clock>,
+     wake: Condvar,
+-    /// The terminals that a stop of a gate is moving now.
+-    moving: Mutex<HashSet<String>>,
++    /// The terminals that the core moves now after a stop of a gate or looks for an account for
++    /// once more, with how many such ways are under way.
++    moving: Mutex<HashMap<String, usize>>,
+     #[cfg(test)]
+     queued_turns: Mutex<Option<Vec<GateScope>>>,
+ }
+@@ -52,13 +53,19 @@ struct Clock {
+     running: bool,
+ }
+ 
+-/// The move that follows a stop of a gate, for as long as this is held.
+-struct GateMove(Arc<GateClock>, String);
++/// The move that follows a stop of a gate, or a later try of it, for as long as this is held.
++pub(super) struct GateMove(Arc<GateClock>, String);
+ 
+ impl Drop for GateMove {
+     fn drop(&mut self) {
+         let mut moving = self.0.moving.lock().expect("gate moves poisoned");
+-        moving.remove(&self.1);
++        // A person who changes the plan can begin a second try beside the first.
++        if let Some(count) = moving.get_mut(&self.1) {
++            *count -= 1;
++            if *count == 0 {
++                moving.remove(&self.1);
++            }
++        }
+     }
+ }
+ 
+@@ -1098,18 +1105,19 @@ impl Manager {
+         after_stop(service, &store, terminal, none_free).unwrap_or_default()
+     }
+ 
+-    /// Whether a stop of a gate is moving this agent now.
++    /// Whether the core is moving this agent now after a stop of a gate, or looks for an account
++    /// for it once more.
+     pub(crate) fn gate_moves(&self, terminal: &str) -> bool {
+         self.gate_clock
+             .moving
+             .lock()
+             .expect("gate moves poisoned")
+-            .contains(terminal)
++            .contains_key(terminal)
+     }
+ 
+-    fn gate_move(&self, terminal: &str) -> GateMove {
++    pub(super) fn gate_move(&self, terminal: &str) -> GateMove {
+         let mut moving = self.gate_clock.moving.lock().expect("gate moves poisoned");
+-        moving.insert(terminal.to_owned());
++        *moving.entry(terminal.to_owned()).or_default() += 1;
+         GateMove(self.gate_clock.clone(), terminal.to_owned())
+     }
+ }
+diff --git a/crates/ade-core/src/pty/lifecycle/managed_plan.rs b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+index 84a379192..a1141a423 100644
+--- a/crates/ade-core/src/pty/lifecycle/managed_plan.rs
++++ b/crates/ade-core/src/pty/lifecycle/managed_plan.rs
+@@ -1382,6 +1382,12 @@ fn ended_waits(
+         }
+     }
+     for mut block in blocks {
++        // The try for it can outlive the time that was written before it, as where the computer
++        // sleeps meanwhile. Until it is over the agent may still start, and nothing is asked or
++        // told; what stands then is looked at by a later pass.
++        if service.pty.on_its_way(&block.terminal_id) {
++            continue;
++        }
+         let mut changed = false;
+         let mut waited = BTreeSet::new();
+         // While a time is still to come, nobody is told that the questions are over.
+diff --git a/crates/ade-core/src/pty/lifecycle/moves.rs b/crates/ade-core/src/pty/lifecycle/moves.rs
+index 44edca1ce..8a03b67e1 100644
+--- a/crates/ade-core/src/pty/lifecycle/moves.rs
++++ b/crates/ade-core/src/pty/lifecycle/moves.rs
+@@ -781,6 +781,12 @@ impl Manager {
+                             stop.gate == crate::wire::accounts::LimitGateKind::VendorLimit
+                         });
+                     let mut db = store.lock().expect("store poisoned");
++                    // Another move has the agent, as one that a person has asked for: what this try
++                    // found is no end. If that move fails, a later look goes on from the times that
++                    // still stand.
++                    if at_limit && self.moves(terminal_id) {
++                        return Err(cause);
++                    }
+                     let from = source.account_id.as_str();
+                     let keys = managed_plan::kept_off::named_keys(
+                         service, &db, from, &excluded, &skipped,
+@@ -1202,7 +1208,12 @@ impl Manager {
+         let store = store.clone();
+         let id = row.id.clone();
+         let generation = row.generation;
++        // A stopped agent is on its way from here, before its move is written: the client is asked
++        // first.
++        let moving = prompt.is_none().then(|| self.gate_move(&id));
+         drop(tokio::task::spawn_blocking(move || {
++            #[cfg(test)]
++            service.pty.pass_gate(&format!("{id}/tries"));
+             let tried = match prompt {
+                 Some(prompt) => {
+                     let automatic = Some((prompt, apart));
+@@ -1220,6 +1231,7 @@ impl Manager {
+             if tried.is_err() {
+                 service.trace("account.managed_successor_unavailable");
+             }
++            drop(moving);
+             service.pty.stays_down(&service, &store, &id);
+         }));
+         true
+@@ -2220,17 +2232,30 @@ impl Run {
+     }
+ 
+     fn drive(self) {
+-        let own = self.automatic.is_some().then(|| {
+-            (
+-                self.service.clone(),
+-                self.store.clone(),
+-                self.record.terminal_id.clone(),
+-            )
+-        });
++        if self.automatic.is_none() {
++            self.drive_on_request(None);
++            return;
++        }
++        let service = self.service.clone();
++        let store = self.store.clone();
++        let terminal = self.record.terminal_id.clone();
+         self.drive_and_retry();
+-        if let Some((service, store, terminal)) = own {
+-            service.pty.stays_down(&service, &store, &terminal);
++        service.pty.stays_down(&service, &store, &terminal);
++    }
++
++    /// A move that somebody asked for. Once it has failed and the agent is down, the stop from before
++    /// it stands on the work again (`failed_press`): nobody asks for it later, unlike after a try of
++    /// the core (`stays_down`).
++    fn drive_on_request(self, hold: Option<relaunch::InputHold>) {
++        let service = self.service.clone();
++        let store = self.store.clone();
++        let terminal = self.record.terminal_id.clone();
++        let stood = crate::tasks::ended::stood(&store.lock().expect("store poisoned"), &terminal);
++        if self.drive_with_hold(hold) || service.pty.check_stopping().is_err() {
++            return;
+         }
++        let mut store = store.lock().expect("store poisoned");
++        crate::tasks::ended::failed_press(&service, &mut store, &terminal, stood);
+     }
+ 
+     fn drive_and_retry(self) {
+@@ -2706,6 +2731,9 @@ impl Run {
+             sha256: carried.sha256.clone(),
+         }]);
+         self.save(&[])?;
++        #[cfg(test)]
++        self.manager()
++            .pass_gate(&format!("{}/carried", self.record.terminal_id));
+         Ok(Verify::File(Expected {
+             path: carried.path,
+             bytes: carried.bytes,
+@@ -3389,6 +3417,7 @@ pub(super) fn carry_failure(cause: carry::CarryError) -> Failure {
+     match cause {
+         carry::CarryError::Missing => not_resumable("missing"),
+         carry::CarryError::Conflict => unsupported("history_conflict"),
++        carry::CarryError::Changed => not_resumable("changed"),
+         carry::CarryError::Io(_) => internal(),
+     }
+ }
+diff --git a/crates/ade-core/src/pty/lifecycle/moves/relaunch.rs b/crates/ade-core/src/pty/lifecycle/moves/relaunch.rs
+index 79fb88422..410db0aed 100644
+--- a/crates/ade-core/src/pty/lifecycle/moves/relaunch.rs
++++ b/crates/ade-core/src/pty/lifecycle/moves/relaunch.rs
+@@ -320,7 +320,7 @@ impl Manager {
+             billing_shown: false,
+             codex_rights: CodexRights::default(),
+         }
+-        .drive_with_hold(hold);
++        .drive_on_request(hold);
+         receipt
+             .check(&*store.lock().expect("store poisoned"))?
+             .ok_or_else(internal)
+diff --git a/crates/ade-core/src/pty/lifecycle/past.rs b/crates/ade-core/src/pty/lifecycle/past.rs
+index 9aa94a70b..d46ca4e2f 100644
+--- a/crates/ade-core/src/pty/lifecycle/past.rs
++++ b/crates/ade-core/src/pty/lifecycle/past.rs
+@@ -455,19 +455,42 @@ impl Selection {
+         self.moving() && self.binding.client == AccountClient::ClaudeCode
+     }
+ 
+-    pub(super) fn copy_history(&self, target: &Path) -> Result<()> {
++    /// The copy that a start on another account needs, whole and beside its place. It takes as long
++    /// as the disk needs, so the caller has no lock of the store.
++    pub(super) fn stage_history(&self, target: &Path) -> Result<carry::Staged> {
+         let origin = &self.origin;
+         let route = carry::route(&origin.root, target, &origin.row.session_id)
+             .map_err(moves::carry_failure)?;
+         if route.source != origin.path {
+             return Err(not_resumable("missing"));
+         }
+-        let carried = carry::carry(&route).map_err(moves::carry_failure)?;
+-        if carry::digest(&carried.path).map_err(|_| internal())? != (carried.bytes, carried.sha256)
+-        {
++        let staged = carry::stage(&route).map_err(moves::carry_failure)?;
++        if !staged.verified().map_err(|_| internal())? {
+             return Err(moves::unsupported("history_conflict"));
+         }
+-        Ok(())
++        Ok(staged)
++    }
++
++    /// The copy is made, and the start has not taken the store yet.
++    #[cfg(test)]
++    pub(super) fn pass_copied(&self, service: &Service) {
++        let id = &self.origin.row.session_id;
++        service.pty.pass_gate(&format!("{id}/copied"));
++    }
++
++    /// The same for a plain terminal. An account that is gone is refused by the checks of the start.
++    pub(super) fn stage_for_shell(
++        &self,
++        service: &Service,
++        store: &SharedStore,
++    ) -> Option<Result<carry::Staged>> {
++        let id = self.account_id.as_ref().filter(|_| self.carries_file())?;
++        let account = store.lock().expect("store poisoned").account(id);
++        let home = service.account_home(&account.ok()??)?;
++        let staged = self.stage_history(&home);
++        #[cfg(test)]
++        self.pass_copied(service);
++        Some(staged)
+     }
+ 
+     pub(super) fn prepare(
+@@ -532,6 +555,14 @@ impl Selection {
+     }
+ }
+ 
++/// Puts the copy in its place once the start has passed its checks under the lock of the store, or
++/// refuses it where somebody has gone on with the conversation since.
++pub(super) fn place(staged: carry::Staged) -> Result<()> {
++    staged.check().map_err(moves::carry_failure)?;
++    staged.place().map_err(moves::carry_failure)?;
++    Ok(())
++}
++
+ pub(super) fn project_mode(store: &Store, project: &str) -> Result<AdapterAgentMode> {
+     store
+         .agent_mode(project)
+@@ -668,6 +699,7 @@ impl Selection {
+         store: &Store,
+         row: &TerminalRecord,
+         env: &mut Environment,
++        staged: Option<Result<carry::Staged>>,
+     ) -> Result<()> {
+         self.check(service, store)?;
+         if project_mode(store, row.project_id.as_deref().ok_or_else(internal)?)?
+@@ -706,8 +738,7 @@ impl Selection {
+                 return Err(refusal);
+             }
+             if self.carries_file() {
+-                let target = service.account_home(&account).ok_or_else(internal)?;
+-                self.copy_history(&target)?;
++                place(staged.ok_or_else(internal)??)?;
+             }
+         } else if let Some(name) = self.binding.client.home_variable() {
+             env.remove(OsStr::new(name));
+diff --git a/crates/ade-core/src/pty/lifecycle/roles.rs b/crates/ade-core/src/pty/lifecycle/roles.rs
+index bb30bab4d..71f044bac 100644
+--- a/crates/ade-core/src/pty/lifecycle/roles.rs
++++ b/crates/ade-core/src/pty/lifecycle/roles.rs
+@@ -3070,6 +3070,15 @@ impl Manager {
+         let unless_banned;
+         // A relaunch, a move and a handover have kept their choice where they were admitted.
+         let admits = !admitted && handover.is_none();
++        // The copy of a long conversation takes its time, and nobody waits for the store meanwhile.
++        // What went wrong with it is told in its turn, after the checks.
++        let staged = (past.as_ref())
++            .filter(|selection| selection.carries_file())
++            .map(|selection| selection.stage_history(&plan.generation.home));
++        #[cfg(test)]
++        if let Some(selection) = &past {
++            selection.pass_copied(service);
++        }
+         {
+             let mut store = store.lock().expect("store poisoned");
+             if service.window_close_pending() {
+@@ -3195,8 +3204,8 @@ impl Manager {
+                     .map_err(store_failure)?
+                     .map(|(episode, row)| (episode, vec![row])),
+             };
+-            if let Some(selection) = past.as_ref().filter(|s| s.carries_file()) {
+-                selection.copy_history(&plan.generation.home)?;
++            if let Some(staged) = staged {
++                past::place(staged?)?;
+             }
+             let checked = if let Some(approval) = &approval {
+                 if admitted {
+diff --git a/crates/ade-core/src/pty/mod.rs b/crates/ade-core/src/pty/mod.rs
+index 078d21239..d33db8245 100644
+--- a/crates/ade-core/src/pty/mod.rs
++++ b/crates/ade-core/src/pty/mod.rs
+@@ -1005,6 +1005,17 @@ impl Manager {
+             .clone())
+     }
+ 
++    /// Whether a move has the tab now.
++    pub(crate) fn moves(&self, terminal: &str) -> bool {
++        let sessions = self.sessions.lock().expect("PTY manager poisoned");
++        (sessions.get(terminal)).is_some_and(|session| session.moving().is_some())
++    }
++
++    /// The same, or the core looks for an account for its stopped agent.
++    fn on_its_way(&self, terminal: &str) -> bool {
++        self.gate_moves(terminal) || self.moves(terminal)
++    }
++
+     fn new_session(&self, row: &TerminalRecord) -> Arc<Session> {
+         // The project's terminal history when the emulator starts (core-ipc 5.1, 24.1).
+         let history = self.history(row.project_id.as_deref());
+diff --git a/crates/ade-core/src/pty/standing.rs b/crates/ade-core/src/pty/standing.rs
+index 5657d1ed5..6a18436e0 100644
+--- a/crates/ade-core/src/pty/standing.rs
++++ b/crates/ade-core/src/pty/standing.rs
+@@ -1136,6 +1136,22 @@ impl Manager {
+         self.park(&format!("{terminal}/left-out"))
+     }
+ 
++    /// Holds one more try to bring a stopped agent back before its first question.
++    pub(crate) fn park_try_of(&self, terminal: &str) -> Arc<Gate> {
++        self.park(&format!("{terminal}/tries"))
++    }
++
++    /// Holds a move between its copy of the conversation and its start.
++    pub(crate) fn park_carried_of(&self, terminal: &str) -> Arc<Gate> {
++        self.park(&format!("{terminal}/carried"))
++    }
++
++    /// Holds a start on another account once this conversation is copied, before the copy is put in
++    /// its place.
++    pub(crate) fn park_copy_of(&self, conversation: &str) -> Arc<Gate> {
++        self.park(&format!("{conversation}/copied"))
++    }
++
+     fn park(&self, id: &str) -> Arc<Gate> {
+         let gate = Arc::new(Gate::default());
+         let mut parked = self.standing.parked.lock().expect("gates poisoned");
+diff --git a/crates/ade-core/src/store/tasks.rs b/crates/ade-core/src/store/tasks.rs
+index fc5673e3a..9eea5a01d 100644
+--- a/crates/ade-core/src/store/tasks.rs
++++ b/crates/ade-core/src/store/tasks.rs
+@@ -27,6 +27,7 @@ use crate::{
+         TaskMailDelivery, TaskMailDeliveryReach, TaskMailKind, TaskMailOrigin, TaskMailbox,
+         TaskNotice, TaskNoticeEvent, TaskPolicy, TaskPurpose, TaskRef, TaskReportRef,
+         TaskReportResult, TaskState, TaskStatus, TaskSummary, TaskTarget, TaskWords,
++        TaskWorkerEnded,
+     },
+ };
+ 
+@@ -399,6 +400,32 @@ impl Store {
+         )
+     }
+ 
++    /// How often whoever gave out this work was told of this very stop, by its time. At a limit the
++    /// notice after the reset is another one.
++    pub(crate) fn times_told(
++        &self,
++        task_id: &str,
++        assignment: &str,
++        stop: &TaskWorkerEnded,
++    ) -> Result<i64, StoreError> {
++        Ok(self.connection.query_row(
++            "SELECT count(*) FROM task_events WHERE task_id = ?1 AND kind = 'worker_ended'
++                 AND json_extract(data, '$.assignment_id') = ?2
++                 AND json_extract(data, '$.worker_ended.reason') = ?3
++                 AND json_extract(data, '$.worker_ended.at') = ?4
++                 AND (?3 <> 'at_limit'
++                     OR ifnull(json_extract(data, '$.worker_ended.wait_over'), 0) = ?5)",
++            params![
++                task_id,
++                assignment,
++                enum_text(stop.reason)?,
++                stop.at,
++                stop.wait_over == Some(true)
++            ],
++            |row| row.get(0),
++        )?)
++    }
++
+     pub(crate) fn latest_task_event(&self, task_id: &str) -> Result<Option<TaskEvent>, StoreError> {
+         read_one(
+             &self.connection,
+diff --git a/crates/ade-core/src/tasks/ended.rs b/crates/ade-core/src/tasks/ended.rs
+index 5492833b6..c2a6fe9f8 100644
+--- a/crates/ade-core/src/tasks/ended.rs
++++ b/crates/ade-core/src/tasks/ended.rs
+@@ -27,6 +27,7 @@ use crate::{
+ mod again;
+ mod down;
+ mod own;
++mod press;
+ mod warn;
+ mod way_on;
+ pub(crate) use again::started_again;
+@@ -35,6 +36,7 @@ pub(crate) use own::{
+     AfterStop, after_stop, failed_try, failed_try_waits, one_try_failed, own_stop, reset_follows,
+     untold,
+ };
++pub(crate) use press::{failed_press, stood};
+ use way_on::WayOn;
+ pub(crate) use way_on::account_follows;
+ 
+@@ -736,13 +738,27 @@ pub(crate) fn show(service: &Service, store: &Store, task: &str) {
+ fn tell(
+     service: &Service,
+     store: &mut Store,
+-    mut task: TaskRecord,
++    task: TaskRecord,
+     assignments: &[TaskAssignment],
+     assignment: &TaskAssignment,
+     stop: &Stop,
+     at: Millis,
+ ) -> Result<(), TaskFault> {
+-    let mut ended = stop.record(at);
++    let ended = stop.record(at);
++    let record = (ended, stop.since, stop.overloaded);
++    tell_record(service, store, task, assignments, assignment, record, at)
++}
++
++/// The same with a record that has its own time. `overloaded` as in `Stop`.
++fn tell_record(
++    service: &Service,
++    store: &mut Store,
++    mut task: TaskRecord,
++    assignments: &[TaskAssignment],
++    assignment: &TaskAssignment,
++    (mut ended, since, overloaded): (TaskWorkerEnded, Millis, bool),
++    at: Millis,
++) -> Result<(), TaskFault> {
+     let role = match &assignment.holder {
+         TaskHolder::Role { role_id } => store.role(role_id).map_err(|_| internal())?,
+         TaskHolder::Cli { .. } => None,
+@@ -759,20 +775,21 @@ fn tell(
+         key: &task.summary.key,
+         role: role.as_ref().map_or("the worker", |role| &role.key),
+         ended: &ended,
+-        since: stop.since,
+-        overloaded: stop.overloaded,
++        since,
++        overloaded,
+         review,
+     }
+     .text();
+     // The agent has stood since the limit was told, and the windows show that time. The notice above
+     // has the time of its own to name a day by.
+-    if stop.wait_over
+-        && stop.reason == TaskWorkerEndedReason::AtLimit
++    if ended.wait_over == Some(true)
++        && ended.reason == TaskWorkerEndedReason::AtLimit
+         && let Some(limit) = &assignment.worker_ended
+-        && limit.reason == stop.reason
++        && limit.reason == ended.reason
+     {
+         ended.at.clone_from(&limit.at);
+     }
++    let reason = ended.reason;
+     let mut mutation = TaskMutation::default();
+     mutation.writes.push(TaskWrite::WorkerEnded(
+         assignment.id.clone(),
+@@ -795,7 +812,7 @@ fn tell(
+         chain::dispatcher(assignments, assignment),
+         TaskNoticeEvent::WorkerStopped,
+         &assignment.id,
+-        Some(&reason_name(stop.reason)),
++        Some(&reason_name(reason)),
+         text,
+     );
+     if let (Some(notice), Some((_, Some(subject)))) = (mutation.notices.last_mut(), review) {
+diff --git a/crates/ade-core/src/tasks/ended/press.rs b/crates/ade-core/src/tasks/ended/press.rs
+new file mode 100644
+index 000000000..f809c0749
+--- /dev/null
++++ b/crates/ade-core/src/tasks/ended/press.rs
+@@ -0,0 +1,141 @@
++//! A press that failed (tasks.md 2.4). Somebody asked for the stopped agent on another account, and
++//! it runs nowhere now. The stop from before the press is still why it is down.
++use super::*;
++use crate::supervisor::{duty, now};
++use TaskWorkerEndedReason as Reason;
++
++/// What stood on the open work of this tab's agent before the press.
++#[derive(Default)]
++pub(crate) struct Stood(Vec<(String, String, TaskWorkerEnded)>);
++
++/// Read it before the move starts anybody: each start clears the record.
++pub(crate) fn stood(store: &Store, terminal: &str) -> Stood {
++    read(store, terminal).unwrap_or_default()
++}
++
++fn read(store: &Store, terminal: &str) -> Result<Stood, TaskFault> {
++    let mut stood = Vec::new();
++    let row = store.terminal(terminal).map_err(|_| internal())?;
++    let role = store.role_id(terminal).map_err(|_| internal())?;
++    let (Some(row), Some(role)) = (row, role) else {
++        return Ok(Stood::default());
++    };
++    for id in store.task_open_for_role(&role).map_err(|_| internal())? {
++        let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
++        for one in chain::assignments(store, &task)? {
++            if held_by(&one, &role, terminal, row.generation)
++                && let Some(ended) = one.worker_ended.filter(|ended| kept(ended.reason))
++            {
++                stood.push((id.clone(), one.id, ended));
++            }
++        }
++    }
++    Ok(Stood(stood))
++}
++
++/// The stops that a start answers. After any other the agent stood at its prompt.
++const fn kept(reason: Reason) -> bool {
++    matches!(
++        reason,
++        Reason::NoAccount
++            | Reason::AtLimit
++            | Reason::LimitReset
++            | Reason::GateStop
++            | Reason::AccountRemoved
++            | Reason::Exited
++            | Reason::StoppedByPerson
++    )
++}
++
++/// The press has failed. Where the agent is down and nobody goes on with it, its work keeps the
++/// reason and the time of the stop, and whoever gave it out hears once of that stop that it stays.
++pub(crate) fn failed_press(service: &Service, store: &mut Store, terminal: &str, stood: Stood) {
++    // What was promised meanwhile follows first.
++    account_follows(service, store, terminal);
++    if stays(service, store, terminal, stood).is_err() {
++        service.trace("tasks.failed_press_record_failed");
++    }
++}
++
++fn stays(
++    service: &Service,
++    store: &mut Store,
++    terminal: &str,
++    Stood(stood): Stood,
++) -> Result<(), TaskFault> {
++    let row = store.terminal(terminal).map_err(|_| internal())?;
++    let role = store.role_id(terminal).map_err(|_| internal())?;
++    let (Some(row), Some(role)) = (row.filter(|row| row.closed_at.is_none()), role) else {
++        return Ok(());
++    };
++    let n = row.generation;
++    let tried = store.generation(terminal, n).map_err(|_| internal())?;
++    let Some(tried) = tried.filter(|tried| tried.ended_at.is_some()) else {
++        return Ok(());
++    };
++    // Whoever stopped it during the press is told of as a stop of its own.
++    let mark = store.recovery_mark(terminal, n).map_err(|_| internal())?;
++    if mark.stop.is_some() {
++        return Ok(());
++    }
++    let goes_on = duty::brings_back(store, &role, &tried).map_err(|_| internal())?;
++    for (id, assignment, before) in stood {
++        let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
++        let assignments = chain::assignments(store, &task)?;
++        let Some(assignment) = assignments
++            .iter()
++            .find(|one| one.id == assignment && held_by(one, &role, terminal, n))
++        else {
++            continue;
++        };
++        let stands = match &assignment.worker_ended {
++            Some(left) if left.reason != before.reason || left.goes_on == Some(true) => continue,
++            Some(left) => left.clone(),
++            None => before,
++        };
++        let mut overloaded = false;
++        let mut ended = TaskWorkerEnded {
++            goes_on: goes_on.then_some(true),
++            ..stands
++        };
++        match ended.reason {
++            Reason::NoAccount => {
++                let block = store.active_move_block(terminal).map_err(|_| internal())?;
++                let way =
++                    WayOn::of(store, &role, terminal, block.as_ref()).map_err(|_| internal())?;
++                overloaded = way.overloaded;
++                ended.until = way.until;
++                ended.goes_on = way.goes_on.then_some(true);
++                ended.wait_over = way.wait_over.then_some(true);
++                ended.unanswered = way.unanswered;
++            }
++            // A limit keeps its reset: the notice after it is told from the record.
++            Reason::AtLimit | Reason::LimitReset => {}
++            _ => {
++                let ahead = |until: &Timestamp| millis(until).is_ok_and(|until| until > now());
++                ended.until = ended.until.filter(ahead);
++            }
++        }
++        let told = store
++            .times_told(&id, &assignment.id, &ended)
++            .map_err(|_| internal())?;
++        // The person knows of a stop of their own, and it is told once.
++        let own = ended.reason == Reason::StoppedByPerson;
++        if own || ended.goes_on == Some(true) || told > 1 {
++            write(service, store, &task, assignment, Some(ended))?;
++            continue;
++        }
++        let at = now().max(millis(&task.summary.updated_at).map_err(|_| internal())?);
++        let since = millis(&ended.at).map_err(|_| internal())?;
++        tell_record(
++            service,
++            store,
++            task,
++            &assignments,
++            assignment,
++            (ended, since, overloaded),
++            at,
++        )?;
++    }
++    Ok(())
++}
+diff --git a/crates/ade-core/src/tasks/ended/way_on.rs b/crates/ade-core/src/tasks/ended/way_on.rs
+index 21d1799d1..cb3caaeaf 100644
+--- a/crates/ade-core/src/tasks/ended/way_on.rs
++++ b/crates/ade-core/src/tasks/ended/way_on.rs
+@@ -210,6 +210,11 @@ fn follow_account(service: &Service, store: &mut Store, terminal: &str) -> Resul
+             unanswered: way.unanswered,
+             ..previous.clone()
+         };
++        // Nobody is told that the agent stays down while a move has it. A move that fails looks again.
++        let ends = previous.goes_on == Some(true) && ended.goes_on.is_none();
++        if ends && service.pty.moves(terminal) {
++            continue;
++        }
+         if ended != *previous {
+             write(service, store, &task, assignment, Some(ended))?;
+         }
+diff --git a/docs/contracts/accounts.md b/docs/contracts/accounts.md
+index 4c62eb6f8..7aab13df1 100644
+--- a/docs/contracts/accounts.md
++++ b/docs/contracts/accounts.md
+@@ -817,7 +817,7 @@ A move chooses as if every account were `slowed`, also where a person set `full`
+ 
+ A role that ADE has stopped waits for that time. Where the project moves its agents, such a skip with a known `until` alone makes an `AccountMoveBlocked` record, with the evidence signal `slowed` when no limit prompt caused it. At `until` the core tries the move once more, in the way and with the ends of an overload ([pick.md](pick.md#an-overloaded-model)), also after a restart. The try chooses anew, so a client that a person chose for the role stays (pick.md, "The client a person chose"). Other agents use that account too, and each use can move the end of its reserve on a little. After a try, no `until` of a kept reserve in that record is therefore earlier than 15 minutes later, the interval at which a recovery looks at a dated wait (`DATED_RECHECK_MS`). When a try finds the account whose reserve has ended without a reading, as where its client gives no new numbers, the skip gets the reason `reading_unknown` with `until` 15 minutes later, and the core tries again then. An account whose time was never known gets no try.
+ 
+-**A client that does not say who is signed in (ADE-969).** An account can be left out of the move after a stop only because its client said nothing: when it was asked who is signed in, or when an old reading had to be renewed first. Its skip has the reason `reading_unknown` and `unanswered`, with the client and the time of its first silence, and alone makes a record as a kept reserve does. The core asks again 1, 6, 21, 36, 51 and 60 minutes after that first silence, each time with a whole try, and an answer that allows the start starts the agent. When the last question has passed and nothing else in the record brings a try, the wait ends: a new record with a new `block_id` has the skip without `until`, `AccountMoveBlocked` is published, the person gets one notice and whoever gave out the work one letter, and nobody asks any more. The next time is written into the record before a question is put, so a restart of the core neither loses the wait nor asks more often. A core that was closed at the time of a question asks once when it runs again; one that comes back after the hour asks nothing and ends the wait at once. Where the end of another account's reserve or overload has come by the same look, the whole try for that one goes first, which can put the question once more, and the wait ends with it if it finds nobody. The wait also ends, without a notice, when a person stops the agent, when the project stops moving its agents or its plan no longer has the account, and when the recovery of the role is switched on, which asks by itself. A start, a move by a person and a finished move clear the record as always. A core or a window that does not know `unanswered` sees an account without a reading and with the time of the next try.
++**A client that does not say who is signed in (ADE-969).** An account can be left out of the move after a stop only because its client said nothing: when it was asked who is signed in, or when an old reading had to be renewed first. Its skip has the reason `reading_unknown` and `unanswered`, with the client and the time of its first silence, and alone makes a record as a kept reserve does. The core asks again 1, 6, 21, 36, 51 and 60 minutes after that first silence, each time with a whole try, and an answer that allows the start starts the agent. When the last question has passed and nothing else in the record brings a try, the wait ends: a new record with a new `block_id` has the skip without `until`, `AccountMoveBlocked` is published, the person gets one notice and whoever gave out the work one letter, and nobody asks any more. The next time is written into the record before a question is put, so a restart of the core neither loses the wait nor asks more often. While a try or a move of the agent is under way, nobody else is asked for it and no end is written or told, however long it takes, as where the computer sleeps meanwhile; what stands when it is over is looked at then. A core that was closed at the time of a question asks once when it runs again; one that comes back after the hour asks nothing and ends the wait at once. Where the end of another account's reserve or overload has come by the same look, the whole try for that one goes first, which can put the question once more, and the wait ends with it if it finds nobody. The wait also ends, without a notice, when a person stops the agent, when the project stops moving its agents or its plan no longer has the account, and when the recovery of the role is switched on, which asks by itself. A start, a move by a person and a finished move clear the record as always. A core or a window that does not know `unanswered` sees an account without a reading and with the time of the next try.
+ 
+ In some places Claude Code gets no question about the limits (4.4): on Windows, and on every system in a folder with an organisation's settings, on a plan of an organisation for as long as no session has told its numbers, and with a version older than 2.1.318. There every start that nobody pressed asks who is signed in beside a client that is only introduced (1.5, rule 11), right before the start: ADE's own automatic move of a session that stands at its limit, a new session that ADE begins by itself and the recovery alike. So a key with which a person has signed the account in outside ADE starts nobody there (ADE-967), and when nobody answers, the start waits.
+ 
+diff --git a/docs/contracts/past-sessions.md b/docs/contracts/past-sessions.md
+index 56fa28fbf..7e73a2732 100644
+--- a/docs/contracts/past-sessions.md
++++ b/docs/contracts/past-sessions.md
+@@ -59,7 +59,9 @@ an expected id only. The adapter still verifies the launched generation by
+ Both paths are owner/phone only. Omit the target to stay in the source home
+ even when the plan recommends another. No history moves in that case.
+ An explicit change uses [accounts section 5.5](accounts.md#55-history-per-client-what-a-move-carries-and-the-sharing-research).
+-Claude Code copies one file and verifies the copy after the start gates pass and before launch. Codex and
++Claude Code copies one file beside its place and verifies the copy before the
++start takes the store. After the start gates pass, the copy is put in its place, unless either
++file has changed since: that start is refused, and the next one copies anew. Codex and
+ Qwen require shared history on both ends. The form offers no move from a
+ plain Codex or Qwen home and explains that the session can continue only
+ on the account that holds its history. A failed start never deletes history.
+@@ -74,6 +76,7 @@ picker, use the error code and `details.reason` unless the table names
+ | --- | --- | --- |
+ | `permission_denied` | `owner_only` | Only the owner and paired phone can list or start past sessions. |
+ | `not_resumable` | `missing` | The selected copy, checkout or session is no longer available or uniquely identifiable. Refresh the list. |
++| `not_resumable` | `changed` | Somebody went on with the conversation, in the source or on the target, while a start on another account was copying it. Nothing is started or replaced. Start again. |
+ | `not_resumable` | `lease_held` | An ADE terminal holds the session or an earlier process may still be running. `details.terminal` names a plain terminal that has it open ([adapters I4](adapters.md#12-invariants-no-dead-tabs)). |
+ | `not_resumable` | `outside_authority` | An outside launcher owns recovery for this session. |
+ | `move_not_supported` | `plain_home` | Codex or Qwen history is unavailable on the other account. Continue on the source. |
+diff --git a/docs/contracts/tasks.md b/docs/contracts/tasks.md
+index 126a4fe4e..23fc9c3a0 100644
+--- a/docs/contracts/tasks.md
++++ b/docs/contracts/tasks.md
+@@ -287,7 +287,7 @@ A person's stop is told to the dispatcher once, as `stopped_by_person`: `The per
+ 
+ At the vendor's limit with no account left for it, the core stops the agent itself (accounts.md 4.4 and 5.2), and nobody looks at a stopped agent again. `no_account` is therefore told as the core finds that out, and it has no `wait` where the stopped tab keeps none.
+ 
+-The same holds for every stop that ADE makes itself at the end of a turn (accounts.md 4.4). Where the project lets ADE move its agents, ADE first looks for another account, and an agent that runs again was never stopped for the lead: nothing is told. When it finds none, or may not look, `gate_stop`, `account_removed` or `at_limit` is told, with the time of the end. `no_account` stays the reason where the vendor's limit is reached and no account is left, or where a hold, an overloaded model or, until a known time, a kept reserve keeps the others away. When ADE's move after such a stop leaves no agent running (no account takes it, or its client does not start or never shows its session), the reason of that stop stays, with its evidence, `gate` and `until`; `goes_on` and any promise are set only where a recovery of ADE's own will bring this agent back. When a move that no such stop came before loses the agent, such as one on the way back, the reason is `exited`. A core that ends before it has told such a stop tells it at the next start-up. That includes a move of ADE's own that the end of the core cut after the stop of the agent and before its start: it has failed, and nothing brings the agent back. An ended turn that was not yet told is not told after such a stop, which says more; one that was told stays a stop of its own (rule 1).
++The same holds for every stop that ADE makes itself at the end of a turn (accounts.md 4.4). Where the project lets ADE move its agents, ADE first looks for another account, and an agent that runs again was never stopped for the lead: nothing is told. When it finds none, or may not look, `gate_stop`, `account_removed` or `at_limit` is told, with the time of the end. `no_account` stays the reason where the vendor's limit is reached and no account is left, or where a hold, an overloaded model or, until a known time, a kept reserve keeps the others away. When ADE's move after such a stop leaves no agent running (no account takes it, or its client does not start or never shows its session), the reason of that stop stays, with its evidence, `gate` and `until`; `goes_on` and any promise are set only where a recovery of ADE's own will bring this agent back. The same holds for a move that somebody asked for, a person's start on another account for example: when it leaves no agent running, the record of the stop from before it stands again with its `at`, and the dispatcher gets one more notice of that stop, also after several such presses. A person's own stop comes back without a notice. When a move that no such stop came before loses the agent, such as one on the way back, the reason is `exited`. A core that ends before it has told such a stop tells it at the next start-up. That includes a move of ADE's own that the end of the core cut after the stop of the agent and before its start: it has failed, and nothing brings the agent back. An ended turn that was not yet told is not told after such a stop, which says more; one that was told stays a stop of its own (rule 1).
+ 
+ An orderly stop of the core, for an update for example, ends every agent that runs. The next start-up tells it, after the recovery has settled its episodes: `exited`, with `goes_on` where a recovery is open for the agent, that of an integrated duty included. It knows such an agent by the intent that the stop left (`recovery_drains`, recovery.md), and removes the intents only afterwards. A start that ends in between therefore loses nothing, and the next one tells nobody twice. What stands on the work already still counts. After `turn_ended`, `turn_failed`, `signed_out` and `refused` nothing is told, since that turn was over. `at_limit` and `no_account` stay, and `goes_on` follows. `exited` is told when `no_account` said that the agent goes on and nobody goes on with it now, and when nobody goes on with an agent that ended at a limit without a known reset, since no time comes at which it would be told. Any other wait of the tab ended with the process, so `exited` is told after it. The person gets no notice for each of these agents. A window that the person closes is their own stop: it leaves no intent, and nobody is told.
+ 
+diff --git a/ui/src/core/conversation-open.test.ts b/ui/src/core/conversation-open.test.ts
+index 0cdd4ca6e..f5c0ad5d2 100644
+--- a/ui/src/core/conversation-open.test.ts
++++ b/ui/src/core/conversation-open.test.ts
+@@ -23,6 +23,8 @@ const texts = {
+   ru: {
+     open: "Этот разговор открыт в терминале «Codex · 3». Завершите его там, потом продолжите здесь.",
+     held: "Эту сессию сейчас нельзя продолжить",
++    changed:
++      "Разговор изменился, пока adehq его копировал. Запустите ещё раз. Если он открыт где-то ещё, сначала остановите его там.",
+     tooOld:
+       "Сессия не продолжена: версия Antigravity слишком старая или не определена. Обновите Antigravity и начните новую сессию.",
+     waiting: "Ждёт, пока разговор не завершат в терминале проекта",
+@@ -34,6 +36,8 @@ const texts = {
+   en: {
+     open: "This conversation is open in the terminal “Codex · 3”. End it there, then continue here.",
+     held: "This session cannot be resumed right now",
++    changed:
++      "The conversation changed while adehq was copying it. Start it again. If it is open somewhere else, stop it there first.",
+     tooOld:
+       "The session was not resumed: the Antigravity version is too old or unknown. Update Antigravity and start a new session.",
+     waiting: "Waiting until the conversation ends in the project terminal",
+@@ -66,6 +70,21 @@ describe.each(["ru", "en"] as const)(
+       expect(describeError(refused).text).toBe(line);
+     });
+ 
++    // ADE-1024: the words stand also where a screen of moves has words of its own.
++    test("the refusal of a conversation that changed while it was copied", async () => {
++      const { CoreError, describeError } = await load(lang);
++      const { moveErrorText } = await import("./moves");
++      const refused = new CoreError({
++        code: "not_resumable",
++        message: "The core's words",
++        retryable: false,
++        admitted: false,
++        details: { reason: "changed" },
++      });
++      for (const texts of [undefined, moveErrorText])
++        expect(describeError(refused, false, texts).text).toBe(words.changed);
++    });
++
+     // ADE-644: the client is older than the versions that can resume the session.
+     test.each([
+       ["antigravity", words.tooOld],
+diff --git a/ui/src/core/errors.ts b/ui/src/core/errors.ts
+index 8b53e36b7..2e57155d1 100644
+--- a/ui/src/core/errors.ts
++++ b/ui/src/core/errors.ts
+@@ -101,6 +101,15 @@ function clientName(client: unknown): string | undefined {
+   return Object.entries(clientNames).find(([key]) => key === client)?.[1];
+ }
+ 
++/** Somebody went on with the conversation while a start copied it (past-sessions.md). */
++const conversationChanged = (
++  code: string,
++  details: Record<string, unknown>,
++): string | undefined =>
++  code === "not_resumable" && details.reason === "changed"
++    ? text.conversationChanged
++    : undefined;
++
+ /** What about the client keeps a session from its resume (adapters.md 4.1, 4.4, 4.5). */
+ function clientRefusalText(
+   details: Record<string, unknown>,
+@@ -204,6 +213,7 @@ export function reasonText(
+     unusableText(code, details) ??
+     openCodeModelText(details) ??
+     conversationOpenText(details) ??
++    conversationChanged(code, details) ??
+     clientRefusalText(details) ??
+     antigravityRouteText(details) ??
+     (details.what === "permission_profile_blocked"
+diff --git a/ui/src/i18n/en.ts b/ui/src/i18n/en.ts
+index a6a638666..09c8870a2 100644
+--- a/ui/src/i18n/en.ts
++++ b/ui/src/i18n/en.ts
+@@ -1048,6 +1048,8 @@ export const en = {
+     /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
+     conversationOpen: (terminal: string) =>
+       `This conversation is open in the terminal “${terminal}”. End it there, then continue here.`,
++    /** Without the last sentence a person whose conversation is at work would press in circles. */
++    conversationChanged: `The conversation changed while ${appName} was copying it. Start it again. If it is open somewhere else, stop it there first.`,
+     /** An older Antigravity takes the person's own settings, which lead off the subscription. */
+     antigravityRoute: {
+       provider: (version: string) =>
+diff --git a/ui/src/i18n/ru.ts b/ui/src/i18n/ru.ts
+index 9ef43151d..476511fd9 100644
+--- a/ui/src/i18n/ru.ts
++++ b/ui/src/i18n/ru.ts
+@@ -1048,6 +1048,8 @@ export const ru: typeof en = {
+     /** A saved conversation goes on in one place only; the terminal is named as its tab is. */
+     conversationOpen: (terminal: string) =>
+       `Этот разговор открыт в терминале «${terminal}». Завершите его там, потом продолжите здесь.`,
++    /** Without the last sentence a person whose conversation is at work would press in circles. */
++    conversationChanged: `Разговор изменился, пока ${appName} его копировал. Запустите ещё раз. Если он открыт где-то ещё, сначала остановите его там.`,
+     /** An older Antigravity takes the person's own settings, which lead off the subscription. */
+     antigravityRoute: {
+       provider: (version: string) =>
