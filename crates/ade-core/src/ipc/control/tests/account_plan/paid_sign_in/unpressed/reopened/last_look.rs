@@ -102,7 +102,10 @@ impl Case {
             (state == "at_limit").then_some(())
         };
         if self.own.client == AccountClient::Codex {
-            // Codex's own record of a turn that ended at the limit, and numbers that agree with it.
+            // The numbers come first. The core asks about an agent at its limit within a second, and
+            // the service shows room: with older numbers its answer would replace the full window.
+            self.own.reading(&self.core, 100, now() + HOUR);
+            // Codex's own record of a turn that ended at the limit, which agrees with them.
             let name = format!("rollout-2026-12-18T00-00-00-{}.jsonl", role.launch.session);
             let path = self.own.home.join("sessions/2026/12/18").join(name);
             let limit =
@@ -114,7 +117,9 @@ impl Case {
                 std::io::Write::write_all(&mut record, format!("{row}\n").as_bytes()).unwrap();
             }
             wait("Codex at its limit", at_limit).await;
-            self.own.reading(&self.core, 100, now() + HOUR);
+            let service = self.core.service();
+            let look = move || service.pty.look_at_limits(&service);
+            tokio::task::spawn_blocking(look).await.unwrap();
             return;
         }
         let failure = json!({"hook_event_name": "StopFailure", "error": "rate_limit",
