@@ -591,6 +591,10 @@ async fn an_outcome_after_a_dismissal_loses_no_agent_that_still_waits() {
     held.is_shown_as(&mut owner, WAITS[1]).await;
     assert_eq!(free.shown(&mut owner).await.as_deref(), Some("continued"));
     case.nobody_launched();
+    // All is asserted. The client beside an introduced one is not cut off there, and would hold the end.
+    if ade_platform::host_os() == ade_platform::HostOs::Windows {
+        let _ = fs::remove_file(case.own.home.join(HANGS));
+    }
 }
 
 /// Event: one of two agents is back at once, and the client of the other one hangs for a while. The
