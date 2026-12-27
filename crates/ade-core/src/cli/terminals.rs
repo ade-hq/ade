@@ -1,5 +1,6 @@
 use std::{process::ExitCode, time::Duration};
 
+use chrono::{FixedOffset, Local, TimeZone};
 use serde_json::Value;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
@@ -150,7 +151,10 @@ pub(super) async fn wait(
                         .filter(|tab| tab["agent_state"] == "at_limit")
                         .and_then(|tab| tab["limit"]["resets_at"].as_str())
                 {
-                    println!("  Limit resets at {reset}");
+                    println!(
+                        "  {}",
+                        limit_reset_line(result["as_of"].as_str(), Some(reset), &Local)
+                    );
                 }
             }
         }
@@ -158,6 +162,14 @@ pub(super) async fn wait(
         println!("No watched condition was met before the deadline.");
     }
     Ok(ExitCode::from(if met { 0 } else { 4 }))
+}
+
+fn limit_reset_line(
+    _as_of: Option<&str>,
+    reset: Option<&str>,
+    _zone: &impl TimeZone<Offset = FixedOffset>,
+) -> String {
+    reset.map_or_else(String::new, |reset| format!("Limit resets at {reset}"))
 }
 
 fn has_event(result: &Value) -> bool {
@@ -217,6 +229,50 @@ pub(super) fn reconnectable(error: &Failure) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const AS_OF: Option<&str> = Some("2026-12-27T20:00:00Z");
+
+    fn plus_seven() -> FixedOffset {
+        FixedOffset::east_opt(7 * 60 * 60).unwrap()
+    }
+
+    #[test]
+    fn limit_reset_line_past_and_equal() {
+        let zone = plus_seven();
+        assert_eq!(
+            limit_reset_line(AS_OF, Some("2026-12-27T19:59:00Z"), &zone),
+            format!("The limit reset time has passed (02:59:00 {zone})")
+        );
+        assert_eq!(
+            limit_reset_line(AS_OF, Some("2026-12-27T20:00:00Z"), &zone),
+            format!("The limit reset time has passed (03:00:00 {zone})")
+        );
+    }
+
+    #[test]
+    fn limit_reset_line_future_today_and_other_dates() {
+        let zone = plus_seven();
+        assert_eq!(
+            limit_reset_line(AS_OF, Some("2026-12-27T23:00:00Z"), &zone),
+            format!("Limit resets at 06:00:00 {zone}")
+        );
+        assert_eq!(
+            limit_reset_line(AS_OF, Some("2026-12-28T17:15:00Z"), &zone),
+            format!("Limit resets at 2026-12-29 00:15:00 {zone}")
+        );
+        assert_eq!(
+            limit_reset_line(AS_OF, Some("2026-12-27T16:59:00Z"), &zone),
+            format!("The limit reset time has passed (2026-12-27 23:59:00 {zone})")
+        );
+    }
+
+    #[test]
+    fn limit_reset_line_unknown() {
+        assert_eq!(
+            limit_reset_line(AS_OF, None, &plus_seven()),
+            "The limit reset time is unknown"
+        );
+    }
 
     #[test]
     fn wait_parses_conditions_and_normalizes_after() {

@@ -1,0 +1,172 @@
+import { expect, test, type Page } from "@playwright/test";
+import type { Common_Terminal } from "../src/ipc/wire.generated";
+import {
+  addControlCore,
+  agentTerminal,
+  leadRole,
+  nightAccount,
+  publishTerminal,
+  singleId,
+  teamId,
+  terminals,
+  workerTerminal,
+} from "./support/control-core";
+import { shot } from "./support/core-build";
+import { nothingWaits } from "./support/waiting-core";
+
+const copy = {
+  ru: {
+    two: "Агенты ждут: 2",
+    three: "Агенты ждут: 3",
+    list: "Лимит Claude Code исчерпан, время сброса неизвестно. Письма ждут, adehq проверяет сам. Можно продолжить и раньше, во вкладке агента.",
+    manualList:
+      "Лимит Claude Code исчерпан, время сброса неизвестно. Письма ждут. Продолжите сами, во вкладке агента.",
+    tab: "Когда сбросится лимит Claude Code, неизвестно. Письма ждут, adehq проверяет сам.",
+    manualTab:
+      "Когда сбросится лимит Claude Code, неизвестно. Письма ждут, продолжите сами.",
+  },
+  en: {
+    two: "Agents waiting: 2",
+    three: "Agents waiting: 3",
+    list: "The Claude Code limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also go on earlier, in the agent's tab.",
+    manualList:
+      "The Claude Code limit is used up and its reset time is unknown. Letters are waiting. Go on yourself, in the agent's tab.",
+    tab: "It is unknown when the Claude Code limit resets. Letters are waiting, and adehq keeps checking.",
+    manualTab:
+      "It is unknown when the Claude Code limit resets. Letters are waiting; go on yourself.",
+  },
+} as const;
+
+const worker = terminals.find(({ id }) => id === workerTerminal)!;
+const solo = terminals.find(({ id }) => id === agentTerminal)!;
+const otherWorker = "01a254bc-f780-7002-8002-5eed00000108";
+const otherAccount = "01a254bc-f780-7002-8002-5eed00000109";
+
+function waiting(terminal: Common_Terminal, since: string): Common_Terminal {
+  return {
+    ...terminal,
+    unread_mail: true,
+    unread_mail_count: 1,
+    agent: { ...terminal.agent!, state: "at_limit", state_since: since },
+    waits: { reason: "limit", id: "limit_undated:1:1000", since },
+  };
+}
+
+function manual(terminal: Common_Terminal): Common_Terminal {
+  return {
+    ...terminal,
+    waits: { ...terminal.waits!, id: "limit_undated:manual:1:1000" },
+  };
+}
+
+async function open(
+  page: Page,
+  width: number,
+  language: keyof typeof copy,
+  rows: Common_Terminal[],
+  url: string,
+) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+  const setup = nothingWaits();
+  setup.waiting.terminals = rows;
+  await addControlCore(page, {
+    available: true,
+    sessions: [],
+    consents: [],
+    ...setup,
+  });
+  await page.addInitScript(
+    (value) => localStorage.setItem("ade.ui.language.v1", value),
+    language,
+  );
+  await page.goto(url);
+  await expect(page.locator("[data-ui-ready]")).toBeVisible();
+}
+
+for (const width of [390, 1200] as const) {
+  for (const language of ["ru", "en"] as const) {
+    const words = copy[language];
+    test(`ADE-1081 project groups undated limits at ${width} ${language}`, async ({
+      page,
+    }, info) => {
+      const earlier = new Date(Date.now() - 120_000).toISOString();
+      const later = new Date(Date.now() - 60_000).toISOString();
+      const first = waiting(worker, earlier);
+      const second = waiting(
+        {
+          ...worker,
+          id: otherWorker,
+          title: "Lead",
+          agent: { ...worker.agent!, role_id: leadRole },
+        },
+        later,
+      );
+      const separate = waiting(
+        {
+          ...worker,
+          id: otherAccount,
+          title: "Reviewer",
+          accounts: worker.accounts!.map((account) => ({
+            ...account,
+            account_id: nightAccount,
+          })),
+        },
+        later,
+      );
+      await open(
+        page,
+        width,
+        language,
+        [second, separate, first, waiting(solo, later)],
+        "/?section=overview",
+      );
+      await expect(page.getByText(words.three, { exact: true })).toBeVisible();
+
+      await page.goto(`/?project=${teamId}&tab=overview`);
+      const card = page.locator("section.ov-waiting:visible");
+      const rows = card.locator(".ov-agent-wait");
+      await expect(rows).toHaveCount(2);
+      await expect(card.locator(".ov-head .count")).toHaveText("2");
+      const group = rows.filter({ hasText: words.two });
+      await expect(group.getByText(words.two, { exact: true })).toBeVisible();
+      await expect(group.getByText(words.list, { exact: true })).toBeVisible();
+      await expect(rows.filter({ hasText: "Reviewer" })).toHaveCount(1);
+
+      if (language === "ru" && width === 390)
+        await shot(page, {
+          path: info.outputPath("ade-1081-project-ru-390.png"),
+          animations: "disabled",
+        });
+
+      await publishTerminal(page, manual(first));
+      await publishTerminal(page, manual(second));
+      await expect(
+        group.getByText(words.manualList, { exact: true }),
+      ).toBeVisible();
+      await group.click();
+      await expect(
+        page.locator('.terminal-tab[aria-selected="true"]'),
+      ).toHaveAttribute("data-terminal", workerTerminal);
+    });
+
+    test(`ADE-1081 single agent gives the tab advice at ${width} ${language}`, async ({
+      page,
+    }, info) => {
+      const atLimit = waiting(solo, new Date().toISOString());
+      await open(page, width, language, [atLimit], `/?project=${singleId}`);
+      const card = page.locator("section.ov-agent-waiting:visible");
+      await expect(card.getByText(words.tab, { exact: true })).toBeVisible();
+
+      if (language === "ru" && width === 390)
+        await shot(page, {
+          path: info.outputPath("ade-1081-agent-ru-390.png"),
+          animations: "disabled",
+        });
+
+      await publishTerminal(page, manual(atLimit));
+      await expect(
+        card.getByText(words.manualTab, { exact: true }),
+      ).toBeVisible();
+    });
+  }
+}
