@@ -1031,7 +1031,9 @@ impl Service {
             .transpose()?;
         if receipt.is_some() || !matches!(caller, Caller::Owner) {
             let store = self.store_handle().ok_or_else(internal)?;
-            if let Some(receipt) = &receipt {
+            if let Some(receipt) = &receipt
+                && !crate::wire::account_keys::accepts_key(op)
+            {
                 let replay = receipt.check(&*store.lock().expect("store poisoned"));
                 if let Some(replay) = self.trace_control_refusal(principal, op, replay)? {
                     return Ok(Execution::Reply(replay));

@@ -1093,6 +1093,55 @@ fn an_openai_key_shows_its_organization_and_cannot_start_without_a_limit() {
 }
 
 #[test]
+fn replay_of_a_saved_operation_requires_the_same_key() {
+    let root = tempfile::tempdir().unwrap();
+    let first = synthetic_key();
+    let second = synthetic_key();
+    let vendor = Vendor::openai(vec![(&first, 200), (&second, 200)]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+
+    let add = Uuid::now_v7();
+    let added = write(
+        &core,
+        &mut *stream,
+        "account.key_add",
+        add,
+        json!({"client": "codex", "key": first}),
+    );
+    assert_eq!(added["ok"], true);
+    let id = &added["result"]["account"]["id"];
+    let replace = Uuid::now_v7();
+    for (op, operation, saved_args, other_args) in [
+        (
+            "account.key_add",
+            add,
+            json!({"client": "codex", "key": first}),
+            json!({"client": "codex", "key": second}),
+        ),
+        (
+            "account.key_replace",
+            replace,
+            json!({"account_id": id, "key": second}),
+            json!({"account_id": id, "key": first}),
+        ),
+    ] {
+        let saved = write(&core, &mut *stream, op, operation, saved_args.clone());
+        assert_eq!(saved["result"]["account"]["id"], *id);
+        let refused = write(&core, &mut *stream, op, operation, other_args);
+        assert_eq!(refused["error"]["code"], "op_id_conflict");
+        assert_eq!(refused["error"]["details"]["reason"], "key_replay_changed");
+        let reply = refused.to_string();
+        assert!(!reply.contains(&first) && !reply.contains(&second));
+        let same = write(&core, &mut *stream, op, operation, saved_args);
+        assert_eq!(same["result"], saved["result"]);
+    }
+    let listed = core.request(&mut *stream, 3, "account.list", json!({"client": "codex"}));
+    assert_eq!(listed["result"]["accounts"].as_array().unwrap().len(), 1);
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
+#[test]
 fn adding_the_first_key_account_does_not_make_it_the_default() {
     let root = tempfile::tempdir().unwrap();
     let key = synthetic_key();

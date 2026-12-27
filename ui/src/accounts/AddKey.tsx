@@ -161,6 +161,12 @@ export function AddKey(props: {
       if (closed) return;
       if (cause instanceof CoreError) {
         const reason = cause.payload.details.reason;
+        if (reason === "key_replay_changed") {
+          clearInput();
+          props.onChanged();
+          setFailure("interrupted");
+          return;
+        }
         setLastStoreLocked(reason === "store_locked");
         setFailure(typeof reason === "string" ? reason : "interrupted");
       } else {

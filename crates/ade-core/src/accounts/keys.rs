@@ -5,6 +5,7 @@ use std::{collections::HashMap, sync::Mutex};
 use ade_platform::{Interaction, SecretValue};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use super::{
@@ -286,10 +287,11 @@ impl Service {
             .lock()
             .expect("key mutation lock");
         let handle = self.store_handle().ok_or_else(internal)?;
-        if let Some(replayed) = receipt.check(&*handle.lock().expect("store poisoned"))? {
-            return Ok(replayed);
-        }
         let secret = args.key.value();
+        let replay = receipt.check(&*handle.lock().expect("store poisoned"))?;
+        if let Some(result) = replay {
+            return self.replay_key_result(&handle, receipt, result, secret);
+        }
         let label = args.label.clone().unwrap_or_else(|| match args.client {
             AccountClient::ClaudeCode => "Anthropic API".into(),
             _ => "OpenAI API".into(),
@@ -304,16 +306,17 @@ impl Service {
         let id = Uuid::now_v7().to_string();
         let receipt = scoped(receipt, &id);
         let progress = progress();
-        {
+        let replay = {
             let mut store = handle.lock().expect("store poisoned");
             let _pass = self
                 .lan
                 .fence
                 .pass(principal)
                 .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
-            if let Some(replayed) = receipt.admit(&mut store, &progress, &[])? {
-                return Ok(replayed);
-            }
+            receipt.admit(&mut store, &progress, &[])?
+        };
+        if let Some(result) = replay {
+            return self.replay_key_result(&handle, &receipt, result, secret);
         }
 
         let dir = self
@@ -471,10 +474,14 @@ impl Service {
         let handle = self.store_handle().ok_or_else(internal)?;
         let id = &args.account_id;
         let receipt = scoped(receipt, id);
+        let secret = args.key.value();
         let row = {
             let store = handle.lock().expect("store poisoned");
             match receipt.check(&*store) {
-                Ok(Some(replayed)) => return Ok(replayed),
+                Ok(Some(result)) => {
+                    drop(store);
+                    return self.replay_key_result(&handle, &receipt, result, secret);
+                }
                 Ok(None) => {}
                 Err(failure) if failure.code == ErrorCode::OpInProgress => {
                     let pending = store
@@ -482,6 +489,7 @@ impl Service {
                         .map_err(store_error)?;
                     if let Some(pending) = pending.filter(is_key_retirement) {
                         drop(store);
+                        self.verify_key_replay(&handle, &receipt, id, secret)?;
                         return self.finish_key_retirement(&handle, &pending, Interaction::Allowed);
                     }
                     return Err(failure);
@@ -507,7 +515,6 @@ impl Service {
                 },
             )
         })?;
-        let secret = args.key.value();
         let CheckedModels { payer_ref, models } =
             self.check_submitted_models(row.account.client, secret)?;
         // The old entry stays selected until the account row and receipt commit together.
@@ -515,16 +522,17 @@ impl Service {
         let slot_id = receipt.request.op_id;
         let slot = self.account_key_slot(id, slot_id);
         let progress = progress();
-        {
+        let replay = {
             let mut store = handle.lock().expect("store poisoned");
             let _pass = self
                 .lan
                 .fence
                 .pass(principal)
                 .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
-            if let Some(replayed) = receipt.admit(&mut store, &progress, &[])? {
-                return Ok(replayed);
-            }
+            receipt.admit(&mut store, &progress, &[])?
+        };
+        if let Some(result) = replay {
+            return self.replay_key_result(&handle, &receipt, result, secret);
         }
         if let Err(failure) = slot.write(&row.account.label, secret, Interaction::Allowed) {
             let mut store = handle.lock().expect("store poisoned");
@@ -579,6 +587,61 @@ impl Service {
             self.retry_key_retirement(receipt.request.op_id);
         }
         result
+    }
+
+    fn replay_key_result(
+        &self,
+        handle: &Mutex<Store>,
+        receipt: &Receipt,
+        result: JsonObject,
+        submitted: &SecretValue,
+    ) -> Result<JsonObject> {
+        let id = result
+            .get("account")
+            .and_then(|account| account.get("id"))
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(internal)?;
+        self.verify_key_replay(handle, receipt, id, submitted)?;
+        Ok(result)
+    }
+
+    fn verify_key_replay(
+        &self,
+        handle: &Mutex<Store>,
+        receipt: &Receipt,
+        id: &str,
+        submitted: &SecretValue,
+    ) -> Result<()> {
+        let conflict = || {
+            error(
+                ErrorCode::OpIdConflict,
+                "The submitted key does not match the key saved by this operation",
+                false,
+                json!({"op": receipt.request.op, "reason": "key_replay_changed"}),
+            )
+        };
+        let row = handle
+            .lock()
+            .expect("store poisoned")
+            .account(id)
+            .map_err(store_error)?;
+        let slot = receipt.request.op_id;
+        if row.and_then(|row| row.account.key).and_then(|key| key.slot) != Some(slot) {
+            return Err(conflict());
+        }
+        let saved = self
+            .account_key_slot(id, slot)
+            .read(Interaction::Allowed)
+            .map_err(store_failure)?;
+        let _pass = self
+            .lan
+            .fence
+            .pass(&receipt.request.principal)
+            .map_err(|_| crate::ipc::Fault::CapabilityRevoked.into_error())?;
+        if !saved.is_some_and(|saved| bool::from(saved.expose().ct_eq(submitted.expose()))) {
+            return Err(conflict());
+        }
+        Ok(())
     }
 
     pub(crate) fn account_key_remove(
