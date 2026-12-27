@@ -706,7 +706,7 @@ async fn a_restored_limit_without_a_plan_cannot_be_confirmed() {
         .unwrap();
         db.execute(
             "INSERT INTO window_restore_limits (terminal_id, generation, resets_at) VALUES (?1, ?2, ?3)",
-            params![worker.terminal["id"].as_str(), worker.terminal["generation"].as_u64(), timestamp(reset)],
+            params![worker.terminal["id"].as_str(), worker.terminal["generation"].as_i64(), timestamp(reset)],
         ).unwrap();
     });
     let mut args = resume_worker(&worker);
@@ -932,7 +932,7 @@ async fn a_question_started_before_a_vendor_stop_cannot_release_it() {
 
     of_an_organisation(&pair.second, true);
     five_hour(&core, &pair.second, (100, far_reset()), now());
-    let role = worker.started["role"]["id"].as_str().unwrap();
+    let role = worker.started["role"]["id"].as_str().unwrap().to_owned();
     recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
 
     let sample = now() - MINUTE;
@@ -983,7 +983,7 @@ async fn a_question_started_before_a_vendor_stop_cannot_release_it() {
 
     crate::supervisor::duty::tick(&service);
     let episode = wait("recovery has evaluated the stopped worker", || {
-        let episode = store.lock().unwrap().open_episode(role).unwrap()?;
+        let episode = store.lock().unwrap().open_episode(&role).unwrap()?;
         episode.checked_at.is_some().then_some(episode)
     })
     .await;
