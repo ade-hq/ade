@@ -1,0 +1,261 @@
+name: ADE-1010 all-client launch consent
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-1010-all-clients"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  DELIVERY: 9d64891f5237126e52b4d04e5d3b6584e6b8783c
+  CLAUDE: a_full_answer_read_by_this_press_is_distinguished_from_the_saved_reading
+  CODEX: a_full_codex_offer_does_not_authorize_a_key_that_signed_in_afterward
+  AGY: a_full_antigravity_usage_answer_requires_a_persons_confirmation
+jobs:
+  clippy:
+    name: ADE-1010 Clippy
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: |
+          test "$(git rev-parse HEAD^)" = "$DELIVERY"
+          git diff --exit-code HEAD^ HEAD -- crates ui docs contracts
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: |
+          bun install --frozen-lockfile
+          bun run build
+          cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+  core:
+    name: Plan and client cases (${{ matrix.os }})
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Exact delivery source and fixtures
+        id: setup
+        run: |
+          test "$(git rev-parse HEAD^)" = "$DELIVERY"
+          git diff --exit-code HEAD^ HEAD -- crates ui docs contracts
+          bun install --frozen-lockfile
+          bun run build
+      - name: Whole account-plan group
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib account_plan:: -- --list > plan-list.log
+          count=$(grep -c ': test$' plan-list.log)
+          test "$count" -gt 900
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib account_plan:: -- --nocapture | tee plan.log
+          grep -F "test result: ok. $count passed; 0 failed;" plan.log
+          grep -E "test .*(${CODEX}|${AGY}|a_working_agent_runs_on_after_every_refusal_of_its_chosen_account) \.\.\. ok" plan.log
+          test "$(grep -Ec "test .*(${CODEX}|${AGY}|a_working_agent_runs_on_after_every_refusal_of_its_chosen_account) \.\.\. ok" plan.log)" = 3
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            grep -E "test .*${CLAUDE} \.\.\. ok" plan.log
+          fi
+      - name: Red without fresh provenance or non-Claude offers
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          path=crates/ade-core/src/accounts/gate.rs
+          trap 'git restore -- "$path"' EXIT
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('crates/ade-core/src/accounts/gate.rs')
+          source = path.read_text()
+          fresh = 'if fresh_read_at == Some(reading.read_at.as_str()) {'
+          non_claude = '!full_limit_key(service, row) && parse_limit_timestamp(&reading.read_at).is_some()'
+          assert source.count(fresh) == source.count(non_claude) == 1
+          source = source.replace(fresh, 'if fresh_read_at == Some("") && fresh_read_at == Some(reading.read_at.as_str()) {')
+          source = source.replace(non_claude, 'row.account.client == AccountClient::ClaudeCode && ' + non_claude)
+          path.write_text(source, newline='\n')
+          PY
+          status=0
+          red() {
+            local test_name=$1 assertion=$2 result=0
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$test_name" -- --nocapture > "$test_name.log" 2>&1 || result=$?
+            cat "$test_name.log"
+            test "$result" -ne 0 && grep -F "$test_name ... FAILED" "$test_name.log" && grep -E "$assertion" "$test_name.log"
+          }
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            red "$CLAUDE" 'the answer asked by this press is fresh' || status=1
+          fi
+          red "$CODEX" 'src/ipc/control/tests/account_plan/paid_sign_in.rs:1102:' || status=1
+          red "$AGY" 'the stored Antigravity answer must offer confirmation' || status=1
+          exit "$status"
+  browser:
+    name: Launch consent and replacement forms (${{ matrix.engine }})
+    if: github.repository == 'ade-hq/ade'
+    needs: clippy
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ENGINE: ${{ matrix.engine }}
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      NO_COLOR: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - name: Prepare the exact delivery source
+        id: setup
+        run: |
+          test "$(git rev-parse HEAD^)" = "$DELIVERY"
+          git diff --exit-code HEAD^ HEAD -- crates ui docs contracts
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Full-limit and start-account specs
+        run: |
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/full-limit.spec.ts ui/e2e/start-account.spec.ts | tee browser.log
+          grep -F 'a full chosen Codex account asks about credits before starting' browser.log
+          if [[ "$ENGINE" == chromium ]]; then
+            grep -F 'a full account refuses a fresh handover and keeps its account picker' browser.log
+          fi
+      - name: StartForm deduplicates a pending press and dismisses on Back
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          spec=ui/e2e/start-account.spec.ts
+          trap 'git restore -- "$spec"' EXIT
+          sed -i '/^                features: \[/a\                  "confirm_full_limit",' "$spec"
+          cat >> "$spec" <<'TS'
+
+          test("StartForm keeps one pending press and dismisses its limit question on Back", async ({ page }) => {
+            const read = "2026-12-27T07:00:00.000Z";
+            const form = await openPlanForm(page, "new role", "en", {
+              previews: byPlan,
+              refusals: [{
+                code: "account_unusable",
+                details: {
+                  account_id: claude.id,
+                  client: "claude_code",
+                  reason: "vendor_limit_reached",
+                  confirm_full_limit: { read_at: read },
+                },
+              }],
+            }, 1200);
+            await form.pick(form.account, claude.label);
+            await holdAnswers(page, "agent.start");
+            await form.start.dblclick();
+            await answerIsLate(page);
+            await expect(form.start).toBeVisible();
+            expect(await sentTimes(page, "agent.start")).toBe(1);
+            await releaseAnswers(page);
+            const dialog = page.getByRole("dialog", {
+              name: en.core.launchAccount.fullLimit.full(claude.label),
+            });
+            await expect(dialog).toBeVisible();
+            await page.evaluate(() => {
+              const project = location.href;
+              history.replaceState(null, "", "/");
+              history.pushState(null, "", project);
+            });
+            await page.goBack();
+            await expect(page).toHaveURL(new URL("/", page.url()).href);
+            await expect(dialog).toHaveCount(0);
+            await page.goForward();
+            await expect(page.locator("#project-title")).toBeVisible();
+            await expect(dialog).toHaveCount(0);
+            expect(await sentTimes(page, "agent.start")).toBe(1);
+          });
+          TS
+          bun run e2e:browser --project="$ENGINE" --reporter=list "$spec" --grep 'StartForm keeps one pending press' | tee start-form.log
+          grep -F '1 passed' start-form.log
+      - name: Capture saved and fresh full-limit questions
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.engine == 'webkit' }}
+        run: |
+          spec=ui/e2e/ade-1010-frames.spec.ts
+          trap 'rm -- "$spec"' EXIT
+          cat > "$spec" <<'TS'
+          import { test } from "@playwright/test";
+          import { openFullLimit } from "./support/full-limit";
+
+          for (const width of [390, 1200]) {
+            for (const language of ["ru", "en"] as const) {
+              for (const access of ["fresh", "click"] as const) {
+                for (const mayPay of [false, true]) {
+                  const name = `${language}-${width}-${access === "fresh" ? "fresh" : "saved"}-${mayPay ? "charges" : "plain"}`;
+                  test(name, async ({ page }) => {
+                    await openFullLimit(page, width, language, mayPay, undefined, "agents", access);
+                    await page.screenshot({ path: `artifacts/ade-1010-frames/${name}.png`, animations: "disabled" });
+                  });
+                }
+              }
+            }
+          }
+          TS
+          bun run e2e:browser --project="$ENGINE" --reporter=list "$spec" | tee frames.log
+          grep -F '16 passed' frames.log
+      - name: Red with the old Claude-only preflight
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          path=ui/src/core/RoleTabHeader.tsx
+          trap 'git restore -- "$path"' EXIT
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path('ui/src/core/RoleTabHeader.tsx')
+          source = path.read_text()
+          old = 'if (refusal && !mayConfirmFull) {'
+          assert source.count(old) == 1
+          path.write_text(source.replace(old, 'if (refusal && (!mayConfirmFull || agent().client !== "claude_code")) {'), newline='\n')
+          PY
+          bun run build
+          result=0
+          bun run e2e:browser --project="$ENGINE" --reporter=list ui/e2e/full-limit.spec.ts --grep 'a full chosen Codex account asks about credits before starting' > browser-red.log 2>&1 || result=$?
+          cat browser-red.log
+          test "$result" -ne 0
+          grep -F '1 failed' browser-red.log
+          grep -F 'getByRole(' browser-red.log
+          grep -F 'at its limit' browser-red.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
+        if: ${{ !cancelled() }}
+        with:
+          name: ade-1010-browser-${{ matrix.engine }}
+          path: |
+            artifacts/browser
+            browser.log
+            browser-red.log
+            start-form.log
+            frames.log
+            artifacts/ade-1010-frames
