@@ -97,3 +97,45 @@ fn admission_then_running_replay_success_and_conflict_do_not_resolve_the_deleted
         ErrorCode::OpIdConflict
     );
 }
+
+#[test]
+fn account_key_add_receipt_hashes_only_public_arguments() {
+    assert_key_receipt_hash("account.key_add", json!({"client": "claude_code"}));
+}
+
+#[test]
+fn account_key_replace_receipt_hashes_only_public_arguments() {
+    assert_key_receipt_hash("account.key_replace", json!({"account_id": Uuid::now_v7()}));
+}
+
+fn assert_key_receipt_hash(op: &str, public: serde_json::Value) {
+    let principal = Principal {
+        kind: PrincipalKind::Owner,
+        via: AuthScheme::Peer,
+        role_id: None,
+        project_id: None,
+        generation: None,
+        device_id: None,
+        set: None,
+        session: None,
+    };
+    let public = crate::ipc::object(public);
+    let mut submitted = public.clone();
+    submitted.insert(
+        "key".into(),
+        json!(format!("stand-in-{}", Uuid::now_v7().simple())),
+    );
+    let receipt = request(
+        &principal,
+        Uuid::now_v7().to_string(),
+        op,
+        &Uuid::now_v7().to_string(),
+        &submitted,
+    )
+    .unwrap();
+
+    assert!(
+        receipt.request.args_hash == store::hash_arguments(&public).unwrap(),
+        "the receipt digest must exclude the submitted key"
+    );
+}
