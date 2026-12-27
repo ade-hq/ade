@@ -561,6 +561,91 @@ async fn a_late_client_answer_during_an_orderly_stop_leaves_the_episode_open() {
     client.leaves(&core);
 }
 
+/// The core stops while its client is asked for an agent that goes on. `answers`: the client says that
+/// nobody is signed in, once nobody in the core but the stop itself can wait for it. Without a wait of
+/// the stop the store is closed before that word, so no luck decides.
+async fn closes_beside_a_question(answers: bool) {
+    let (mut core, _vendor, mut owner, pair) = fixture().await;
+    let reset = now() + 60 * MINUTE;
+    let client = Stays::install(&mut core, (30, reset), Told::Ago(0));
+    let on = (pair.project.as_str(), &pair.first);
+    let _role = idle_role(&core, &mut owner, on, "worker", &["reboot"]).await;
+    client.leaves(&core);
+    let (asked, question) = mpsc::sync_channel(1);
+    let (answer, release) = mpsc::channel();
+    *client.held_answer.lock().unwrap() = Some(HeldAnswer {
+        home: pair.first.home.clone(),
+        asked,
+        release,
+    });
+    let change = |db: &Connection| figures(db, &pair.first, reset, 3 * MINUTE);
+    drop(restarts_after(&mut core, change).await);
+    question.recv_timeout(BOUND).expect("the client was asked");
+    // Any other client leaves after its answer.
+    client.goes.store(true, Ordering::SeqCst);
+
+    let service = core.service();
+    let folders = service.accounts.folders.clone();
+    let saved = core.db().path().unwrap().to_owned();
+    // The core before this one has left its own steps in the same trace.
+    let closed = traced(&core, "store.closed");
+    let asked_to_stop = Instant::now();
+    let stop = core.lifetime.stop_in_order(Duration::ZERO);
+    assert!(stop.is_err(), "the core has just been asked");
+    wait("the end of the passes", || {
+        let awaited = traced(&core, "account.answer_awaited") > 0;
+        (awaited || traced(&core, "store.closed") > closed).then_some(())
+    })
+    .await;
+    if answers {
+        answer.send(()).expect("the client is still held");
+    }
+    let told = wait("the word that the store is closed", || {
+        core.lifetime.running().unwrap()?.shutdown_ready
+    })
+    .await;
+    println!("closed after {} ms", asked_to_stop.elapsed().as_millis());
+    assert!(
+        asked_to_stop.elapsed() < BOUND,
+        "the window goes without it"
+    );
+    assert_eq!(traced(&core, "store.closed"), closed + 1);
+    let stored: String = Connection::open(saved)
+        .unwrap()
+        .query_row(
+            "SELECT json_extract(sign_in, '$.state') FROM accounts WHERE id = ?1",
+            [&pair.first.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    if answers {
+        assert_eq!(stored, "signed_out", "the answer was lost");
+        assert_eq!(told.held_client, None);
+    } else {
+        assert_eq!(stored, "signed_in", "nothing is known of the client");
+        assert_eq!(told.held_client.as_deref(), Some("claude_code"));
+        answer.send(()).expect("the client is still held");
+    }
+    assert!(folders.wait_idle(BOUND), "a client goes on");
+}
+
+/// Event: the word that nobody is signed in comes after every pass of the stopping core has ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_after_the_passes_of_a_stop_is_stored_before_the_store_closes() {
+    if has_a_probe() {
+        closes_beside_a_question(true).await;
+    }
+}
+
+/// Event: the same question stays without an answer. The store closes in time all the same, and the
+/// window hears which client still runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_that_stays_silent_holds_a_close_for_a_second_at_most() {
+    if has_a_probe() {
+        closes_beside_a_question(false).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_retries_an_attempt_that_had_not_proved_its_session() {
     let (mut core, _vendor, mut owner, pair) =

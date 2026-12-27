@@ -49,6 +49,8 @@ struct State {
     held: HashSet<PathBuf>,
     /// Those whose client has answered and only waits to be asked one more thing.
     lingering: HashSet<PathBuf>,
+    /// Those whose client was asked something and has given no answer yet.
+    unanswered: HashSet<PathBuf>,
     /// Folders for whose client somebody waits who cannot use that last answer.
     wanted: HashSet<PathBuf>,
     /// Those whose client was only introduced, has answered and ends after `HOLD`.
@@ -108,6 +110,17 @@ impl Turn {
         !self.beside || state.introduced.contains(&self.folder)
     }
 
+    /// Whether the client that starts in this turn is asked something whose answer is stored whenever
+    /// it comes.
+    fn asks(&self, question: bool) {
+        let mut state = self.folders.state.lock().expect("folders poisoned");
+        if question {
+            state.unanswered.insert(self.folder.clone());
+        } else {
+            state.unanswered.remove(&self.folder);
+        }
+    }
+
     /// The client of this turn is held: nobody waits for its answer any more, and only a move waits
     /// for its end.
     fn hold(&self) {
@@ -132,6 +145,7 @@ impl Drop for Turn {
         if !state.beside.contains_key(&self.folder) {
             state.held.remove(&self.folder);
             state.lingering.remove(&self.folder);
+            state.unanswered.remove(&self.folder);
             state.wanted.remove(&self.folder);
         }
         self.folders.freed.notify_all();
@@ -195,6 +209,8 @@ impl Folders {
     fn linger(&self, folder: &Path) {
         let mut state = self.state.lock().expect("folders poisoned");
         state.lingering.insert(folder.to_owned());
+        state.unanswered.remove(folder);
+        self.freed.notify_all();
     }
 
     /// Whether somebody waits for `folder` who cuts that last question short.
@@ -224,6 +240,7 @@ impl Folders {
     fn hold(&self, folder: &Path) {
         let mut state = self.state.lock().expect("folders poisoned");
         state.held.insert(folder.to_owned());
+        state.unanswered.remove(folder);
         drop(state);
         self.leave_alone(folder);
     }
@@ -232,6 +249,7 @@ impl Folders {
     fn hold_beside(&self, folder: &Path) {
         let mut state = self.state.lock().expect("folders poisoned");
         state.held.insert(folder.to_owned());
+        state.unanswered.remove(folder);
         drop(state);
         self.leave_beside_alone(folder);
     }
@@ -281,6 +299,22 @@ impl Folders {
     pub(crate) fn still_running(&self) -> Option<AccountClient> {
         let state = self.state.lock().expect("folders poisoned");
         (!state.taken.is_empty()).then_some(AccountClient::ClaudeCode)
+    }
+
+    /// Whether a client was asked something and has given no answer yet, whoever waits for it.
+    pub(crate) fn awaits_answer(&self) -> bool {
+        let state = self.state.lock().expect("folders poisoned");
+        !state.unanswered.is_empty()
+    }
+
+    /// Waits until each of those has answered or ended, up to `until`. What an ended one said is
+    /// stored then.
+    pub(crate) fn wait_answers(&self, until: Instant) {
+        let state = self.state.lock().expect("folders poisoned");
+        let left = until.saturating_duration_since(Instant::now());
+        let owed = |state: &mut State| !state.unanswered.is_empty();
+        let waited = self.freed.wait_timeout_while(state, left, owed);
+        drop(waited.expect("folders poisoned"));
     }
 
     /// Waits until every client has ended, up to `bound`.
@@ -382,6 +416,7 @@ pub(super) fn run(
     let processes = platform.processes.clone();
     let trace = platform.trace.clone();
     let introduces = input.as_ref().is_some_and(|input| input.introduces);
+    turn.asks(input.is_some() && !introduces);
     let (folders, folder, beside) = (turn.folders.clone(), turn.folder.clone(), turn.beside);
     // Without a buffer: what nobody takes comes back to the thread.
     let (tx, rx) = mpsc::sync_channel(0);
@@ -791,6 +826,54 @@ mod tests {
         let next = folders.enter(one, soon()).expect("the next one beside it");
         assert!(next.beside() && next.kept() && !folders.gives_way(one));
         drop((next, introduced));
+        assert!(folders.wait_idle(Duration::ZERO));
+    }
+
+    #[test]
+    fn a_stop_waits_for_a_question_without_an_answer_and_for_no_other_client() {
+        let folders = Arc::new(Folders::default());
+        let one = Path::new("/one");
+        let turn = folders.enter(one, soon()).unwrap();
+        assert!(!folders.awaits_answer(), "it was asked nothing");
+        turn.asks(true);
+        // Nobody waits for the answer any more, and it is still owed.
+        folders.leave_alone(one);
+        folders.wait_answers(soon());
+        assert!(folders.awaits_answer());
+        turn.hold();
+        assert!(!folders.awaits_answer(), "it has answered and is held");
+        drop(turn);
+
+        let turn = folders.enter(one, soon()).unwrap();
+        turn.asks(true);
+        folders.linger(one);
+        assert!(!folders.awaits_answer(), "it has answered and lingers");
+        turn.asks(true);
+        turn.asks(false);
+        assert!(!folders.awaits_answer(), "a status in the same turn");
+
+        folders.introduce(one);
+        assert!(!folders.awaits_answer(), "it is only introduced");
+        let question = folders.enter(one, soon()).expect("a turn beside it");
+        question.asks(true);
+        assert!(folders.awaits_answer(), "a question beside it");
+        question.hold();
+        assert!(!folders.awaits_answer(), "that one is held");
+        drop(question);
+
+        // The end of a client ends the wait too.
+        let question = folders.enter(one, soon()).expect("the next one beside it");
+        question.asks(true);
+        let ends = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            drop(question);
+        });
+        let asked = Instant::now();
+        folders.wait_answers(asked + Duration::from_secs(20));
+        assert!(asked.elapsed() < Duration::from_secs(10));
+        assert!(!folders.awaits_answer());
+        ends.join().unwrap();
+        drop(turn);
         assert!(folders.wait_idle(Duration::ZERO));
     }
 

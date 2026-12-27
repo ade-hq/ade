@@ -55,6 +55,8 @@ pub(crate) use views::{project as project_view, snapshot, terminal as terminal_v
 pub(crate) use window_close::HeldOutcome;
 
 const REQUEST_DRAIN: Duration = Duration::from_secs(1);
+/// How long the connections and passes have to end, and a client that was asked something to answer.
+const CLIENT_DRAIN: Duration = Duration::from_secs(1);
 /// How long shutdown waits for a stopped installer to finish its cleanup.
 const INSTALL_STOP_BOUND: Duration = Duration::from_secs(5);
 /// From the stop signal to the end of the last client in an account's folder (accounts.md 1.5).
@@ -1499,11 +1501,19 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             .await
             .map_err(|_| StartError::internal())?;
         service.hub.shutdown();
-        let _ = tokio::time::timeout(Duration::from_secs(1), async {
+        let drained_by = Instant::now() + CLIENT_DRAIN;
+        let _ = tokio::time::timeout_at(drained_by.into(), async {
             while clients.join_next().await.is_some() {}
         })
         .await;
         clients.shutdown().await;
+        // Nobody waits for the answer to a question about an account any more, and it can say that the
+        // sign-in is gone. It has the rest of the same second to reach the store.
+        let folders = service.accounts.folders.clone();
+        if folders.awaits_answer() {
+            service.trace("account.answer_awaited");
+            let _ = tokio::task::spawn_blocking(move || folders.wait_answers(drained_by)).await;
+        }
         if let Some(endpoint) = remote {
             let _ = tokio::time::timeout(crate::remote::CLOSE_BOUND, endpoint.close()).await;
         }

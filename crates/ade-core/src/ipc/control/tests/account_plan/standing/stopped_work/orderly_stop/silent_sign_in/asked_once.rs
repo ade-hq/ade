@@ -232,6 +232,7 @@ async fn a_close_beside_a_silent_client_is_told_while_that_client_still_runs() {
         assert_eq!(told.held_client.as_deref(), Some("claude_code"));
         assert_eq!(traced(&team.core, "store.closed"), 1);
         assert!(service.accounts.folders.still_running().is_some());
+        assert!(!service.accounts.folders.awaits_answer(), "a status");
         drop(service);
 
         // Everything is there already.
@@ -308,6 +309,7 @@ async fn a_close_beside_a_silent_client_beside_an_introduced_one_lets_both_end()
     assert_eq!(told.held_client.as_deref(), Some("claude_code"));
     assert_eq!(traced(&team.core, "store.closed"), 1);
     assert!(end_is_stored(&saved, &role), "the agent's end is stored");
+    assert!(!folders.awaits_answer(), "a status and an introduced one");
     // Cut off, the status would be gone at once, and the introduced one right after it.
     let until = Instant::now() + Duration::from_secs(1);
     while Instant::now() < until {
