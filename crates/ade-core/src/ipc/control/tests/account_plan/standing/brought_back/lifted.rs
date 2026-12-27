@@ -385,15 +385,15 @@ async fn listed(sender: &mut Client, pair: &Pair, letter: &Value) -> Value {
     found.unwrap()["delivery"].clone()
 }
 
-/// A task whose lead this one is.
+/// A task whose lead this one is: the owner's task goes to the live lead of a project without a PM.
 async fn led_by(owner: &mut Client, pair: &Pair, lead: &Value) -> Value {
     let task = json!({"project_id": pair.project, "title": "A page", "kind": "routine"});
     let created = owner.mutation("task.create", task, Uuid::now_v7()).await;
-    let task = ok(&created)["task"]["id"].clone();
-    let given = json!({"task_id": task, "purpose": "lead",
-        "to": {"kind": "role", "role_id": lead["role"]["id"]}});
-    ok(&owner.mutation("task.dispatch", given, Uuid::now_v7()).await);
-    task
+    let task = &ok(&created)["task"];
+    let holder = &task["holder"];
+    assert_eq!(holder["holder"]["role_id"], lead["role"]["id"], "{created}");
+    assert_eq!(holder["purpose"], "lead", "{created}");
+    task["id"].clone()
 }
 
 /// Events: another payer comes during the work of an agent, or its client does not say who pays, and a
