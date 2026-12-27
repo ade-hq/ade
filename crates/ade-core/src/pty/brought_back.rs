@@ -65,7 +65,7 @@ impl Payer {
 
     /// Whether what pays there now has paid from the start: the same kind, by the same file or
     /// variable. Of a key that took the place of another one nothing is seen, since none is read.
-    fn from_the_start(
+    fn paid_from_the_start(
         &self,
         service: &Service,
         row: &AccountRecord,
@@ -153,7 +153,9 @@ fn look<'a>(
                 let found = seat.and_then(|(row, tab)| {
                     let cwd = tab.cwd_canonical.as_path();
                     let elsewhere = paid_elsewhere(service, &row, None, cwd)?;
-                    let known = process.payer.from_the_start(service, &row, cwd, &elsewhere);
+                    let known = process
+                        .payer
+                        .paid_from_the_start(service, &row, cwd, &elsewhere);
                     Some((elsewhere, !known))
                 });
                 read.keeps = found.as_ref().is_some_and(|(_, changed)| *changed);
