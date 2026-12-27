@@ -1,0 +1,108 @@
+name: probe ADE-967 the reset cases on Windows, two groups
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-967-win"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+jobs:
+  cases:
+    name: ${{ matrix.part }}, ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["windows-2025"]
+        part: ["nobody is signed in", "reset cases, group 80", "reset cases, group 78"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/z_row.patch .github/win_*.py "$RUNNER_TEMP/"
+          if [ "${{ matrix.part }}" = "reset cases, group 78" ]; then
+            git checkout -q --detach 470c214b210aac037150cca95e486e03c4fc019f
+            echo "TREE UNDER TEST $(git rev-parse HEAD)"
+            exit 0
+          fi
+          git checkout -q --detach e274624ffed52a3b91e61fbe6bb131de054308ea
+          echo "TREE UNDER TEST $(git rev-parse HEAD)"
+          git apply "$RUNNER_TEMP/z_row.patch"
+          git add -A crates && echo "WITH THE COMMITS, tree $(git write-tree)"
+          [ "$(git write-tree)" = 16719853847f16338cf08f17bbfc500b2e902b14 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The case three times
+        if: ${{ matrix.part == 'nobody is signed in' }}
+        run: |
+          red=0
+          for i in 1 2 3; do
+            cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::paid_sign_in::unpressed::a_lead_starts_nobody_where_only_the_client_knows_that_nobody_is_signed_in" --nocapture > one.log 2>&1 || true
+            echo "##### the case, $i"
+            { grep -aE '^test result|^error|panicked at|^[A-Za-z]+ says ' one.log || true; } | cut -c1-420 | head -60
+            [ "$(grep -acE '^[A-Za-z]+ says .*signed_out' one.log)" = 9 ] || { red=1; echo 'NOT NINE'; }
+            grep -aqE '^test result: ok\. 1 passed' one.log || { red=1; tail -80 one.log; }
+          done
+          [ "$red" = 0 ]
+      - name: The group whose stand-in has a new answer, once
+        if: ${{ always() && matrix.part == 'nobody is signed in' }}
+        run: |
+          red=0
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::paid_sign_in::" > group.log 2>&1 || red=1
+          { grep -aE '^test result|^error|panicked at|FAILED' group.log || true; } | cut -c1-300
+          grep -aqE '^test result: ok\. [1-9]' group.log || { red=1; tail -80 group.log; }
+          [ "$red" = 0 ]
+      - name: Red half, the client is not asked before a lead's start
+        if: ${{ always() && matrix.part == 'nobody is signed in' }}
+        run: |
+          F=crates/ade-core/src/accounts/moves.rs
+          grep -c '        // The approval knows of these without the client.' "$F"
+          sed -i 's|^        // The approval knows of these without the client.|        if true { return Ok(()); }|' "$F"
+          git diff -- "$F" | grep '^[-+] '
+          cargo test --locked -q -p ade-core --features test-loopback,sandbox --lib -- --exact "ipc::control::tests::account_plan::paid_sign_in::unpressed::a_lead_starts_nobody_where_only_the_client_knows_that_nobody_is_signed_in" --nocapture > half.log 2>&1 || true
+          { grep -aE -A6 '^test result|^error|panicked at|^[A-Za-z]+ says ' half.log || true; } | cut -c1-420 | head -60
+          grep -aqE '^test result: FAILED\. 0 passed; 1 failed' half.log
+          echo "the start that must not be:"
+          grep -aE '^ClaudeCode says nobody, NamedForANewAgent: who 0, limits 0, .*"ok":true' half.log | cut -c1-200
+      - name: The clocks beside the tests
+        if: ${{ startsWith(matrix.part, 'reset cases') }}
+        run: |
+          python "$RUNNER_TEMP/win_clocks.py" crates/ade-core/src/ipc/control/tests.rs && git diff --stat
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
+      - name: The module three times
+        if: ${{ startsWith(matrix.part, 'reset cases') }}
+        run: |
+          red=0
+          for i in 1 2 3; do
+            echo "##### round $i"
+            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::" --nocapture 2>&1 | python "$RUNNER_TEMP/win_stamp.py" > "round$i.log" || red=1
+            python "$RUNNER_TEMP/win_report.py" "round$i.log" || red=1
+          done
+          [ "$red" = 0 ]
+      - if: ${{ always() && startsWith(matrix.part, 'reset cases') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rounds, ${{ matrix.part }}
+          path: round*.log
+          retention-days: 7
