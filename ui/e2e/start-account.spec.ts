@@ -6904,9 +6904,19 @@ const savedSlowCheckMs = 500;
 
 async function openSavedAccountCheck(
   page: Page,
-  options: { language?: Language; width?: number; refuse?: boolean } = {},
+  options: {
+    language?: Language;
+    width?: number;
+    refuse?: boolean;
+    noAccount?: boolean;
+  } = {},
 ) {
-  const { language = "en", width = 390, refuse = false } = options;
+  const {
+    language = "en",
+    width = 390,
+    refuse = false,
+    noAccount = false,
+  } = options;
   const savedRole = {
     ...legacySavedPm,
     title: language === "ru" ? "Руководитель проекта" : legacySavedPm.title,
@@ -6921,8 +6931,11 @@ async function openSavedAccountCheck(
     {
       previews: byPlan,
       unplanned: true,
-      accounts: [legacyIncluded],
+      accounts: noAccount ? [] : [legacyIncluded],
       roles: [savedRole],
+      unusable: noAccount
+        ? { codex: { code: "no_account", details: { client: "codex" } } }
+        : undefined,
     },
     "agents",
     false,
@@ -6937,7 +6950,7 @@ async function openSavedAccountCheck(
     .poll(() => receivedTimes(page, savedAccountCheck))
     .toBeGreaterThan(0);
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
-  if (!refuse)
+  if (!refuse && !noAccount)
     await answerWith(
       page,
       savedAccountCheck,
@@ -7056,6 +7069,63 @@ test(
     await expect(retry).toHaveCount(0);
   },
 );
+
+// The phone status wraps beside Retry. The desktop must keep the same height
+// across the states with a single status line and the smaller body text.
+for (const width of [390, 1200]) {
+  for (const noAccount of [false, true]) {
+    const outcome = noAccount ? "Add account" : "Start";
+    test(
+      `ADE-887 saved-account row keeps its height through checking, refusal and ${outcome} at ${width}`,
+      { tag: "@webkit" },
+      async ({ page }) => {
+        const { card, retry, start } = await openSavedAccountCheck(page, {
+          language: "ru",
+          width,
+          refuse: true,
+          noAccount,
+        });
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const height = () =>
+          card.evaluate((element) => element.getBoundingClientRect().height);
+        const first = await height();
+        await page.clock.runFor(savedSlowCheckMs);
+        await expect(retry).toBeEnabled();
+        const slow = await height();
+        await releaseAnswers(page);
+        await expect(card.getByRole("alert")).toBeVisible();
+        await expect(retry).toBeEnabled();
+        const refused = await height();
+        await refuseNoMore(page, savedAccountCheck);
+        if (!noAccount)
+          await answerWith(
+            page,
+            savedAccountCheck,
+            resolvedLaunch(legacyIncluded, "client_default"),
+          );
+        await retry.focus();
+        await page.keyboard.press("Enter");
+        await expect(
+          noAccount
+            ? card.getByRole("button", {
+                name: ru.wizard.core.setup.add,
+                exact: true,
+              })
+            : start,
+        ).toBeEnabled();
+        const answered = await height();
+        console.log(
+          `ADE-887 ${width} ${outcome}: first=${first} slow=${slow} refused=${refused} answered=${answered}`,
+        );
+        expect({ first, slow, refused }).toEqual({
+          first: answered,
+          slow: answered,
+          refused: answered,
+        });
+      },
+    );
+  }
+}
 
 test(
   "ADE-913 a saved card with or without a model can retry an unanswered account check",
