@@ -179,6 +179,31 @@ async fn a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer() {
         confirmed["extra_charges"]["source"], "claude_usage",
         "{confirmed}"
     );
+    let role = worker.started["role"]["id"].as_str().unwrap();
+    let store = core.service().store_handle().unwrap();
+    let (open, closed) = {
+        let store = store.lock().unwrap();
+        (
+            store.open_episode(role).unwrap(),
+            store.last_episode(role).unwrap(),
+        )
+    };
+    let episode_state = |entry: Option<crate::store::Episode>| {
+        entry.map(|episode| {
+            (
+                episode.state,
+                episode.wait_reason,
+                episode.reason,
+                episode.closed_at,
+                episode.mail_id,
+            )
+        })
+    };
+    eprintln!(
+        "Confirmed none before checking limit_goes_on: open={:?}; last_closed={:?}",
+        episode_state(open),
+        episode_state(closed)
+    );
     shows_automatic_recovery(&core, &pair.project, terminal).await;
 
     under_lock(&core, || account.reading_at(&core, 100, reset, older));

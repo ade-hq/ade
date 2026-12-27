@@ -1,0 +1,153 @@
+name: ADE-1027 round 11 episode diagnostic
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1027-round11-episodes"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  STORED_TAB_CASES: ipc::control::tests::account_plan::standing::stopped_work::no_account::charge_notice
+jobs:
+  clippy:
+    if: github.repository == 'ade-hq/ade'
+    name: Clippy (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults: &bash
+      run:
+        shell: bash
+    steps:
+      - &windows-checkout
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - &linux-setup
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - &windows-setup
+        if: runner.os == 'Windows'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - &install
+        run: bun install --frozen-lockfile
+      - &build
+        run: bun run build
+      - run: cargo clippy --locked -p ade-core --all-targets --features test-loopback,sandbox -- -D warnings
+
+  core:
+    if: github.repository == 'ade-hq/ade'
+    name: Codex stopped tabs (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults: *bash
+    steps:
+      - *windows-checkout
+      - *checkout
+      - *node
+      - *linux-setup
+      - *windows-setup
+      - *install
+      - *build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - if: runner.os == 'Windows'
+        run: |
+          test -d 'D:/'
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - name: Both six-minute Codex cases
+        run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib updates_the_stopped_tab_after_charge_evidence_expires -- --nocapture
+  controls:
+    if: github.repository == 'ade-hq/ade'
+    name: Restore round 10 publication (B1)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults: *bash
+    steps:
+      - *checkout
+      - *node
+      - *linux-setup
+      - *install
+      - *build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Require both exact cases to fail at the finding
+        run: |
+          git restore --source=407107efbd256c6f649db26dfa3f2fb85402af1d -- crates/ade-core/src/accounts/{mod,limits,claude_question}.rs
+          prefix="$STORED_TAB_CASES"
+          cases=(
+            a_read_reporting_credits_updates_the_stopped_tab_after_charge_evidence_expires
+            a_failed_charge_check_updates_the_stopped_tab_after_charge_evidence_expires
+          )
+          assertions=(
+            'the read must update the subscribed tab after charge evidence expires'
+            'the read must update the subscribed tab after charge evidence expires'
+          )
+          missed=0
+          for index in "${!cases[@]}"; do
+            log=$(mktemp)
+            case_name="$prefix::${cases[index]}"
+            set +e
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" -- --exact --nocapture 2>&1 | tee "$log"
+            status=${PIPESTATUS[0]}
+            set -e
+            if [ "$status" -ne 0 ] &&
+               grep -qE '^running 1 test[[:space:]]*$' "$log" &&
+               grep -qF "test $case_name ... FAILED" "$log" &&
+               grep -qF "${assertions[index]}" "$log"; then
+              echo "Observed expected failure: $case_name"
+            else
+              echo "::error::Control missed its assertion: $case_name"
+              missed=1
+            fi
+          done
+          if [ "$missed" -ne 0 ]; then exit 2; fi
+          exit 1
+
+  episode:
+    if: github.repository == 'ade-hq/ade'
+    name: Claude recovery episode (Linux, 15 rounds)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults: *bash
+    steps:
+      - *checkout
+      - *node
+      - *linux-setup
+      - *install
+      - *build
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Record the episode in every round
+        run: |
+          failures=0
+          case_name="$STORED_TAB_CASES::a_claude_read_without_a_folder_turn_changes_the_stopped_tabs_answer"
+          for round in $(seq 1 15); do
+            echo "::group::Claude episode round $round"
+            log=$(mktemp)
+            set +e
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case_name" -- --exact --nocapture 2>&1 | tee "$log"
+            status=${PIPESTATUS[0]}
+            set -e
+            if ! grep -qE '^running 1 test[[:space:]]*$' "$log"; then exit 2; fi
+            if [ "$status" -ne 0 ]; then failures=$((failures + 1)); fi
+            echo "::endgroup::"
+          done
+          echo "Claude episode failures: $failures of 15"
+          [ "$failures" -eq 0 ]
