@@ -1,0 +1,72 @@
+name: probe ADE-967 without the returns
+on:
+  push:
+    branches: ["DXVSI/probe-ade-967-win-a"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  old:
+    name: ${{ matrix.part }} on ${{ matrix.os }}
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, part: "without the returns, who pays", target: "--lib", cases: "paid_sign_in::unpressed", skip: "" }
+          - { os: windows-2025, part: "without the returns, at the limit", target: "--lib", cases: "standing::limit_move", skip: "" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    env:
+      BASE: 728cf146988f3519e9a698d6ca18317a056e84d1
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - run: python no_returns.py
+      - run: cargo test --locked -p ade-core --features test-loopback,sandbox ${{ matrix.target }} --no-run
+      - name: The old cases with the change
+        run: |
+          export CARGO_TERM_COLOR=never
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox ${{ matrix.target }} -- ${{ matrix.cases }} ${{ matrix.skip }} > change.log 2>&1 || true
+          grep -aE '^test result|^error' change.log || true
+          grep -aE '^test .* \.\.\. FAILED' change.log | tr -d '\r' | sed -E 's/^test (.*) \.\.\. FAILED$/\1/' | sort -u > reds.txt
+          echo "REDS WITH THE CHANGE: $(wc -l < reds.txt)"; cat reds.txt
+          grep -aE -A3 'panicked at' change.log | cut -c1-500 | head -400
+      - name: Those that are red, on the base
+        run: |
+          [ -s reds.txt ] || exit 0
+          export CARGO_TERM_COLOR=never
+          git checkout -q "$BASE" -- crates contracts
+          git diff --stat "$BASE" -- crates | tail -1
+          mapfile -t names < reds.txt
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox ${{ matrix.target }} -- --exact "${names[@]}" > base.log 2>&1 || true
+          grep -aE '^test .* \.\.\. (FAILED|ok)|^test result|^error' base.log | sed 's/^/ON THE BASE: /'
+      - if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.part }} ${{ matrix.os }}
+          path: |
+            change.log
+            base.log
+            reds.txt
+          retention-days: 7
