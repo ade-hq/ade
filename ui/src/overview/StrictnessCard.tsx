@@ -78,9 +78,7 @@ export function createStrictness(
     () => (open() && source?.offered() ? projectId() : undefined),
     (id) => {
       if (id === undefined || !source) return;
-      const visit = new AbortController();
-      const { signal } = visit;
-      const pacer = createReadPacer(0, async (background) => {
+      const pacer = createReadPacer(0, async (background, signal) => {
         try {
           const result = await source.read(id, background, signal);
           if (signal.aborted) return;
@@ -96,7 +94,6 @@ export function createStrictness(
       return () => {
         reads = undefined;
         pacer.stop();
-        visit.abort();
       };
     },
   );
@@ -110,7 +107,7 @@ export function createStrictness(
     shown,
     failed,
     async read() {
-      await reads?.poke(false);
+      await reads?.press();
     },
     set: (step: Common_StrictnessStep | null, branch?: string) =>
       source
