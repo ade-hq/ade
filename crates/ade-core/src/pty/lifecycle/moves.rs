@@ -478,19 +478,53 @@ pub(super) fn prompt_gate_stop(
             .and_then(parse_limit_timestamp)
     });
     let window = reading
-        .into_iter()
-        .flat_map(|reading| &reading.windows)
-        .find(|window| {
-            resets_at.is_some()
-                && window.resets_at.as_deref().and_then(parse_limit_timestamp) == resets_at
-        });
+        .zip(resets_at)
+        .and_then(|(reading, reset)| prompt_reset_window(reading, reset, adapter.binding.client));
     crate::wire::accounts::AccountGateStop {
         gate: crate::wire::accounts::LimitGateKind::VendorLimit,
         limit_percent: 100,
         percent: None,
-        window: window.map(|window| window.name.clone()),
+        window: window.map(str::to_owned),
         resets_at: resets_at.map(crate::supervisor::timestamp),
     }
+}
+
+pub(super) fn prompt_reset_window(
+    reading: &AccountLimitReading,
+    reset: i64,
+    client: AccountClient,
+) -> Option<&str> {
+    let windows = reading.windows.iter().filter_map(|window| {
+        if client == AccountClient::ClaudeCode
+            && !matches!(window.name.as_str(), "five_hour" | "seven_day")
+        {
+            return None;
+        }
+        let end = window
+            .resets_at
+            .as_deref()
+            .and_then(parse_limit_timestamp)?;
+        Some((window.name.as_str(), end.abs_diff(reset)))
+    });
+    if let Some((name, _)) = windows.clone().find(|(_, difference)| *difference == 0) {
+        return Some(name);
+    }
+    if client != AccountClient::ClaudeCode {
+        return None;
+    }
+    // The Claude limit prompt can report only the main five-hour or weekly window. A scoped,
+    // spending or equally close second window does not identify the one that stopped the turn.
+    let mut closest = None;
+    for (name, difference) in windows.filter(|(_, difference)| {
+        *difference < super::gates::RESET_WINDOW_TOLERANCE_MS.unsigned_abs()
+    }) {
+        match closest {
+            Some((_, best)) if best < difference => {}
+            Some((_, best)) if best == difference => closest = Some((None, best)),
+            _ => closest = Some((Some(name), difference)),
+        }
+    }
+    closest.and_then(|(name, _)| name)
 }
 
 /// A Qwen Code session idle at the limit (accounts.md 5.2): the subscription's 402 stopped it

@@ -17,7 +17,7 @@ use crate::{
     supervisor::duty,
     tasks::ended::{AfterStop, after_stop},
     wire::{
-        accounts::LimitGateState,
+        accounts::{AccountLimitReading, LimitGateState, LimitVerdict, parse_limit_timestamp},
         agents::{AccountClient, AdapterSession},
     },
 };
@@ -33,6 +33,46 @@ const SLACK_MS: i64 = 100;
 const CHECKING: i64 = i64::MAX;
 /// The longest the clock sleeps before it looks whether the core still runs.
 const CLOCK_NAP: Duration = Duration::from_secs(60);
+#[cfg(test)]
+mod reset_tests;
+
+/// Precision shared by the stop's reset and the account's reported window.
+pub(super) const RESET_WINDOW_TOLERANCE_MS: i64 = 60_000;
+
+fn reading_proves_reset(
+    reading: &AccountLimitReading,
+    proof_at: Option<i64>,
+    at: i64,
+    fresh_ms: i64,
+    reset: i64,
+    window: &str,
+) -> bool {
+    if reading.verdict_at(at, Some(fresh_ms)) != LimitVerdict::Room
+        || !proof_at.is_some_and(|read| read > reset && read <= at)
+    {
+        return false;
+    }
+    let Some(read_at) = parse_limit_timestamp(&reading.read_at) else {
+        return false;
+    };
+    reading.windows.iter().any(|observed| {
+        if observed.name != window || observed.reached || observed.used_percent.is_none() {
+            return false;
+        }
+        let Some(length) = gate::length_ms(observed).filter(|length| *length > 0) else {
+            return false;
+        };
+        observed.resets_at.as_deref().is_none_or(|end| {
+            parse_limit_timestamp(end).is_some_and(|end| {
+                end > reset.saturating_add(RESET_WINDOW_TOLERANCE_MS)
+                    && end
+                        <= read_at
+                            .saturating_add(length)
+                            .saturating_add(RESET_WINDOW_TOLERANCE_MS)
+            })
+        })
+    })
+}
 
 /// One periodic gate check per account a running role uses (accounts.md 4.4).
 #[derive(Default)]
@@ -772,7 +812,7 @@ impl Manager {
         session: &Session,
         origin: Option<&TurnOrigin>,
     ) -> Result<()> {
-        use crate::wire::accounts::{LimitVerdict, MoveState, parse_limit_timestamp};
+        use crate::wire::accounts::MoveState;
         let account = checked.account.as_str();
         let Some(process) = session.running().filter(|process| {
             process.generation == checked.generation && session.moving().is_none()
@@ -796,28 +836,14 @@ impl Manager {
             let proof_at = db
                 .limit_evidence_at(source, &reading)
                 .map_err(store_failure)?;
-            Ok(
-                reading.verdict_at(at, Some(service.accounts.limits.fresh_ms))
-                    == LimitVerdict::Room
-                    && proof_at.is_some_and(|read| read > reset && read <= at)
-                    && reading.windows.iter().any(|observed| {
-                        !observed.reached
-                            && observed.used_percent.is_some()
-                            && observed.name == window
-                            && observed
-                                .resets_at
-                                .as_deref()
-                                .and_then(parse_limit_timestamp)
-                                .zip(
-                                    observed
-                                        .window_minutes
-                                        .and_then(|minutes| i64::try_from(minutes).ok()),
-                                )
-                                .is_some_and(|(ends, minutes)| {
-                                    ends.saturating_sub(minutes.saturating_mul(60_000)) == reset
-                                })
-                    }),
-            )
+            Ok(reading_proves_reset(
+                &reading,
+                proof_at,
+                at,
+                service.accounts.limits.fresh_ms,
+                reset,
+                window,
+            ))
         };
         // The announced reset, or before it the proof of an early one (accounts.md 5.3, check 2),
         // which this return takes from what was read anyway.
