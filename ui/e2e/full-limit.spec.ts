@@ -973,3 +973,76 @@ test(
     expect(attempts[0]?.args.confirm_full_limit).toBeUndefined();
   },
 );
+
+test(
+  "a saved PM without a plan starts on its default full account without pinning it",
+  {
+    annotation: {
+      type: "why-engines",
+      description:
+        "The saved card and confirmation use native button focus in both desktop engines.",
+    },
+  },
+  async ({ page }) => {
+    const account = { ...accounts[0]!, overage: "none" as const };
+    const pm = {
+      ...roles[0]!,
+      key: "pm",
+      title: "PM",
+      control: { ...roles[0]!.control!, set: "pm" as const },
+    };
+    const readAt = "2026-12-27T07:00:00.000Z";
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.addInitScript(() =>
+      localStorage.setItem("ade.ui.language.v1", "ru"),
+    );
+    await addControlCore(page, {
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+      accounts: [account],
+      roles: [pm, roles[1]!],
+      terminals: [terminals[0]!],
+      launches: ["started"],
+      fullLimit: { account: account.id, readAt, refusesResolve: true },
+    });
+    await page.goto(`/?project=${pm.project_id}&tab=agents`);
+    const card = page.locator(".saved-role-start");
+    await expect(card).toBeVisible();
+    const press = card.getByRole("button", {
+      name: ru.team.roster.live.start(pm.title),
+      exact: true,
+    });
+    await expect(
+      press,
+      "the full default account must leave Start available",
+    ).toBeEnabled();
+    await press.click();
+    const text = ru.core.launchAccount.fullLimit;
+    const dialog = page.getByRole("dialog", { name: text.full(account.label) });
+    await expect(
+      dialog.getByRole("button", { name: text.cancel }),
+    ).toBeFocused();
+    const attempts = async () =>
+      (await controlRequests(page))
+        .filter(({ op }) => op === "agent.start")
+        .map(({ args }) => args);
+    await expect.poll(attempts).toHaveLength(1);
+    expect((await attempts())[0]).not.toHaveProperty("confirm_full_limit");
+
+    await dialog.getByRole("button", { name: text.start, exact: true }).click();
+    await expect.poll(attempts).toHaveLength(2);
+    const [first, accepted] = await attempts();
+    expect(first).not.toHaveProperty("account_id");
+    expect(
+      accepted,
+      "confirmation must keep using the default",
+    ).not.toHaveProperty("account_id");
+    expect(accepted).toMatchObject({
+      expect_account_id: account.id,
+      confirm_full_limit: { read_at: readAt },
+    });
+    await expect(dialog).toHaveCount(0);
+  },
+);

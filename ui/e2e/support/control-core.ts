@@ -718,6 +718,7 @@ export type ControlSetup = {
     chargeAfterFirstYes?: true;
     legacy?: true;
     reason?: "restore_limit";
+    refusesResolve?: true;
   };
   unknownLimit?: {
     account: string;
@@ -1741,6 +1742,14 @@ function controlBridge(setup: BridgeSetup) {
         return reply(id, { terminals: setup.terminals });
       case "worktree.list":
         return reply(id, { worktrees: mainFolders(args.project_id) });
+      case "account.resolve":
+        if (!setup.fullLimit?.refusesResolve) break;
+        return refuse(id, "account_unusable", {
+          account_id: setup.fullLimit.account,
+          reason: "vendor_limit_reached",
+          resets_at: setup.fullLimit.resetsAt,
+          confirm_full_limit: { read_at: setup.fullLimit.readAt },
+        });
       case "account.list":
         return reply(id, { accounts: setup.accounts });
       case "account.move.preview":
