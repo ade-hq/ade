@@ -209,6 +209,9 @@ pub(crate) struct Service {
     pub(crate) recovery: duty::Duty,
     /// The agents of a reopened window whose client has to say first who pays (core-ipc 4.10).
     reopened: Mutex<window_close::Reopened>,
+    reopened_looked: Condvar,
+    /// The opening asks for the first look at them.
+    reopening: tokio::sync::Notify,
     /// The automatic pass over the folders of finished tasks (core-ipc 4.4.9).
     cleanup: Arc<cleanup::Cleanup>,
     environment_reload: Mutex<()>,
@@ -379,6 +382,8 @@ impl Service {
             unit_kind,
             recovery: duty::Duty::default(),
             reopened: Mutex::default(),
+            reopened_looked: Condvar::new(),
+            reopening: tokio::sync::Notify::new(),
             cleanup: Arc::default(),
             environment_reload: Mutex::new(()),
             state: Mutex::new(state),
@@ -690,6 +695,7 @@ impl Service {
                 if self.restore_window_close(&store, false).is_err() {
                     self.trace("window_close.restore_failed");
                 }
+                self.first_answers(&store);
                 // The window-close result is settled; the recovery writer
                 // reconciles before Ready and launches only after it.
                 let reconciled = duty::reconcile(self, &store);
@@ -1402,6 +1408,9 @@ async fn supervise(service: Arc<Service>, mut io: Acceptors) -> Result<(), Start
             }
             _ = mail_tick.tick() => {
                 mail.pass(&mut clients, &service, Service::mail_tick);
+            }
+            () = service.reopening.notified(), if !initialized => {
+                reopened.pass(&mut clients, &service, Service::reopened_tick);
             }
             _ = recovery_tick.tick(), if initialized => {
                 // Each on a thread of its own: a vendor's reader can take seconds.

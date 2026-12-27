@@ -292,6 +292,8 @@ async fn are_closed_again_while_they_wait(client: AccountClient) {
     let _window = case.closes().await;
     case.since_the_reading(&case.own, Now::Silent);
     case.core.restart();
+    drop(case.core.owner().await);
+    case.nobody_launched();
     let _again = case.closes().await;
     case.nobody_launched();
     *case.answer.lock().unwrap() = Some(methods(client).0);

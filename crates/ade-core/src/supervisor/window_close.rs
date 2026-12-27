@@ -37,9 +37,15 @@ const REQUESTS_LOOK: Duration = Duration::from_millis(20);
 /// after the computer, or it stays away. The last pause repeats.
 const ASK_AGAIN_MS: [i64; 4] = [5_000, 15_000, 60_000, 300_000];
 
+/// How long the opening waits for the first answers. A client that answers has its agents back when
+/// the window opens, as if nobody had been asked, and one that is silent holds the window no longer.
+const FIRST_ANSWERS: Duration = Duration::from_secs(5);
+
 /// What the core remembers between two looks at the agents that wait for their client's word.
 #[derive(Default)]
 pub(super) struct Reopened {
+    /// The first look is over.
+    looked: bool,
     /// Lines of the summary that no notice has told yet.
     untold: Vec<RestoreEntry>,
     /// How often the client of an account has said nothing, and when it is asked again.
@@ -328,8 +334,7 @@ impl Service {
     }
 
     /// Brings back what adehq can judge by itself, before Ready. An agent whose client has to say
-    /// first who pays stays on the list for `reopened_tick`: a client answers in seconds, or not at
-    /// all while there is no network, and the window does not wait for it.
+    /// first who pays stays on the list for `reopened_tick`.
     pub(super) fn restore_window_close(
         self: &std::sync::Arc<Self>,
         store: &std::sync::Arc<std::sync::Mutex<Store>>,
@@ -431,9 +436,33 @@ impl Service {
         Ok(())
     }
 
+    /// Has the first look at the agents that wait run beside the opening, and waits for its end or
+    /// for `FIRST_ANSWERS`. The core's loop owns that look, so a stop waits for it as for any other.
+    pub(super) fn first_answers(&self, store: &std::sync::Mutex<Store>) {
+        let list = store.lock().expect("store poisoned").restore_list();
+        if !list.is_ok_and(|list| list.is_some_and(|list| list.committed)) {
+            return;
+        }
+        self.reopening.notify_one();
+        let reopened = self.reopened.lock().expect("reopened poisoned");
+        let (_reopened, waited) = self
+            .reopened_looked
+            .wait_timeout_while(reopened, FIRST_ANSWERS, |reopened| !reopened.looked)
+            .expect("reopened poisoned");
+        if waited.timed_out() {
+            self.trace("window_close.opens_without_answers");
+        }
+    }
+
+    pub(super) fn reopened_tick(self: &std::sync::Arc<Self>) {
+        self.look_at_reopened();
+        self.reopened.lock().expect("reopened poisoned").looked = true;
+        self.reopened_looked.notify_all();
+    }
+
     /// The agents of a reopened window that wait for their client's word. Each account is asked once
     /// for all its agents, beside the others, and again later while its client says nothing.
-    pub(super) fn reopened_tick(self: &std::sync::Arc<Self>) {
+    fn look_at_reopened(self: &std::sync::Arc<Self>) {
         let Some(store) = self.store_handle() else {
             return;
         };
