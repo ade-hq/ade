@@ -1,4 +1,4 @@
-name: probe ADE-1024 the three mends after the round
+name: probe ADE-1008 the cases by their own words
 on:
   push:
     branches: ["DXVSI/probe-ade-1024"]
@@ -9,6 +9,49 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
 jobs:
+  main:
+    name: the cases on the base, red, Linux
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tree of the run
+        run: |
+          cp .github/p_1008caseb.patch "$RUNNER_TEMP/"
+          git checkout -q --detach c87666dd702642ade99815d2d98ad5fa8d3c1c35
+          git apply "$RUNNER_TEMP/p_1008caseb.patch"
+          git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
+          [ "$(git write-tree)" = 081ab634aca88e7483e71783152e60c40ba24712 ]
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - if: runner.os != 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - if: runner.os == 'Linux'
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: The three cases on the base, red
+        if: success() || failure()
+        run: |
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
+          cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "ipc::control::tests::account_plan::paid_sign_in::unpressed::one_after_another::" > r.log 2>&1 || true
+          { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the ' r.log || true; } | cut -c1-900 | sed -n 1,400p
+          grep -aqE '^test result: FAILED. 0 passed; 3 failed' r.log
+          grep -aq "^the person's start waits for the client of another account" r.log
+          grep -aq '^the stop waits for the client' r.log
+          grep -aqE 'a_choice_made_while_the_client_is_asked.*panicked at .*tests/account_plan.rs' r.log
   clippy:
     name: format, Clippy and the policy
     if: github.repository == 'ade-hq/ade'
@@ -25,11 +68,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/p_whole3.patch "$RUNNER_TEMP/"
-          git checkout -q --detach f2ad4d50866e515211eb6225fa4f8d58f79055a7
-          git apply "$RUNNER_TEMP/p_whole3.patch"
+          cp .github/p_1008b.patch "$RUNNER_TEMP/"
+          git checkout -q --detach c87666dd702642ade99815d2d98ad5fa8d3c1c35
+          git apply "$RUNNER_TEMP/p_1008b.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 542c462724eb7ca29830112f84d9c901481bb95d ]
+          [ "$(git write-tree)" = 6eb140d3b86fdd1d001e9e94546ac745d4773c3c ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -50,7 +93,7 @@ jobs:
       - if: always()
         run: node scripts/check-policy.mjs
   lin:
-    name: the changed cases three times, Linux
+    name: starts beside a silent client, Linux
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -65,11 +108,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/p_whole3.patch "$RUNNER_TEMP/"
-          git checkout -q --detach f2ad4d50866e515211eb6225fa4f8d58f79055a7
-          git apply "$RUNNER_TEMP/p_whole3.patch"
+          cp .github/p_1008b.patch "$RUNNER_TEMP/"
+          git checkout -q --detach c87666dd702642ade99815d2d98ad5fa8d3c1c35
+          git apply "$RUNNER_TEMP/p_1008b.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 542c462724eb7ca29830112f84d9c901481bb95d ]
+          [ "$(git write-tree)" = 6eb140d3b86fdd1d001e9e94546ac745d4773c3c ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -82,86 +125,19 @@ jobs:
       - run: bun run build
       - if: runner.os == 'Linux'
         run: bash scripts/ci/tests-in-memory.sh
-      - name: The changed cases, three rounds
+      - name: The three cases, three rounds
         if: success() || failure()
         run: |
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
           red=0
-          for i in $(seq 3); do for group in "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::under_way::" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::failed_press::" "agents::claude::carry::"; do
+          for i in $(seq 3); do for group in "ipc::control::tests::account_plan::paid_sign_in::unpressed::one_after_another::"; do
             echo "##### round $i $group"
             cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$group" > r.log 2>&1 || red=1
-            grep -aE '^(the press|own try|told:|on the work)|^test .*FAILED$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the |^a letter|^adehq still' r.log > shown.log || true; cut -c1-700 shown.log | sed -n 1,200p; echo "passed $(grep -acE '^test .* ok$' r.log || true), failed $(grep -acE '^test .* FAILED$' r.log || true)"
-          done; done
-          [ "$red" = 0 ]
-      - name: Each mend taken out, its case red at its own words
-        if: success() || failure()
-        run: |
-          cd crates/ade-core/src
-          sed -i 's/if ends \&\& service.pty.on_its_way(terminal)/if ends \&\& service.pty.moves(terminal)/' tasks/ended/way_on.rs
-          sed -i 's/^            let _ = fs::remove_file(&self.staging);$/&\n            let _ = self.staging.parent().map(fs::remove_dir);/' agents/claude/carry.rs
-          sed -i 's/^    if n == stood.generation {$/    if n == 0 \&\& stood.generation == 0 {/' tasks/ended/press.rs
-          git diff --stat; [ "$(git diff | grep -cE '^[+][^+]')" = 3 ]
-          cd ../../..
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
-          bad=0
-          while IFS='|' read -r case words; do
-            echo "##### half $case"
-            cargo test --locked -p ade-core --features test-loopback,sandbox --lib -- --exact "$case" > r.log 2>&1 || true
-            grep -aE '^(the press|own try|told:|on the work)|^test .*FAILED$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the |^a letter|^adehq still' r.log > shown.log || true; cut -c1-700 shown.log | sed -n 1,200p; echo "passed $(grep -acE '^test .* ok$' r.log || true), failed $(grep -acE '^test .* FAILED$' r.log || true)"
-            grep -aqE '^test result: FAILED. 0 passed; 1 failed' r.log && grep -aqF "$words" r.log || { echo "NOT RED AT ITS WORDS"; bad=1; }
-          done <<'CASES'
-          ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::under_way::a_look_while_adehq_asks_the_client_leaves_the_promise_and_the_end_is_told_once|right: (1, 0, Bool(true))
-          agents::claude::carry::tests::a_copy_that_goes_leaves_the_folder_to_the_one_that_is_about_to_come|the second copy fails
-          ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::failed_press::a_press_that_is_refused_before_a_start_tells_nobody|a letter, and nothing began
-          CASES
-          git checkout -- crates
-          [ "$bad" = 0 ]
-  lintwo:
-    name: every stop and the past conversations, Linux
-    if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: The tree of the run
-        run: |
-          cp .github/p_whole3.patch "$RUNNER_TEMP/"
-          git checkout -q --detach f2ad4d50866e515211eb6225fa4f8d58f79055a7
-          git apply "$RUNNER_TEMP/p_whole3.patch"
-          git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 542c462724eb7ca29830112f84d9c901481bb95d ]
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24.23.0"
-          package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os != 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: The groups, once
-        if: success() || failure()
-        run: |
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
-          red=0
-          for i in $(seq 1); do for group in "ipc::control::tests::account_plan::standing::stopped_work::" "ipc::control::tests::account_plan::past_sessions::" "tasks::ended::"; do
-            echo "##### round $i $group"
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$group" > r.log 2>&1 || red=1
-            grep -aE '^(the press|own try|told:|on the work)|^test .*FAILED$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the |^a letter|^adehq still' r.log > shown.log || true; cut -c1-700 shown.log | sed -n 1,200p; echo "passed $(grep -acE '^test .* ok$' r.log || true), failed $(grep -acE '^test .* FAILED$' r.log || true)"
+            { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the ' r.log || true; } | cut -c1-900 | sed -n 1,400p
           done; done
           [ "$red" = 0 ]
   win:
-    name: the changed cases three times, Windows
+    name: starts beside a silent client, Windows
     if: github.repository == 'ade-hq/ade'
     runs-on: windows-2025
     timeout-minutes: 90
@@ -176,11 +152,11 @@ jobs:
           fetch-depth: 0
       - name: The tree of the run
         run: |
-          cp .github/p_whole3.patch "$RUNNER_TEMP/"
-          git checkout -q --detach f2ad4d50866e515211eb6225fa4f8d58f79055a7
-          git apply "$RUNNER_TEMP/p_whole3.patch"
+          cp .github/p_1008b.patch "$RUNNER_TEMP/"
+          git checkout -q --detach c87666dd702642ade99815d2d98ad5fa8d3c1c35
+          git apply "$RUNNER_TEMP/p_1008b.patch"
           git add -A contracts crates docs ui && echo "TREE UNDER TEST $(git write-tree)"
-          [ "$(git write-tree)" = 542c462724eb7ca29830112f84d9c901481bb95d ]
+          [ "$(git write-tree)" = 6eb140d3b86fdd1d001e9e94546ac745d4773c3c ]
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
@@ -193,25 +169,14 @@ jobs:
       - run: bun run build
       - if: runner.os == 'Linux'
         run: bash scripts/ci/tests-in-memory.sh
-      - name: The changed cases, three rounds
+      - name: The three cases, three rounds
         if: success() || failure()
         run: |
           cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
           red=0
-          for i in $(seq 3); do for group in "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::under_way::" "ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::failed_press::" "agents::claude::carry::"; do
+          for i in $(seq 3); do for group in "ipc::control::tests::account_plan::paid_sign_in::unpressed::one_after_another::"; do
             echo "##### round $i $group"
             cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$group" > r.log 2>&1 || red=1
-            grep -aE '^(the press|own try|told:|on the work)|^test .*FAILED$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the |^a letter|^adehq still' r.log > shown.log || true; cut -c1-700 shown.log | sed -n 1,200p; echo "passed $(grep -acE '^test .* ok$' r.log || true), failed $(grep -acE '^test .* FAILED$' r.log || true)"
-          done; done
-          [ "$red" = 0 ]
-      - name: The past conversations, once
-        if: success() || failure()
-        run: |
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run > build.log 2>&1 || { grep -aA14 '^error' build.log | sed -n 1,160p; exit 1; }
-          red=0
-          for i in $(seq 1); do for group in "ipc::control::tests::account_plan::past_sessions::"; do
-            echo "##### round $i $group"
-            cargo test --locked -p ade-core --no-fail-fast --features test-loopback,sandbox --lib -- "$group" > r.log 2>&1 || red=1
-            grep -aE '^(the press|own try|told:|on the work)|^test .*FAILED$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the |^a letter|^adehq still' r.log > shown.log || true; cut -c1-700 shown.log | sed -n 1,200p; echo "passed $(grep -acE '^test .* ok$' r.log || true), failed $(grep -acE '^test .* FAILED$' r.log || true)"
+            { grep -aE '^test .*(ok|FAILED)$|^test result|^error|panicked at|^assertion|^ +(left|right):|^waiting for|^the ' r.log || true; } | cut -c1-900 | sed -n 1,400p
           done; done
           [ "$red" = 0 ]
