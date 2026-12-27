@@ -110,11 +110,9 @@ async fn a_second_press_with_the_same_end_sends_no_second_letter() {
     assert_eq!(told.len(), 2, "{told:?}");
 }
 
-/// Event: the recovery had given up on the agent. Its record then has no row in the journal and no
-/// notice of its own. The person presses twice.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stop_that_no_letter_told_of_gets_one_after_the_first_press_alone() {
-    let (team, role, work) = waits_for_the_reserve().await;
+/// The recovery has given up on the agent. Its record then has no row in the journal and no notice of
+/// its own.
+fn gives_up(team: &Team, role: &Role, work: &Work) -> Value {
     let id = role.id.as_str().unwrap();
     {
         let store = store(&team.core);
@@ -130,6 +128,42 @@ async fn a_stop_that_no_letter_told_of_gets_one_after_the_first_press_alone() {
     let before = work.ended(&team.core);
     assert_eq!(before["reason"], "exited", "{before}");
     assert_eq!(work.told(&team.core).len(), 1, "none of this stop");
+    before
+}
+
+/// Event: the conversation is gone while the person's start copies it, so the press ends before
+/// anybody has started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_that_is_refused_before_a_start_tells_nobody() {
+    let (team, role, work) = waits_for_the_reserve().await;
+    let before = gives_up(&team, &role, &work);
+    let (told, shown_before) = (work.told(&team.core), shown(&team));
+    let terminal = role.terminal["id"].as_str().unwrap();
+    let gate = team.core.service().pty.park_carried_of(terminal);
+    let pressed = press(&team, &role).await;
+    let parked = gate.parks_within(LONG);
+    if parked {
+        fs::remove_file(carried_copy(&team.core, terminal)).unwrap();
+        fs::remove_file(transcript(&role.launch)).unwrap();
+    }
+    gate.open();
+    let answer = tokio::time::timeout(LONG, pressed).await.unwrap().unwrap();
+    println!("the press: {answer}");
+    assert!(parked, "the move did not begin");
+    assert_eq!(answer["ok"], false, "{answer}");
+    two_looks(&team.core).await;
+    assert_no_launch(&team.core);
+    assert_eq!(starts(&team, &role), 1, "somebody was started");
+    assert_eq!(work.told(&team.core), told, "a letter, and nothing began");
+    assert_eq!(work.ended(&team.core), before);
+    assert_eq!(shown(&team), shown_before);
+}
+
+/// Event: the recovery had given up on the agent, and the person presses twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_no_letter_told_of_gets_one_after_the_first_press_alone() {
+    let (team, role, work) = waits_for_the_reserve().await;
+    let before = gives_up(&team, &role, &work);
     presses_in_vain(&team, &role).await;
     let (after, told) = (work.ended(&team.core), work.told(&team.core));
     assert_eq!(after, before);

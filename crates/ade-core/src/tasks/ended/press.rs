@@ -6,7 +6,12 @@ use TaskWorkerEndedReason as Reason;
 
 /// What stood on the open work of this tab's agent before the press.
 #[derive(Default)]
-pub(crate) struct Stood(Vec<(String, String, TaskWorkerEnded)>);
+pub(crate) struct Stood {
+    /// The agent's last start until then.
+    generation: u64,
+    /// The task, the assignment and its record.
+    work: Vec<(String, String, TaskWorkerEnded)>,
+}
 
 /// Read it before the move starts anybody: each start clears the record.
 pub(crate) fn stood(store: &Store, terminal: &str) -> Stood {
@@ -14,7 +19,7 @@ pub(crate) fn stood(store: &Store, terminal: &str) -> Stood {
 }
 
 fn read(store: &Store, terminal: &str) -> Result<Stood, TaskFault> {
-    let mut stood = Vec::new();
+    let mut work = Vec::new();
     let row = store.terminal(terminal).map_err(|_| internal())?;
     let role = store.role_id(terminal).map_err(|_| internal())?;
     let (Some(row), Some(role)) = (row, role) else {
@@ -26,11 +31,14 @@ fn read(store: &Store, terminal: &str) -> Result<Stood, TaskFault> {
             if held_by(&one, &role, terminal, row.generation)
                 && let Some(ended) = one.worker_ended.filter(|ended| kept(ended.reason))
             {
-                stood.push((id.clone(), one.id, ended));
+                work.push((id.clone(), one.id, ended));
             }
         }
     }
-    Ok(Stood(stood))
+    Ok(Stood {
+        generation: row.generation,
+        work,
+    })
 }
 
 /// The stops that a start answers. After any other the agent stood at its prompt.
@@ -48,7 +56,8 @@ const fn kept(reason: Reason) -> bool {
 }
 
 /// The press has failed. Where the agent is down and nobody goes on with it, its work keeps the
-/// reason and the time of the stop, and whoever gave it out hears once of that stop that it stays.
+/// reason and the time of the stop, and whoever gave it out hears once of that stop that it stays. A
+/// press that was refused before it started anybody has changed nothing, and nobody hears of it.
 pub(crate) fn failed_press(service: &Service, store: &mut Store, terminal: &str, stood: Stood) {
     // What was promised meanwhile follows first.
     account_follows(service, store, terminal);
@@ -61,7 +70,7 @@ fn stays(
     service: &Service,
     store: &mut Store,
     terminal: &str,
-    Stood(stood): Stood,
+    stood: Stood,
 ) -> Result<(), TaskFault> {
     let row = store.terminal(terminal).map_err(|_| internal())?;
     let role = store.role_id(terminal).map_err(|_| internal())?;
@@ -69,6 +78,9 @@ fn stays(
         return Ok(());
     };
     let n = row.generation;
+    if n == stood.generation {
+        return Ok(());
+    }
     let tried = store.generation(terminal, n).map_err(|_| internal())?;
     let Some(tried) = tried.filter(|tried| tried.ended_at.is_some()) else {
         return Ok(());
@@ -79,7 +91,7 @@ fn stays(
         return Ok(());
     }
     let goes_on = duty::brings_back(store, &role, &tried).map_err(|_| internal())?;
-    for (id, assignment, before) in stood {
+    for (id, assignment, before) in stood.work {
         let task = chain::find(store, &Caller::Owner, "worker_ended", &id)?;
         let assignments = chain::assignments(store, &task)?;
         let Some(assignment) = assignments
