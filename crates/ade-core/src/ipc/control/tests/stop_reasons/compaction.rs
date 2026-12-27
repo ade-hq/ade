@@ -82,6 +82,33 @@ fn hook(core: &Core, agent: &Agent) -> Value {
     json!(answer)["status"].clone()
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pm_is_told_to_record_enduring_decisions_after_compaction() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut team = Team::of(&core).await;
+    fs::write(checkout(&core).join("CORRECTIONS.md"), "Say the time").unwrap();
+    fs::write(checkout(&core).join("RESTART.md"), "Read the board").unwrap();
+    let pm = team.starts(&core, "pm", "pm").await;
+    let paths = json!({"role_id": pm.started["role"]["id"], "idle_compaction": true,
+        "corrections_path": "CORRECTIONS.md", "restart_path": "RESTART.md"});
+    ok(&team.owner.req("role.set_control", paths).await);
+    let pm = pm.comes_back(&core, &mut team, "resume").await;
+
+    let args = json!({"terminal_id": pm.terminal(), "generation": pm.generation(),
+        "session_id": pm.launch.session, "event": "SessionStart", "source": "compact"});
+    let service = core.service();
+    let answer = service
+        .pty
+        .compaction_context(&service, &serde_json::from_value(args).unwrap())
+        .unwrap();
+    let answer = json!(answer);
+    assert_eq!(answer["status"], "prepared");
+    let text = answer["text"].as_str().unwrap();
+    assert_eq!(text.matches("When the owner makes or confirms a decision that will still matter after this task (a rule, a choice, scope, money, a priority), record it in their own words with ade decision add before you reply. Do not record a plain go-ahead for the current step, and never a password or key. Say it is recorded only after the command succeeded.").count(), 1, "{text}");
+    assert!(text.contains("Say the time"), "{text}");
+    assert!(text.contains("Read the board"), "{text}");
+}
+
 fn half(core: &Core, agent: &Agent) -> Option<Half> {
     agent.adapter(core).compaction_half
 }

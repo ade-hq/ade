@@ -2977,7 +2977,14 @@ export const en = {
     more: "Show more",
     loadFailed: "Could not load this view.",
     emptyProposals: "No proposals here.",
+    emptyProposalsHelp:
+      "When a choice is yours, the team asks here: the options and buttons to answer. No questions yet.",
     emptyDecisions: "No decisions here.",
+    emptyCurrentDecisions:
+      "Your decisions are kept here, in your own words, so that agents do not ask the same thing twice. They appear when the PM records them from your talks. If one is missing, ask the PM to record it.",
+    emptyWithdrawnDecisions: "No withdrawn decisions.",
+    importEmptyHint: (button: string) =>
+      `If your team kept proposals and decisions in files before adehq, "${button}" brings them in.`,
     current: "Current",
     withdrawn: "Withdrawn",
     decisionHistory: "Decision history",
