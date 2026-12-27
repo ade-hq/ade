@@ -246,6 +246,12 @@ fn names_a_token(row: &AccountRecord, live: &AccountSignIn) -> bool {
         && live.method.as_deref() == Some("oauth_token")
 }
 
+fn same_sign_in_fields(previous: &AccountSignIn, live: &AccountSignIn) -> bool {
+    previous.state == live.state
+        && previous.method == live.method
+        && previous.identity == live.identity
+}
+
 /// The owner's word on the account, and the client's: ADE does not know the cost of one that the
 /// plan may not choose by itself or what is left, whatever kind the account was stored with.
 fn non_metered(row: &AccountRecord) -> bool {
@@ -653,7 +659,7 @@ impl Service {
         }
         if asks != Asks::Nothing && request.client == AccountClient::Codex {
             let refusal = may_spend(id, request.confirm_spend);
-            match self.live_codex_sign_in(&row, request.cwd) {
+            match self.live_codex_sign_in(&row, request.cwd)? {
                 Some(live) if live.state == SignInState::SignedIn => match live.method.as_deref() {
                     Some("chatgpt") => {}
                     Some(_) => return Err(by_key(refusal)),
@@ -973,7 +979,22 @@ impl Service {
         self.route_stands(row, cwd, env, whose, codex)?;
         if let Some((live, method)) = self.live_sign_in(row, cwd, start)? {
             match live.state {
-                SignInState::SignedIn if live.method.as_deref() == Some(method) => {}
+                SignInState::SignedIn if live.method.as_deref() == Some(method) => {
+                    if row.account.client == AccountClient::Codex {
+                        let wait = || RouteFailure::Wait("sign_in_check");
+                        let store = self.store_handle().ok_or_else(wait)?;
+                        let current = get(&store.lock().expect("store poisoned"), &row.account.id)
+                            .map_err(|_| wait())?;
+                        if current.file_id != row.file_id
+                            || !same_sign_in_fields(&current.account.sign_in, &live)
+                        {
+                            return Err(wait());
+                        }
+                        if !non_metered(&current) {
+                            return Err(RouteFailure::GiveUp(RecoveryEndReason::Metered));
+                        }
+                    }
+                }
                 _ if whose == Whose::AgentsOwn
                     && names_a_token(row, &live)
                     && self.token_in_settings(row, cwd, env) => {}
@@ -1044,12 +1065,25 @@ impl Service {
         let handle = self.store_handle().ok_or_else(internal)?;
         let mut store = handle.lock().expect("store poisoned");
         let mut current = get(&store, &row.account.id)?;
+        if current.file_id != row.file_id || current.profile_retired {
+            return Err(skipped(&row.account.id, MoveSkipReason::Home));
+        }
+        self.require_account_home(&current)?;
+        if current.account.sign_in != row.account.sign_in {
+            // Another observation won while this question was open.
+            return if same_sign_in_fields(&current.account.sign_in, &live) {
+                Ok(())
+            } else {
+                Err(skipped(
+                    &row.account.id,
+                    MoveSkipReason::BillingRouteUnknown,
+                ))
+            };
+        }
         let limit_terms = crate::tasks::ended::limit_account_terms(&current);
-        if current.file_id == row.file_id
-            && current.account.sign_in == row.account.sign_in
-            && store
-                .save_account_sign_in(&mut current, live, now())
-                .map_err(super::store_error)?
+        if store
+            .save_account_sign_in(&mut current, live, now())
+            .map_err(super::store_error)?
         {
             self.publish_account_with_limit_answer(&store, current, limit_terms);
         }
@@ -1077,14 +1111,23 @@ impl Service {
         (refusal, !full)
     }
 
-    /// What Codex names now. A key is remembered as one of Claude Code is.
-    fn live_codex_sign_in(&self, row: &AccountRecord, cwd: &Path) -> Option<AccountSignIn> {
+    /// What Codex names now. A different or unnamed ChatGPT sign-in must replace the old charge
+    /// scope before a move or a payer check can go by it. A key is remembered as one of Claude Code is.
+    fn live_codex_sign_in(&self, row: &AccountRecord, cwd: &Path) -> Result<Option<AccountSignIn>> {
         let timeout = self.accounts.vendor_timeout;
-        let live = super::codex::sign_in_at(&self.platform, row, cwd, timeout, now())?;
+        let Some(live) = super::codex::sign_in_at(&self.platform, row, cwd, timeout, now()) else {
+            return Ok(None);
+        };
+        if live.state == SignInState::SignedIn
+            && live.method.as_deref() == Some("chatgpt")
+            && (live.identity.is_none() || !same_sign_in_fields(&row.account.sign_in, &live))
+        {
+            self.store_live_sign_in(row, live.clone())?;
+        }
         if live.state != SignInState::Unknown {
             self.client_told(row, &live, None);
         }
-        Some(live)
+        Ok(Some(live))
     }
 
     /// The sign-in that the client names now, and the one of a plan. `None`: this client has no report
@@ -1117,6 +1160,7 @@ impl Service {
             },
             AccountClient::Codex => Some((
                 self.live_codex_sign_in(row, cwd)
+                    .map_err(|_| RouteFailure::Wait("sign_in_check"))?
                     .unwrap_or_else(|| AccountSignIn {
                         state: SignInState::Unknown,
                         ..row.account.sign_in.clone()

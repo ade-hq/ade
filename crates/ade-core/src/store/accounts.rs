@@ -510,18 +510,20 @@ impl Store {
         sign_in: AccountSignIn,
         at: Millis,
     ) -> Result<bool, StoreError> {
-        if row.profile_retired
-            || row.account.sign_in == sign_in
-            || !self.account_can_observe(&row.account.id)?
-        {
+        if row.profile_retired || !self.account_can_observe(&row.account.id)? {
             return Ok(false);
         }
-        row.charges.observe_sign_in(
+        let mut charges = row.charges.clone();
+        charges.observe_sign_in(
             &row.account,
             &sign_in,
             sign_in.state == crate::wire::accounts::SignInState::Unknown,
             false,
         );
+        if row.account.sign_in == sign_in && charges == row.charges {
+            return Ok(false);
+        }
+        row.charges = charges;
         row.charges
             .reconcile(&mut row.account, at, self.account_reading_fresh_ms);
         row.account.sign_in = sign_in;

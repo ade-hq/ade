@@ -167,14 +167,15 @@ impl Answers {
         }
         let current =
             SignInScope::of(observed).or_else(|| (claude && replaced).then(SignInScope::default));
-        let unidentified_return = account.client == AccountClient::Codex
-            && account.sign_in.state != SignInState::SignedIn
-            && previous
-                .as_ref()
-                .is_some_and(|scope| scope.identity.is_none())
-            && current.is_some();
+        let unidentified_sign_in = account.client == AccountClient::Codex
+            && current.is_some()
+            && (observed.method.as_deref() == Some("chatgpt") && observed.identity.is_none()
+                || account.sign_in.state != SignInState::SignedIn
+                    && previous
+                        .as_ref()
+                        .is_some_and(|scope| scope.identity.is_none()));
         let changed = replaced
-            || unidentified_return
+            || unidentified_sign_in
             || previous.is_some() && previous != current
             || matches!(
                 observed.state,

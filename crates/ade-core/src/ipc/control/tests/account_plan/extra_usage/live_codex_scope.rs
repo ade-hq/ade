@@ -1,11 +1,14 @@
 use super::super::{holds::store, paid_sign_in::trust_hooks};
 use super::*;
-use crate::accounts::moves::{BillingCheck, TargetRequest};
+use crate::{
+    accounts::moves::{BillingCheck, TargetRequest},
+    wire::common::{Error, ErrorCode},
+};
 
 const FIRST: &str = "first@example.invalid";
 const SECOND: &str = "second@example.invalid";
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Road {
     Move,
     Payer,
@@ -13,17 +16,26 @@ enum Road {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_move_retires_no_extra_charges_for_another_chatgpt_account() {
-    changed_sign_in(Road::Move).await;
+    changed_sign_in(Road::Move, Some(FIRST), Some(SECOND)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_payer_retires_no_extra_charges_for_another_chatgpt_account() {
-    changed_sign_in(Road::Payer).await;
+    changed_sign_in(Road::Payer, Some(FIRST), Some(SECOND)).await;
 }
 
-async fn changed_sign_in(road: Road) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_requires_top_up_confirmation_when_the_live_identity_is_missing() {
+    for road in [Road::Move, Road::Payer] {
+        for previous in [Some(FIRST), None] {
+            changed_sign_in(road, previous, None).await;
+        }
+    }
+}
+
+async fn changed_sign_in(road: Road, previous: Option<&'static str>, live: Option<&'static str>) {
     let core = core();
-    let identity = Arc::new(Mutex::new(FIRST));
+    let identity = Arc::new(Mutex::new(previous));
     let sign_in_reads = Arc::new(AtomicUsize::new(0));
     fake_vendor(&core, identity.clone(), sign_in_reads.clone());
     let mut owner = core.owner().await;
@@ -42,19 +54,30 @@ async fn changed_sign_in(road: Road) {
     ok(&owner
         .req("account.check_sign_in", json!({"account_id":target.id}))
         .await);
+    if previous.is_none() {
+        // The owner answered after the check of this unnamed sign-in.
+        ok(&owner
+            .req(
+                "account.update",
+                json!({"account_id":target.id,"overage":"none"}),
+            )
+            .await);
+    }
     read(&mut owner, &target).await;
     let before = listed(&mut owner, &target).await;
-    assert_eq!(before["sign_in"]["identity"], FIRST);
+    assert_eq!(before["sign_in"]["identity"], json!(previous));
     assert_eq!(before["overage"], "none");
     assert_eq!(before["extra_charges"]["codex_top_up"], "off");
     assert_eq!(before["extra_charges"]["last_known"]["overage"], "none");
 
     // A live check of the same ChatGPT account preserves the answer and can proceed.
-    let same = check(&core, road, &project, &source, &target).await;
-    assert!(same.is_ok(), "{same:?}");
-    assert_eq!(listed(&mut owner, &target).await["overage"], "none");
+    if previous.is_some() {
+        let same = check(&core, road, &project, &source, &target).await;
+        assert!(same.is_ok(), "{same:?}");
+        assert_eq!(listed(&mut owner, &target).await["overage"], "none");
+    }
 
-    *identity.lock().unwrap() = SECOND;
+    *identity.lock().unwrap() = live;
     let reads_before = sign_in_reads.load(Ordering::SeqCst);
     let changed = check(&core, road, &project, &source, &target).await;
     assert!(sign_in_reads.load(Ordering::SeqCst) > reads_before);
@@ -63,10 +86,19 @@ async fn changed_sign_in(road: Road) {
         after["overage"], "unknown",
         "a live Codex identity change must retire the previous no-charge answer"
     );
-    assert_eq!(after["sign_in"]["identity"], SECOND);
+    assert_eq!(after["sign_in"]["identity"], json!(live));
     assert!(after["extra_charges"]["last_known"].is_null());
     assert!(after["extra_charges"]["codex_top_up"].is_null());
-    assert!(changed.is_err(), "{changed:?}");
+    let refusal = changed.unwrap_err();
+    match road {
+        Road::Payer => assert_eq!(refusal.details["skipped"]["reason"], "metered"),
+        Road::Move => assert_eq!(refusal.code, ErrorCode::MeteredTarget),
+    }
+
+    read(&mut owner, &target).await;
+    let checked = listed(&mut owner, &target).await;
+    assert_eq!(checked["overage"], "unknown");
+    assert_eq!(checked["extra_charges"]["ask_codex_top_up"], true);
 }
 
 async fn check(
@@ -75,7 +107,7 @@ async fn check(
     project: &str,
     source: &Account,
     target: &Account,
-) -> Result<(), crate::wire::common::Error<crate::wire::common::ErrorCode>> {
+) -> Result<(), Error<ErrorCode>> {
     let row = store(core)
         .lock()
         .unwrap()
@@ -114,7 +146,11 @@ async fn check(
     .unwrap()
 }
 
-fn fake_vendor(core: &Core, identity: Arc<Mutex<&'static str>>, sign_in_reads: Arc<AtomicUsize>) {
+fn fake_vendor(
+    core: &Core,
+    identity: Arc<Mutex<Option<&'static str>>>,
+    sign_in_reads: Arc<AtomicUsize>,
+) {
     let program = core.root.path().canonicalize().unwrap().join("bin/codex");
     fs::write(&program, "fixture Codex executable").unwrap();
     core.machine.register_program(
@@ -131,8 +167,12 @@ fn fake_vendor(core: &Core, identity: Arc<Mutex<&'static str>>, sign_in_reads: A
                     "initialize" => json!({"userAgent":"fixture"}),
                     "account/read" => {
                         sign_in_reads.fetch_add(1, Ordering::SeqCst);
+                        let mut account = json!({"type":"chatgpt","planType":"plus"});
+                        if let Some(email) = *identity.lock().unwrap() {
+                            account["email"] = json!(email);
+                        }
                         json!({
-                            "account":{"type":"chatgpt","planType":"plus","email":*identity.lock().unwrap()},
+                            "account":account,
                             "requiresOpenaiAuth":true
                         })
                     }
