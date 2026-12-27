@@ -116,9 +116,19 @@ test("phone palette Cancel keeps the role tab and confirmation selects Codex", a
   await expect(role).toHaveCount(0);
 });
 
-for (const [language, terminalsLabel, menuLabel, teamLabel] of [
-  ["ru", "Терминалы", "Терминал с агентом", "Собрать команду"],
-  ["en", "Terminals", "Terminal with an agent", "Build a team"],
+for (const [language, terminalsLabel, menuLabel, lastLabel] of [
+  [
+    "ru",
+    "Терминалы",
+    "Терминал с агентом",
+    "Запустить OpenCode 2 отдельно от агента проекта",
+  ],
+  [
+    "en",
+    "Terminals",
+    "Terminal with an agent",
+    "Start OpenCode 2 as a separate agent",
+  ],
 ] as const) {
   test(`phone project tabs stay clickable beside the ${language} agent menu`, async ({
     page,
@@ -148,8 +158,9 @@ for (const [language, terminalsLabel, menuLabel, teamLabel] of [
       await trigger.click();
       const clients = menu.locator(":scope > button[aria-label]");
       await expect(clients).toHaveCount(5);
-      await expect(clients.first()).toBeEnabled();
-      const team = menu.getByRole("button", { name: teamLabel, exact: true });
+      const last = menu.locator(":scope > button").last();
+      await expect(last).toHaveAccessibleName(lastLabel);
+      await expect(last).toBeDisabled();
       await expect(menu).toBeInViewport({ ratio: 1 });
       await expect(menu).toHaveAttribute("data-more-below", "");
       await expect(menu).toHaveCSS("touch-action", "pan-y");
@@ -170,10 +181,24 @@ for (const [language, terminalsLabel, menuLabel, teamLabel] of [
         path: info.outputPath(`agent-menu-${language}-${width}-top.png`),
       });
 
-      await menu.locator(":scope > button[aria-label]:enabled").last().focus();
+      // The paired phone has no role control and this core has no OpenCode.
+      const enabled = menu.locator(":scope > button[aria-label]:enabled");
+      await expect(enabled).toHaveCount(2);
+      await enabled.first().focus();
       await page.keyboard.press("Tab");
-      await expect(team).toBeFocused();
-      await expect(team).toBeInViewport({ ratio: 1 });
+      await expect(enabled.last()).toBeFocused();
+      await expect(enabled.last()).toBeInViewport({ ratio: 1 });
+
+      const beforeScroll = await menu.evaluate((list) => list.scrollTop);
+      await page.mouse.move(
+        menuBounds!.x + menuBounds!.width / 2,
+        menuBounds!.y + menuBounds!.height / 2,
+      );
+      await page.mouse.wheel(0, menuBounds!.height);
+      await expect
+        .poll(() => menu.evaluate((list) => list.scrollTop))
+        .toBeGreaterThan(beforeScroll);
+      await expect(last).toBeInViewport({ ratio: 1 });
       await expect(menu).not.toHaveAttribute("data-more-below", "");
       await page.screenshot({
         path: info.outputPath(`agent-menu-${language}-${width}-end.png`),
