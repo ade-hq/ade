@@ -368,14 +368,46 @@ async fn a_new_possible_answer_does_not_stop_a_working_claude_agent() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unpressed_plan_does_not_read_a_held_account_before_the_free_one() {
+async fn an_unpressed_plan_does_not_read_held_signed_out_or_personally_chargeable_accounts() {
     if !has_a_probe() {
         return;
     }
     let (core, vendor, mut owner, pair) = with_extra_usage().await;
     let (mut caller, args) = plan_start(&core, &mut owner, &pair, false).await;
+    let signed_out = Account::register(
+        &core,
+        &mut owner,
+        "signed-out",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
+    let possible = Account::register(
+        &core,
+        &mut owner,
+        "possible",
+        AccountClient::ClaudeCode,
+        false,
+    )
+    .await;
     let good = Account::register(&core, &mut owner, "free", AccountClient::ClaudeCode, false).await;
     extra_usage_for(&vendor, &mut owner, &good, false).await;
+    assert_eq!(
+        core.db()
+            .execute(
+                "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_out')
+                 WHERE id = ?1",
+                params![signed_out.id],
+            )
+            .unwrap(),
+        1
+    );
+    ok(&owner
+        .req(
+            "account.update",
+            json!({"account_id":possible.id, "overage":"possible"}),
+        )
+        .await);
     crate::ipc::control::tests::account_plan::holds::write_hold(
         &store(&core),
         &pair.second.id,
@@ -384,12 +416,25 @@ async fn an_unpressed_plan_does_not_read_a_held_account_before_the_free_one() {
     plan(
         &core,
         &pair.project,
-        &[(&pair.second, None), (&good, None)],
+        &[
+            (&pair.second, None),
+            (&signed_out, None),
+            (&possible, None),
+            (&good, None),
+        ],
         &[],
         false,
     );
-    let before = vendor.asked_of(&pair.second);
+    let blocked = [&pair.second, &signed_out, &possible];
+    let before = blocked.map(|account| vendor.asked_of(account));
     let answer = caller.mutation("agent.start", args, Uuid::now_v7()).await;
-    assert_eq!(vendor.asked_of(&pair.second), before, "{answer}");
+    for (account, before) in blocked.into_iter().zip(before) {
+        assert_eq!(
+            vendor.asked_of(account),
+            before,
+            "{:?}: {answer}",
+            account.home
+        );
+    }
     assert_account(ok(&answer), &good);
 }
