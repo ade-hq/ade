@@ -8651,6 +8651,30 @@ export const ru: typeof en = {
         reason: string | null,
         at: string,
       ) => `${outcome} ${cause}${reason ? `: ${reason}` : ""}, ${moment(at)}`,
+      successorAccountNames: ({
+        names,
+        more,
+      }: {
+        names: string[];
+        more: number;
+      }) => {
+        const quoted = names.map((name) => `«${name}»`);
+        return more ? `${quoted.join(", ")} и ещё ${more}` : quoted.join(" и ");
+      },
+      successorCharges: (possible: string, unchecked: string) => {
+        const details = !possible
+          ? `возможна ли доплата на ${unchecked}, не проверено`
+          : unchecked
+            ? `на ${possible} возможна доплата, на ${unchecked} она не проверена`
+            : `на ${possible} возможна доплата`;
+        return `Агент не восстановлен: не удалось подтвердить, что за прежний разговор платит подписка, а ${details}. Запустите агента сами.`;
+      },
+      freshAfterBilling: {
+        withContext:
+          "Прежний разговор не продолжен: не удалось подтвердить, что за него платит подписка. Начат новый сеанс, контекст ему передан. Прежний сохранён.",
+        withoutContext:
+          "Прежний разговор не продолжен: не удалось подтвердить, что за него платит подписка. Начат новый сеанс без контекста. Прежний сохранён.",
+      },
       restarted: (at: string) =>
         `adehq перезапустил роль после сброса лимита, ${moment(at)}`,
       saved: (title: string) => `«${title}»: восстановление сохранено.`,

@@ -22,7 +22,7 @@ use crate::{
     },
     supervisor::{
         duty::{self, MAX_ATTEMPTS},
-        recovery_reason::RecoveryEndReason,
+        recovery_reason::{FreshAfterBilling, RecoveryEndReason},
     },
     wire::{
         JsonObject,
@@ -32,6 +32,7 @@ use crate::{
         },
         agents::{
             AdapterState, RecoveryAuthority, RecoveryHistoryKind, RecoverySetArgs, RecoverySource,
+            RecoverySuccessorCharges,
         },
         control::{ControlSet, RoleResult},
     },
@@ -237,6 +238,45 @@ fn passed_over(
     Ok(passed)
 }
 
+/// Use the picker's full list of blockers. An account also blocked by its limits, sign-in,
+/// settings or model must not be presented as a choice that only needs a decision about charges.
+fn successor_charges(
+    store: &Store,
+    refusal: &Failure,
+    excluded: &std::collections::BTreeSet<String>,
+) -> Result<Option<RecoverySuccessorCharges>> {
+    let Some(candidates) = refusal
+        .details
+        .get("candidates")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Ok(None);
+    };
+    let mut seen = excluded.clone();
+    let mut possible = Vec::new();
+    let mut unchecked = Vec::new();
+    for candidate in candidates {
+        let Some(id) = candidate["account_id"]
+            .as_str()
+            .filter(|_| candidate["reasons"] == json!(["metered"]))
+        else {
+            continue;
+        };
+        if !seen.insert(id.to_owned()) {
+            continue;
+        }
+        let Some(row) = store.account(id).map_err(store_failure)? else {
+            continue;
+        };
+        match row.account.overage {
+            AccountOverage::Possible => possible.push(row.account.label),
+            AccountOverage::Unknown => unchecked.push(row.account.label),
+            AccountOverage::None => {}
+        }
+    }
+    Ok(RecoverySuccessorCharges::from_names(possible, unchecked))
+}
+
 /// What the plan's pick did for the session on another account.
 enum Carried {
     Started(JsonObject),
@@ -268,6 +308,7 @@ pub(in crate::pty::lifecycle) struct Admission {
     left_silent: bool,
     /// When Claude Code said who is signed in, for a start that needs a live answer.
     asked: Option<i64>,
+    fresh_after_billing: Option<FreshAfterBilling>,
 }
 
 /// The refusal of a start whose answer about the sign-in has aged.
@@ -431,7 +472,7 @@ fn continuation_billing<'a>(
     session: Option<&'a str>,
 ) -> Option<CodexBilling<'a>> {
     if account.account.client == AccountClient::Codex {
-        service.codex_resume_billing(account, session?, false).ok()
+        service.codex_recovery_billing(account, session?).ok()
     } else {
         Some(CodexBilling::New)
     }
@@ -584,6 +625,20 @@ fn refused(reason: &str) -> Failure {
 }
 
 impl Admission {
+    pub(super) fn account_id(&self) -> &str {
+        &self.account_id
+    }
+
+    pub(in crate::pty::lifecycle) fn fresh_after_billing(&self) -> Option<FreshAfterBilling> {
+        self.fresh_after_billing
+    }
+
+    pub(in crate::pty::lifecycle) fn set_handover_context(&mut self, has_context: bool) {
+        if self.fresh_after_billing.is_some() && !has_context {
+            self.fresh_after_billing = Some(FreshAfterBilling::WithoutContext);
+        }
+    }
+
     /// Whether the announced reset of its account is what lets this attempt go on.
     pub(in crate::pty::lifecycle) fn by_time(&self) -> bool {
         self.by_time
@@ -785,6 +840,9 @@ impl Admission {
         episode.target_generation = Some(row.generation);
         episode.account_id = Some(self.account_id.clone());
         episode.wait_reason = None;
+        episode.reason = self
+            .fresh_after_billing
+            .map(|outcome| outcome.code().into());
         // While the try runs: whether the reset of an account that a move left was proven as it
         // began (`duty::attempt_failed`).
         episode.wait_due_at = if self.left_silent {
@@ -807,7 +865,6 @@ impl Admission {
             sent.op_id = Some(self.op_id.clone());
             rows.push(sent);
         }
-        service.recovery.took(&self.account_id);
         Ok((episode, rows))
     }
 }
@@ -1135,7 +1192,7 @@ impl Manager {
             .filter(|_| episode.attempts + 1 >= duty::MAX_ATTEMPTS);
         if left.is_some() {
             drop(order.take());
-            let kept = (spare, &mut *timed);
+            let kept = (spare, &mut *timed, false);
             match self.recover_on_successor(service, store, &exact, episode, op_id, duty, kept)? {
                 None
                 | Some(Attempt::Wait {
@@ -1193,10 +1250,15 @@ impl Manager {
                 return Ok(otherwise);
             }
             drop(order.take());
-            let kept = (spare, &mut *timed);
+            let billing_refused =
+                matches!(otherwise, Attempt::GiveUp(RecoveryEndReason::BillingRoute));
+            let kept = (spare, &mut *timed, billing_refused);
             let other =
                 self.recover_on_successor(service, store, &exact, episode, op_id, duty, kept)?;
-            let nobody = other.is_none();
+            let nobody = matches!(
+                other,
+                None | Some(Attempt::GiveUp(RecoveryEndReason::SuccessorCharges(_)))
+            );
             let own = match other {
                 Some(other) => otherwise.or_overloaded(other),
                 None => otherwise,
@@ -1673,6 +1735,7 @@ impl Manager {
                 .as_ref()
                 .filter(|_| check != OwnRecoveryRoute::Again)
                 .map(|answer| answer.at),
+            fresh_after_billing: None,
         });
         let receipt = duty.map(|(_, receipt)| {
             role_receipt(receipt, &launch.row, &launch.role, launch.task.clone())
@@ -1744,7 +1807,7 @@ impl Manager {
         episode: &Episode,
         op_id: &str,
         duty: Option<(&str, &Receipt)>,
-        (spare, timed): (Option<&duty::LeftBound>, &mut Timed),
+        (spare, timed, billing_refused): (Option<&duty::LeftBound>, &mut Timed, bool),
     ) -> Result<Option<Attempt>> {
         use super::super::{handovers, managed_plan};
         let Some(plan) = &exact.plan else {
@@ -1837,6 +1900,12 @@ impl Manager {
                         &excluded,
                         skipped.clone(),
                     )?;
+                    let charges = if billing_refused && free.is_none() {
+                        let db = store.lock().expect("store poisoned");
+                        successor_charges(&db, &cause, &excluded)?
+                    } else {
+                        None
+                    };
                     self.recovery_waits_for_hold(service, store, episode, skipped, &billing)?;
                     let silent = cause
                         .details
@@ -1851,6 +1920,11 @@ impl Manager {
                             evidence: false,
                             account: Some(account),
                         }));
+                    }
+                    if let Some(charges) = charges {
+                        return Ok(Some(Attempt::GiveUp(RecoveryEndReason::SuccessorCharges(
+                            charges,
+                        ))));
                     }
                     return Ok(free.map(|until| Attempt::overloaded(until, &exact.source)));
                 }
@@ -1987,20 +2061,23 @@ impl Manager {
                 by_time: proven,
                 left_silent: timed.left_silent,
                 asked: asked_at,
+                fresh_after_billing: None,
             };
-            let resume =
-                if exact.resume_supported && pick.selected.tuple.client == exact.binding.client {
-                    self.resume_on_successor(
-                        service,
-                        store,
-                        exact,
-                        (&adapter, id),
-                        (pick.clone(), admission),
-                        duty,
-                    )?
-                } else {
-                    Err(not_resumable("different_client"))
-                };
+            let resume = if exact.resume_supported
+                && pick.selected.tuple.client == exact.binding.client
+                && pick.selected.session != crate::pick::SessionUse::New
+            {
+                self.resume_on_successor(
+                    service,
+                    store,
+                    exact,
+                    (&adapter, id),
+                    (pick.clone(), admission),
+                    duty,
+                )?
+            } else {
+                Err(not_resumable("different_client"))
+            };
             let result = match resume {
                 Ok(Carried::Overloaded(until)) => {
                     return Ok(Some(Attempt::overloaded(until, &exact.source)));
@@ -2034,6 +2111,8 @@ impl Manager {
                                 by_time: proven,
                                 left_silent: timed.left_silent,
                                 asked: asked_at,
+                                fresh_after_billing: billing_refused
+                                    .then_some(FreshAfterBilling::WithContext),
                             }),
                             recovery_receipt: duty.map(|(_, receipt)| receipt),
                             recovery_op_id: Some(op_id),
@@ -2103,7 +2182,7 @@ impl Manager {
         let turn = repository_turn(service, store, &exact.project.id)?;
         let session = self.session(&exact.row)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
-        let (target, mut role, location, codex_source) = {
+        let (target, mut role, location) = {
             let db = store.lock().expect("store poisoned");
             handovers::refuse(&db, &exact.role.id)?;
             moves::refuse_moving(&session)?;
@@ -2117,6 +2196,21 @@ impl Manager {
                 current.worktree_id.as_deref(),
             )?;
             let location = role_location(service, &db, &exact.project.id, &role_cwd(&current))?;
+            let target = match pick.recheck(service, &db, None) {
+                Err(cause) if managed_plan::held_since_choice(&cause) => return Ok(Err(cause)),
+                checked => checked?,
+            };
+            if exact.binding.client == AccountClient::Codex {
+                let Some(source) = db.account(&exact.source).map_err(store_failure)? else {
+                    return Ok(Err(not_resumable("missing_account")));
+                };
+                if let Err(cause) = service
+                    .check_codex_move_home(&source)
+                    .and_then(|()| service.check_codex_move_home(&target))
+                {
+                    return Ok(Err(cause));
+                }
+            }
             // Check the same authority before writing into the successor's history.
             let mut next = current;
             next.generation += 1;
@@ -2125,27 +2219,8 @@ impl Manager {
                 Err(cause) if not_admitted(&cause) => return Ok(Err(cause)),
                 admitted => admitted?,
             };
-            let target = match pick.recheck(service, &db, None) {
-                Err(cause) if managed_plan::held_since_choice(&cause) => return Ok(Err(cause)),
-                checked => checked?,
-            };
-            let codex_source = if exact.binding.client == AccountClient::Codex {
-                let Some(source) = db.account(&exact.source).map_err(store_failure)? else {
-                    return Ok(Err(not_resumable("missing_account")));
-                };
-                Some(source)
-            } else {
-                None
-            };
-            (target, role, location, codex_source)
+            (target, role, location)
         };
-        if let Some(source) = codex_source
-            && let Err(cause) = service
-                .check_codex_move_home(&source)
-                .and_then(|()| service.check_codex_move_home(&target))
-        {
-            return Ok(Err(cause));
-        }
         pick.apply(&mut role);
         let (choice, line) = go_on(service, store, &admission.episode, &role, duty.is_some())?;
         if line.is_some()

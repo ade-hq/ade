@@ -184,7 +184,12 @@ import { HandoverPanel, type HandoverSubmit } from "./HandoverPanel";
 import { HandoverStatus } from "./HandoverStatus";
 import { RolePlaceGroup, type RolePlaces } from "./RolePlace";
 import { createAnswerView, LiftHoldLink, type AnswerView } from "./parts";
-import { comesBack, comesBackLabel, comesBackNote } from "./comes-back";
+import {
+  comesBack,
+  comesBackLabel,
+  comesBackNote,
+  freshRecoveryNote,
+} from "./comes-back";
 import type { RoleTask } from "./CoreRoster";
 import { onlyPm } from "./sent-role";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -2241,9 +2246,26 @@ export function RoleTabHeader(props: {
     />
   );
 
+  const freshNote = () => {
+    const last = recovery()?.last;
+    return last?.replacement_generation === props.terminal.generation
+      ? freshRecoveryNote(last)
+      : undefined;
+  };
   const restoreNote = () => (
-    <Show when={restored()}>
-      {(entry) => <RestoreTabNote entry={entry()} />}
+    <Show
+      when={freshNote()}
+      fallback={
+        <Show when={restored()}>
+          {(entry) => <RestoreTabNote entry={entry()} />}
+        </Show>
+      }
+    >
+      {(note) => (
+        <p class="role-tab-notice" role="status">
+          {note()}
+        </p>
+      )}
     </Show>
   );
   /** A letter that lies unread is no state that the header names. */

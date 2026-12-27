@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use ade_platform::{Paths, is_link, open_regular_canonical};
 use serde_json::Value;
 
 use super::{Items, Located, Source, at};
@@ -224,9 +225,41 @@ fn join(words: &[Value]) -> String {
 /// first and by each file's first line after that. A compressed rollout is not read
 /// (adapters.md 5.1).
 pub(crate) fn find(sessions: &Path, id: &str) -> std::io::Result<Option<PathBuf>> {
+    Ok(find_with_meta(sessions, id, None, session_meta)?.map(|(path, _)| path))
+}
+
+/// Read the header of the matching rollout. A caller that supplies a canonical directory's
+/// path service also requires every path below it to stay at its listed location.
+pub(crate) fn find_session_meta(
+    sessions: &Path,
+    id: &str,
+    confined: Option<&dyn Paths>,
+) -> Option<Value> {
+    let read = |path: &Path| match confined {
+        Some(paths) => {
+            let canonical = paths.canonicalize(path).ok()?;
+            if canonical.as_path() != path {
+                return None;
+            }
+            read_session_meta(open_regular_canonical(&canonical).ok()?)
+        }
+        None => session_meta(path),
+    };
+    find_with_meta(sessions, id, confined, read)
+        .ok()
+        .flatten()
+        .map(|(_, meta)| meta)
+}
+
+fn find_with_meta(
+    sessions: &Path,
+    id: &str,
+    confined: Option<&dyn Paths>,
+    read: impl Fn(&Path) -> Option<Value>,
+) -> std::io::Result<Option<(PathBuf, Value)>> {
     let mut files = Vec::new();
     let mut budget = SEARCH_ENTRIES;
-    collect(sessions, 0, &mut budget, &mut files)?;
+    collect(sessions, 0, confined, &mut budget, &mut files)?;
     let named = |path: &PathBuf| {
         path.file_name()
             .and_then(|name| name.to_str())
@@ -241,8 +274,8 @@ pub(crate) fn find(sessions: &Path, id: &str) -> std::io::Result<Option<PathBuf>
                 break;
             }
         }
-        if meta_id(&path).as_deref() == Some(id) {
-            return Ok(Some(path));
+        if let Some(meta) = read(&path).filter(|meta| meta["id"] == id) {
+            return Ok(Some((path, meta)));
         }
     }
     Ok(None)
@@ -251,9 +284,18 @@ pub(crate) fn find(sessions: &Path, id: &str) -> std::io::Result<Option<PathBuf>
 fn collect(
     folder: &Path,
     depth: u32,
+    confined: Option<&dyn Paths>,
     budget: &mut usize,
     files: &mut Vec<PathBuf>,
 ) -> std::io::Result<()> {
+    if let Some(paths) = confined
+        && !(fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir() && !is_link(&meta))
+            && paths
+                .canonicalize(folder)
+                .is_ok_and(|path| path.as_path() == folder))
+    {
+        return Ok(());
+    }
     let entries = match fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -268,7 +310,7 @@ fn collect(
         let path = entry.path();
         let kind = entry.file_type()?;
         if kind.is_dir() && depth < 4 {
-            collect(&path, depth + 1, budget, files)?;
+            collect(&path, depth + 1, confined, budget, files)?;
         } else if kind.is_file()
             && path
                 .file_name()
@@ -281,13 +323,11 @@ fn collect(
     Ok(())
 }
 
-/// The id in the file's first line, `session_meta`.
-fn meta_id(path: &Path) -> Option<String> {
-    session_meta(path)?["id"].as_str().map(str::to_owned)
+pub(crate) fn session_meta(path: &Path) -> Option<Value> {
+    read_session_meta(File::open(path).ok()?)
 }
 
-pub(crate) fn session_meta(path: &Path) -> Option<Value> {
-    let file = File::open(path).ok()?;
+fn read_session_meta(file: File) -> Option<Value> {
     let mut line = String::new();
     BufReader::new(file.take(META_BYTES))
         .read_line(&mut line)
