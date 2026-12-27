@@ -737,9 +737,7 @@ async fn an_orderly_shutdown_during_the_evidence_wait_keeps_the_role_stopped() {
         terminal_generation(&core, &role.terminal, 2)
     })
     .await;
-    ok(&owner
-        .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
-        .await);
+    prepare_window_close_while_codex_is_quiet(&mut owner).await;
     restart_after_window_close(&mut core, &role, &[1, 2]);
     assert_closed_cut_turn(&core, &role).await;
     assert!(launches.try_recv().is_err());
@@ -834,6 +832,34 @@ fn restart_after_window_close(core: &mut Core, role: &Role, marked: &[i64]) {
     start_after_stop(core);
 }
 
+async fn prepare_window_close_while_codex_is_quiet(owner: &mut Client) {
+    use crate::ipc::{Carrier, Local, Receive};
+
+    owner.id += 1;
+    let id = owner.id;
+    owner
+        .send(&json!({
+            "t":"req", "id":id, "op":"core.prepare_window_close", "args":{},
+            "op_id":Uuid::now_v7()
+        }))
+        .await;
+    // This Codex gives no idle or Escape evidence. The close can spend five seconds waiting
+    // for rest and eight more waiting after Escape, which is longer than Client::read allows.
+    let mut carrier = Local::new(&mut owner.stream);
+    let reply = tokio::time::timeout(
+        Duration::from_secs(20),
+        carrier.receive(crate::ipc::default_limits().max_frame_bytes),
+    )
+    .await
+    .expect("the window close answered after waiting for quiet Codex");
+    let Receive::Text(reply) = reply else {
+        panic!("the window close connection ended before its reply");
+    };
+    let reply: Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(reply["id"], id);
+    ok(&reply);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_window_stop_left_on_disk_owns_the_cut_turn_after_a_crash() {
     let mut core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
@@ -846,9 +872,7 @@ async fn a_window_stop_left_on_disk_owns_the_cut_turn_after_a_crash() {
         terminal_generation(&core, &role.terminal, 2)
     })
     .await;
-    ok(&owner
-        .mutation("core.prepare_window_close", json!({}), Uuid::now_v7())
-        .await);
+    prepare_window_close_while_codex_is_quiet(&mut owner).await;
     // The window never requested a fresh Codex conversation. The captured generation cannot
     // reopen its unverified session, and startup must not revive Claude instead.
     restart_from_crash_image(&mut core);
