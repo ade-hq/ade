@@ -18,6 +18,7 @@ import {
   terminals,
 } from "./support/control-core";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
+import { antigravityFrames, frameLanguage } from "./support/ade-1023-frames";
 
 const words = ru.accounts.choice;
 const now = "2026-12-20T09:00:00.000Z";
@@ -349,18 +350,21 @@ function bridge(setup: Setup) {
                 (plan?.accounts !== "all" && !ids.has(account.id))
               )
                 return [];
+              const explicit = setup.automaticRefusals?.[account.id];
               const charge_note =
-                account.overage === "possible"
-                  ? "possible"
-                  : account.sign_in.method === "oauth_token"
-                    ? "token"
-                    : account.client === "antigravity"
-                      ? "payer_unseen"
-                      : account.overage === "unknown"
-                        ? "unchecked"
-                        : null;
+                explicit === "antigravity_subscription_unverified"
+                  ? null
+                  : account.overage === "possible"
+                    ? "possible"
+                    : account.sign_in.method === "oauth_token"
+                      ? "token"
+                      : account.client === "antigravity"
+                        ? "payer_unseen"
+                        : account.overage === "unknown"
+                          ? "unchecked"
+                          : null;
               const reason =
-                setup.automaticRefusals?.[account.id] ??
+                explicit ??
                 (charge_note === "payer_unseen" || charge_note === "token"
                   ? "billing_unverified"
                   : charge_note
@@ -1877,4 +1881,27 @@ test("@chromium a list that adehq reads again by itself shows no error beside th
       block.getByRole("button", { name: ru.accounts.plan.reload, exact: true }),
     ).toHaveCount(0);
   }
+});
+
+antigravityFrames("plan-row", async (page, language, size) => {
+  await frameLanguage(page, language);
+  const free = subscription(6, "Google", "antigravity");
+  await prepare(page, {
+    size,
+    plan: all,
+    accounts: [studio, home, free],
+    working: [studio, home],
+    automaticRefusals: { [free.id]: "antigravity_subscription_unverified" },
+  });
+  await page.goto("/?project=" + teamProject.id + "&tab=settings");
+  const row = page.locator(
+    '#project-account-plan li[data-account="' + free.id + '"]',
+  );
+  const note = row.getByText(
+    language === "ru"
+      ? "Не удалось подтвердить подписку Antigravity."
+      : "Could not confirm the Antigravity subscription.",
+    { exact: true },
+  );
+  return note;
 });

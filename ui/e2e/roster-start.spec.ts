@@ -8,6 +8,7 @@ import type {
 } from "../src/ipc/wire.generated";
 import type { Result } from "../src/ipc/wire";
 import { shot } from "./support/core-build";
+import { antigravityFrames } from "./support/ade-1023-frames";
 import {
   accounts,
   addControlCore,
@@ -1837,4 +1838,72 @@ test("@chromium @nightly-webkit a stopped tab names the charge check only when t
     await heldRelaunches(page, true);
     await page.close();
   }
+});
+
+antigravityFrames("manual-google-cloud", async (page, language) => {
+  const original = stopped(1, "Worker");
+  const account: Common_Account = {
+    ...includedAccount,
+    client: "antigravity",
+    label: "Google",
+    antigravity_google_cloud: true,
+  };
+  const tab: Common_Terminal = {
+    ...original,
+    agent: {
+      ...original.agent,
+      client: "antigravity",
+      session: { ...original.agent.session, client: "antigravity" },
+    },
+  };
+  const model = "gemini-4-neon-high";
+  await open(
+    page,
+    [tab],
+    {
+      accounts: [account],
+      roleModels: { [tab.agent!.role_id]: model },
+      planPreviews: {
+        [tab.agent!.role_id]: chosenPreview(account, {
+          ...planned,
+          next: null,
+        }),
+      },
+    },
+    "agents",
+    language,
+  );
+  await opener(page, tab).click();
+  const words = (language === "ru" ? ru : en).core.antigravityRoute;
+  return page
+    .locator(".stopped-role")
+    .getByText(words.warning, { exact: true });
+});
+
+antigravityFrames("automatic-charge-check", async (page, language) => {
+  const tab = stopped(1, "Worker");
+  const account: Common_Account = { ...includedAccount, overage: "possible" };
+  await open(
+    page,
+    [tab],
+    {
+      accounts: [account],
+      planPreviews: {
+        [tab.agent.role_id]: {
+          ...planned,
+          next: null,
+          reason: "metered",
+          skipped: [{ account_id: account.id, reason: "metered" }],
+          charge_check: { account_id: account.id },
+        },
+      },
+    },
+    "agents",
+    language,
+  );
+  await opener(page, tab).click();
+  const words = (language === "ru" ? ru : en).core.launchAccount;
+  return page
+    .locator(".stopped-role")
+    .getByText(words.byPlanChargeCheck, { exact: true });
 });

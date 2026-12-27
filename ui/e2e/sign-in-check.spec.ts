@@ -9,6 +9,7 @@ import {
   type TestInfo,
 } from "@playwright/test";
 import { expectColumns } from "./support/columns";
+import { antigravityFrames, frameLanguage } from "./support/ade-1023-frames";
 import { addCoreBridge, shot, type FixtureBuild } from "./support/core-build";
 import type {
   Common_Account,
@@ -1364,3 +1365,36 @@ test(
     ).toBe(2);
   },
 );
+
+antigravityFrames("accounts-check-sign-in", async (page, language) => {
+  await frameLanguage(page, language);
+  const antigravity: Common_Account = {
+    ...account,
+    client: "antigravity",
+    label: "Google",
+    home: {
+      ...account.home,
+      path: "/home/user/.gemini/antigravity-cli",
+      canonical_path: "/home/user/.gemini/antigravity-cli",
+    },
+    overage: "unknown",
+    sign_in: {
+      ...account.sign_in,
+      state: "unknown",
+      source: "none",
+      checked_at: null,
+    },
+  };
+  await addCoreBridge(page, coreBridge, { account: antigravity, epoch });
+  await page.goto(
+    "/?section=settings&settings=accounts#account-" + antigravity.id,
+  );
+  return page
+    .locator("li.account#account-" + antigravity.id)
+    .getByText(
+      language === "ru"
+        ? "Не удалось подтвердить подписку Antigravity. Откройте Antigravity и проверьте вход."
+        : "Could not confirm the Antigravity subscription. Open Antigravity and check the sign-in.",
+      { exact: true },
+    );
+});

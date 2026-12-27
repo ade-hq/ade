@@ -21,6 +21,7 @@ import {
   workerTerminal,
 } from "./support/control-core";
 import { nothingWaits } from "./support/waiting-core";
+import { antigravityFrames, frameLanguage } from "./support/ade-1023-frames";
 
 const catalogs = { ru, en };
 
@@ -375,3 +376,31 @@ test(
     });
   },
 );
+
+antigravityFrames("agent-retry", async (page, language) => {
+  await frameLanguage(page, language);
+  const tab: Common_Terminal = {
+    ...stopped,
+    agent: {
+      ...stopped.agent!,
+      client: "antigravity",
+      session: { ...stopped.agent!.session, client: "antigravity" },
+    },
+  };
+  await openCore(
+    page,
+    recovery({
+      waiting: "antigravity_subscription_unverified",
+      next_check_at: ahead(5),
+    }),
+    "/?project=" + teamId + "&tab=terminals&terminal=" + workerTerminal,
+    tab,
+  );
+  const note = page.locator(".project-panel-terminals [data-comes-back-note]");
+  await expect(note).toHaveText(
+    language === "ru"
+      ? "Не удалось подтвердить подписку Antigravity. adehq попробует снова сам."
+      : "Could not confirm the Antigravity subscription. adehq will try again by itself.",
+  );
+  return note;
+});
