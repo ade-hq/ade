@@ -699,6 +699,108 @@ async fn an_account_unread_for_an_hour_after_its_reserve_ends_the_wait_with_one_
     agent.stays_down(&core, &mut owner).await;
 }
 
+/// The recovery waits for the agent's own reset.
+async fn recovery_waits(core: &Core) {
+    wait("the recovery's wait for the reset", || {
+        let open = "SELECT count(*) FROM recovery_episodes
+                    WHERE state = 'waiting' AND wait_due_at IS NOT NULL";
+        let open: i64 = core.db().query_row(open, [], |row| row.get(0)).unwrap();
+        (open == 1).then_some(())
+    })
+    .await;
+}
+
+/// The reset of the agent's own account comes now, wherever the core keeps that time, and a reading
+/// taken after it shows room there.
+async fn own_reset_comes(core: &Core, account: &Account) {
+    let service = core.service();
+    let shared = store(core);
+    {
+        // A look can still be writing the old time after it lets the store go.
+        let mut turn = None;
+        wait_blocking("the recovery writer", || {
+            turn = service.recovery.try_writer();
+            turn.is_some()
+        });
+        let _held = shared.lock().unwrap();
+        let db = core.db();
+        let was: String = db
+            .query_row(
+                "SELECT json_extract(reading, '$.windows[0].resets_at') FROM account_readings
+                 WHERE account_id = ?1",
+                [&account.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let (from, at) = (parse_limit_timestamp(&was).unwrap(), now());
+        assert!(from > at + HOUR, "the reset is still ahead: {was}");
+        for change in [
+            "UPDATE recovery_episodes SET due_at = ?2, wait_due_at = ?2 WHERE wait_due_at = ?1",
+            "UPDATE recovery_marks SET resets_at = ?2 WHERE resets_at = ?1",
+        ] {
+            db.execute(change, [from, at]).unwrap();
+        }
+        for (table, column) in [("generations", "launch"), ("account_readings", "reading")] {
+            let change = format!("UPDATE {table} SET {column} = replace({column}, ?1, ?2)");
+            db.execute(&change, [&was, &timestamp(at)]).unwrap();
+        }
+    }
+    // A reading counts for the reset when it is taken after it.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let _held = shared.lock().unwrap();
+    account.reading(core, 20, now() + 5 * HOUR);
+    let due = "UPDATE recovery_episodes SET due_at = 0 WHERE state = 'waiting'";
+    core.db().execute(due, []).unwrap();
+}
+
+/// Event: the limit of the agent's own account resets after that hour. Only a recovery that is on
+/// for resets starts the agent then, and such an agent has no hour and no notice of its end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn at_its_own_reset_an_agent_starts_only_with_a_recovery_and_then_has_no_hour() {
+    for on_reset in [None, Some(false), Some(true)] {
+        println!("the recovery after a reset: {on_reset:?}");
+        let core = core();
+        let mut owner = core.owner().await;
+        let agent = Agent::idle(&core, &mut owner).await;
+        let (first, second) = (&agent.pair.first, &agent.pair.second);
+        if let Some(on_reset) = on_reset {
+            let policy = json!({"role_id":agent.started["role"]["id"], "on_reboot":false,
+                "on_crash":true, "on_reset":on_reset, "authority":"ade", "expect_revision":0});
+            ok(&owner.req("role.recovery.set", policy).await);
+        }
+        agent.waits(&core, &mut owner, now() + 2 * HOUR).await;
+        paid_sign_in::on_a_plan_without_numbers(&core, second, false);
+
+        if on_reset == Some(true) {
+            recovery_waits(&core).await;
+            ends(&core, agent.terminal(), || {});
+            let tab = shows(&mut owner, &agent.pair.project, agent.terminal(), |skip| {
+                skip["account_id"] == second.id && skip["until"].is_null()
+            })
+            .await;
+            looks(&core).await;
+            assert!(!tab.to_string().contains("unread_since"), "{tab}");
+            assert_eq!(traced(&core, &[TRIED, UNKNOWN]), 0);
+            assert_no_launch(&core);
+
+            own_reset_comes(&core, first).await;
+            assert_resume(&last_launch(&core), first, &agent.launch);
+            assert_eq!(traced(&core, &[UNKNOWN]), 0);
+            continue;
+        }
+        let from = now();
+        ends(&core, agent.terminal(), || {});
+        agent.tried(&mut owner, "reading_unknown", from).await;
+        later(&core, agent.terminal(), (60, 60), || {});
+        agent.stays_down(&core, &mut owner).await;
+
+        own_reset_comes(&core, first).await;
+        check_gates(&core, &agent.pair.project);
+        agent.stays_down(&core, &mut owner).await;
+        assert!(terminal_generation(&core, agent.terminal(), 2).is_none());
+    }
+}
+
 /// Event: the client of the account is asked at every look and answers, and the service gives it no
 /// numbers. On Windows the core does not ask Claude Code (usage.md 2.2).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
