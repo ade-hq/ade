@@ -1,0 +1,94 @@
+name: ADE-973 Expense and Overview frames
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-973-expense
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: Linux web, Expense frames and main comparison
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ADE_EXPENSE_HEAD: 3aef1f7abba6e674f40247fdd5538273fb5101b3
+      ADE_MAIN_HEAD: 4bbca1bd30ac8c394f7f1884d707b2e89bdea531
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Install Linux packages and Bun
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
+      - name: Build Part 2 without the frame fixtures
+        id: build
+        run: |
+          test "$(git rev-parse HEAD^)" = "$ADE_EXPENSE_HEAD"
+          git diff --binary "$ADE_EXPENSE_HEAD" HEAD -- ui/e2e/ade-973-expense-probe.spec.ts ui/src/data/demo-usage.ts > "$RUNNER_TEMP/ade-973-frames.patch"
+          git switch --detach "$ADE_EXPENSE_HEAD"
+          git log -1 --format='%H %s'
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Part 2 web unit cases
+        run: bun run test:ui --reporter=verbose
+      - name: Part 2 team, usage and shell in Chromium
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          bun run e2e:browser --project=chromium --workers="$(nproc)" --retries=0 --reporter=list \
+            ui/e2e/team.spec.ts ui/e2e/usage.spec.ts ui/e2e/shell.spec.ts
+      - name: Part 2 team, usage and shell in WebKit
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          bun run e2e:browser --project=webkit --workers="$(nproc)" --retries=0 --reporter=list \
+            ui/e2e/team.spec.ts ui/e2e/usage.spec.ts ui/e2e/shell.spec.ts
+      - name: Candidate frames, pointer, focus and scroll
+        shell: bash
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          git apply "$RUNNER_TEMP/ade-973-frames.patch"
+          bun run build
+          mkdir -p ade-973-evidence/frames
+          status=0
+          for engine in chromium webkit; do
+            bun run e2e:browser --project="$engine" --retries=0 --reporter=list --grep='ADE-973 candidate' \
+              ui/e2e/ade-973-expense-probe.spec.ts 2>&1 | tee "ade-973-evidence/candidate-$engine.log" || status=1
+            find artifacts/browser -name '*.png' -exec cp {} ade-973-evidence/frames/ \;
+          done
+          git apply -R "$RUNNER_TEMP/ade-973-frames.patch"
+          exit "$status"
+      - name: Measure the same frames on main
+        shell: bash
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          git fetch --depth=1 --no-tags origin "$ADE_MAIN_HEAD"
+          git switch --detach "$ADE_MAIN_HEAD"
+          git log -1 --format='%H %s'
+          git apply "$RUNNER_TEMP/ade-973-frames.patch"
+          bun install --frozen-lockfile
+          bun run build
+          mkdir -p ade-973-evidence
+          status=0
+          for engine in chromium webkit; do
+            bun run e2e:browser --project="$engine" --retries=0 --reporter=list --grep='ADE-973 main' \
+              ui/e2e/ade-973-expense-probe.spec.ts 2>&1 | tee "ade-973-evidence/main-$engine.log" || status=1
+          done
+          exit "$status"
+      - name: Save the candidate frames and measurements
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ade-973-expense-evidence
+          path: ade-973-evidence/
+          if-no-files-found: error
+          retention-days: 7
