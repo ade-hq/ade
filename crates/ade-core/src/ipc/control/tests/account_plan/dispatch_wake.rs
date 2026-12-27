@@ -11,6 +11,7 @@ struct Team {
     owner: Client,
     project: String,
     claude: String,
+    pm_launch: Launch,
     lead: Value,
     lead_launch: Launch,
 }
@@ -28,7 +29,7 @@ impl Team {
         )
         .await
         .id;
-        core.launch(&mut owner, &project, &claude, "pm", "pm").await;
+        let (_, pm_launch) = core.launch(&mut owner, &project, &claude, "pm", "pm").await;
         let (lead, lead_launch) = core
             .launch(&mut owner, &project, &claude, "planner", "lead")
             .await;
@@ -36,6 +37,7 @@ impl Team {
             owner,
             project,
             claude,
+            pm_launch,
             lead,
             lead_launch,
         }
@@ -1632,7 +1634,7 @@ async fn claude_without_a_quota_reader_offers_a_personal_resume_with_mail() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_leads_resume_does_not_promise_automatic_mail_without_a_quota_reader() {
+async fn a_pm_resume_does_not_promise_automatic_mail_without_a_quota_reader() {
     let core = Core::start_fixture(
         FakeContainment::Cgroup,
         "recovery_tick_ms = 600000\n",
@@ -1653,10 +1655,11 @@ async fn a_leads_resume_does_not_promise_automatic_mail_without_a_quota_reader()
         .await);
     let assignment = team.assignment(&worker, "Wait for a readable reset").await;
     ok(&dispatch(&mut team.owner, assignment).await);
-    let (mut lead, _) = core.capability(&team.lead_launch).await;
+    // The PM can relaunch an owner-started worker in this project.
+    let (mut pm, _) = core.capability(&team.pm_launch).await;
     let mut args = stop(&worker);
     args["session"] = json!("resume");
-    let resumed = lead.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let resumed = pm.mutation("agent.relaunch", args, Uuid::now_v7()).await;
     let waiting = ok(&resumed);
     let launch = core.launches.recv_timeout(BOUND).unwrap();
     assert!(!launch.args.last().unwrap().contains("ade mail inbox"));
