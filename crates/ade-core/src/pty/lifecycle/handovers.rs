@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, io::Write};
 use crate::{
     accounts::{
         billing_route::AntigravityPin,
-        gate::Gates,
+        gate::{self, Gates},
         moves::{BillingCheck, skipped},
     },
     handover::{self, NOTE_LIMIT, PackPaths, Snapshot},
@@ -550,6 +550,7 @@ impl Manager {
                         &db,
                         (&project, args.role_id),
                         account,
+                        (&terminal.id, args.generation),
                     )? {
                         return Err(stale());
                     }
@@ -677,7 +678,7 @@ impl Manager {
             location,
             &record,
             &row,
-            (judged, None, None),
+            (Gates::Strict, judged, None, None),
         )?;
         pick.pin(service, &account()?, &mut launch.plan)?;
         Ok(launch.plan.antigravity_pin.take())
@@ -711,7 +712,11 @@ impl Manager {
                     // A person's press by the plan is a start they asked for (accounts.md 4.4).
                     // One that takes the role's earlier kept choice passes as for a move.
                     let asked = args.by_plan && !by_core(&receipt.request.principal);
-                    let gates = if asked { Gates::Pressed } else { Gates::Strict };
+                    let gates = if asked {
+                        Gates::PressedWithoutFull
+                    } else {
+                        Gates::Strict
+                    };
                     let press =
                         managed_plan::route::Press::relaunch(service, &db, receipt, args, gates)?;
                     let location = role_location(service, &db, &project, &role_cwd(&terminal))?;
@@ -724,7 +729,7 @@ impl Manager {
             };
             let mut pressed = managed_plan::PressedCharges::default();
             let route = press
-                .map(|press| press.route(service, store, (&BTreeSet::new(), None), &mut pressed))
+                .map(|press| press.route(service, store, &BTreeSet::new(), &mut pressed))
                 .transpose()?;
             let picked = route.as_ref().and_then(|route| route.pick.clone());
             let target = AdapterHandoverTarget {
@@ -853,6 +858,10 @@ impl Manager {
             let generation = terminal.generation;
             #[cfg(test)]
             self.pass_gate(&row.terminal_id);
+            let limit_check = match route.as_ref().filter(|route| route.charge_read) {
+                Some(route) => pressed.gate_read(&route.account_id),
+                None => pressed.check(None),
+            };
             let mut checked = plan_successor(
                 service,
                 role,
@@ -860,14 +869,7 @@ impl Manager {
                 location,
                 &project_record,
                 &row,
-                (
-                    false,
-                    route
-                        .as_ref()
-                        .filter(|route| route.charge_read)
-                        .map(|route| route.account_id.as_str()),
-                    None,
-                ),
+                (pressed_handover_gates(&row), false, Some(limit_check), None),
             )?;
             if let Some(pick) = picked.as_ref().filter(|pick| {
                 pick.selected.tuple.client == crate::wire::agents::AccountClient::Antigravity
@@ -1314,6 +1316,25 @@ impl Flow<'_> {
                     }
                     _ => Ok(()),
                 })
+                .and_then(|()| {
+                    if self.receipt.is_some()
+                        && let Some(id) = &self.row.request.to.account_id
+                    {
+                        let account = db
+                            .account(id)
+                            .map_err(store_failure)?
+                            .ok_or_else(|| not_found("account", id))?;
+                        gate::check_person_start(
+                            self.service,
+                            &db,
+                            &account,
+                            Some(&self.project),
+                            pressed_handover_gates(&self.row),
+                            false,
+                        )?;
+                    }
+                    Ok(())
+                })
             {
                 if let Some(process) = &process {
                     process.writer.release_handover_hold();
@@ -1589,11 +1610,19 @@ impl Flow<'_> {
             &project_record,
             &self.row,
             (
+                if self.receipt.is_some() {
+                    pressed_handover_gates(&self.row)
+                } else {
+                    Gates::Strict
+                },
                 by_time(self.recovery.as_ref()),
                 self.pick
                     .as_ref()
                     .filter(|pick| pick.charge_read)
-                    .map(|pick| pick.selected.account_id.as_str()),
+                    .map(|pick| gate::StartLimitCheck {
+                        account: Some(pick.selected.account_id.as_str()),
+                        ..gate::StartLimitCheck::default()
+                    }),
                 fresh_after_billing(self.recovery.as_ref()),
             ),
         );
@@ -1733,7 +1762,12 @@ fn plan_successor(
     location: Location,
     project: &ProjectRecord,
     row: &HandoverRecord,
-    (gates_judged, asked_account, replacement): (bool, Option<&str>, Option<FreshAfterBilling>),
+    (gates, gates_judged, limit_check, replacement): (
+        Gates,
+        bool,
+        Option<gate::StartLimitCheck<'_>>,
+        Option<FreshAfterBilling>,
+    ),
 ) -> Result<RoleLaunch> {
     let request = &row.request;
     let to = &request.to;
@@ -1753,12 +1787,6 @@ fn plan_successor(
         .account_id
         .as_deref()
         .filter(|_| request.explicit_account);
-    // A person's press is a start somebody asked for (accounts.md 4.4): the account that it names,
-    // or the plan's for a press by the plan. What adehq chooses by itself is recorded as the plan's.
-    let asked = match request.account_from {
-        Some(from) => matches!(from, HandoverAccount::BackToPlan),
-        None => request.explicit_account,
-    };
     let launch = plan_role(
         service,
         role,
@@ -1773,8 +1801,8 @@ fn plan_successor(
             resume: None,
             gated: true,
             gates_judged,
-            asked_account: asked_account.map(crate::claude::LaunchRead::Limits),
-            gates: if asked { Gates::Pressed } else { Gates::Strict },
+            limit_check,
+            gates,
             codex_rights: None,
         },
     )?;
@@ -1787,6 +1815,19 @@ fn plan_successor(
         crate::agents::opencode::server::finds_a_model(&launch.plan).map_err(opencode_refused)?;
     }
     Ok(launch)
+}
+
+/// A named handover or a press by the plan uses the person's gates, without an offer.
+fn pressed_handover_gates(row: &HandoverRecord) -> Gates {
+    let asked = match row.request.account_from {
+        Some(from) => matches!(from, HandoverAccount::BackToPlan),
+        None => row.request.explicit_account,
+    };
+    if asked {
+        Gates::PressedWithoutFull
+    } else {
+        Gates::StrictHandover
+    }
 }
 
 fn refuse_held(store: &Store, account: Option<&str>) -> Result<()> {

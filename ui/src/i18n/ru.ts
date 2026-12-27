@@ -96,6 +96,8 @@ const {
   clock,
   moment,
   datedMoment,
+  longDate,
+  longMoment,
   wholeDay,
   ago,
   when,
@@ -1214,6 +1216,38 @@ export const ru: typeof en = {
       newPair: (pair: string) => `Программа и модель: ${pair}.`,
       paidStart: "Аккаунт платный: работа тратит деньги.",
       maybePaidStart: "Аккаунт может быть платным.",
+      overageStart: "Сверх подписки возможна доплата.",
+      noPlanLimits: (until?: string) =>
+        `Сейчас ни на одном подходящем аккаунте не хватает лимита для запуска.${startable(until)}`,
+      chooseFullAccount: "Выбрать аккаунт и запустить",
+      chooseFullAccountHint:
+        "Выберите аккаунт сами, чтобы всё равно запустить.",
+      fullLimit: {
+        unknown: (name: string) => `Лимиты аккаунта «${name}» неизвестны.`,
+        full: (name?: string) =>
+          name
+            ? `По последним данным лимит аккаунта «${name}» исчерпан.`
+            : "По последним данным лимит аккаунта исчерпан.",
+        fresh: (name?: string) =>
+          name
+            ? `Лимит аккаунта «${name}» исчерпан.`
+            : "Лимит аккаунта исчерпан.",
+        stale: (readAt: string) => {
+          const date = new Date(readAt);
+          const time = clock.format(date);
+          return isToday(readAt)
+            ? `В ${time} лимит был исчерпан, новее данных нет.`
+            : `${longDate(date)} в ${time} лимит был исчерпан, новее данных нет.`;
+        },
+        resetMoment: (time: string) => longMoment(time),
+        reset: (time: string) => `Ожидаемый сброс: ${time}.`,
+        noReset: "Время сброса неизвестно.",
+        startQuestion: "Всё равно запустить?",
+        resumeQuestion: "Всё равно продолжить?",
+        start: "Запустить",
+        resume: "Продолжить",
+        cancel: "Отмена",
+      },
       overageUnknown: (account: string) =>
         `Не проверено, берёт ли «${account}» деньги, когда лимит подписки кончится.`,
       overagePossible: (account: string) =>
@@ -1946,6 +1980,8 @@ export const ru: typeof en = {
   terminal: {
     changingRole: "Меняем сессию агента…",
     startingRole: "Запускаем агента…",
+    startLate:
+      "Запуск ещё готовится и продолжится сам, нажимать снова не нужно.",
     role: {
       title: "Агент",
       resume: "Продолжить",
@@ -2498,6 +2534,8 @@ export const ru: typeof en = {
         versionMismatch:
           "Эта версия Claude Code ещё не проверена для диалога. Пока пишите агенту в терминале.",
         preparing: "Готовим Claude Code для диалога…",
+        downloading:
+          "Скачиваем Claude Code для диалога. Можно не ждать и запустить в терминале.",
         fetchFailed:
           "adehq не удалось загрузить или проверить свою копию Claude Code.",
         runInTerminal: "Запустить в терминале",
@@ -7450,6 +7488,9 @@ export const ru: typeof en = {
         reset
           ? `Лимит подписки исчерпан, сброс ${at(reset)}`
           : "Лимит подписки исчерпан",
+      /** ADE-1024: nothing starts the agent, and the limit is over: read, or only by its time. */
+      limitHasReset: "Лимит сброшен. Запустите агента сами.",
+      resetTimePassed: "Время сброса лимита прошло. Запустите агента сами.",
       startAfterReset: "adehq сам не продолжит: запустите агента после сброса.",
       startWhenLimitFree:
         "adehq сам не продолжит: запустите агента, когда лимит освободится.",

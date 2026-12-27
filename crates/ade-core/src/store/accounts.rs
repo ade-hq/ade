@@ -563,6 +563,53 @@ impl Store {
         )?)
     }
 
+    /// The latest vendor stop on this Claude account since the full sample. A stop recorded by
+    /// an older build has no separate gate time, so its generation's end is the available bound.
+    pub(crate) fn claude_vendor_stop_since(
+        &self,
+        id: &str,
+        sample_at: Millis,
+    ) -> Result<Option<Millis>, StoreError> {
+        let stops = read_many(
+            &self.connection,
+            "SELECT g.ended_at,
+                    json_extract(g.launch, '$.adapter.binding.gate_stop.gate') AS gate,
+                    json_extract(g.launch, '$.adapter.vendor_gate_stopped_at') AS gate_at,
+                    json_extract(g.launch, '$.adapter.binding.limit.kind') AS limit_kind,
+                    json_extract(g.launch, '$.adapter.binding.state_since') AS state_since
+             FROM generations g
+             WHERE json_extract(g.launch, '$.account_id') = ?1
+               AND (g.ended_at IS NULL OR g.ended_at >= ?2)",
+            params![id, sample_at],
+            |row| {
+                let ended: Option<Millis> = row.get("ended_at")?;
+                let saved: Option<Millis> = row.get("gate_at")?;
+                let gate = saved.or(
+                    if row.get::<_, Option<String>>("gate")?.as_deref() == Some("vendor_limit") {
+                        ended
+                    } else {
+                        None
+                    },
+                );
+                let native = if row.get::<_, Option<String>>("limit_kind")?.as_deref()
+                    == Some("usage_limit")
+                {
+                    row.get::<_, Option<String>>("state_since")?
+                        .as_deref()
+                        .and_then(parse_limit_timestamp)
+                } else {
+                    None
+                };
+                Ok(gate.max(native))
+            },
+        )?;
+        Ok(stops
+            .into_iter()
+            .flatten()
+            .filter(|at| *at >= sample_at)
+            .max())
+    }
+
     pub(crate) fn removed_account(
         &self,
         client: AccountClient,

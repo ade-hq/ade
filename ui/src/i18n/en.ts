@@ -96,6 +96,7 @@ const {
   clock,
   moment,
   datedMoment,
+  longDate,
   wholeDay,
   ago,
   when,
@@ -1210,6 +1211,37 @@ export const en = {
       newPair: (pair: string) => `Program and model: ${pair}.`,
       paidStart: "This account is paid: work costs money.",
       maybePaidStart: "This account may cost money.",
+      overageStart: "Use beyond the subscription may cost extra.",
+      noPlanLimits: (until?: string) =>
+        `No suitable account has enough limit left for a start right now.${startable(until)}`,
+      chooseFullAccount: "Choose an account and start",
+      chooseFullAccountHint: "To start anyway, choose an account yourself.",
+      fullLimit: {
+        unknown: (name: string) => `The limits of “${name}” are unknown.`,
+        full: (name?: string) =>
+          name
+            ? `The last reading showed the account “${name}” at its limit.`
+            : "The last reading showed this account at its limit.",
+        fresh: (name?: string) =>
+          name
+            ? `The account “${name}” is at its limit.`
+            : "This account is at its limit.",
+        stale: (readAt: string) => {
+          const date = new Date(readAt);
+          const time = clock.format(date);
+          return isToday(readAt)
+            ? `At ${time} the limit was used up; there is no newer data.`
+            : `On ${longDate(date)} at ${time} the limit was used up; there is no newer data.`;
+        },
+        resetMoment: (time: string) => moment(time),
+        reset: (time: string) => `Expected reset: ${time}.`,
+        noReset: "The reset time is unknown.",
+        startQuestion: "Start anyway?",
+        resumeQuestion: "Resume anyway?",
+        start: "Start",
+        resume: "Resume",
+        cancel: "Cancel",
+      },
       overageUnknown: (account: string) =>
         `Not checked: whether “${account}” charges extra once the plan's limit is used up.`,
       overagePossible: (account: string) =>
@@ -1949,6 +1981,8 @@ export const en = {
   terminal: {
     changingRole: "Updating the agent session…",
     startingRole: "Starting the agent…",
+    startLate:
+      "The start is still being prepared and goes on by itself. No need to press again.",
     role: {
       title: "Agent",
       resume: "Resume",
@@ -2495,6 +2529,8 @@ export const en = {
         versionMismatch:
           "This Claude Code version has not been verified for Dialogue yet. For now, you can write to the agent in the terminal.",
         preparing: "Preparing Claude Code for Dialogue…",
+        downloading:
+          "Downloading Claude Code for the dialogue. You can start in the terminal instead of waiting.",
         fetchFailed:
           "adehq could not download or verify its copy of Claude Code.",
         runInTerminal: "Run in terminal",
@@ -7419,6 +7455,10 @@ export const en = {
         reset
           ? `Subscription limit reached, resets ${at(reset)}`
           : "Subscription limit reached",
+      /** ADE-1024: nothing starts the agent, and the limit is over: read, or only by its time. */
+      limitHasReset: "The limit has reset. Start the agent yourself.",
+      resetTimePassed:
+        "The limit's reset time has passed. Start the agent yourself.",
       startAfterReset:
         "adehq will not go on by itself: start the agent after the reset.",
       startWhenLimitFree:

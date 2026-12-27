@@ -85,10 +85,17 @@ export function RosterOperation(props: { controls: ProjectTerminalActions }) {
   return (
     <>
       <ManagedLaunchNotice controls={props.controls} answer={answer} />
-      <Show when={!props.controls.managedPreparing()}>
+      <Show
+        when={
+          !props.controls.managedPreparing() &&
+          !props.controls.checkingCharges() &&
+          !props.controls.awaitingFullLimit()
+        }
+      >
         <Progress
           action={props.controls.action}
           what={strings.terminal[props.controls.activity()]}
+          late={props.controls.startLate()}
         />
       </Show>
       <Show when={!inRow() && props.controls.operationError()}>

@@ -250,6 +250,7 @@ pub(crate) fn read_antigravity_for_recovery(
 
 pub(crate) struct LaunchAnswer {
     pub version: Option<agy_usage::LaunchVersion>,
+    pub fresh: Option<String>,
     pub reading: Result<AntigravityReading, AntigravityRefusal>,
     pub unanswered: bool,
 }
@@ -262,11 +263,13 @@ pub(crate) fn read_launch_antigravity(
     let lock = service.accounts.limits.probe_lock(&row.account.id);
     let _probe = lock.lock().expect("account probe poisoned");
     let mut inspection = agy_usage::LaunchInspection::default();
+    let mut fresh = None;
     let account = service.probe_sign_in_keeping_agy(
         row.clone(),
         None,
         super::sign_in::After::Request,
         Some(&mut inspection),
+        &mut fresh,
     )?;
     row.account.sign_in = account.account.sign_in;
     let reading = antigravity_settings(service, row).and_then(|()| {
@@ -280,6 +283,7 @@ pub(crate) fn read_launch_antigravity(
     });
     Ok(LaunchAnswer {
         version: inspection.version,
+        fresh,
         unanswered: inspection.unanswered
             && matches!(&reading, Err(AntigravityRefusal::SubscriptionUnverified)),
         reading,

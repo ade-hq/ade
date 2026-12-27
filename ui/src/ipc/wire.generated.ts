@@ -1918,12 +1918,14 @@ export type Common_Terminal = {
   position: number;
   created_at: Common_Timestamp;
   return_stop_pending?: boolean;
+  dialogue_downloading?: boolean;
   unsent_line?: boolean;
   unread_mail?: boolean;
   unread_mail_count?: number;
   deaf?: true;
   gate_waits_until?: Common_Timestamp;
   limit_goes_on?: boolean;
+  limit_room?: true;
   background?: Common_Background;
   accounts?: Common_AccountBinding[];
   agent?: Common_AdapterBinding;
@@ -2349,6 +2351,8 @@ export type Common_adapter_start_args = {
   account_id?: Common_Uuid7;
   by_plan?: boolean;
   expect_account_id?: Common_Uuid7;
+  confirm_full_limit?: Common_ConfirmFullLimit;
+  confirm_unknown_limit?: Common_ConfirmUnknownLimit;
   model?: Common_AdapterModel;
   effort?: Common_AdapterEffort;
   prompt?: Common_AdapterPrompt;
@@ -2373,6 +2377,8 @@ export type Common_adapter_relaunch_args = {
   account_id?: Common_Uuid7;
   by_plan?: boolean;
   expect_account_id?: Common_Uuid7;
+  confirm_full_limit?: Common_ConfirmFullLimit;
+  confirm_unknown_limit?: Common_ConfirmUnknownLimit;
   model?: Common_AdapterModel | null;
   effort?: Common_AdapterEffort | null;
   prompt?: Common_AdapterPrompt;
@@ -4846,6 +4852,16 @@ export type Common_AdapterCwd =
   | {
       kind: "project";
     };
+
+export type Common_ConfirmFullLimit = {
+  read_at: Common_Timestamp;
+  confirm_extra_charge?: boolean;
+};
+
+export type Common_ConfirmUnknownLimit = {
+  offer_id: Common_Uuid7;
+  confirm_extra_charge?: boolean;
+};
 
 export type Common_AdapterModel = string;
 

@@ -2183,6 +2183,10 @@
         "position": { "type": "integer", "minimum": 0 },
         "created_at": { "$ref": "#/$defs/Timestamp" },
         "return_stop_pending": { "type": "boolean" },
+        "dialogue_downloading": {
+          "description": "true while a restart of the tab's agent downloads the Claude Code of the dialogue (adapters.md 13.6). Omitted otherwise and from a core older than the field.",
+          "type": "boolean"
+        },
         "unsent_line": {
           "description": "true while an unsent line may stand in the input of a running Claude Code generation (control.md 7.1). Omitted otherwise and from a core older than the field. The core does not see text deleted by hand.",
           "type": "boolean"
@@ -2204,6 +2208,10 @@
         "limit_goes_on": {
           "description": "For an agent stopped at its subscription limit, whether the core can try on its own. Absent until determined or without the limit_goes_on feature.",
           "type": "boolean"
+        },
+        "limit_room": {
+          "description": "For an agent stopped at its subscription limit: room on its account was asked for after the stop, so that limit is known to be over (accounts.md 5.3). Present only then and only where limit_goes_on is false, with that feature.",
+          "const": true
         },
         "background": { "$ref": "#/$defs/Background" },
         "accounts": {
@@ -3331,6 +3339,26 @@
       },
       "additionalProperties": false
     },
+    "ConfirmUnknownLimit": {
+      "description": "The owner or paired phone confirmed one named account's unknown vendor limit for this start. See accounts.md 4.4.",
+      "type": "object",
+      "required": ["offer_id"],
+      "properties": {
+        "offer_id": { "$ref": "#/$defs/Uuid7" },
+        "confirm_extra_charge": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "ConfirmFullLimit": {
+      "description": "The owner or paired phone explicitly confirmed the shown vendor limit on a direct start. See accounts.md 4.4.",
+      "type": "object",
+      "required": ["read_at"],
+      "properties": {
+        "read_at": { "$ref": "#/$defs/Timestamp" },
+        "confirm_extra_charge": { "type": "boolean", "description": "The same question warned of possible extra charges. Required when the refusal's confirm_full_limit.may_charge_extra is true." }
+      },
+      "additionalProperties": false
+    },
     "adapter_start_args": {
       "description": "agent.start (op_id, adapters.md 8 and 9): start a role with a new session or resume the session observed in a plain terminal.",
       "type": "object",
@@ -3367,6 +3395,8 @@
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "by_plan": { "description": "Start by the project's account plan and clear the account the person chose for the role (accounts.md 3.4). Not with account_id; refused as no_account_plan in a project without a plan.", "type": "boolean" },
         "expect_account_id": { "description": "The account the form showed. When another one would start, nothing starts and the refusal is account_changed.", "$ref": "#/$defs/Uuid7" },
+        "confirm_full_limit": { "$ref": "#/$defs/ConfirmFullLimit" },
+        "confirm_unknown_limit": { "$ref": "#/$defs/ConfirmUnknownLimit" },
         "model": { "$ref": "#/$defs/AdapterModel" },
         "effort": { "$ref": "#/$defs/AdapterEffort" },
         "prompt": { "$ref": "#/$defs/AdapterPrompt" },
@@ -3396,6 +3426,8 @@
         "account_id": { "$ref": "#/$defs/Uuid7" },
         "by_plan": { "description": "Start by the project's account plan and clear the account the person chose for the role (accounts.md 3.4). Not with account_id; refused as no_account_plan in a project without a plan.", "type": "boolean" },
         "expect_account_id": { "description": "The account the form showed. When another one would start, nothing starts and the refusal is account_changed.", "$ref": "#/$defs/Uuid7" },
+        "confirm_full_limit": { "$ref": "#/$defs/ConfirmFullLimit" },
+        "confirm_unknown_limit": { "$ref": "#/$defs/ConfirmUnknownLimit" },
         "model": { "oneOf": [{ "$ref": "#/$defs/AdapterModel" }, { "type": "null" }] },
         "effort": { "oneOf": [{ "$ref": "#/$defs/AdapterEffort" }, { "type": "null" }] },
         "prompt": { "$ref": "#/$defs/AdapterPrompt" },

@@ -100,6 +100,7 @@ import {
   teamAround,
 } from "./sent-role";
 import { askedModel, lacksModel } from "./waiting-launch";
+import { canCheckFullPlan } from "./FullLimitConfirmation";
 import { StartError } from "./StartError";
 import { createAnswerView, PressNote, Progress } from "./parts";
 import type { ProjectTerminalActions } from "./ProjectTerminals";
@@ -250,7 +251,7 @@ export function CoreRoleForm(props: {
   const [confirmed, setConfirmed] = createSignal(false);
   const busy = () => props.controls.busy();
   const chargeProgress = createChargeProgress(
-    busy,
+    props.controls.awaitsCore,
     props.controls.trackChargeCheck,
   );
   // ADE-485: a new role of a project with a plan starts on the plan's account, named here.
@@ -647,7 +648,8 @@ export function CoreRoleForm(props: {
             !id &&
             planMode() !== "none" &&
             !expected &&
-            !chargesToCheck()
+            !chargesToCheck() &&
+            !canCheckFullPlan(props.controls.client(), launch.preview())
           ) {
             setAsked((times) => times + 1);
             if (charged()) {
@@ -1124,12 +1126,14 @@ export function CoreRoleForm(props: {
           when={
             props.controls.action.running() &&
             !props.controls.checkingCharges() &&
-            !props.controls.managedPreparing()
+            !props.controls.managedPreparing() &&
+            !props.controls.awaitingFullLimit()
           }
         >
           <Progress
             action={props.controls.action}
             what={strings.team.roster.live.starting}
+            late={props.controls.startLate()}
           />
         </Show>
         <Show when={!lacking() && props.controls.operationError()}>
@@ -1142,7 +1146,13 @@ export function CoreRoleForm(props: {
               <Show
                 when={resume() && adoptionReason(error())}
                 fallback={
-                  <StartError controls={props.controls} error={error()} />
+                  <StartError
+                    controls={props.controls}
+                    error={error()}
+                    openAccountPicker={() =>
+                      document.getElementById(accountId)?.click()
+                    }
+                  />
                 }
               >
                 {(message) => (

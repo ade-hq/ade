@@ -578,6 +578,8 @@ impl Manager {
             account_id: None,
             by_plan: false,
             expect_account_id: None,
+            confirm_full_limit: None,
+            confirm_unknown_limit: None,
             model: None,
             effort: None,
             prompt: None,
@@ -1213,11 +1215,25 @@ impl Manager {
                 .map_err(store_failure)?
                 .ok_or_else(|| not_found("account", account))?;
             service.require_account_home(&record)?;
-            if let Some(refusal) = metered_refusal(&record) {
-                return Err(refusal);
-            }
             let project = terminal_row(store, terminal)?.project_id;
             let (project, at) = (project.as_deref(), now());
+            let confirmed = gate::confirmed_full_at(service, &record, at, gates).is_some()
+                || gate::confirmed_unknown(service, store, &record, project, at, gates)
+                    .map_err(store_failure)?;
+            let metered = if confirmed {
+                None
+            } else {
+                metered_refusal(&record)
+            };
+            let limit_press = gates.confirmation_pointer().is_some()
+                || gate::can_offer_unknown(service, store, &record, project, at, gates)
+                    .map_err(store_failure)?
+                || (gates.direct_press()
+                    && gate::can_offer_full_confirmation(service, store, &record, project, at)
+                        .map_err(store_failure)?);
+            if !limit_press && let Some(refusal) = metered.as_ref() {
+                return Err(refusal.clone());
+            }
             let refused = if core {
                 gate::start_refusal(
                     store,
@@ -1230,6 +1246,9 @@ impl Manager {
                 gate::asked_refusal(service, store, &record, project, at, gates)
             };
             if let Some(refusal) = refused.map_err(store_failure)? {
+                return Err(refusal);
+            }
+            if let Some(refusal) = metered {
                 return Err(refusal);
             }
             let target = (terminal, generation);
@@ -1292,6 +1311,15 @@ impl Manager {
     /// Holds one more try to bring a stopped agent back before its first question.
     pub(crate) fn park_try_of(&self, terminal: &str) -> Arc<Gate> {
         self.park(&format!("{terminal}/tries"))
+    }
+
+    /// Holds the next request whose agent changed while its client was asked, before it chooses again.
+    pub(crate) fn park_choice(&self) -> Arc<Gate> {
+        self.park("a choice")
+    }
+
+    pub(super) fn pass_choice(&self) {
+        self.pass_gate("a choice");
     }
 
     /// Holds a move between its copy of the conversation and its start.

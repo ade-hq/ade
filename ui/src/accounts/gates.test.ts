@@ -9,6 +9,7 @@ import { language, setLanguage, strings } from "../strings";
 import type { Common_AccountGateStop } from "../ipc/wire.generated";
 import {
   commandWaitLine,
+  limitOverLine,
   nextGateReset,
   roleGateLine,
   type RoleGate,
@@ -35,6 +36,47 @@ const reachedShare: RoleGate = {
   limit: 50,
   gate: { state: "at", percent: 61, window: "five_hour", resets_at: reset },
 };
+
+describe("the end of a limit after which only the person starts the agent", () => {
+  const stop = { ...shareStop, gate: "vendor_limit" as const };
+  const after = Date.parse(reset);
+
+  test.each([
+    [
+      "ru",
+      "Лимит сброшен. Запустите агента сами.",
+      "Время сброса лимита прошло. Запустите агента сами.",
+    ],
+    [
+      "en",
+      "The limit has reset. Start the agent yourself.",
+      "The limit's reset time has passed. Start the agent yourself.",
+    ],
+  ] as const)("%s says no more than is known", (locale, read, passed) => {
+    const previous = language();
+    setLanguage(locale);
+    flush();
+    try {
+      expect(limitOverLine(stop, now, false, true)).toBe(read);
+      expect(limitOverLine(stop, after, false, true)).toBe(read);
+      expect(limitOverLine(stop, after, false, undefined)).toBe(passed);
+    } finally {
+      setLanguage(previous);
+      flush();
+    }
+  });
+
+  test("says nothing before the reset, of another stop, or where adehq still goes on", () => {
+    expect(limitOverLine(stop, now, false, undefined)).toBeNull();
+    const undated = { ...stop, resets_at: null };
+    expect(limitOverLine(undated, after, false, undefined)).toBeNull();
+    expect(limitOverLine(shareStop, after, false, true)).toBeNull();
+    expect(limitOverLine(undefined, after, false, true)).toBeNull();
+    for (const goesOn of [true, undefined])
+      for (const room of [true, undefined])
+        expect(limitOverLine(stop, after, goesOn, room)).toBeNull();
+  });
+});
 
 describe("the role header's gate line", () => {
   test.each([
