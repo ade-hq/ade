@@ -254,13 +254,7 @@ export function ExtraChargesDialog(props: {
                                       }))
                                     }
                                   />
-                                  <span>
-                                    {text.answers[one]}
-                                    <Show when={one === "possible"}>
-                                      {". "}
-                                      {text.noAutoMove}
-                                    </Show>
-                                  </span>
+                                  <span>{text.answers[one]}</span>
                                 </label>
                               )}
                             </For>
