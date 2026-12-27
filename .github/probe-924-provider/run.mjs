@@ -296,14 +296,16 @@ async function runCase(binary, helper, mode, { phase, layer, change }) {
       local_settings: join(project, ".claude", "settings.local.json"),
     };
     for (const path of Object.values(paths)) await writeFile(path, "{}");
-    const env =
-      change === direct
-        ? { [change]: b.url }
-        : {
-            [change]: "1",
-            ...providerSwitches[change](b.url),
-          };
-    const changeFile = () => writeFile(paths[layer], JSON.stringify({ env }));
+    const changeFile = () => {
+      const env =
+        change === direct
+          ? { [change]: b.url }
+          : {
+              [change]: "1",
+              ...providerSwitches[change](b.url),
+            };
+      return writeFile(paths[layer], JSON.stringify({ env }));
+    };
     if (phase === "startup") await changeFile();
     const marker = join(root, "changes");
     const hook = [
