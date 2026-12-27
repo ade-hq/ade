@@ -159,6 +159,9 @@ const onToken = (accounts: readonly string[]) =>
   accounts.length === 1
     ? `Аккаунт ${namedAccounts(accounts)} подключён по токену, и adehq не видит, чья это подписка`
     : `Аккаунты ${namedAccounts(accounts)} подключены по токену, и adehq не видит, чьи это подписки`;
+/** ADE-946: a program that never shows who pays. One account of it can be connected. */
+const unseenPayer = (program: string) =>
+  `Аккаунт ${program} adehq сам не берёт: программа не показывает, кто платит за работу.`;
 /** So only the person starts an agent there. */
 const leftByToken = (accounts: readonly string[]) =>
   `${onToken(accounts)}, поэтому не выбирает ${accounts.length === 1 ? "его" : "их"} сам`;
@@ -6377,7 +6380,10 @@ export const ru: typeof en = {
       startOn: (account: string) => `Запустить на «${account}»`,
       check: "Проверить",
       title: "Возможна ли доплата после лимита?",
-      lead: "Загляните в настройки каждого аккаунта. Если доплаты нет, adehq сможет сам запускать на нём агентов. Если есть или вы не уверены, будет запускать только по вашей просьбе.",
+      lead: "Загляните в настройки каждого аккаунта.",
+      /** Not for a program that never shows who pays. */
+      promise:
+        "Если доплаты нет, adehq сможет сам запускать на нём агентов. Если есть или вы не уверены, будет запускать только по вашей просьбе.",
       signedIn: "Вход выполнен:",
       inBrowser: "Войдите в браузере в этот аккаунт.",
       where: {
@@ -6420,7 +6426,7 @@ export const ru: typeof en = {
       now: "Сейчас агент запускается на аккаунте, где работал в прошлый раз, а новый на аккаунте по умолчанию для своей программы. Если лимит кончился, агент ждёт сброса.",
       nowListed: (accounts: readonly string[], moves: boolean) =>
         accounts.length === 1
-          ? `Аккаунт проекта: ${namedAccounts(accounts)}. Агент запускается там, где работал в прошлый раз, а новый на этом аккаунте, если он для его программы. Когда лимит кончится, агент ждёт сброса.`
+          ? `Аккаунт проекта: ${namedAccounts(accounts)}. Агент запускается там, где работал в прошлый раз, а новый на этом аккаунте, если работает в той же программе. Когда лимит кончится, агент ждёт сброса.`
           : `Порядок аккаунтов: ${orderedAccounts(accounts)}. Агент запускается там, где работал в прошлый раз, а новый на первом из них для своей программы. Когда лимит кончится, ${moves ? "агент переходит на другой из них" : "агент ждёт сброса"}.`,
       nowLimit: (percent: number) =>
         `Сейчас проект тратит не больше ${percentOf(percent)} на каждом аккаунте.`,
@@ -6429,10 +6435,16 @@ export const ru: typeof en = {
       toAllNote:
         "После перехода adehq сам выберет программу, модель и аккаунт с остатком для запусков, где вы их не назвали, и продолжит работу на другой подписке, когда лимит кончится.",
       /** The accounts that adehq does not pick by itself, each sort with its own reason. */
-      few: (checked: number, of: number, token: readonly string[] = []) => {
-        const unchecked = of - checked - token.length;
+      few: (
+        checked: number,
+        of: number,
+        token: readonly string[] = [],
+        /** The programs that never show who pays, one for each such account. */
+        unseen: readonly string[] = [],
+      ) => {
+        const unchecked = of - checked - token.length - unseen.length;
         const where =
-          token.length > 0
+          token.length + unseen.length > 0
             ? `${unchecked === 1 ? "одном" : numbers.format(unchecked)} из них`
             : unchecked === 1
               ? "оставшемся"
@@ -6445,8 +6457,10 @@ export const ru: typeof en = {
             ? [`На ${where} не проверено, возможна ли доплата после лимита.`]
             : []),
           ...(token.length > 0 ? [`${onToken(token)}.`] : []),
+          ...unseen.map(unseenPayer),
         ].join(" ");
       },
+      unseen: unseenPayer,
       noneChecked:
         "Не проверено, возможна ли на аккаунтах доплата после лимита. Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает.",
       oneUnchecked:
@@ -6457,6 +6471,9 @@ export const ru: typeof en = {
         "adehq не берёт его сам: здесь возможна доплата сверх подписки.",
       byToken:
         "adehq не берёт его сам: он подключён по токену, и adehq не видит, чья это подписка.",
+      payerUnseen: (program: string) =>
+        `adehq не берёт его сам: ${program} не показывает, кто платит за работу.`,
+      signedByKey: "adehq не берёт его сам: вход выполнен по платному ключу.",
       held: (until: string) =>
         `На паузе до ${moment(until)}. До этого adehq его не берёт.`,
       unmeasured:

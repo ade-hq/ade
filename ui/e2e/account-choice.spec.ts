@@ -39,6 +39,10 @@ function subscription(
     overage,
     kind: "subscription",
     is_default: index < 3,
+    sign_in: {
+      ...fixtureAccounts[0]!.sign_in,
+      method: client === "codex" ? "chatgpt" : "claude.ai",
+    },
   };
 }
 const work = subscription(1, "Claude рабочий", "claude_code");
@@ -906,6 +910,58 @@ test("@chromium the line over the list tells a token from an account that nobody
   await shot(page, { path: info.outputPath("token-line-two.png") });
 });
 
+// ADE-946: Antigravity never shows who pays, so an answer about extra charges changes nothing there.
+test("@chromium the choice tells of a program that never shows who pays, and of a sign-in with a key", async ({
+  page,
+}, info) => {
+  const free = subscription(6, "Google", "antigravity");
+  const byKey: Common_Account = {
+    ...subscription(7, "Claude с ключом", "claude_code"),
+    sign_in: { ...work.sign_in, method: "api_key" },
+  };
+  const block = await open(page, {
+    plan: all,
+    accounts: [studio, home, free, byKey],
+    working: [studio, home],
+  });
+  const line = block.locator(".account-choice-few");
+  const why =
+    "Аккаунт Antigravity adehq сам не берёт: программа не показывает, кто платит за работу.";
+  await expect(line.locator("p")).toHaveText(
+    `adehq сам выбирает только 1 из 3 аккаунтов. На одном из них не проверено, возможна ли доплата после лимита. ${why}`,
+  );
+  await expect(block.locator(`li[data-account="${free.id}"]`)).toContainText(
+    "adehq не берёт его сам: Antigravity не показывает, кто платит за работу.",
+  );
+  await expect(block.locator(`li[data-account="${byKey.id}"]`)).toContainText(
+    "adehq не берёт его сам: вход выполнен по платному ключу.",
+  );
+  await line.scrollIntoViewIfNeeded();
+  await shot(page, { path: info.outputPath("unseen-payer-line.png") });
+
+  const check = line.getByRole("button", {
+    name: ru.accounts.extraCharges.check,
+    exact: true,
+  });
+  await check.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText(why);
+  await expect(dialog).toContainText(ru.accounts.extraCharges.promise);
+  await shot(page, { path: info.outputPath("unseen-payer-dialog.png") });
+  await dialog
+    .getByRole("group", { name: home.label })
+    .getByRole("radio", { name: ru.accounts.extraCharges.answers.none })
+    .check();
+  await dialog
+    .getByRole("button", { name: ru.accounts.extraCharges.save })
+    .click();
+  await expect(dialog).toBeHidden();
+  await expect(line.locator("p")).toHaveText(
+    `adehq сам выбирает только 2 из 3 аккаунтов. ${why}`,
+  );
+  await expect(check).toHaveCount(0);
+});
+
 const seen = (page: Page) =>
   page.evaluate(() => {
     const { previews, planReads } = (
@@ -987,7 +1043,7 @@ test("@chromium who leaves is not said in part while the core is asked", async (
   await expect(block.locator(".account-choice-warning")).toHaveCount(0);
   await event(page, "question-answers");
   await expect(block.locator(".account-choice-warning")).toContainText(
-    words.movesAll([...names]),
+    words.movesAll(["Разработка", "ПМ"]),
   );
 });
 
@@ -1008,8 +1064,32 @@ test("@chromium all subscriptions stand in the order in which adehq takes them",
 });
 
 /** A spare account past its week limit, and a draft that counts the five hours there. */
-async function otherWindow(page: Page) {
-  const checked: Common_Account = { ...home, overage: "none" };
+async function otherWindow(page: Page, size?: Scene["size"]) {
+  const checked: Common_Account = {
+    ...home,
+    overage: "none",
+    limits: {
+      source: "claude_usage_control",
+      read_at: now,
+      verdict: "room",
+      windows: [
+        {
+          name: "seven_day",
+          used_percent: 84,
+          resets_at: later(90),
+          window_minutes: 10_080,
+          reached: false,
+        },
+        {
+          name: "five_hour",
+          used_percent: 84,
+          resets_at: later(3),
+          window_minutes: 300,
+          reached: false,
+        },
+      ],
+    },
+  };
   const limits = spareGate(60, "at", 84);
   limits[0]!.gates.push({
     kind: "ceiling",
@@ -1027,14 +1107,31 @@ async function otherWindow(page: Page) {
     plan: list([row(work), row(studio)], spareOf(60)),
     limits,
     used: { [home.id]: 84 },
-    fiveHours: [home.id],
     holdPreviews: true,
+    ...(size ? { size } : {}),
   });
   const spare = block.locator(`li[data-account="${home.id}"]`);
   await expect(spare).toContainText(words.spareOver(60, "неделя", later(90)));
   await spare.getByRole("button", { name: words.setLimit }).click();
   const height = () =>
-    spare.evaluate((one) => (one as HTMLElement).offsetHeight);
+    spare.evaluate((one) => one.getBoundingClientRect().height);
+  // The account's own ceiling does not change with the draft, and the lines keep their places.
+  const ceiling = ru.accounts.gate.ceilingReached(80, later(90));
+  const places = () =>
+    spare.evaluate(
+      (one, texts) =>
+        texts.map((text) => {
+          const line = [...one.querySelectorAll("p")].find(
+            ({ textContent }) => textContent === text,
+          );
+          return line
+            ? line.getBoundingClientRect().top - one.getBoundingClientRect().top
+            : null;
+        }),
+      [ceiling, words.spareNote],
+    );
+  const stood = await places();
+  expect(stood).not.toContain(null);
   const before = await height();
   await spare.getByRole("combobox", { name: ru.accounts.plan.window }).click();
   await page.getByRole("option", { name: "5 часов" }).click();
@@ -1046,6 +1143,8 @@ async function otherWindow(page: Page) {
     spare,
     height,
     before,
+    places,
+    stood,
     answer: [
       {
         ...answered!,
@@ -1054,7 +1153,7 @@ async function otherWindow(page: Page) {
             ...gate,
             gate: {
               ...gate.gate,
-              window: "codex.primary",
+              window: "five_hour",
               resets_at: later(3),
             },
           },
@@ -1067,10 +1166,15 @@ async function otherWindow(page: Page) {
 test("@chromium an edited limit shows no older answer, and its row does not jump", async ({
   page,
 }) => {
-  const { spare, height, before, answer } = await otherWindow(page);
+  // On a phone the older answer takes more lines than what stands there meanwhile.
+  const { spare, height, before, places, stood, answer } = await otherWindow(
+    page,
+    { width: 390, height: 844 },
+  );
   await expect.poll(async () => (await seen(page)).waiting).toBe(1);
   await expect(spare).not.toContainText("израсходовано больше");
   expect(await height()).toBeGreaterThanOrEqual(before);
+  expect(await places()).toEqual(stood);
   await event(page, "preview-answers", answer);
   await expect(spare).toContainText(words.spareOver(60, "5 часов", later(3)));
 });
@@ -1122,7 +1226,7 @@ test("@chromium the overview takes a subscription connected later into a project
     later: work,
   });
   await page.goto(`/?project=${teamProject.id}&tab=overview`);
-  const card = page.locator('.ov-cell[data-block="limits"]');
+  const card = page.locator(".ov-limits");
   const none = card.getByText(ru.accounts.plan.noProjectAccount);
   await expect(none).toBeVisible();
   await event(page, "connects");
@@ -1271,7 +1375,15 @@ test("@chromium a Codex account's limit of five hours is named in words, with a 
       ],
     },
   };
-  const [gate] = spareGate(60, "at", 84);
+  const [week] = spareGate(60, "at", 84);
+  // The core answers about the window that the choice names.
+  const gate = {
+    ...week!,
+    gates: week!.gates.map((one) => ({
+      ...one,
+      gate: { ...one.gate, window: "codex.primary" },
+    })),
+  };
   for (const fiveHours of [[spare.id], []]) {
     const block = await open(page, {
       accounts: [work, studio, spare],
@@ -1284,7 +1396,7 @@ test("@chromium a Codex account's limit of five hours is named in words, with a 
           },
         ],
       }),
-      limits: [{ ...gate!, account_id: spare.id }],
+      limits: [{ ...gate, account_id: spare.id }],
       fiveHours,
     });
     await expect(block.locator(`li[data-account="${spare.id}"]`)).toContainText(

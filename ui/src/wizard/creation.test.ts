@@ -313,7 +313,14 @@ test("an account to name says that it is paid or full, and only the role's progr
     id: string,
     kind: Common_Account["kind"],
     client = "claude_code",
-  ) => ({ id, label: id, kind, client }) as Common_Account;
+  ) =>
+    ({
+      id,
+      label: id,
+      kind,
+      client,
+      sign_in: { state: "signed_in", method: "claude.ai" },
+    }) as Common_Account;
   use("en");
   const problem = refusedByList("vendor_limit_reached", null);
   const offered = accountsToName(problem, "claude_code", [

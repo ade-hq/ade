@@ -264,8 +264,26 @@ test("only accounts that adehq could pick count as unchecked", () => {
     unchecked: 1,
     checked: 1,
     token: ["token unknown", "token none", "token possible"],
+    unseen: [],
     of: 5,
   });
+  // Antigravity never shows who pays, so an answer does not make adehq take it.
+  const antigravity = (overage: Common_Account["overage"]) =>
+    uncheckedCharges([
+      one,
+      account("google", { client: "antigravity", overage }),
+    ]);
+  const unseen = {
+    unchecked: 0,
+    checked: 1,
+    token: [],
+    unseen: ["antigravity"],
+    of: 2,
+  };
+  expect(antigravity("unknown")).toEqual(unseen);
+  expect(antigravity("none")).toEqual(unseen);
+  // It charges extra, which its row says.
+  expect(antigravity("possible")).toEqual({ ...unseen, unseen: [], of: 1 });
 });
 
 test("an account on a token takes over no agent of another", () => {
@@ -326,6 +344,17 @@ test("the lines of the choice follow how many accounts and agents there are", ()
   );
   expect(russian.few(1, 3, ["X"])).toBe(
     `adehq сам выбирает только 1 из 3 аккаунтов. На одном из них не проверено, возможна ли доплата после лимита. Аккаунт «X» ${token}`,
+  );
+  const unseen =
+    "Аккаунт Antigravity adehq сам не берёт: программа не показывает, кто платит за работу.";
+  expect(russian.few(1, 2, [], ["Antigravity"])).toBe(
+    `adehq сам выбирает только 1 из 2 аккаунтов. ${unseen}`,
+  );
+  expect(russian.few(0, 3, ["X"], ["Antigravity"])).toBe(
+    `Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает. На одном из них не проверено, возможна ли доплата после лимита. Аккаунт «X» ${token} ${unseen}`,
+  );
+  expect(english.few(1, 2, [], ["Antigravity"])).toBe(
+    "adehq picks only 1 of 2 accounts by itself. adehq does not pick the Antigravity account by itself: the program does not show who pays for the work.",
   );
   expect(russian.few(0, 4, ["X", "Y"])).toBe(
     "Агентов запускать можно, а сам adehq эти аккаунты пока не выбирает. На 2 из них не проверено, возможна ли доплата после лимита. Аккаунты «X» и «Y» подключены по токену, и adehq не видит, чьи это подписки.",

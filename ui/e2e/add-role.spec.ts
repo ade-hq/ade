@@ -628,6 +628,7 @@ function bridge(
                   "accounts",
                   ...(controlAvailable ? ["control"] : []),
                   ...(setup.singleOverview === "plan" ? ["account_plan"] : []),
+                  ...(setup.token ? ["account_plan"] : []),
                 ],
                 limits,
                 principal: { kind: "owner", via: "peer" },

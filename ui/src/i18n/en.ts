@@ -150,6 +150,9 @@ const onToken = (accounts: readonly string[]) =>
   accounts.length === 1
     ? `The account ${namedAccounts(accounts)} is connected by a token, and adehq cannot tell whose subscription it is`
     : `The accounts ${namedAccounts(accounts)} are connected by a token, and adehq cannot tell whose subscriptions they are`;
+/** ADE-946: a program that never shows who pays. One account of it can be connected. */
+const unseenPayer = (program: string) =>
+  `adehq does not pick the ${program} account by itself: the program does not show who pays for the work.`;
 /** So only the person starts an agent there. */
 const leftByToken = (accounts: readonly string[]) =>
   `${onToken(accounts)}, so it does not choose ${accounts.length === 1 ? "it" : "them"} on its own`;
@@ -6328,7 +6331,10 @@ export const en = {
       startOn: (account: string) => `Start on “${account}”`,
       check: "Check",
       title: "Can it charge extra after the limit?",
-      lead: "Look in the settings of each account. Where nothing extra can be charged, adehq can start agents by itself. Where it can, or you are not sure, it starts them only when you ask.",
+      lead: "Look in the settings of each account.",
+      /** Not for a program that never shows who pays. */
+      promise:
+        "Where nothing extra can be charged, adehq can start agents by itself. Where it can, or you are not sure, it starts them only when you ask.",
       signedIn: "Signed in as",
       inBrowser: "Sign in to this account in the browser.",
       where: {
@@ -6371,7 +6377,7 @@ export const en = {
       now: "Now an agent starts on the account it used last time, and a new one on the default account of its program. When the limit runs out, the agent waits for the reset.",
       nowListed: (accounts: readonly string[], moves: boolean) =>
         accounts.length === 1
-          ? `The project's account: ${namedAccounts(accounts)}. An agent starts where it worked last time, and a new one on this account if it is for its program. When the limit runs out, the agent waits for the reset.`
+          ? `The project's account: ${namedAccounts(accounts)}. An agent starts where it worked last time, and a new one on this account if it works in the same program. When the limit runs out, the agent waits for the reset.`
           : `Order of the accounts: ${orderedAccounts(accounts)}. An agent starts where it worked last time, and a new one on the first of them for its program. When the limit runs out, the agent ${moves ? "moves to another of them" : "waits for the reset"}.`,
       nowLimit: (percent: number) =>
         `Now the project uses at most ${percentOf(percent)} of every account.`,
@@ -6380,10 +6386,16 @@ export const en = {
       toAllNote:
         "After the switch adehq itself picks the program, the model and an account with some limit left for starts where you name none, and continues on another subscription when a limit runs out.",
       /** The accounts that adehq does not pick by itself, each sort with its own reason. */
-      few: (checked: number, of: number, token: readonly string[] = []) => {
-        const unchecked = of - checked - token.length;
+      few: (
+        checked: number,
+        of: number,
+        token: readonly string[] = [],
+        /** The programs that never show who pays, one for each such account. */
+        unseen: readonly string[] = [],
+      ) => {
+        const unchecked = of - checked - token.length - unseen.length;
         const which =
-          token.length > 0
+          token.length + unseen.length > 0
             ? `${unchecked === 1 ? "one" : numbers.format(unchecked)} of them`
             : unchecked === 1
               ? "the other one"
@@ -6398,8 +6410,10 @@ export const en = {
               ]
             : []),
           ...(token.length > 0 ? [`${onToken(token)}.`] : []),
+          ...unseen.map(unseenPayer),
         ].join(" ");
       },
+      unseen: unseenPayer,
       noneChecked:
         "Nobody has checked whether the accounts can charge extra after the limit. Agents can start on them, but adehq does not pick them by itself yet.",
       oneUnchecked:
@@ -6410,6 +6424,10 @@ export const en = {
         "adehq does not pick it by itself: extra charges beyond the subscription are possible here.",
       byToken:
         "adehq does not pick it by itself: it is connected by a token, and adehq cannot tell whose subscription it is.",
+      payerUnseen: (program: string) =>
+        `adehq does not pick it by itself: ${program} does not show who pays for the work.`,
+      signedByKey:
+        "adehq does not pick it by itself: it is signed in with a paid key.",
       held: (until: string) =>
         `On hold until ${moment(until)}. adehq does not use it before then.`,
       unmeasured:

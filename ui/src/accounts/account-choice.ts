@@ -8,7 +8,7 @@ import type {
 } from "../ipc/wire.generated";
 import type { WorkingAgent } from "../overview/working-agents";
 import { paidByKey } from "./clients";
-import { askedAccounts, signedInByToken } from "./extra-charges";
+import { askedAccounts, payerUnseen, signedInByToken } from "./extra-charges";
 import { notStopped, unmeasured } from "./unmeasured";
 
 export interface ChosenAccount {
@@ -206,8 +206,7 @@ export const pickable = (account: Common_Account) =>
   account.overage === "none" &&
   !signedInByToken(account) &&
   !paidByKey(account) &&
-  // The core cannot prove who pays for a session of Antigravity, so no plan takes it.
-  account.client !== "antigravity" &&
+  !payerUnseen(account) &&
   account.limit_ceiling_percent !== 0 &&
   account.home.state === "ok" &&
   !account.home.changed &&
@@ -217,20 +216,24 @@ export const pickable = (account: Common_Account) =>
 
 /**
  * How many subscriptions nobody has answered for, among those adehq could pick by itself, and which
- * it leaves out since they are signed in with a token, whatever the answer.
+ * it leaves out whatever the answer: those signed in with a token, and the programs that never show
+ * who pays.
  */
 export function uncheckedCharges(accounts: Accounts) {
   const all = askedAccounts(accounts);
   const token = all.filter(signedInByToken).map(({ label }) => label);
-  const asked = all.filter(
+  const rest = all.filter(
     (account) => account.overage !== "possible" && !signedInByToken(account),
   );
+  const unseen = rest.filter(payerUnseen).map(({ client }) => client);
+  const asked = rest.filter((account) => !payerUnseen(account));
   const unchecked = asked.filter(({ overage }) => overage === "unknown").length;
   return {
     unchecked,
     checked: asked.length - unchecked,
     token,
-    of: asked.length + token.length,
+    unseen,
+    of: rest.length + token.length,
   };
 }
 

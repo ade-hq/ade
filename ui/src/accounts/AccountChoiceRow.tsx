@@ -15,7 +15,8 @@ import { windowName } from "../usage/texts";
 import type { LimitsAccount } from "../usage/usage-source";
 import type { ChosenAccount } from "./account-choice";
 import { accountSettingsId, planReason } from "./AccountPlanStatus";
-import { askedAccounts, signedInByToken } from "./extra-charges";
+import { reportedKind } from "./clients";
+import { askedAccounts, payerUnseen, signedInByToken } from "./extra-charges";
 import {
   limitLeavesOut,
   notCounted,
@@ -84,7 +85,10 @@ export function AccountChoiceRow(props: {
   now: boolean;
   /** Until when the account is on hold. */
   heldUntil: string | undefined;
+  /** The core's answer about the choice as it stands. */
   status: Limits | undefined;
+  /** Its last one about the account itself, also while the next is awaited. */
+  known: Limits | undefined;
   disabled: boolean;
   limitOpen: boolean;
   onToggle: () => void;
@@ -188,7 +192,7 @@ export function AccountChoiceRow(props: {
     ];
   };
   const ceilingLine = () => {
-    const gate = props.status?.gates.find(({ kind }) => kind === "ceiling");
+    const gate = props.known?.gates.find(({ kind }) => kind === "ceiling");
     if (!gate || gate.limit_percent === null) return null;
     if (gate.gate.state === "at")
       return strings.accounts.gate.ceilingReached(
@@ -206,7 +210,7 @@ export function AccountChoiceRow(props: {
     return (
       saysSignedOut() ||
       gone.includes(account().sign_in.state) ||
-      gone.includes(props.status?.unavailable ?? "")
+      gone.includes(props.known?.unavailable ?? "")
     );
   };
   const signInHref = () =>
@@ -215,12 +219,15 @@ export function AccountChoiceRow(props: {
   const chargeLine = () => {
     if (!subscription()) return words.key;
     if (props.now || signedOut()) return null;
+    if (reportedKind(account().sign_in) === "api_key") return words.signedByKey;
     if (askedAccounts([account()]).length > 0) {
       if (account().overage === "possible") return words.possible;
       if (signedInByToken(account())) return words.byToken;
+      if (payerUnseen(account()))
+        return words.payerUnseen(strings.accounts.clients[account().client]);
       if (account().overage === "unknown") return words.unchecked;
     }
-    return props.status?.unavailable === "metered"
+    return props.known?.unavailable === "metered"
       ? planReason("metered")
       : null;
   };

@@ -8,7 +8,7 @@ import type {
 } from "../ipc/wire.generated";
 import { isFullReason } from "../core/holds";
 import { strings } from "../strings";
-import { reportedKind } from "./clients";
+import { clientFacts, reportedKind } from "./clients";
 
 /** The programs whose own pages say whether extra use can be charged, in the window's order. */
 export const chargePages = {
@@ -49,6 +49,10 @@ export const signedInByToken = ({ client, kind, sign_in }: Common_Account) =>
   kind === "subscription" &&
   sign_in.state !== "signed_out" &&
   sign_in.method === "oauth_token";
+
+/** Nothing shows there who pays for a session, whatever the person has said of extra charges. */
+export const payerUnseen = ({ client }: Pick<Common_Account, "client">) =>
+  !clientFacts[client].payerShown;
 
 /** One account that the core passed over, with the first reason against it. */
 export interface PassedOver {

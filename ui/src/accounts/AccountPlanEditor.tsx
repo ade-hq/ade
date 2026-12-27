@@ -16,6 +16,7 @@ import type { AccountActions, CoreActions } from "../data/projects-source";
 import { cutShort } from "../data/start-reason";
 import { CoreError } from "../ipc/client";
 import type {
+  Common_AccountPlanLimits as Limits,
   Common_AccountProjectSettings as OldSettings,
   Common_account_plan_result as Saved,
   Pick_hold as Hold,
@@ -276,12 +277,25 @@ export function AccountPlanEditor(props: {
     (dirty() ? preview.result()?.limits : saved()?.limits)?.find(
       (row) => row.account_id === id,
     );
+  // The account's own ceiling and sign-in do not change with the draft: they stand until the next
+  // answer about the same accounts, so the lines under them keep their places.
+  const lastLimits = createMemo<
+    | { accounts: ReturnType<typeof accounts>; rows: readonly Limits[] }
+    | undefined
+  >((previous) => {
+    const now = accounts();
+    const rows = dirty() ? preview.result()?.limits : saved()?.limits;
+    if (rows) return { accounts: now, rows };
+    return previous?.accounts === now ? previous : undefined;
+  });
+  const known = (id: string) =>
+    lastLimits()?.rows.find((row) => row.account_id === id);
   // The lines of an older answer go with the edit, and the rows keep their height until the new one.
   const rowElements = () =>
     section?.querySelectorAll<HTMLElement>("li[data-account]") ?? [];
   const holdRows = () => {
     const heights = [...rowElements()].map(
-      (element) => [element, element.offsetHeight] as const,
+      (element) => [element, element.getBoundingClientRect().height] as const,
     );
     for (const [element, height] of heights)
       element.style.minBlockSize = height > 0 ? `${height}px` : "";
@@ -647,14 +661,16 @@ export function AccountPlanEditor(props: {
     uncheckedCharges(accountsOf(choice(), accounts())),
   );
   const few = () => {
-    const { checked, token, of } = charges();
+    const { checked, unchecked, token, unseen, of } = charges();
     if (now() || !projectId() || checked === of) return null;
     if (token.length === of)
       return strings.accounts.extraCharges.byToken(token);
+    const programs = unseen.map((client) => strings.accounts.clients[client]);
+    if (programs.length === of) return programs.map(words.unseen).join(" ");
     if (of === 1) return words.oneUnchecked;
-    return checked + token.length === 0
+    return unchecked === of
       ? words.noneChecked
-      : words.few(checked, of, token);
+      : words.few(checked, of, token, programs);
   };
   const moveHint = () => {
     if (!choice().autoMove) return words.moveOff;
@@ -700,6 +716,7 @@ export function AccountPlanEditor(props: {
             now={now()}
             heldUntil={heldUntil(row.id)}
             status={status(row.id)}
+            known={known(row.id)}
             disabled={locked()}
             limitOpen={limitOpen() === row.id}
             onToggle={() => {
@@ -878,7 +895,7 @@ export function AccountPlanEditor(props: {
                 {(line) => (
                   <div class="account-choice-few">
                     <p>{line()}</p>
-                    {/* An answer changes nothing for a token. */}
+                    {/* An answer changes nothing for a token or where nothing shows who pays. */}
                     <Show when={charges().unchecked > 0}>
                       <button
                         type="button"
