@@ -3,7 +3,7 @@ name: ADE-1066 letters
 # On the probe branch only, never merged.
 on:
   push:
-    branches: ["DXVSI/probe-ade-1066-list"]
+    branches: ["DXVSI/probe-ade-1066-sender"]
 
 permissions:
   contents: read
@@ -97,6 +97,7 @@ jobs:
           - { part: halves, os: ubuntu-24.04 }
           - { part: wait-halves, os: ubuntu-24.04 }
           - { part: lift-halves, os: ubuntu-24.04 }
+          - { part: sender-halves, os: ubuntu-24.04 }
           - { part: control, os: ubuntu-24.04 }
           - { part: files, os: ubuntu-24.04 }
           - { part: paid, os: ubuntu-24.04 }

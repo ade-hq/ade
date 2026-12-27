@@ -112,7 +112,7 @@ wait-halves)
 '
   half "a single look waits like the rest" "$over_at_once=a look that waits" ;;
 lift-halves)
-  only=brought_back::lifted
+  only="brought_back::lifted --skip the_sender --skip held_events --skip the_first"
   once=the_letters_come_once_after_the_person_lets_the_agent_go_on
   plan=the_word_is_over_once_the_plan_has_paid_again
   payer=the_word_is_for_the_payer_that_the_person_was_shown
@@ -140,6 +140,25 @@ lift-halves)
   half "the note outlives the wait" "$event=the line outlived the wait"
   change $B 'is_some_and(|word| word.about == args.id)' 'is_some_and(|word| { let _ = &word.about; false })'
   half "a second press is refused" "$once=payer_changed" ;;
+sender-halves)
+  only="lifted::the_sender lifted::held_events lifted::the_first"
+  sender=the_sender_reads_that_its_letter_waits_and_why
+  first=the_first_answer_says_that_adehq_is_asking_who_pays
+  events=held_events_come_once_and_in_order_after_the_lift
+  M=$C/tasks/mail.rs
+  U=$C/pty/unread.rs
+  change $M 'message.delivery.kept = kept(service, store, message);' ''
+  half "the answer leaves the reason out" "$sender=why the letter waits" "$first=the first answer"
+  change $U '.then_some(TaskMailKept::Asking)' '.then_some(TaskMailKept::Asking).filter(|_| false)'
+  half "the first answer does not say that adehq is asking" "$sender=why the letter waits" "$first=the first answer"
+  change $B 'self.letters_say_why(service, &store);' 'let _ = Self::letters_say_why;'
+  half "nobody hears that the reason took that place" "$first=Elapsed"
+  change $U '                resume_by_owner,
+                kept,' '                resume_by_owner,
+                kept: None,'
+  half "the answer about the task leaves the reason out" "$sender=why the task waits"
+  change $W '        if held {' '        if held && unread(None, 1)?.first().is_none_or(|one| one.kind != TaskMailKind::Notice) {'
+  half "only letters are held" "$events=the wait handed an event over" ;;
 halves)
   # The cases of the open wait have halves of their own.
   only="$only --skip changed_wait --skip lifted"

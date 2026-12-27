@@ -12,7 +12,12 @@ browser() {
   return $status
 }
 echo "=== UNIT"
-CI=1 bun run test:ui src/core src/waiting src/ipc src/terminal || failed=1
+CI=1 bun run test:ui src/core src/waiting src/ipc src/terminal src/team || failed=1
+echo "=== HALF the letter does not say why"
+sed -i 's/return delivery.kept$/return delivery.kept \&\& false/' ui/src/team/TaskParts.tsx; git diff -U0 -- ui/src | grep '^[-+@]'
+CI=1 bun run test:ui src/team/kept-letter.test.ts > run.log 2>&1
+if [ "$(plain | grep -cE '^ +Tests +1 failed')" = 1 ] && plain | grep -qF '+ ждёт: работа агента' || plain | grep -qF 'to be '"'"'ждёт: работа агента'; then echo "HALF RED: the case fell on the named words"; else echo "HALF PROVES NOTHING"; plain | tail -40; failed=1; fi
+git checkout -q HEAD -- ui/src
 echo "=== THE FILE"
 browser --project=webkit --project=chromium ui/e2e/letters-held.spec.ts ui/e2e/payer-changed.spec.ts || failed=1
 echo "=== THE NEIGHBOURS"
