@@ -41,7 +41,7 @@ import { ProposalCard } from "../team/ProposalCard";
 import { KeyText } from "../team/parts";
 import "../team/owner-pages.css";
 import { moveBlockedText, waitsForTry } from "../core/moves";
-import { payerUnknown, restartObstacle, waitTitle } from "./agent-wait";
+import { waitReason, waitTitle } from "./agent-wait";
 import { NoticeMark } from "./NoticeMark";
 import type { LostProvider } from "./project-reads";
 import { raisedToOwner, saysHowLong, type UnreadCase } from "./raised";
@@ -170,6 +170,8 @@ function LinkRow(props: {
   icon: JSX.Element;
   title: string;
   whole?: boolean;
+  /** In a narrow row the small line goes on under the time: it holds whole sentences. */
+  wide?: boolean;
   where: readonly (string | undefined | null | false)[];
   at: string;
   action: string;
@@ -180,6 +182,7 @@ function LinkRow(props: {
     <li
       class="waiting-item"
       data-waiting={props.id}
+      data-wide={props.wide ? "" : undefined}
       data-from-notice={props.marked ? "" : undefined}
     >
       <button
@@ -389,12 +392,9 @@ export function AgentRow(props: AgentRowProps & { wait: Common_Waits }) {
           whole={props.wait.reason === "unread"}
           where={[
             props.project,
-            // The title of a letter's row says it already.
-            (props.wait.reason === "limit_reset"
-              ? payerUnknown(props.wait)
-              : undefined) ??
-              restartObstacle(props.wait, props.terminal.agent?.client),
+            waitReason(props.wait, props.terminal.agent?.client),
           ]}
+          wide={Boolean(props.wait.paid_elsewhere)}
           at={props.wait.since}
           action={
             asks() || props.wait.reason === "hooks_question"

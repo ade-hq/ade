@@ -33,7 +33,7 @@ import {
 import type { JSX } from "@solidjs/web";
 import { SettingsSwitch } from "../components/SettingsSwitch";
 import { moveBlockedText } from "./moves";
-import { waitTitle } from "../waiting/agent-wait";
+import { waitSentence } from "../waiting/agent-wait";
 import { PastSessions, createPastSessions } from "./PastSessions";
 import {
   accountChoice,
@@ -804,7 +804,7 @@ function waitText(terminal: Common_Terminal, wait: Common_Waits): string {
       return strings.terminal.role.hookStatus.asksShort;
     // The core gives it to a team's role alone, so this page has no words for it.
     case "unread":
-      return waitTitle(terminal, wait);
+      return waitSentence(terminal, wait);
     default:
       return text.waiting[wait.reason];
   }

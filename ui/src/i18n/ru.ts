@@ -2792,7 +2792,7 @@ export const ru: typeof en = {
       unknown: (named: Common_PaidElsewhere) => `${payerUnknown(named)}.`,
       notStarted: (named: Common_PaidElsewhere) =>
         `${payerUnknown(named)}, и сам агента не запускает. ${named.kind === "unreadable" ? "Проверьте файл или запустите агента сами." : "Запустите его сами."}`,
-      letterKept: (role: string, why: string) => `${role}: есть письмо. ${why}`,
+      letterKept: (role: string) => `${role}: есть письмо`,
       letterByKey:
         "Работу здесь оплачивает ключ, поэтому агент прочитает письмо, когда вы ему напишете или запустите его.",
     },

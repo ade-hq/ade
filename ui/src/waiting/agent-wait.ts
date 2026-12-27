@@ -57,9 +57,28 @@ export function restartObstacle(
 
 export function waitTitle(terminal: Common_Terminal, wait: Common_Waits) {
   if (wait.reason === "move_blocked") return moveBlockedText(terminal);
-  if (wait.reason === "unread" && wait.paid_elsewhere) {
-    const { letterKept, letterByKey } = strings.waiting.payer;
-    return letterKept(terminal.title, payerUnknown(wait) ?? letterByKey);
-  }
+  if (keptLetter(wait)) return strings.waiting.payer.letterKept(terminal.title);
   return titles[wait.reason](terminal.title, terminal.unread_mail_count ?? 1);
+}
+
+/** A letter that adehq does not hand over, since the plan does not pay there. */
+const keptLetter = (wait: Common_Waits) =>
+  wait.reason === "unread" && Boolean(wait.paid_elsewhere);
+
+/** Why adehq does not go on by itself: the small line under the title. */
+export function waitReason(
+  wait: Common_Waits,
+  client?: Common_AccountClient,
+): string | undefined {
+  if (keptLetter(wait))
+    return payerUnknown(wait) ?? strings.waiting.payer.letterByKey;
+  const unknown =
+    wait.reason === "limit_reset" ? payerUnknown(wait) : undefined;
+  return unknown ?? restartObstacle(wait, client);
+}
+
+/** The title where no small line stands under it: a kept letter says why there too. */
+export function waitSentence(terminal: Common_Terminal, wait: Common_Waits) {
+  const title = waitTitle(terminal, wait);
+  return keptLetter(wait) ? `${title}. ${waitReason(wait)}` : title;
 }

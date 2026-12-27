@@ -332,8 +332,13 @@ function ApprovalFacts(props: {
   const facts = text.facts;
   const subject = () => props.approval.subject;
   const terms = () => subject().terms;
+  // Where nobody knows who pays, the card does not say what the account is stored as.
+  const payment = () =>
+    props.approval.reasons.includes("payer_unknown")
+      ? undefined
+      : terms().account_kind;
   const subscriptionOverage = () =>
-    terms().account_kind === "subscription" ? terms().overage : undefined;
+    payment() === "subscription" ? terms().overage : undefined;
   const program = () => {
     const client = terms().client;
     return client && strings.accounts.clients[client];
@@ -398,7 +403,7 @@ function ApprovalFacts(props: {
           <span translate="no">{account() || text.unknownAccount}</span>
         </Fact>
       </Show>
-      <Show when={terms().account_kind}>
+      <Show when={payment()}>
         {(kind) => (
           <Fact label={facts.kind}>
             {strings.accounts.kind[kind()]}

@@ -9,7 +9,13 @@ import type {
   Common_Waits,
 } from "../ipc/wire.generated";
 import { language, setLanguage } from "../strings";
-import { payerUnknown, restartObstacle, waitTitle } from "./agent-wait";
+import {
+  payerUnknown,
+  restartObstacle,
+  waitReason,
+  waitSentence,
+  waitTitle,
+} from "./agent-wait";
 
 const path = "/home/me/.claude/settings.json";
 const tab = { title: "Dev", unread_mail_count: 1 } as Common_Terminal;
@@ -93,9 +99,12 @@ test("the row and the kept letter name the file or the variable and what to do",
       );
       const whole = told(...first) + rest + told(...last);
       expect(payerUnknown(waits("limit_reset", named))).toBe(whole);
-      expect(waitTitle(tab, waits("unread", named))).toBe(
-        told("Dev: есть письмо. ", "Dev: there is a letter. ") + whole,
-      );
+      expect(waitReason(waits("limit_reset", named))).toBe(whole);
+      const letter = waits("unread", named);
+      const title = told("Dev: есть письмо", "Dev: there is a letter");
+      expect(waitTitle(tab, letter)).toBe(title);
+      expect(waitReason(letter)).toBe(whole);
+      expect(waitSentence(tab, letter)).toBe(`${title}. ${whole}`);
     }
   });
 });
@@ -108,12 +117,15 @@ test("a key has its own sentences", () => {
       expect(restartObstacle(paid, "claude_code")).toBe(
         restartObstacle({ ...paid, obstacle: "metered" }, "claude_code"),
       );
-      expect(waitTitle(tab, waits("unread", { kind, path }))).toBe(
-        told(
-          "Dev: есть письмо. Работу здесь оплачивает ключ, поэтому агент прочитает письмо, когда вы ему напишете или запустите его.",
-          "Dev: there is a letter. A key pays for the work here, so the agent will read the letter when you write to it or start it.",
-        ),
+      const letter = waits("unread", { kind, path });
+      const title = told("Dev: есть письмо", "Dev: there is a letter");
+      const why = told(
+        "Работу здесь оплачивает ключ, поэтому агент прочитает письмо, когда вы ему напишете или запустите его.",
+        "A key pays for the work here, so the agent will read the letter when you write to it or start it.",
       );
+      expect(waitTitle(tab, letter)).toBe(title);
+      expect(waitReason(letter)).toBe(why);
+      expect(waitSentence(tab, letter)).toBe(`${title}. ${why}`);
     }
   });
 });
@@ -135,5 +147,13 @@ test("the card says it in short where nothing can be named", () => {
     );
     for (const named of [undefined, { kind: "way" } as const])
       expect(approvalWhy(card(["payer_unknown"], named))).toContain(short);
+  });
+});
+
+test("an ordinary unread row has no reason of its own", () => {
+  inEach(() => {
+    const { paid_elsewhere: _, ...plain } = waits("unread", { kind: "key" });
+    expect(waitReason(plain)).toBeUndefined();
+    expect(waitSentence(tab, plain)).toBe(waitTitle(tab, plain));
   });
 });

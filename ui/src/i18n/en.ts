@@ -2806,8 +2806,7 @@ export const en = {
       unknown: (named: Common_PaidElsewhere) => `${payerUnknown(named)}.`,
       notStarted: (named: Common_PaidElsewhere) =>
         `${payerUnknown(named)} and does not start the agent itself. ${named.kind === "unreadable" ? "Check the file or start the agent yourself." : "Start it yourself."}`,
-      letterKept: (role: string, why: string) =>
-        `${role}: there is a letter. ${why}`,
+      letterKept: (role: string) => `${role}: there is a letter`,
       letterByKey:
         "A key pays for the work here, so the agent will read the letter when you write to it or start it.",
     },
