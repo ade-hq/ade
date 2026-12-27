@@ -1490,7 +1490,7 @@ pub(crate) fn unusable_reason(account: &Account) -> Option<&'static str> {
     use crate::wire::account_keys::AccountKeyState;
     // Only the isolated carrier uses this one synthetic enrollment fixture.
     #[cfg(feature = "test-loopback")]
-    if account.client == AccountClient::ClaudeCode
+    if account.client == AccountClient::Codex
         && account.label == "ADE fixture launch"
         && account
             .key

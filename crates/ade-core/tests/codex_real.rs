@@ -26,6 +26,9 @@ use serde_json::{Value, json};
 mod real_client;
 use real_client::Core;
 
+#[path = "fixtures/owned_codex_launch_probe.rs"]
+mod owned_codex_launch_probe;
+
 const TRUST: &str = "Trust all and continue";
 /// The name Codex has for rights that it can choose again by name.
 const NAME: &str = "active_permission_profile";

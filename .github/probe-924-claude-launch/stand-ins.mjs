@@ -53,12 +53,40 @@ function transcripts(request, response) {
   );
 }
 
+function codexResponse(response) {
+  const id = randomUUID();
+  const events = [
+    { type: "response.created", response: { id } },
+    {
+      type: "response.output_item.done",
+      item: { type: "message", role: "assistant", id, content: [{ type: "output_text", text: answer }] },
+    },
+    {
+      type: "response.completed",
+      response: {
+        id,
+        usage: {
+          input_tokens: 1,
+          output_tokens: 1,
+          total_tokens: 2,
+          input_tokens_details: null,
+          output_tokens_details: null,
+        },
+      },
+    },
+  ];
+  response.writeHead(200, { "content-type": "text/event-stream" });
+  response.end(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""));
+}
+
 async function caseRun(executable, binary, mode, row) {
   const dir = await mkdtemp(join(process.env.TMPDIR, "fixture-"));
   const observation = join(dir, "counts.json");
   const admission = join(dir, "admission");
   const seed = randomUUID();
-  const key = `sk-ant-api03-probe-${seed}`;
+  const codex = mode === "codex";
+  const key = codex ? `sk-probe-${seed}` : `sk-ant-api03-probe-${seed}`;
+  const inferencePath = codex ? "/v1/responses" : "/v1/messages";
   const foreign = `sk-ant-api03-foreign-${seed}`;
   const counters = Object.fromEntries(["A", "B"].map((name) => [
     name, { requests: 0, messages: 0, owned: 0, foreign: 0 },
@@ -85,10 +113,9 @@ async function caseRun(executable, binary, mode, row) {
         if (path === "/v1/models" && name === "A") {
           // The enrollment request is separate from any client launch request.
           request.resume();
-          const result = {
-            data: [{ id: model, display_name: "Probe Sonnet", type: "model" }],
-            has_more: false,
-          };
+          const result = codex
+            ? { object: "list", data: [{ object: "model", id: "gpt-6-sol" }] }
+            : { data: [{ id: model, display_name: "Probe Sonnet", type: "model" }], has_more: false };
           response.writeHead(authorized ? 200 : 401, { "content-type": "application/json" });
           response.end(JSON.stringify(result));
           return;
@@ -102,12 +129,13 @@ async function caseRun(executable, binary, mode, row) {
             body += chunk;
             if (body.length > 2_000_000) throw new Error("Oversize");
           }
-          if (path === "/v1/messages" && request.method === "POST") {
+          if (path === inferencePath && request.method === "POST") {
             count.messages++;
             if (authorized) count.owned++;
             await save();
-            if (authorized) transcripts(JSON.parse(body), response);
-            else response.writeHead(401).end();
+            if (!authorized) response.writeHead(401).end();
+            else if (codex) codexResponse(response);
+            else transcripts(JSON.parse(body), response);
           } else {
             await save();
             response.writeHead(404).end();
@@ -127,7 +155,7 @@ async function caseRun(executable, binary, mode, row) {
     }
     const env = {
       ...process.env,
-      ADE_CLAUDE: binary,
+      [codex ? "ADE_CODEX" : "ADE_CLAUDE"]: binary,
       ADE_924_PROBE_ADMISSION: admission,
       ADE_924_PROBE_OBSERVATIONS: observation,
       ADE_924_PROBE_MODE: mode,
@@ -140,7 +168,8 @@ async function caseRun(executable, binary, mode, row) {
     };
     const child = spawn(executable, [
       "--ignored", "--exact", "--nocapture",
-      "owned_claude_launch_probe::linked_key_turn_uses_the_real_ade_launch",
+      codex ? "owned_codex_launch_probe::linked_codex_key_refuses_a_foreign_user_address"
+        : "owned_claude_launch_probe::linked_key_turn_uses_the_real_ade_launch",
     ], { env, stdio: ["ignore", "pipe", "pipe"] });
     const chunks = [];
     const errors = [];
@@ -148,11 +177,15 @@ async function caseRun(executable, binary, mode, row) {
     child.stderr.on("data", (data) => errors.push(data));
     const [exit] = await once(child, "close");
     const output = Buffer.concat(chunks).toString();
+    for (const line of output.split("\n")) {
+      if (line === "codex-user refusal=key_route file=config.toml host=127.0.0.1 unchanged=true A-messages=0 B-requests=0")
+        console.log(line);
+    }
     const result = output.split("\n").find((line) => line.startsWith(`${row} fixed=`));
     if (result && /^[a-z0-9_/= -]+$/iu.test(result)) console.log(result);
     else {
       for (const line of output.split("\n")) {
-        if (/^ADE924 (?:stage=[a-z-]+|start=[a-z-]+ ok=(?:true|false) code=[a-z_.]+ reason=[a-z_.]+ field=[a-z_.]+ kind=[a-z_.]+ host=[a-z0-9.-]+ pointer=[a-z0-9_/]+ detail_names=[a-z_.,]*)$/u.test(line))
+        if (/^ADE924 (?:stage=[a-z-]+|codex-start=[a-z-]+ ok=(?:true|false) code=[a-z_]+ reason=[a-z_]+|start=[a-z-]+ ok=(?:true|false) code=[a-z_.]+ reason=[a-z_.]+ field=[a-z_.]+ kind=[a-z_.]+ host=[a-z0-9.-]+ pointer=[a-z0-9_/]+ detail_names=[a-z_.,]*)$/u.test(line))
           console.log(line);
       }
       const stderr = Buffer.concat(errors).toString();
@@ -161,6 +194,7 @@ async function caseRun(executable, binary, mode, row) {
         const reportable = [
           "unadmitted account did not hit card 2 refusal",
           "synthetic enrollment refused",
+          "clean linked-key start was refused",
           "unknown fixture row",
         ];
         const message = reportable.includes(panic[2]) ? ` ${panic[2]}` : "";
@@ -183,9 +217,10 @@ async function caseRun(executable, binary, mode, row) {
 
 try {
   const [executable, binary, mode, row] = process.argv.slice(2);
-  if (!binary || !["pinned", "control"].includes(mode) || process.getuid() === 0)
+  if (!binary || !["pinned", "control", "codex"].includes(mode) || process.getuid() === 0)
     throw new Error("FixtureArgs");
-  const rows = ["project", "inherited", "foreign-key", "foreign-token", "provider", "live"];
+  const rows = mode === "codex" ? ["codex-user"] :
+    ["project", "inherited", "foreign-key", "foreign-token", "provider", "live"];
   if (row && !rows.includes(row)) throw new Error("FixtureRow");
   const selected = row ? [row] : rows;
   let passed = 0;

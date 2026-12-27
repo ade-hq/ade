@@ -1,4 +1,4 @@
-"""Make the CI-only address swap and, for the control, remove the launch pin."""
+"""Point the CI-only client and enrollment checks at the loopback stand-in."""
 import subprocess
 import sys
 from pathlib import Path
@@ -14,23 +14,38 @@ def replace_once(source, old, new):
 
 
 mode = sys.argv[1]
-assert mode in ("pinned", "control")
+assert mode in ("pinned", "control", "codex")
 base = "crates/ade-core/src"
 billing = f"{base}/accounts/billing_route.rs"
 catalogue = f"{base}/accounts/model_catalog/anthropic.rs"
 launch = f"{base}/agents/claude/launch.rs"
-files = {
-    billing: replace_once(
-        original(billing),
-        'const CLAUDE_ORIGIN: &str = "https://api.anthropic.com";',
-        'const CLAUDE_ORIGIN: &str = "http://127.0.0.1:47124";',
-    ),
-    catalogue: replace_once(
-        original(catalogue),
-        'pub(super) const ENDPOINT: &str = "https://api.anthropic.com/v1/models";',
-        'pub(super) const ENDPOINT: &str = "http://127.0.0.1:47124/v1/models";',
-    ),
-}
+if mode == "codex":
+    catalogue = f"{base}/accounts/model_catalog/openai.rs"
+    files = {
+        billing: replace_once(
+            original(billing),
+            '("base_url".into(), "https://api.openai.com/v1".into()),',
+            '("base_url".into(), "http://127.0.0.1:47124/v1".into()),',
+        ),
+        catalogue: replace_once(
+            original(catalogue),
+            'pub(super) const ENDPOINT: &str = "https://api.openai.com/v1/models";',
+            'pub(super) const ENDPOINT: &str = "http://127.0.0.1:47124/v1/models";',
+        ),
+    }
+else:
+    files = {
+        billing: replace_once(
+            original(billing),
+            'const CLAUDE_ORIGIN: &str = "https://api.anthropic.com";',
+            'const CLAUDE_ORIGIN: &str = "http://127.0.0.1:47124";',
+        ),
+        catalogue: replace_once(
+            original(catalogue),
+            'pub(super) const ENDPOINT: &str = "https://api.anthropic.com/v1/models";',
+            'pub(super) const ENDPOINT: &str = "http://127.0.0.1:47124/v1/models";',
+        ),
+    }
 if mode == "control":
     files[launch] = replace_once(
         original(launch),
