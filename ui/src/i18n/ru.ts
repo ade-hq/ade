@@ -6449,6 +6449,9 @@ export const ru: typeof en = {
       pasteAgain: "Вставить ключ снова",
       replace: "Заменить ключ",
       remove: "Удалить ключ",
+      removeAccount: "Удалить аккаунт",
+      removeAccountNote: (vendor) =>
+        `Удалить аккаунт и его ключ из adehq? История останется, а вернуть ключ adehq не сможет. У поставщика ключ продолжит работать, пока вы не удалите его в консоли ${vendor}.`,
       removing: "Удаляем ключ…",
       removeNote: (vendor: string) =>
         `Это удалит ключ из adehq. Ключ будет работать, пока вы не удалите его в консоли ${vendor}.`,

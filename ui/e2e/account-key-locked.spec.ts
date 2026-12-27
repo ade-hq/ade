@@ -209,3 +209,31 @@ test("the delete refusal names who is using the key", async ({ page }) => {
     "Planner, Studio is working on this key, along with 1 more. Stop the agents or close the terminals and try again.",
   );
 });
+
+test("removing a key account explains what is deleted and opens on Cancel", async ({
+  page,
+}) => {
+  const client = await openAccounts(page, "account.key_remove");
+  const removeName = `Remove from adehq: ${label}`;
+  const remove = client.getByRole("button", { name: removeName });
+  if (!(await remove.isVisible())) {
+    await client.getByRole("button", { name: `Actions: ${label}` }).click();
+  }
+  await remove.click();
+  const confirmation = client.getByRole("group", { name: removeName });
+  await expect(confirmation).toContainText(
+    "Remove the account and its key from adehq? The history stays, but adehq cannot bring the key back. With the vendor the key goes on working until you delete it in the OpenAI console.",
+  );
+  await expect(confirmation.getByRole("link")).toHaveAttribute(
+    "href",
+    "https://platform.openai.com/api-keys",
+  );
+  await expect(
+    confirmation.getByRole("button", { name: "Cancel" }),
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(confirmation).toHaveCount(0);
+  await expect(
+    client.getByRole("button", { name: `Details: ${label}` }),
+  ).toBeVisible();
+});

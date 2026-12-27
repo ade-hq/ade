@@ -34,6 +34,7 @@ import { strings } from "../strings";
 import { settingText } from "../core/settings-registry";
 import { AccountForm, ClaudeSignInNote, billingText } from "./AccountForm";
 import { createAddAccount } from "./AddAccount";
+import { keyVendorInfo } from "./AddKey";
 import { AccountPlanEditor } from "./AccountPlanEditor";
 import { accountSettingsId } from "./AccountPlanStatus";
 import { createRemovalImpact } from "./removal-impact";
@@ -570,6 +571,10 @@ function AccountItem(props: {
     action.running,
   );
   const [confirming, setConfirming] = createSignal(false);
+  const removalVendor = () => {
+    const client = keyClient();
+    return client ? keyVendorInfo[client] : undefined;
+  };
   const removalImpact = createRemovalImpact(
     props.core,
     props.actions,
@@ -869,6 +874,7 @@ function AccountItem(props: {
   };
 
   async function remove() {
+    if (action.running()) return;
     setUnlockForRemoval(account().key?.state === "locked" || !!lockedRemoval());
     setConfirming(false);
     answer.pressed();
@@ -982,7 +988,11 @@ function AccountItem(props: {
             place={answer.place}
           />
           <Show when={lockedRemoval()}>
-            <button type="button" onClick={() => void remove()}>
+            <button
+              type="button"
+              disabled={action.running()}
+              onClick={() => void remove()}
+            >
               {text.keys.retry}
             </button>
           </Show>
@@ -1420,7 +1430,21 @@ function AccountItem(props: {
           role="group"
           aria-label={text.removeLabel(account().label)}
         >
-          <p>{text.confirmRemove(account().label, account().home.path)}</p>
+          <Show
+            when={removalVendor()}
+            fallback={
+              <p>{text.confirmRemove(account().label, account().home.path)}</p>
+            }
+          >
+            {(vendor) => (
+              <>
+                <p>{text.keys.removeAccountNote(vendor().name)}</p>
+                <a href={vendor().keys} target="_blank" rel="noreferrer">
+                  {text.keys.openKeys}
+                </a>
+              </>
+            )}
+          </Show>
           <Show when={removalImpact().phase === "checking"}>
             <p role="status">{text.removeImpact.checking}</p>
           </Show>
@@ -1451,14 +1475,23 @@ function AccountItem(props: {
             type="button"
             onClick={() => void remove()}
             hidden={checkingRemoval()}
-            disabled={checkingRemoval()}
+            disabled={checkingRemoval() || action.running()}
           >
-            {text.confirmRemoveButton}
+            {removalVendor()
+              ? text.keys.removeAccount
+              : text.confirmRemoveButton}
           </button>
           <button
+            ref={(element) => {
+              if (removalVendor()) {
+                queueMicrotask(() => {
+                  if (element.isConnected) element.focus();
+                });
+              }
+            }}
             type="button"
             class="quiet"
-            hidden={checkingRemoval()}
+            hidden={!removalVendor() && checkingRemoval()}
             onClick={() => setConfirming(false)}
           >
             {text.cancel}

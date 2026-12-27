@@ -6401,6 +6401,9 @@ export const en = {
       pasteAgain: "Paste the key again",
       replace: "Replace key",
       remove: "Delete key",
+      removeAccount: "Remove account",
+      removeAccountNote: (vendor: string) =>
+        `Remove the account and its key from adehq? The history stays, but adehq cannot bring the key back. With the vendor the key goes on working until you delete it in the ${vendor} console.`,
       removing: "Deleting the key…",
       removeNote: (vendor: string) =>
         `This deletes the key from adehq. The key still works until you delete it in the ${vendor} console.`,
