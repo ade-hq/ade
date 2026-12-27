@@ -116,13 +116,15 @@ impl Team {
 
         args["confirm_full_limit"] =
             json!({"read_at":offer["read_at"],"confirm_extra_charge":true});
+        args["expect_account_id"] = details["account_id"].clone();
         let resumed = self
             .owner
             .mutation("agent.relaunch", args, Uuid::now_v7())
             .await;
+        let resumed = ok(&resumed).clone();
         let launch = launches.recv_timeout(BOUND).unwrap();
         assert!(launches.try_recv().is_err(), "confirmation started twice");
-        (ok(&resumed).clone(), launch)
+        (resumed, launch)
     }
 }
 

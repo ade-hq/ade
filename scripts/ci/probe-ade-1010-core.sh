@@ -42,6 +42,17 @@ red() {
   fi
 }
 
+room_control() {
+  replace "$core/accounts/mod.rs" $'else {\n                    return Ok(());\n                };\n                if found.details.contains_key("confirm_full_limit")' $'else {\n                    continue;\n                };\n                if found.details.contains_key("confirm_full_limit")'
+  red a_project_without_a_plan_offers_only_its_sole_eligible_full_account 'room: ' 'choice.rs:1242:'
+}
+
+if [[ ${1:-} == no-default ]]; then
+  room_control
+  test "$failed" = 0
+  exit
+fi
+
 replace "$gate" '&& refresh_full_before_press(self, &row, at)' '&& id.is_empty()'
 red a_stale_full_codex_reading_is_checked_on_offer_and_on_confirmation 'a stale full reading needs a live offer on this press'
 
@@ -51,11 +62,10 @@ red a_codex_probe_without_an_answer_reoffers_the_saved_full_reading 'the unanswe
 replace "$core/pty/lifecycle/handovers.rs" $'            if let Some(account) = &successor.account {\n                service.check_handover_full_limit(&account.account_id)?;\n            }\n' ''
 red a_full_handover_target_without_a_plan_is_refused_before_the_stop 'the handover must stop at the vendor gate'
 
-replace "$core/accounts/mod.rs" $'else {\n                    return Ok(());\n                };\n                if found.details.contains_key("confirm_full_limit")' $'else {\n                    continue;\n                };\n                if found.details.contains_key("confirm_full_limit")'
-red a_project_without_a_plan_offers_only_its_sole_eligible_full_account 'room: ' 'choice.rs:1233:'
+room_control
 
 replace "$roles" $'                        if matches!(gates, Gates::PressedAtFull(_)) {\n                            return Err(invalid("/args/confirm_full_limit"));\n                        }\n                        if binding.client' '                        if binding.client'
-red an_implicit_move_cannot_use_full_consent_from_a_resume 'choice.rs:1412:' 'right: "/args/confirm_full_limit"'
+red an_implicit_move_cannot_use_full_consent_from_a_resume 'choice.rs:1421:' 'right: "/args/confirm_full_limit"'
 
 replace "$gate" '                if let Some(refusal) = full_press_refusal(self, &row, at, gates) {' $'                if matches!(gates, Gates::PressedAtFull(_))\n                    && project_plan(&store, project.map(|id| store.project(id)).transpose().map_err(store_error)?.flatten().as_ref(), None).map_err(store_error)?\n                        .is_some_and(|plan| managed::entry(&plan, id).is_none())\n                {\n                    return Err(super::unusable(id, "outside_plan"));\n                }\n                if let Some(refusal) = full_press_refusal(self, &row, at, gates) {'
 red a_named_full_account_outside_the_plan_can_start_without_saving_a_choice 'outside_plan' 'tests.rs:760:'

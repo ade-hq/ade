@@ -720,7 +720,7 @@ async fn overlapping_duty_requests_start_one_resume_and_cancel_nothing() {
     let plant = |core: &Core, verdict: &str, reached: bool| {
         let read_at = chrono::Utc::now();
         let reading = json!({
-            "source":"claude_statusline","read_at":read_at.to_rfc3339(),"verdict":verdict,
+            "source":"claude_statusline","read_at":crate::supervisor::timestamp(read_at.timestamp_millis()),"verdict":verdict,
             "windows":[{"name":"five_hour","used_percent":if reached {100} else {10},
                         "resets_at":(read_at + chrono::TimeDelta::hours(1)).to_rfc3339(),
                         "window_minutes":null,"reached":reached}],
@@ -760,6 +760,7 @@ async fn overlapping_duty_requests_start_one_resume_and_cancel_nothing() {
         "started before confirmation"
     );
     args["confirm_full_limit"] = json!({"read_at":offer["read_at"]});
+    args["expect_account_id"] = details["account_id"].clone();
     ok(&owner.mutation("agent.relaunch", args, Uuid::now_v7()).await);
     let duty_launch = core.launches.recv_timeout(BOUND).unwrap();
     assert!(

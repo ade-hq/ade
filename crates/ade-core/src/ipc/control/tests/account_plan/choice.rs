@@ -1200,6 +1200,15 @@ async fn a_project_without_a_plan_offers_only_its_sole_eligible_full_account() {
         let mut owner = core.owner().await;
         let pair = Pair::claude(&core, &mut owner, false).await;
         remove_plan(&core, &pair.project);
+        // Registration made the first account the client default.
+        let cleared = core
+            .db()
+            .execute(
+                "UPDATE accounts SET is_default = 0 WHERE id = ?1 AND is_default = 1",
+                [&pair.first.id],
+            )
+            .unwrap();
+        assert_eq!(cleared, 1);
         let at = now();
         let reset = at + HOUR;
         pair.first.reading_at(&core, 100, reset, at);

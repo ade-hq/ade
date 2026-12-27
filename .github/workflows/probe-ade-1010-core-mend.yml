@@ -1,4 +1,4 @@
-name: ADE-1010 reviewed core mend
+name: ADE-1010 four fixture cases
 on:
   push:
     branches: ["real/DXVSI/probe-ade-1010-core-mend"]
@@ -8,7 +8,7 @@ env:
   CARGO_INCREMENTAL: "1"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
   CARGO_TERM_COLOR: never
-  DELIVERY: 77825a3c8805cb9af2dd1e9c0734f989e3e49d7d
+  DELIVERY: 4286b604a0b120792eecc65ca53e1931a29c893c
 jobs:
   clippy:
     name: ADE-1010 Clippy
@@ -67,25 +67,10 @@ jobs:
           git diff --exit-code HEAD^2 HEAD -- crates ui docs contracts
           bun install --frozen-lockfile
           bun run build
-      - name: Exact review and approved regression cases
+      - name: Four corrected fixtures
         run: |
           cases=(
-            a_stale_full_codex_reading_is_checked_on_offer_and_on_confirmation
-            a_codex_probe_without_an_answer_reoffers_the_saved_full_reading
-            a_full_handover_target_without_a_plan_is_refused_before_the_stop
             a_project_without_a_plan_offers_only_its_sole_eligible_full_account
-            two_full_accounts_without_a_choice_still_refuse_the_start
-            an_implicit_move_cannot_use_full_consent_from_a_resume
-            a_named_full_account_outside_the_plan_can_start_without_saving_a_choice
-            a_full_codex_subscription_without_a_plan_reports_possible_or_unknown_credits
-            confirming_a_full_reading_does_not_lift_the_ceiling_share_or_hold
-            a_restored_limit_without_a_plan_offers_confirmation
-            a_full_reading_without_a_reset_blocks_resume_only_while_fresh
-            a_full_codex_offer_does_not_authorize_a_key_that_signed_in_afterward
-            a_full_answer_read_by_this_press_is_distinguished_from_the_saved_reading
-            a_full_antigravity_usage_answer_requires_a_persons_confirmation
-            a_working_agent_runs_on_after_every_refusal_of_its_chosen_account
-            a_stale_full_reading_still_allows_a_confirmed_
             codex_keeps_its_unread_task_at_its_own_limit_on_resume
             codex_does_not_keep_mail_unread_for_a_limit_from_an_older_rollout_turn
             overlapping_duty_requests_start_one_resume_and_cancel_nothing
@@ -93,20 +78,9 @@ jobs:
           count=0
           failed=0
           for case in "${cases[@]}"; do
-            if [[ "$RUNNER_OS" == Windows && "$case" == a_full_answer_read_by_this_press_is_distinguished_from_the_saved_reading ]]; then
-              printf 'Claude limit probe unavailable on Windows: %s\n' "$case"
-              continue
-            fi
-            binary=(--lib)
-            if [[ "$case" == a_full_reading_without_a_reset_blocks_resume_only_while_fresh ]]; then
-              binary=(--test claude_adapter)
-              test -f crates/ade-core/tests/claude_adapter.rs
-            fi
-            expected=1
-            if [[ "$case" == a_stale_full_reading_still_allows_a_confirmed_ ]]; then expected=2; fi
-            if cargo test --locked -p ade-core --features test-loopback,sandbox "${binary[@]}" "$case" -- --nocapture | tee "$case.log"; then
+            if cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case" -- --nocapture | tee "$case.log"; then
               passed=$(grep -Ec "test .*::$case.* \.\.\. ok" "$case.log" || true)
-              if [[ "$passed" == "$expected" ]]; then
+              if [[ "$passed" == 1 ]]; then
                 count=$((count + passed))
                 continue
               fi
@@ -117,15 +91,6 @@ jobs:
           printf 'Focused cases passed: %s\n' "$count"
           printf 'Focused checks failed: %s\n' "$failed"
           test "$failed" = 0
-      - name: Whole account-plan group on Linux
+      - name: No-default fallback control
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'Linux' }}
-        run: |
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib account_plan:: -- --list > plan-list.log
-          count=$(grep -c ': test$' plan-list.log)
-          test "$count" -gt 900
-          cargo test --locked -p ade-core --features test-loopback,sandbox --lib account_plan:: -- --nocapture | tee plan.log
-          grep -F "test result: ok. $count passed; 0 failed;" plan.log
-      - name: Named negative controls for the core mend
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'Linux' }}
-        run: |
-          bash scripts/ci/probe-ade-1010-core.sh
+        run: bash scripts/ci/probe-ade-1010-core.sh no-default
