@@ -521,10 +521,10 @@ fn renames(db: &rusqlite::Connection, terminal: &Value, change: impl Fn(&mut Val
 /// Event: the one more look at the silent client passes while the agent still waits for the reserve
 /// of a third account, or adehq is closed for that night. By the end of the reserve another agent has
 /// used that account up. The try there asks the silent client nothing, and says once that the agent
-/// stays down.
+/// stays down. Where the person's own check has heard of a key since, it is told by the key alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reserve_that_ends_after_the_one_look_and_has_no_room_ends_the_wait_with_a_word() {
-    for closed in [false, true] {
+    for (closed, key) in [(false, false), (true, false), (false, true)] {
         let (mut team, role, work) = works().await;
         pack_git(&team.core, true);
         let claude = AccountClient::ClaudeCode;
@@ -561,8 +561,13 @@ async fn a_reserve_that_ends_after_the_one_look_and_has_no_room_ends_the_wait_wi
             assert_eq!(traced(&team.core, ASKED_LAST), 0);
             assert_eq!(work.told(&team.core).len(), 1);
         }
-        let asks = if closed { 1 } else { 2 };
-        assert_eq!(questions() - before, asks);
+        assert_eq!(questions() - before, if closed { 1 } else { 2 });
+        if key {
+            client_says(&team.pair.second, "api_key");
+            let check = json!({"account_id": team.pair.second.id});
+            ok(&team.owner.req("account.check_sign_in", check).await);
+        }
+        let asks = questions() - before;
         under_lock(&team.core, || {
             third.reading(&team.core, 100, now() + 3 * HOUR);
         });
@@ -586,18 +591,44 @@ async fn a_reserve_that_ends_after_the_one_look_and_has_no_room_ends_the_wait_wi
                 renames(&team.core.db(), &role.terminal, ends);
             });
         }
-        within_the_hour("the end of the wait", || traced(&team.core, ASKED_LAST) > 0).await;
+        within_the_hour("the end of the wait", || {
+            traced(&team.core, ASKED_LAST) > 0 || key && work.told(&team.core).len() > 1
+        })
+        .await;
         // Longer than until another look.
         tokio::time::sleep(Duration::from_secs(8)).await;
         println!(
-            "closed {closed}: {} questions, {:?}",
+            "closed {closed}, a key {key}: {} questions, {:?}",
             questions() - before,
             work.told(&team.core)
         );
-        stays_down(&team, &role, &work);
-        assert_eq!(questions() - before, asks, "no further question");
         if !closed {
-            assert_eq!(reads(&team, STAYS), 1);
+            let shown = team.core.service().notifications.test_shown();
+            println!(
+                "a key {key}, the person has read {}: {shown:?}",
+                shown.len()
+            );
+        }
+        assert_eq!(questions() - before, asks, "no further question");
+        let block = skipped(&team.core, &role.terminal);
+        let named = (block.iter()).filter(|skip| skip["account_id"] == team.pair.second.id);
+        assert_eq!(named.count(), 1, "{block:?}");
+        if key {
+            assert_no_launch(&team.core);
+            assert_eq!(traced(&team.core, ASKED_LAST), 0);
+            let told = work.told(&team.core);
+            assert_eq!(told.len(), 2, "{told:?}");
+            assert!(!told[1].1.contains("did not say"), "{told:?}");
+            assert!(!told[1].1.contains("will try again"), "{told:?}");
+            assert_eq!(work.ended(&team.core)["goes_on"], Value::Null);
+            let second = second(&team, &role);
+            assert_eq!(second["reason"], "billing_route_unknown", "{second}");
+        } else {
+            stays_down(&team, &role, &work);
+        }
+        if !closed {
+            assert_eq!(reads(&team, STAYS), usize::from(!key));
+            assert_eq!(reads(&team, BY_KEY), usize::from(key));
         }
     }
 }

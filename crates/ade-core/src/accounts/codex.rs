@@ -221,7 +221,12 @@ fn credits(value: &Value) -> Option<CodexCredits> {
         .cloned()
         .or_else(|| value["balance"].as_str()?.parse::<Number>().ok());
     let unlimited = value["unlimited"].as_bool();
-    (balance.is_some() || unlimited.is_some()).then_some(CodexCredits { balance, unlimited })
+    let has_credits = value["hasCredits"].as_bool();
+    (balance.is_some() || unlimited.is_some() || has_credits.is_some()).then_some(CodexCredits {
+        has_credits,
+        balance,
+        unlimited,
+    })
 }
 
 fn reset_grants(value: &Value) -> Option<CodexResetGrants> {

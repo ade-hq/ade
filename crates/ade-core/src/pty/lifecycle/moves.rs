@@ -824,6 +824,7 @@ impl Manager {
                             &role.id,
                             (terminal_id, generation),
                             None,
+                            false,
                             now(),
                         )?;
                     }
@@ -1920,6 +1921,7 @@ impl Manager {
                         &role.id,
                         (&row.id, generation),
                         Some(&block),
+                        false,
                         at,
                     )?;
                     service.hub.publish(

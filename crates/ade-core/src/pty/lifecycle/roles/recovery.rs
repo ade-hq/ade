@@ -986,11 +986,11 @@ impl Manager {
         } else {
             RecoverySource::Core
         };
-        let checks = || {
+        let checks = |heard: &mut Heard| {
             let mut guard = store.lock().expect("store poisoned");
-            self.recovery_checks(service, &mut guard, episode, writer)
+            self.recovery_checks(service, &mut guard, episode, writer, heard)
         };
-        let mut exact = match checks()? {
+        let mut exact = match checks(heard)? {
             Ok(checked) => checked,
             Err(attempt) => return Ok(attempt),
         };
@@ -1045,7 +1045,7 @@ impl Manager {
             }
             // The lock was let go, so the checks are made again.
             order = Some(operations.lock().expect("role operations poisoned"));
-            exact = match checks()? {
+            exact = match checks(heard)? {
                 Ok(checked) => checked,
                 Err(attempt) => return Ok(attempt),
             };
@@ -1979,6 +1979,7 @@ impl Manager {
         store: &mut Store,
         episode: &Episode,
         writer: RecoverySource,
+        heard: &mut Heard,
     ) -> Result<std::result::Result<ExactResume, Attempt>> {
         let stop = |attempt| Ok(Err(attempt));
         let give_up = |reason| Ok(Err(Attempt::GiveUp(reason)));
@@ -2132,6 +2133,16 @@ impl Manager {
                 .map_err(store_failure)?,
             None => false,
         };
+        if !outside
+            && !heard.limits
+            && account.as_ref().is_some_and(|row| {
+                row.account.sign_in.state == SignInState::SignedIn
+                    && service.extra_charges_need_reading(row)
+            })
+        {
+            heard.open = Some(Question::Limits(source.clone()));
+            return stop(Attempt::busy(&source));
+        }
         let refusal = if outside {
             Some(RecoveryEndReason::AccountPolicy)
         } else {

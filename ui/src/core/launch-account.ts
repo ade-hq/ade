@@ -29,6 +29,10 @@ import type {
 } from "../ipc/wire.generated";
 import { strings } from "../strings";
 import { chosenClientLine, endsWithReset } from "./holds";
+import {
+  createEarlyChargeCheck,
+  previewChargeAccounts,
+} from "./launch-charge-check";
 import { isOwnServerModel } from "./roster-model";
 
 const text = strings.core.launchAccount;
@@ -85,6 +89,8 @@ export function createLaunchPreview(input: {
   args: () => Asked | undefined;
   /** The values that can change the answer without changing the request. */
   version: () => readonly unknown[];
+  /** A start form or menu is open. Previews used only as descriptions make no extra reads. */
+  checkCharges?: () => boolean;
 }) {
   const [answer, setAnswer] = createSignal<{
     key: string;
@@ -126,6 +132,14 @@ export function createLaunchPreview(input: {
     const held = answer();
     return held && held.key === key() ? held : undefined;
   };
+  if (input.checkCharges) {
+    const open = input.checkCharges;
+    createEarlyChargeCheck(input.actions, () => {
+      if (!open()) return;
+      const preview = own()?.preview;
+      return preview ? previewChargeAccounts(preview) : [];
+    });
+  }
   return {
     preview: () => own()?.preview,
     loading: () => key() !== undefined && own() === undefined,
