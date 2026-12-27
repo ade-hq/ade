@@ -1,0 +1,44 @@
+name: Limits reference widths
+
+on:
+  push:
+    branches:
+      - real/DXVSI/probe-ade-947-design-refs
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: Chromium Limits references and scroll control
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Select the exact reference fix
+        run: |
+          git switch --detach 8ea642328ab8da7e186d830f54b247b460398528
+          git rev-parse HEAD
+      - name: Install Bun
+        run: bash scripts/ci/hosted-setup.sh bun
+      - name: Build and prepare the browser
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Check all five reference widths and the nested scroll control
+        run: |
+          bun run e2e:browser --project=chromium --retries=0 --reporter=list \
+            ui/e2e/design-refs.spec.ts \
+            --grep 'limits fits the window|Limits reports a second horizontal scroller'
