@@ -597,7 +597,7 @@ test(
         await page.evaluate(() => document.fonts.ready);
         const hint = page.locator(".topbar-kbd");
         const words = page.locator(".topbar-search-text");
-        /** What is cut off the words, and what is free after them. */
+        /** What is cut off the words, what is free after them, and how far the hint is from them. */
         const room = () =>
           words.evaluate((words) => {
             const field = words.parentElement ?? words;
@@ -607,6 +607,9 @@ test(
             return {
               cut: words.scrollWidth - words.clientWidth,
               free: end - words.getBoundingClientRect().right,
+              gap:
+                (field.querySelector("kbd")?.getBoundingClientRect().left ??
+                  NaN) - words.getBoundingClientRect().right,
             };
           });
         if (ownFrame) await expect(hint, which).toBeHidden();
@@ -615,6 +618,7 @@ test(
         expect(narrow.cut, which).toBe(0);
         // Another font is a little wider.
         if (ownFrame) expect(narrow.free, which).toBeGreaterThanOrEqual(8);
+        else expect(narrow.gap, `${which}, the hint`).toBeGreaterThan(0);
 
         await page.keyboard.press("Control+K");
         const palette = page.locator("dialog[open]");
@@ -624,7 +628,9 @@ test(
 
         await page.setViewportSize({ width: 1024, height: 600 });
         await expect(hint, which).toBeVisible();
-        expect((await room()).cut, which).toBe(0);
+        const wide = await room();
+        expect(wide.cut, which).toBe(0);
+        expect(wide.gap, `${which}, the hint`).toBeGreaterThan(0);
         await page.close();
       }
   },
