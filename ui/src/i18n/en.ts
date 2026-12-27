@@ -1974,6 +1974,9 @@ export const en = {
       limitReached: "Reached",
       /** Always after its label "Limit". */
       limitUnknown: "unknown",
+      keyReported: (program: string) =>
+        `${program} reports an API key: work may be billed to it, not to the subscription.`,
+      heldByKeyThen: "Not started: an API key paid on this account then",
       limitUnread: `The limit is unknown: ${appName} could not connect its status line to Claude Code, and limit readings come through it.`,
       lost: "Interrupted",
       starting: "The agent is starting.",

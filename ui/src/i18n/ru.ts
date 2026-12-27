@@ -1981,6 +1981,9 @@ export const ru: typeof en = {
       limitReached: "Достигнут",
       /** Always after its label «Лимит». */
       limitUnknown: "неизвестен",
+      keyReported: (program: string) =>
+        `${program} сообщает о ключе API: работа может оплачиваться по нему, а не по подписке.`,
+      heldByKeyThen: "Не запущен: в тот момент на аккаунте платил ключ API",
       limitUnread: `Лимит неизвестен: ${appName} не смог подключить к Claude Code свою строку состояния, а данные о лимите приходят через неё.`,
       lost: "Прерван",
       starting: "Агент запускается.",

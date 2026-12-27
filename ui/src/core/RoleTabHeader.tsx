@@ -28,6 +28,7 @@ import {
   roleGateLine,
   type RoleGate,
 } from "../accounts/gates";
+import { namedKey } from "../accounts/named-key";
 import { unmeasured } from "../accounts/unmeasured";
 import { effortLabel } from "../clients/ModelPicker";
 import { ClientMark, ClientName } from "../clients/ClientMark";
@@ -839,6 +840,16 @@ export function RoleTabHeader(props: {
   const readingAccount = () =>
     liveAccount() ??
     accounts().find((account) => account.id === currentAccount());
+  /** ADE-1034: a key in the place of the plan, unless the row or the recovery says it already. */
+  const keyWords = () => {
+    if (local() || props.sandbox) return undefined;
+    const note = namedKey(props.terminal, readingAccount());
+    const program = clientNames[agent().client];
+    if (note === "reported") return text.keyReported(program);
+    if (!note || restored()?.reason === "key" || back()?.kind === "failed")
+      return undefined;
+    return note === "held" ? strings.windowClose.keyPays : text.heldByKeyThen;
+  };
   /** The resets of the limits the session and the account's reading report. */
   const limitResets = () => [
     agent().limit?.resets_at,
@@ -2046,6 +2057,8 @@ export function RoleTabHeader(props: {
         words: recovery,
         tone: back()?.kind === "failed" ? "danger" : "warn",
       });
+    const key = keyWords();
+    if (key) lines.push({ words: key, tone: "warn" });
     const advice = deafAdvice();
     if (advice) lines.push({ words: advice, tone: "notice" });
     const gate = gateReason();
@@ -2089,6 +2102,13 @@ export function RoleTabHeader(props: {
         {(note) => (
           <p class="role-tab-notice" data-comes-back-note role="status">
             {note()}
+          </p>
+        )}
+      </Show>
+      <Show when={keyWords()}>
+        {(words) => (
+          <p class="role-tab-gate" data-named-key role="status">
+            {words()}
           </p>
         )}
       </Show>
