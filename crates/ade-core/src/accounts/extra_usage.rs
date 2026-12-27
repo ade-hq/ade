@@ -1,6 +1,6 @@
 use std::{
     sync::{Weak, mpsc},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,7 @@ use crate::{
 };
 
 pub(crate) const DEFAULT_FRESH_MS: i64 = 300_000;
+pub(crate) const PRESSED_CHARGE_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -268,23 +269,33 @@ impl Answers {
 }
 
 impl Service {
+    pub(super) fn read_limits_for_press(&self, id: &str, until: Option<Instant>) -> Option<String> {
+        let until = until.unwrap_or_else(|| Instant::now() + PRESSED_CHARGE_WAIT);
+        self.wait_for_pressed_charge_reading(id.into(), until)
+    }
+
     /// The pressed start can stop waiting without cancelling the account's ordinary quota probe.
     /// That probe owns the same per-account interval and locks as an explicit account check.
-    pub(crate) fn wait_for_pressed_charge_reading(&self, id: String, until: Instant) {
-        let Some(service) = self.self_weak.get().and_then(Weak::upgrade) else {
-            return;
-        };
-        let Some(runtime) = self.runtime_handle.get() else {
-            return;
-        };
+    pub(crate) fn wait_for_pressed_charge_reading(
+        &self,
+        id: String,
+        until: Instant,
+    ) -> Option<String> {
+        let service = self.self_weak.get().and_then(Weak::upgrade)?;
+        let runtime = self.runtime_handle.get()?;
         let (done, replied) = mpsc::sync_channel(1);
         runtime.spawn_blocking(move || {
-            if Instant::now() < until {
-                let _ = service.read_limits_for_start(&id);
-            }
-            let _ = done.send(());
+            let fresh = if Instant::now() < until {
+                service.read_limits_for_start(&id).ok().flatten()
+            } else {
+                None
+            };
+            let _ = done.send(fresh);
         });
-        let _ = replied.recv_timeout(until.saturating_duration_since(Instant::now()));
+        replied
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .ok()
+            .flatten()
     }
 
     /// Reuse the quota read and its per-account interval when the money evidence needs renewal.

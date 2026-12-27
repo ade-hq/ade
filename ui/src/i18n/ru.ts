@@ -95,6 +95,8 @@ const {
   clock,
   moment,
   datedMoment,
+  longDate,
+  longMoment,
   wholeDay,
   ago,
   when,
@@ -1158,6 +1160,36 @@ export const ru: typeof en = {
       paidStart: "Аккаунт платный: работа тратит деньги.",
       maybePaidStart: "Аккаунт может быть платным.",
       overageStart: "Сверх подписки возможна доплата.",
+      noPlanLimits: (until?: string) =>
+        `Сейчас ни на одном подходящем аккаунте не хватает лимита для запуска.${startable(until)}`,
+      chooseFullAccount: "Выбрать аккаунт и запустить",
+      chooseFullAccountHint:
+        "Выберите аккаунт сами, чтобы всё равно запустить.",
+      fullLimit: {
+        full: (name?: string) =>
+          name
+            ? `По последним данным лимит аккаунта «${name}» исчерпан.`
+            : "По последним данным лимит аккаунта исчерпан.",
+        fresh: (name?: string) =>
+          name
+            ? `Лимит аккаунта «${name}» исчерпан.`
+            : "Лимит аккаунта исчерпан.",
+        stale: (readAt: string) => {
+          const date = new Date(readAt);
+          const time = clock.format(date);
+          return isToday(readAt)
+            ? `В ${time} лимит был исчерпан, новее данных нет.`
+            : `${longDate(date)} в ${time} лимит был исчерпан, новее данных нет.`;
+        },
+        resetMoment: (time: string) => longMoment(time),
+        reset: (time: string) => `Ожидаемый сброс: ${time}.`,
+        noReset: "Время сброса неизвестно.",
+        startQuestion: "Всё равно запустить?",
+        resumeQuestion: "Всё равно продолжить?",
+        start: "Запустить",
+        resume: "Продолжить",
+        cancel: "Отмена",
+      },
       /** In a replacement the person picks the client. */
       planModel: (model: string) => `Модель выберет adehq: ${model}.`,
       newByPlan: (account: string) =>

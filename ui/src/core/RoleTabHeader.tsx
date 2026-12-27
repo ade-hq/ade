@@ -15,6 +15,11 @@ import { RestartIcon, SwapIcon } from "../team/icons";
 import { createMinuteClock, createStopClock, holderMark } from "../team/stop";
 import { backgroundWords } from "./background";
 import { useControlActions } from "./ApprovalRows";
+import { useConsentRoute } from "../actions/consent-route";
+import {
+  canAskAboutFullLimit,
+  supportsFullLimit,
+} from "./FullLimitConfirmation";
 import {
   AccountPlanStatus,
   roleTitle,
@@ -57,7 +62,7 @@ import {
 import { aboveKeyboard } from "../shell/keyboard";
 import { growAbove, MoreMenu, placeUnder } from "../shell/MoreMenu";
 import { PHONE_QUERY } from "../shell/phone";
-import { createPress } from "../shell/press";
+import { createPress, requireFreshEnter } from "../shell/press";
 import {
   createChargeProgress,
   pressChargeAccount,
@@ -179,16 +184,6 @@ const text = strings.terminal.role;
 
 /** How long a new billing warning stands before a press under it counts. */
 const WARNING_STANDS_MS = 500;
-
-/**
- * A held Enter is one press: its repeats can meet a warning, or a control, that
- * came after the key went down. Taken on the way in, before any control reads it.
- */
-const dropRepeatedEnter = (event: KeyboardEvent) => {
-  if (event.key !== "Enter" || !event.repeat) return;
-  event.preventDefault();
-  event.stopPropagation();
-};
 
 /** The role and generation an action is meant for (adapters.md 8). */
 type RoleTarget = { role_id: string; expect_generation: number };
@@ -344,7 +339,7 @@ export function ManagedLaunchNotice(props: {
                 {/* ADE-266 (PM 12:04 a): the role's «Запустить» is the one
                     primary action; the notice retries, and links to the same
                     start in the terminal. */}
-                <div class="managed-notice-actions">
+                <div class="managed-notice-actions" ref={requireFreshEnter}>
                   <Show when={failure().retry}>
                     {(retry) => (
                       <button
@@ -564,6 +559,8 @@ export function RoleTabHeader(props: {
     warning?: string;
     /** The account it starts on, in a project with a plan. */
     account?: string;
+    cost?: string;
+    here?: () => boolean;
     checksCharges?: () => boolean;
   }>();
   const [confirmedCharge, setConfirmedCharge] = createSignal(false);
@@ -580,14 +577,23 @@ export function RoleTabHeader(props: {
       setPending(undefined);
     },
   );
+  const consentRoute = useConsentRoute();
+  createEffect(
+    () => pending()?.here?.(),
+    (here) => {
+      if (here === false) setPending(undefined);
+    },
+  );
   const [restarted, setRestarted] = createSignal(false);
   let confirmButton: HTMLButtonElement | undefined;
+  let cancelButton: HTMLButtonElement | undefined;
   const guarded =
     (
       label: string,
       run: (target: RoleTarget) => void,
       warning?: string,
       account?: string,
+      cost?: string,
       checksCharges?: () => boolean,
     ) =>
     () => {
@@ -597,18 +603,28 @@ export function RoleTabHeader(props: {
         run(shown);
         return;
       }
+      const here = cost ? consentRoute() : undefined;
       setPending({
         label,
         target: shown,
         run,
         warning,
         account,
+        cost,
+        here,
         checksCharges,
       });
-      onSettled(() => focusQuietly(confirmButton));
+      onSettled(() => {
+        if (here?.() !== false)
+          focusQuietly(cost ? cancelButton : confirmButton);
+      });
     };
   const confirm = (action: NonNullable<ReturnType<typeof pending>>) => {
     if (props.controls.busy()) return;
+    if (action.here?.() === false) {
+      setPending(undefined);
+      return;
+    }
     const now = target();
     if (
       now.role_id !== action.target.role_id ||
@@ -969,7 +985,7 @@ export function RoleTabHeader(props: {
   const busyWith = () =>
     !props.controls.client() || props.controls.elsewhere()
       ? "disconnected"
-      : props.controls.busy()
+      : props.controls.busy() && !props.controls.awaitingFullLimit()
         ? "busy"
         : handingOver()
           ? "handover"
@@ -984,7 +1000,9 @@ export function RoleTabHeader(props: {
   const sessionFileReason = () => moveSessionFileReason(props.terminal);
   const limitHolds = () => (restoreResumeAt() ?? 0) > clock();
   const resumeReason = () =>
-    limitHolds() ? restoreLimitReason() : (busyReason() ?? sessionReason());
+    limitHolds() && !supportsFullLimit(props.controls.client())
+      ? restoreLimitReason()
+      : (busyReason() ?? sessionReason());
   /** Why the session itself cannot go on, apart from what the role waits for. */
   const sessionReason = () => {
     const { session, notes } = agent();
@@ -1322,11 +1340,13 @@ export function RoleTabHeader(props: {
         session,
         ...shownNow(session, resolution),
       });
-      const refusal = refusedBeforePress(
-        launchPreviews[session].preview(),
-        agent().role_id,
+      const preview = launchPreviews[session].preview();
+      const refusal = refusedBeforePress(preview, agent().role_id);
+      const mayConfirmFull = canAskAboutFullLimit(
+        props.controls.client(),
+        refusal,
       );
-      if (refusal) {
+      if (refusal && !mayConfirmFull) {
         const args = request(target());
         then(() =>
           props.controls.refuseLaunch(
@@ -1367,6 +1387,7 @@ export function RoleTabHeader(props: {
           },
           undefined,
           account,
+          sessionCost(session),
           () => Boolean(chargeAccount()),
         ),
       );
@@ -1583,7 +1604,11 @@ export function RoleTabHeader(props: {
       if (current && current !== pack.previous) closeOptions();
       else if (error) {
         setPressedPack(undefined);
-        if (!changedAccount(error)) closeOptions();
+        const full =
+          error instanceof CoreError &&
+          !error.payload.admitted &&
+          error.payload.details.reason === "vendor_limit_reached";
+        if (!changedAccount(error) && !full) closeOptions();
       }
     },
   );
@@ -1606,9 +1631,10 @@ export function RoleTabHeader(props: {
     const send = (at: RoleTarget) => {
       if (request.pack) {
         setReplaced(at.expect_generation);
-        const pack = request.resolution
-          ? { previous: roleHandover()?.id }
-          : undefined;
+        const pack =
+          request.resolution || request.args.account_id
+            ? { previous: roleHandover()?.id }
+            : undefined;
         props.controls.runHandover(
           agent().role_id,
           "agent.relaunch",
@@ -1629,7 +1655,10 @@ export function RoleTabHeader(props: {
       goOnInForm({ ...request.args, ...at }, request.resolution);
     };
     setRestarted(false);
-    if (request.refusal) {
+    const mayConfirmFull =
+      !request.pack &&
+      canAskAboutFullLimit(props.controls.client(), request.refusal);
+    if (request.refusal && !mayConfirmFull) {
       const args = { ...request.args, ...target() };
       setReplaced(args.expect_generation);
       props.controls.setPressedForm(agent().role_id);
@@ -1641,7 +1670,13 @@ export function RoleTabHeader(props: {
       return;
     }
     if (request.interrupts)
-      guarded(strings.handover.submit, send, undefined, request.accountLine)();
+      guarded(
+        strings.handover.submit,
+        send,
+        undefined,
+        request.accountLine,
+        request.accountCost,
+      )();
     else send(target());
   };
   const openMenu = () => {
@@ -1842,6 +1877,7 @@ export function RoleTabHeader(props: {
       (!props.startOnly || (props.rosterStart && launch.roster)) &&
       props.controls.action.running() &&
       props.controls.activity() === "startingRole" &&
+      !props.controls.awaitingFullLimit() &&
       launch.args.role_id === agent().role_id
     );
   };
@@ -1881,6 +1917,7 @@ export function RoleTabHeader(props: {
               : text.newSession
             : text.start
       }
+      freshEnter
       accessibleName={props.rosterStart}
       icon={<PlayIcon />}
       hint={props.startOnly ? startHint() : undefined}
@@ -2204,10 +2241,8 @@ export function RoleTabHeader(props: {
           class="core-confirm"
           role="group"
           aria-label={text.confirmRunning}
-          // ADE-621: its answer takes the focus while the key that asked can still be down.
-          ref={(element) =>
-            element.addEventListener("keydown", dropRepeatedEnter, true)
-          }
+          // ADE-621: its answer can take focus with the key still down.
+          ref={requireFreshEnter}
           onKeyDown={(event) => {
             if (event.key !== "Escape") return;
             if (panel()) closeOptions();
@@ -2221,6 +2256,7 @@ export function RoleTabHeader(props: {
                 : text.confirmDetail(action().label))}
           </p>
           <Show when={action().account}>{(line) => <p>{line()}</p>}</Show>
+          <Show when={action().cost}>{(line) => <p>{line()}</p>}</Show>
           <button
             type="button"
             class="danger"
@@ -2236,6 +2272,7 @@ export function RoleTabHeader(props: {
           <button
             type="button"
             class="quiet"
+            ref={(element) => (cancelButton = element)}
             onClick={() => setPending(undefined)}
           >
             {text.cancel}
@@ -2711,6 +2748,7 @@ export function RoleTabHeader(props: {
                 <Show when={menu()?.resume}>
                   <RoleAction
                     label={text.restartSession}
+                    freshEnter
                     icon={<RestartIcon />}
                     unavailable={Boolean(resumeReason() ?? naming("resume"))}
                     hint={
@@ -2732,6 +2770,7 @@ export function RoleTabHeader(props: {
                 <Show when={menu()?.newSession}>
                   <RoleAction
                     label={text.newSession}
+                    freshEnter
                     icon={<PlusIcon />}
                     unavailable={Boolean(busyReason() ?? naming("new"))}
                     describedBy={busyLineId()}
@@ -2929,6 +2968,7 @@ export function RoleTabHeader(props: {
                   label={text.goOn}
                   reason={busyReason()}
                   run={goOn}
+                  freshEnter
                   compact
                 />
               </Show>
@@ -3121,7 +3161,7 @@ export function RoleTabHeader(props: {
                 aria-label={text.moveAction}
                 ref={(element) => {
                   optionsForm = element;
-                  element.addEventListener("keydown", dropRepeatedEnter, true);
+                  requireFreshEnter(element);
                 }}
                 onPointerDown={press.begin}
                 onKeyDown={(event) => {
@@ -3408,6 +3448,8 @@ export function RoleAction(props: {
   keepFocus?: boolean;
   danger?: boolean;
   buttonRef?: (element: HTMLButtonElement) => void;
+  /** A launch can spend, even if its current account can change before the next press. */
+  freshEnter?: boolean;
   run?: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
   onPointerDown?: (event: PointerEvent) => void;
   primary?: boolean;
@@ -3467,7 +3509,10 @@ export function RoleAction(props: {
     <div class="role-tab-action">
       <button
         type="button"
-        ref={(element) => props.buttonRef?.(element)}
+        ref={(element) => {
+          props.buttonRef?.(element);
+          if (props.freshEnter) requireFreshEnter(element);
+        }}
         class={props.primary ? "primary" : props.danger ? "danger" : "quiet"}
         title={
           (drawn() || props.hideReason ? undefined : props.reason) ??

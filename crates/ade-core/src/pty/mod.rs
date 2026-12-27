@@ -705,6 +705,10 @@ impl Manager {
         }
         open_wait::note_wait(service, store, &mut state, report)?;
         let verified = state.binding.session.verification == AdapterVerification::Verified;
+        let vendor_sample =
+            (accepted && verified && state.binding.client == AccountClient::ClaudeCode)
+                .then(|| state.observe_vendor_turn(report, &before, at))
+                .flatten();
         let effects = state.take_effects();
         // A long prompt cuts its report down to the name, and the line went out all the same.
         if accepted || report.truncated {
@@ -773,20 +777,37 @@ impl Manager {
                 )?;
             }
         }
-        if accepted
-            && verified
-            && state.profile.current()
-            && report.source == AdapterReportSource::ClaudeStatusline
-            && state.saw_new_api_response(&before)
-            && let Some(account) = service.record_claude_limits(
-                store,
-                &report.terminal_id,
-                report.generation,
-                &report.payload,
-                at,
-            )?
-        {
-            *gates = Some(GateScope::Account(account));
+        if accepted && verified && state.profile.current() {
+            let sample = vendor_sample
+                .as_ref()
+                .map(|(sample, began_at)| (&sample.rates, (sample.at, Some(*began_at))))
+                .or_else(|| {
+                    if report.source != AdapterReportSource::ClaudeStatusline
+                        || !state.saw_new_api_response(&before)
+                    {
+                        return None;
+                    }
+                    report
+                        .payload
+                        .get("rate_limits")?
+                        .as_object()
+                        .map(|rates| (rates, (at, None)))
+                });
+            if let Some((rates, time)) = sample {
+                let confirmed_at = state.vendor_quota_confirmed_at;
+                if let Some(account) = service.record_claude_reported_limits(
+                    store,
+                    (&report.terminal_id, report.generation),
+                    rates,
+                    time,
+                    &mut state.vendor_quota_confirmed_at,
+                )? {
+                    *gates = Some(GateScope::Account(account));
+                }
+                if confirmed_at != state.vendor_quota_confirmed_at {
+                    store.save_claude(&report.terminal_id, &state)?;
+                }
+            }
         }
         // A dialogue draws no status line, and its proof of a limit may be completed by a hook.
         // A terminal's limits come by its status line, above.
