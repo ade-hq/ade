@@ -299,13 +299,10 @@ impl Service {
     /// payer. A launch takes it out of the environment, so the client has it from nowhere else. Only
     /// that it is named is read, never its value.
     fn token_in_settings(&self, row: &AccountRecord, cwd: &Path, env: &Environment) -> bool {
-        let shown = |whose| {
-            let env = &mut env.clone();
-            self.route_shown(row, cwd, env, CodexBilling::New, whose)
-        };
         row.account.client == AccountClient::ClaudeCode
-            && shown(Whose::AgentsOwn).is_ok()
-            && shown(Whose::Any).is_err()
+            && self.account_home(row).is_some_and(|home| {
+                super::billing_route::claude_names_only_a_token(self, &home, cwd, env)
+            })
     }
 
     /// Whether Claude Code signs in with a token there, by what it said last or by what is stored.

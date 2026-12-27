@@ -1,11 +1,25 @@
 //! What a refusal names: the file or the variable and its kind, and nothing that is written there.
 
-use std::{fs, path::PathBuf, sync::Arc};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use ade_platform::fake::{FakeConfig, platform};
 use serde_json::json;
 
 use super::*;
+use crate::homes::fs::{Entry, Meta};
+
+/// One answer of a file: with the token of a subscription as another payer, or without it.
+fn claude_config(fs: &dyn HomeFs, root: &Path, file: &str, token: bool) -> Shown {
+    let says = claude_file(fs, root, file);
+    if token { says.beside_a_token } else { says.any }
+}
 
 /// Stands for a key, a token or an address.
 const VALUE: &str = "fixture-value-that-nobody-may-see";
@@ -228,5 +242,67 @@ fn the_codex_profile_that_is_selected_is_named_where_it_sets_another_payer() {
         format!("profile = \"home\"\n[profiles.work]\nmodel_provider = \"{VALUE}\"\n"),
     ] {
         assert_eq!(files.codex(&written), Err(NoPlan::Unproven), "{written}");
+    }
+}
+
+/// Somebody writes the settings right after each read of them.
+struct WrittenAfterARead {
+    fs: StdFs,
+    file: PathBuf,
+    next: String,
+    reads: AtomicUsize,
+}
+
+impl HomeFs for WrittenAfterARead {
+    fn metadata(&self, path: &Path) -> io::Result<Meta> {
+        self.fs.metadata(path)
+    }
+
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<Entry>> {
+        self.fs.read_dir(path)
+    }
+
+    fn read(&self, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+        let read = self.fs.read(path, limit);
+        if path.ends_with("settings.json") {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            fs::write(&self.file, &self.next).unwrap();
+        }
+        read
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        self.fs.canonicalize(path)
+    }
+}
+
+/// Event: an editor writes another payer into the settings while adehq looks for a token there. No
+/// version of the file names a token, so none is found.
+#[test]
+fn a_payer_written_between_two_looks_is_no_token() {
+    let files = Files::new();
+    let (home, project) = (files.path("home"), files.path("project"));
+    for folder in [&home, &project] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let mut env = Environment::new();
+    env.set("ProgramFiles", files.path("programs").as_os_str());
+    for (first, next, token) in [
+        ("{}".to_owned(), with(CLAUDE_ADDRESS), false),
+        (with(CLAUDE_TOKEN), with(CLAUDE_KEY), true),
+        (with(CLAUDE_KEY), with(CLAUDE_TOKEN), false),
+    ] {
+        let file = home.join("settings.json");
+        fs::write(&file, &first).unwrap();
+        let (platform, _) = platform(FakeConfig::new(files.root.path())).unwrap();
+        let written = WrittenAfterARead {
+            fs: StdFs::new(Arc::clone(&platform.paths)),
+            file,
+            next,
+            reads: AtomicUsize::new(0),
+        };
+        let found = only_a_token(&written, &home, &project, &env);
+        assert_eq!(found, token, "{first}");
+        assert_eq!(written.reads.load(Ordering::SeqCst), 1, "{first}");
     }
 }
