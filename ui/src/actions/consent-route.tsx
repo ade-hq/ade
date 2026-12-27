@@ -22,11 +22,15 @@ export function ConsentRouteProvider(props: ParentProps<{ route: string }>) {
 }
 
 /** A pending consent can belong to one visit only, even after Back and Forward. */
-export function useConsentRoute() {
+export function useConsentRoute(selection?: Accessor<string | undefined>) {
   const version = useContext(ConsentRoute);
   return () => {
     const began = version?.();
     const address = location.href;
-    return () => began === version?.() && address === location.href;
+    const selected = selection?.();
+    return () =>
+      began === version?.() &&
+      address === location.href &&
+      selected === selection?.();
   };
 }

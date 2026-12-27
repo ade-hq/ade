@@ -470,7 +470,7 @@ test(
 );
 
 test(
-  "ADE-1010 leaving the terminal tab cancels the full Codex credit question",
+  "ADE-1010 switching terminal tabs cancels the full Codex credit question",
   { tag: "@webkit" },
   async ({ page }) => {
     const matchedKey = accounts[2]!;
@@ -483,6 +483,15 @@ test(
     };
     const previous = terminals[0]!;
     const role = { ...roles[1]!, client: "codex" as const, model: "gpt-5.6" };
+    const other = {
+      ...terminals[1]!,
+      project_id: role.project_id,
+      title_user: "Shell",
+      shell: { program: "/usr/bin/bash", args: [] },
+      agent: undefined,
+      accounts: [],
+      position: 1,
+    };
     const readAt = "2026-12-27T07:00:00.000Z";
     const stopped = {
       ...previous,
@@ -516,7 +525,7 @@ test(
       consents: [],
       accounts: [account],
       roles: [role],
-      terminals: [stopped],
+      terminals: [stopped, other],
       launches: ["started"],
       fullLimit: { account: account.id, readAt, mayChargeExtra: true },
       planPreviews: {
@@ -557,13 +566,14 @@ test(
       dialog.getByRole("button", { name: text.cancel }),
     ).toBeFocused();
 
-    await page.evaluate((address) => {
-      history.pushState(null, "", address);
-      window.dispatchEvent(new PopStateEvent("popstate"));
-    }, `${project}&tab=overview`);
-    await expect(page).toHaveURL(/tab=overview/);
+    const address = page.url();
+    const otherTab = page.locator(`[role="tab"][data-terminal="${other.id}"]`);
+    // A background selection can change the terminal while the dialog is modal.
+    await otherTab.dispatchEvent("click");
+    await expect(otherTab).toHaveAttribute("aria-selected", "true");
+    await expect(page).toHaveURL(address);
     await expect(dialog).toHaveCount(0);
-    await page.goBack();
+    await page.locator(`[role="tab"][data-terminal="${previous.id}"]`).click();
     await expect(start).toBeVisible();
     await expect(dialog).toHaveCount(0);
     const requests = (await controlRequests(page)).filter(

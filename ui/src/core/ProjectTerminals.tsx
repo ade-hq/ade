@@ -262,7 +262,6 @@ export function createProjectTerminals(
   replaceDraft = createReplaceDraft(),
 ) {
   const askFullLimit = useFullLimitConfirmation();
-  const consentRoute = useConsentRoute();
   let mounted = true;
   onCleanup(() => {
     mounted = false;
@@ -389,6 +388,7 @@ export function createProjectTerminals(
       list[0]
     );
   });
+  const consentRoute = useConsentRoute(() => terminal()?.id);
   /**
    * Another window has the connection (ADE-748): nothing that acts is offered.
    * What was read last stays, so `client` alone does not say it.
