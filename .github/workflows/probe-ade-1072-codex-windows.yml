@@ -1,0 +1,46 @@
+name: ADE-1072 Codex recovery on Windows
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1072-codex-windows"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+defaults:
+  run:
+    shell: bash
+jobs:
+  codex:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: |
+          mkdir -p /d/t
+          printf '%s\n' 'TEMP=D:\t' 'TMP=D:\t' >> "$GITHUB_ENV"
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Run the Codex recovery assertion three times
+        env:
+          CASE: ipc::control::tests::account_plan::standing::charge_recovery::a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait
+        run: |
+          failed=0
+          for round in 1 2 3; do
+            log="round-$round.log"
+            echo "Codex recovery round $round"
+            if ! cargo test --locked -p ade-core --features test-loopback --lib "$CASE" -- --exact --nocapture 2>&1 | tee "$log" ||
+              ! grep -qF "test $CASE ... ok" "$log"; then
+              failed=1
+            fi
+          done
+          exit "$failed"
