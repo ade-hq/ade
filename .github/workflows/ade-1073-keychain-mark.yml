@@ -1,0 +1,20 @@
+name: ADE-1073 Keychain attributes
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1073-keychain-mark]
+
+permissions:
+  contents: read
+
+jobs:
+  attributes:
+    name: Disposable Keychain attributes on macOS
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read only the dates of synthetic entries
+        run: bash scripts/ci/ade-1073-keychain-mark.sh
