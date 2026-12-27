@@ -1,0 +1,41 @@
+name: Antigravity CLI signed-out metadata
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1070-agy-identity]
+
+permissions: {}
+
+jobs:
+  signed-out:
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Read the latest CLI help and signed-out usage
+        shell: bash
+        run: |
+          probe=$(mktemp -d "$RUNNER_TEMP/agy-identity.XXXXXX")
+          mkdir -m 700 "$probe/install" "$probe/bin" "$probe/clean" "$probe/runtime"
+          cd "$probe"
+          curl --fail --silent --show-error --location --proto '=https' --max-time 30 \
+            https://antigravity.google/cli/install.sh --output install.sh
+          env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$probe/install" \
+            timeout 180s bash ./install.sh --dir "$probe/bin"
+          cd "$probe/clean"
+          read_cli() {
+            local status=0
+            printf '\nagy %s\n' "$*"
+            env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$probe/clean" \
+              XDG_CONFIG_HOME="$probe/clean/.config" XDG_DATA_HOME="$probe/clean/.local/share" \
+              XDG_CACHE_HOME="$probe/clean/.cache" XDG_RUNTIME_DIR="$probe/runtime" \
+              BROWSER=/bin/false CI=1 AGY_CLI_DISABLE_AUTO_UPDATE=true \
+              timeout 25s "$probe/bin/agy" "$@" </dev/null || status=$?
+            printf 'Exit: %d\n' "$status"
+          }
+          read_cli --version
+          read_cli --help
+          read_cli login --help
+          read_cli login --status
+          read_cli usage --help
+          read_cli usage --json
