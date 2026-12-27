@@ -58,7 +58,7 @@ older-lib)
 older-bins)
   run --no-fail-fast --tests -- window_close window restore role_tabs close recovery ;;
 page)
-  bun x vitest run --config ui/vite.config.ts src/data src/ipc src/core || failed=1 ;;
+  bun x vitest run --config ui/vite.config.ts src/data src/ipc src/core src/i18n || failed=1 ;;
 why-base|why-mend)
   s=crates/ade-core/src
   if [ $PART = why-base ]; then
@@ -67,6 +67,15 @@ why-base|why-mend)
   tell $s/supervisor/window_close.rs "Err(_) => RestoreOutcome::Unavailable,"
   git diff HEAD --stat -- crates | tail -8
   run --no-fail-fast --lib -- unpressed::reopened:: --nocapture --test-threads 2; told ;;
+new-base)
+  s=crates/ade-core/src
+  git checkout -q 244c95d0a320639b6ea11ccbd14ca017f5e9b357 -- $s/pty/lifecycle/roles/window_close.rs $s/store/window_close.rs $s/supervisor || exit 1
+  printf '\n#[cfg(test)]\nimpl Service {\n    pub(crate) fn age_reopened(&self, _: i64) {}\n}\n' >> $w
+  run --no-fail-fast --lib -- unpressed::reopened:: the_restore_of_the_window_looks an_agent_that_the_close_finds --nocapture; told; grep -aE "open after" run.log ;;
+new-mend)
+  marks
+  run --no-fail-fast --lib -- unpressed::reopened:: the_restore_of_the_window_looks an_agent_that_the_close_finds --nocapture --test-threads 2
+  told; grep -aE "ROAD|open after|one account" run.log | cut -c1-300 ;;
 road)
   marks
   echo "=== one case after another, the road beside its case"
