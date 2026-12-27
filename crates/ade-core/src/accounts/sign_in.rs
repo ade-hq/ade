@@ -323,6 +323,7 @@ impl Service {
         } else {
             (self.read_sign_in(&snapshot, false, after)?, None)
         };
+        let replied = answer.is_some();
         let sign_in = match answer {
             Some(sign_in) => sign_in,
             // What is stored tells of the former folder.
@@ -418,9 +419,13 @@ impl Service {
                     row.limit_failure,
                     Some((UsageNoneWhy::ClaudePlanUnsupported, _))
                 );
-        if rebinds || changed && after != After::Registration {
-            row.charges.reset_sign_in(&row.account);
-        }
+        let silent = sign_in.state == SignInState::Unknown
+            && (!replied || client == AccountClient::ClaudeCode);
+        let claude_login = client == AccountClient::ClaudeCode
+            && after == After::SignIn
+            && sign_in.state == SignInState::SignedIn;
+        row.charges
+            .observe_sign_in(&row.account, &sign_in, silent, rebinds || claude_login);
         row.account.sign_in = sign_in;
         // Evidence that credits can be spent past the plan (accounts.md 1.4). It also overrules an
         // owner's `none`: the file says the opposite of what that answer assumed.

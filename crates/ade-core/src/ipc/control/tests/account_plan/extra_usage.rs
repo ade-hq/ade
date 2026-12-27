@@ -1,5 +1,7 @@
 use super::{all_accounts::works_on_all, *};
 
+mod review;
+
 const CODEX_LIMITS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/limits-parity/codex-rate-limits.json"
@@ -21,12 +23,14 @@ enum ClaudeReply {
 struct ClaudeProbe {
     reply: Mutex<ClaudeReply>,
     reads: AtomicUsize,
+    auth_silent: AtomicBool,
 }
 
 fn claude_probe(core: &Core, reply: ClaudeReply) -> Arc<ClaudeProbe> {
     let probe = Arc::new(ClaudeProbe {
         reply: Mutex::new(reply),
         reads: AtomicUsize::new(0),
+        auth_silent: AtomicBool::new(false),
     });
     let vendor = probe.clone();
     let registrations = claude_answers::Registrations::default();
@@ -38,6 +42,9 @@ fn claude_probe(core: &Core, reply: ClaudeReply) -> Arc<ClaudeProbe> {
                 ["--version"] => ctx.write_out(b"2.1.358 (Claude Code)\n").unwrap(),
                 ["auth", "status"] | ["--safe-mode", "auth", "status"] => {
                     registrations.status(&ctx);
+                    if vendor.auth_silent.load(Ordering::SeqCst) {
+                        return;
+                    }
                     let folder = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
                     let status = json!({
                         "authMethod":"claude.ai", "subscriptionType":"max",
@@ -115,7 +122,18 @@ fn codex_probe(core: &Core, credits: Value) -> Arc<AtomicUsize> {
             while let Some(request) = protocol_line(&ctx, &mut buffer) {
                 let result = match request["method"].as_str().unwrap() {
                     "initialize" => json!({"userAgent":"fixture"}),
-                    "account/read" => codex_account(&ctx),
+                    "account/read" => {
+                        if ctx
+                            .environment()
+                            .get(OsStr::new("CODEX_HOME"))
+                            .is_some_and(|home| Path::new(home).join("no-status-answer").exists())
+                        {
+                            return;
+                        }
+                        let mut status = codex_account(&ctx);
+                        status["account"]["email"] = json!("same-person@example.invalid");
+                        status
+                    }
                     "config/read" => codex_settings(&ctx).unwrap(),
                     "account/rateLimits/read" => {
                         count.fetch_add(1, Ordering::SeqCst);

@@ -5,8 +5,8 @@ use crate::{
     supervisor::timestamp,
     supervisor::{Service, now},
     wire::accounts::{
-        Account, AccountClient, AccountKind, AccountOverage, CodexCredits, CodexTopUp,
-        ExtraChargeSource, ExtraCharges,
+        Account, AccountClient, AccountKind, AccountOverage, AccountSignIn, CodexCredits,
+        CodexTopUp, ExtraChargeSource, ExtraCharges, SignInState,
     },
 };
 
@@ -25,6 +25,8 @@ pub(crate) struct Observation {
     pub(crate) source: ExtraChargeSource,
     pub(crate) answer: ProgramAnswer,
     pub(crate) at: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unconfirmed: bool,
 }
 
 impl Observation {
@@ -37,6 +39,7 @@ impl Observation {
                 ProgramAnswer::None
             },
             at,
+            unconfirmed: false,
         }
     }
 
@@ -59,19 +62,46 @@ impl Observation {
             source: ExtraChargeSource::CodexCredits,
             answer,
             at,
+            unconfirmed: false,
         })
     }
 
     fn fresh(self, at: i64, fresh_ms: i64) -> bool {
-        (0..=fresh_ms).contains(&at.saturating_sub(self.at))
+        !self.unconfirmed && (0..=fresh_ms).contains(&at.saturating_sub(self.at))
     }
+
+    pub(crate) fn without_confirmation(mut self) -> Self {
+        self.unconfirmed = true;
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SignInScope {
+    method: Option<String>,
+    identity: Option<String>,
+}
+
+impl SignInScope {
+    fn of(sign_in: &AccountSignIn) -> Option<Self> {
+        (sign_in.state == SignInState::SignedIn).then(|| Self {
+            method: sign_in.method.clone(),
+            identity: sign_in.identity.clone(),
+        })
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Evidence {
+    pub(crate) program: Option<Observation>,
+    sign_in: Option<SignInScope>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Answers {
     /// The separately stored answer, when a program observation changed what the account shows.
     pub(crate) person: Option<AccountOverage>,
-    pub(crate) program: Option<Observation>,
+    pub(crate) evidence: Evidence,
     pub(crate) codex_top_up: Option<CodexTopUp>,
     pub(crate) contradicted: bool,
 }
@@ -83,23 +113,59 @@ impl Answers {
 
     pub(crate) fn set_person(&mut self, account: &mut Account, answer: AccountOverage) {
         self.person = Some(answer);
-        if account.client == AccountClient::Codex && answer == AccountOverage::None {
-            self.codex_top_up = Some(CodexTopUp::Off);
+        if account.client == AccountClient::Codex {
+            self.codex_top_up = (answer == AccountOverage::None).then_some(CodexTopUp::Off);
         }
     }
 
-    pub(crate) fn reset_sign_in(&mut self, account: &Account) {
+    /// Keep the last definite sign-in across a silent check, which may still clear the quota.
+    pub(crate) fn observe_sign_in(
+        &mut self,
+        account: &Account,
+        observed: &AccountSignIn,
+        silent: bool,
+        replaced: bool,
+    ) {
+        if !matches!(
+            account.client,
+            AccountClient::ClaudeCode | AccountClient::Codex
+        ) {
+            return;
+        }
+        let previous = self
+            .evidence
+            .sign_in
+            .take()
+            .or_else(|| SignInScope::of(&account.sign_in));
+        if silent && !replaced {
+            self.evidence.sign_in = previous;
+            return;
+        }
+        let current = SignInScope::of(observed);
+        let changed = replaced
+            || previous.is_some() && previous != current
+            || matches!(
+                observed.state,
+                SignInState::SignedOut | SignInState::Expired
+            );
+        if changed {
+            self.reset_sign_in(account);
+        }
+        self.evidence.sign_in = current;
+    }
+
+    fn reset_sign_in(&mut self, account: &Account) {
         if account.client == AccountClient::Codex && self.person(account) == AccountOverage::None {
             self.person = Some(AccountOverage::Unknown);
         }
         self.codex_top_up = None;
         self.contradicted = false;
-        self.program = None;
+        self.evidence.program = None;
     }
 
     pub(crate) fn reconcile(&self, account: &mut Account, at: i64, fresh_ms: i64) {
         let person = self.person(account);
-        let observation = self.program.filter(|one| one.fresh(at, fresh_ms));
+        let observation = self.evidence.program.filter(|one| one.fresh(at, fresh_ms));
         let program_answer = observation.and_then(|one| match one.answer {
             ProgramAnswer::Possible => Some(AccountOverage::Possible),
             ProgramAnswer::None => Some(AccountOverage::None),
@@ -114,7 +180,12 @@ impl Answers {
         } else if let Some(answer) = program_answer {
             (answer, observation.map(|one| one.source))
         } else if self.contradicted {
-            (AccountOverage::Possible, self.program.map(|one| one.source))
+            match self.evidence.program {
+                Some(one) if one.answer != ProgramAnswer::Possible => {
+                    (AccountOverage::Unknown, None)
+                }
+                one => (AccountOverage::Possible, one.map(|answer| answer.source)),
+            }
         } else {
             (
                 person,
@@ -150,6 +221,7 @@ impl Service {
             )
             && !account
                 .charges
+                .evidence
                 .program
                 .is_some_and(|one| one.fresh(now(), self.accounts.limits.fresh_ms))
     }

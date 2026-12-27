@@ -76,8 +76,6 @@ struct StoredLimits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asked_at: Option<Millis>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    extra_charges: Option<Observation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     failure: Option<UsageNoneWhy>,
     /// The build of adehq that stored the failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -390,14 +388,20 @@ impl Store {
         if row.profile_retired || !self.account_can_observe(&row.account.id)? {
             return Ok(false);
         }
-        let observation = program
-            .unwrap_or(row.charges.program)
-            .filter(|_| reading.is_some() || failure.is_some());
+        let observation = match program {
+            Some(Some(answer)) => Some(answer),
+            Some(None) => row
+                .charges
+                .evidence
+                .program
+                .map(Observation::without_confirmation),
+            None => row.charges.evidence.program,
+        };
         let contradicted = row.charges.contradicted
             || observation.is_some_and(|one| one.answer == ProgramAnswer::Possible);
         let changed = row.account.limits != reading
             || row.limit_failure.map(|(why, _)| why) != failure
-            || row.charges.program != observation;
+            || row.charges.evidence.program != observation;
         if !changed && failure.is_none() {
             return Ok(false);
         }
@@ -433,7 +437,6 @@ impl Store {
             let stored = StoredLimits {
                 reading,
                 asked_at,
-                extra_charges: observation,
                 failure,
                 build,
                 numbered,
@@ -447,11 +450,13 @@ impl Store {
         } else {
             tx.execute("DELETE FROM account_readings WHERE account_id = ?1", [id])?;
         }
+        let mut evidence = row.charges.evidence.clone();
+        evidence.program = observation;
         if changed {
             tx.execute(
                 "UPDATE accounts SET updated_at = MAX(updated_at, ?2),
-                    extra_charge_contradicted = ?3 WHERE id = ?1",
-                params![id, at, contradicted],
+                    extra_charge_contradicted = ?3, extra_charge_evidence = ?4 WHERE id = ?1",
+                params![id, at, contradicted, to_json(&evidence)?],
             )?;
         }
         tx.commit()?;
@@ -460,7 +465,7 @@ impl Store {
         }
         row.account.limits = reading;
         row.limit_failure = failure.map(|why| (why, at));
-        row.charges.program = observation;
+        row.charges.evidence = evidence;
         row.charges.contradicted = contradicted;
         row.charges
             .reconcile(&mut row.account, at, self.account_reading_fresh_ms);
@@ -479,28 +484,17 @@ impl Store {
         {
             return Ok(false);
         }
-        let changed_identity = row.account.sign_in.state != sign_in.state
-            || row.account.sign_in.method != sign_in.method
-            || row.account.sign_in.identity != sign_in.identity;
-        if changed_identity {
-            row.charges.reset_sign_in(&row.account);
-            row.charges
-                .reconcile(&mut row.account, at, self.account_reading_fresh_ms);
-        }
+        row.charges.observe_sign_in(
+            &row.account,
+            &sign_in,
+            sign_in.state == crate::wire::accounts::SignInState::Unknown,
+            false,
+        );
+        row.charges
+            .reconcile(&mut row.account, at, self.account_reading_fresh_ms);
         row.account.sign_in = sign_in;
         row.touch(at);
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        put(&tx, row)?;
-        if changed_identity {
-            tx.execute(
-                "UPDATE account_readings SET reading = json_remove(reading, '$.extra_charges')
-                 WHERE account_id = ?1 AND json_type(reading, '$.extra_charges') IS NOT NULL",
-                [&row.account.id],
-            )?;
-        }
-        tx.commit()?;
+        put(&self.connection, row)?;
         Ok(true)
     }
 
@@ -975,7 +969,7 @@ fn account(row: &Row<'_>, fresh_ms: i64) -> Result<AccountRecord, StoreError> {
         },
         charges: Answers {
             person: Some(person),
-            program: stored.and_then(|limits| limits.extra_charges),
+            evidence: optional_json(row, "extra_charge_evidence")?.unwrap_or_default(),
             codex_top_up: optional_text(row, "codex_top_up")?,
             contradicted: row.get("extra_charge_contradicted")?,
         },
@@ -1001,8 +995,8 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
          (id, client, label, kind, overage, home_path, home_canonical, home_file_id,
           home_location, home_origin, is_default, projection, sole_writer_confirmed_at,
           sign_in, created_at, updated_at, removed_at, limit_ceiling_percent, adapter_version, profile_retired,
-          codex_top_up, extra_charge_contradicted)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+          codex_top_up, extra_charge_contradicted, extra_charge_evidence)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
          ON CONFLICT(id) DO UPDATE SET
           label = excluded.label, kind = excluded.kind, overage = excluded.overage,
           limit_ceiling_percent = excluded.limit_ceiling_percent,
@@ -1012,7 +1006,8 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
           projection = excluded.projection, sole_writer_confirmed_at = excluded.sole_writer_confirmed_at,
           sign_in = excluded.sign_in, updated_at = excluded.updated_at, removed_at = excluded.removed_at,
           profile_retired = excluded.profile_retired, codex_top_up = excluded.codex_top_up,
-          extra_charge_contradicted = excluded.extra_charge_contradicted
+          extra_charge_contradicted = excluded.extra_charge_contradicted,
+          extra_charge_evidence = excluded.extra_charge_evidence
          WHERE accounts.profile_retired = 0 OR excluded.profile_retired = 1",
         params![
             account.id, enum_text(account.client)?, account.label, enum_text(account.kind)?,
@@ -1024,6 +1019,7 @@ pub(super) fn put(connection: &Connection, row: &AccountRecord) -> Result<(), St
             row.profile_retired,
             row.charges.codex_top_up.map(enum_text).transpose()?,
             row.charges.contradicted,
+            to_json(&row.charges.evidence)?,
         ],
     )?;
     Ok(())
