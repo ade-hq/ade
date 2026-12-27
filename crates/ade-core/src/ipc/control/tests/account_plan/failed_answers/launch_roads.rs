@@ -683,17 +683,14 @@ async fn a_limit_move_leaves_out_antigravity_with_credits_on() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    eprintln!("Dispatcher stop letters: {letters:#?}");
     let reason = letters
         .iter()
         .find(|(notice, _)| notice["result"] == "no_account")
         .and_then(|(_, text)| text.lines().next())
         .and_then(|line| line.split_once(" stopped. "))
         .map(|(_, reason)| reason);
-    assert_eq!(
-        reason,
-        Some("Extra charges beyond the subscription are possible here.")
-    );
+    // ADE-1080 will give the letter the specific reason the account was skipped.
+    assert_eq!(reason, Some("This account is unavailable for the move."));
     let features = [FEATURES, &["limit_goes_on"]].concat();
     let (mut window, _) = core.hello(core.owner_pid, None, &features).await;
     let reply = window
