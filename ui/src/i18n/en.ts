@@ -2951,7 +2951,14 @@ export const en = {
     more: "Show more",
     loadFailed: "Could not load this view.",
     emptyProposals: "No proposals here.",
+    emptyProposalsHelp:
+      "When a choice is yours, the team asks here: the options and buttons to answer. No questions yet.",
     emptyDecisions: "No decisions here.",
+    emptyCurrentDecisions:
+      "What you decided is kept here in your own words. Agents read it, so they do not ask twice or forget. They write it down themselves. Nothing yet.",
+    emptyWithdrawnDecisions: "No withdrawn decisions.",
+    importEmptyHint:
+      "Bring in proposals and decisions your team kept in files before adehq.",
     current: "Current",
     withdrawn: "Withdrawn",
     decisionHistory: "Decision history",

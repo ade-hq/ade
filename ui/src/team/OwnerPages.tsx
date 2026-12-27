@@ -219,6 +219,7 @@ export function OwnerPages(props: {
                     project={props.project}
                     client={connection}
                     version={proposalVersion}
+                    canImport={props.canImport}
                     draft={draft}
                     pending={pending}
                     setPending={setPendingFor}
@@ -229,6 +230,7 @@ export function OwnerPages(props: {
                     project={props.project}
                     client={connection}
                     version={decisionVersion}
+                    canImport={props.canImport}
                   />
                 </Match>
                 <Match when={props.section === "status"}>
@@ -316,13 +318,15 @@ function createPage<T>(
     nextPage = more;
     await page?.poke(false);
   }
-  return { items, cursor, loading, failed, refresh };
+  const empty = () => !loading() && !failed() && items().length === 0;
+  return { items, cursor, loading, failed, empty, refresh };
 }
 
 function ProposalList(props: {
   project: string;
   client(): CoreClient;
   version(): number;
+  canImport: boolean;
   draft: Map<string, Draft>;
   pending(): ReadonlyMap<string, VerdictOperation>;
   setPending(id: string, operation: VerdictOperation | undefined): void;
@@ -371,27 +375,40 @@ function ProposalList(props: {
   }
   return (
     <div class="owner-pages-stack">
-      <section class="owner-pages-stack">
-        <h2>{text.open}</h2>
-        {cards(open)}
-      </section>
-      <section class="owner-pages-stack">
-        <h2>{text.answered}</h2>
-        {cards(answered)}
-      </section>
+      <Show
+        when={open.empty() && answered.empty()}
+        fallback={
+          <>
+            <section class="owner-pages-stack">
+              <h2>{text.open}</h2>
+              {cards(open)}
+            </section>
+            <section class="owner-pages-stack">
+              <h2>{text.answered}</h2>
+              {cards(answered)}
+            </section>
+          </>
+        }
+      >
+        <p class="muted">{text.emptyProposalsHelp}</p>
+        <Show when={props.canImport}>
+          <p class="muted">{text.importEmptyHint}</p>
+        </Show>
+      </Show>
     </div>
   );
 }
 
 function PageStatus(props: {
   page: {
-    items(): readonly unknown[];
     cursor(): string | null;
     loading(): boolean;
     failed(): boolean;
+    empty(): boolean;
     refresh(more?: boolean): Promise<void>;
   };
   empty: string;
+  emptyHint?: string;
 }) {
   return (
     <>
@@ -412,14 +429,11 @@ function PageStatus(props: {
           </button>
         </div>
       </Show>
-      <Show
-        when={
-          !props.page.loading() &&
-          !props.page.failed() &&
-          !props.page.items().length
-        }
-      >
+      <Show when={props.page.empty()}>
         <p class="muted">{props.empty}</p>
+        <Show when={props.emptyHint}>
+          <p class="muted">{props.emptyHint}</p>
+        </Show>
       </Show>
       <Show when={props.page.cursor()}>
         <button
@@ -439,6 +453,7 @@ function DecisionLog(props: {
   project: string;
   client(): CoreClient;
   version(): number;
+  canImport: boolean;
 }) {
   const [withdrawn, setWithdrawn] = createSignal(false);
   const [history, setHistory] = createSignal<string>();
@@ -535,7 +550,19 @@ function DecisionLog(props: {
           </Show>
         </Show>
       </Show>
-      <PageStatus page={page} empty={text.emptyDecisions} />
+      <PageStatus
+        page={page}
+        empty={
+          history()
+            ? text.emptyDecisions
+            : withdrawn()
+              ? text.emptyWithdrawnDecisions
+              : text.emptyCurrentDecisions
+        }
+        emptyHint={
+          props.canImport && !history() ? text.importEmptyHint : undefined
+        }
+      />
     </div>
   );
 }
