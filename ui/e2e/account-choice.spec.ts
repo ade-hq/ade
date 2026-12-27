@@ -161,6 +161,12 @@ function bridge(setup: Setup) {
       version: "0.177.0",
     });
   });
+  document.addEventListener("automatic-refusals", (event) => {
+    setup.automaticRefusals = (
+      event as CustomEvent<Record<string, string>>
+    ).detail;
+    tell("account.updated", { account: accounts[0] });
+  });
   document.addEventListener("account-changes", () => {
     accounts = accounts.map((account, at) =>
       at === 0 ? { ...account, label: `${account.label}.` } : account,
@@ -1133,6 +1139,21 @@ test("ADE-1022 r3 keeps the spare line and counts the spare for moves", async ({
     await shot(block, {
       path: info.outputPath("ade-1022-ru-main-and-spare.png"),
     });
+
+  await page.evaluate(
+    (accountId) =>
+      document.dispatchEvent(
+        new CustomEvent("automatic-refusals", {
+          detail: { [accountId]: "billing_unverified" },
+        }),
+      ),
+    studio.id,
+  );
+  await expect(spare).toContainText(ru.accounts.plan.billing);
+  await expect(
+    block,
+    "the move hint must follow the core's spare refusal",
+  ).toContainText(words.nowhere);
 });
 
 test("ADE-1022 r3 shows a project pause alongside the charge note and check button", async ({
@@ -1179,6 +1200,80 @@ test("ADE-1022 r3 uses a known row reason and omits an unmapped one", async ({
   await expect(
     block.locator(`li[data-account="${studio.id}"]`),
   ).not.toContainText(ru.accounts.plan.noCandidate);
+});
+
+test("@chromium @nightly-webkit ADE-1022 r4 a paused project omits the auto-move hint", async ({
+  page,
+}) => {
+  const block = await open(page, {
+    plan: list([row(work), row(studio)]),
+    accounts: [work, studio],
+    automaticRefusals: {
+      [work.id]: "project_paused",
+      [studio.id]: "project_paused",
+    },
+  });
+  await expect(block.getByRole("switch")).toBeChecked();
+  await expect(
+    block.getByText(ru.accounts.plan.paused, { exact: true }),
+  ).toHaveCount(2);
+  await expect(
+    block,
+    "a paused plan must not say there is nowhere to move",
+  ).not.toContainText(words.nowhere);
+  await expect(
+    block.locator(".settings-switch-text > .muted:empty"),
+  ).toHaveCount(0);
+
+  await block.getByRole("switch").uncheck();
+  await block
+    .getByText(ru.accounts.plan.paused, { exact: true })
+    .nth(1)
+    .waitFor();
+  await expect(block).toContainText(words.moveOff);
+});
+
+test("@chromium @nightly-webkit ADE-1022 r4 the new-project plan explains auto-move from its chosen accounts", async ({
+  page,
+}) => {
+  await prepare(page, {
+    plan: list([row(work), row(studio)]),
+    accounts: [work, studio],
+  });
+  await page.goto("/?section=settings&settings=accounts");
+  const block = page.locator(".account-plan");
+  await expect(block.getByRole("switch")).toBeChecked();
+  await expect(
+    block,
+    "the new-project plan must show its auto-move hint",
+  ).toContainText(words.moveHint);
+  await tick(block, studio).uncheck();
+  await expect(block).toContainText(words.nowhere);
+});
+
+test("@chromium @nightly-webkit ADE-1022 r4 stale limits only hide the move hint when they could change it", async ({
+  page,
+}) => {
+  const stale = subscription(6, "Codex с устаревшим лимитом", "codex");
+  const block = await open(page, {
+    plan: list([row(work), row(studio), row(stale)]),
+    accounts: [work, studio, stale],
+    automaticRefusals: { [stale.id]: "limits_unknown" },
+  });
+  const staleRow = block.locator(`li[data-account="${stale.id}"]`);
+  await expect(staleRow).toContainText(ru.accounts.plan.limitsUnknown);
+  await expect(block).toContainText(words.moveHint);
+
+  await tick(block, work).uncheck();
+  await expect(block.locator(".account-choice-few p")).toHaveText(
+    "adehq сам выбирает только 1 из 2 аккаунтов.",
+  );
+  await expect(
+    block,
+    "an unknown second reading must not imply nowhere to move",
+  ).not.toContainText(words.nowhere);
+  await expect(block).not.toContainText(words.moveHint);
+  await expect(staleRow).toContainText(ru.accounts.plan.limitsUnknown);
 });
 
 const seen = (page: Page) =>
