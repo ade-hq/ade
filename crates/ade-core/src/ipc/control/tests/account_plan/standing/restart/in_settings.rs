@@ -94,10 +94,16 @@ async fn a_reset_sends_no_agent_on_in_the_default_codex_folder_where_its_setting
         };
         let role = codex_after_its_reset(&core, &mut owner, &pair, &launches, chooses).await;
         if paid {
-            let wait = held_back(&core, &mut owner, &pair, &role, "metered").await;
-            println!("another payer: {wait}");
-            Names::Way.is_named(&wait["paid_elsewhere"], &file);
-            assert_stays_in(&value, &file, &core, &[&wait]);
+            let shown = tokio::select! {
+                biased;
+                launch = wait("a start", || launches.try_recv().ok()) => {
+                    panic!("the reset started {} where another payer is named", launch.session)
+                }
+                shown = held_back(&core, &mut owner, &pair, &role, "metered") => shown,
+            };
+            println!("another payer: {shown}");
+            Names::Way.is_named(&shown["paid_elsewhere"], &file);
+            assert_stays_in(&value, &file, &core, &[&shown]);
             assert!(launches.try_recv().is_err());
         } else {
             let again = launches.recv_timeout(BOUND);

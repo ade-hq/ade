@@ -184,6 +184,26 @@ impl InDefaultFolder {
     }
 }
 
+/// The payer holds the session's own account, so the plan has looked for another one and has none.
+/// Each row of the own account says why it is out. The plan's table has no model of Qwen Code, and
+/// so no row for such an account.
+#[track_caller]
+fn held_by_the_payer(answer: &Value, own: &Account) {
+    assert_eq!(answer["error"]["code"], "no_account", "{answer}");
+    let rows = answer["error"]["details"]["candidates"].as_array().unwrap();
+    let mut rows = rows.iter().filter(|row| row["account_id"] == json!(own.id));
+    if own.client == AccountClient::QwenCode {
+        assert!(rows.next().is_none(), "{answer}");
+        return;
+    }
+    let unpaid = |row: &Value| {
+        let mut reasons = row["reasons"].as_array().unwrap().iter();
+        reasons.any(|reason| reason == "billing_unverified")
+    };
+    assert!(rows.next().is_some_and(unpaid), "{answer}");
+    assert!(rows.all(unpaid), "{answer}");
+}
+
 /// One card, which names this file as the one that sends the work to another payer.
 async fn names_the_file(case: &mut Case, answer: &Value, file: &Path) {
     assert_eq!(reasons(answer), json!(["payer_unknown"]), "{answer}");
@@ -222,9 +242,9 @@ async fn a_payer_in_the_settings_of_the_default_folder_holds_an_agents_start() {
 
         let answer = made.resumes().await;
         println!("{client:?}, its own session: {answer}");
-        let reason = &answer["error"]["details"]["reason"];
-        assert_eq!(reason, "billing_unverified", "{answer}");
+        held_by_the_payer(&answer, &made.case.own);
         assert!(terminal_generation(&made.case.core, &made.role["terminal"], 1).is_some());
+        made.nobody_launched();
         let answer = made.names("another").await;
         println!("{client:?}, a new agent: {answer}");
         names_the_file(&mut made.case, &answer, &file).await;
@@ -293,11 +313,50 @@ async fn in_a_worktree(case: &mut Case) -> (Value, Working) {
     (cwd, role)
 }
 
-/// Event: a key or another address stands in the main checkout's local settings alone, and a lead
-/// asks for agents in a linked worktree: for the worker's own session, for the same session on
-/// another account, and for a new agent.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_payer_in_the_main_checkouts_local_settings_holds_a_start_in_a_linked_worktree() {
+/// What a lead asks for in a linked worktree.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Press {
+    OwnSession,
+    /// The same session on the account that the person has chosen since.
+    Move,
+    NewAgent,
+}
+
+impl Press {
+    async fn made(
+        self,
+        case: &Case,
+        lead: &mut Client,
+        (cwd, role): &(Value, Working),
+        key: &str,
+    ) -> Value {
+        if self != Self::NewAgent {
+            return role.relaunch(lead, 1, json!({"session": "resume"})).await;
+        }
+        let new = json!({"project_id": case.project, "role": {"key": key, "title": key},
+            "client": "claude_code", "account_id": case.own.id, "cwd": cwd,
+            "control": {"set": "worker"}});
+        lead.mutation("agent.start", new, Uuid::now_v7()).await
+    }
+
+    /// Exactly this has started, and nothing else.
+    fn started(self, case: &Case, answer: &Value, role: &Working) {
+        let account = match self {
+            Self::Move => &case.other,
+            _ => &case.own,
+        };
+        assert_account(ok(answer), account);
+        let launch = case.launched();
+        assert_home(&launch, account);
+        let same = launch.session == role.launch.session;
+        assert_eq!(same, self != Self::NewAgent, "{answer}");
+        case.nobody_launched();
+    }
+}
+
+/// A key, then another address, stands in the main checkout's local settings alone. The press
+/// starts nobody, and once the file is gone the same press goes through.
+async fn held_in_a_worktree(press: Press) {
     for (variable, reason) in [
         ("ANTHROPIC_API_KEY", "api_account"),
         ("ANTHROPIC_BASE_URL", "payer_unknown"),
@@ -305,49 +364,65 @@ async fn a_payer_in_the_main_checkouts_local_settings_holds_a_start_in_a_linked_
         let mut case = Case::new(AccountClient::ClaudeCode).await;
         let mut lead = case.lead().await;
         plan(&case.core, &case.project, &[(&case.own, None)], &[], false);
-        let (cwd, role) = in_a_worktree(&mut case).await;
+        let worker = in_a_worktree(&mut case).await;
+        let role = &worker.1;
+        if press == Press::Move {
+            let both = [(&case.own, None), (&case.other, None)];
+            plan(&case.core, &case.project, &both, &[], false);
+            let id = &role.started["role"]["id"];
+            super::super::choice::choose(&case.core, id, &case.other);
+        }
         let file = in_the_main_checkout(&case, variable);
-        let new = json!({"project_id": case.project, "role": {"key": "another",
-            "title": "another"}, "client": "claude_code", "account_id": case.own.id, "cwd": cwd,
-            "control": {"set": "worker"}});
+        let answer = press.made(&case, &mut lead, &worker, "another").await;
+        println!("{press:?}, {variable}: {answer}");
         if !read_from_a_worktree() {
-            let answer = lead.mutation("agent.start", new, Uuid::now_v7()).await;
-            println!("{variable}, a new agent: {answer}");
-            assert_account(ok(&answer), &case.own);
+            press.started(&case, &answer, role);
             continue;
         }
-        let resume = || json!({"session": "resume"});
-        let answer = role.relaunch(&mut lead, 1, resume()).await;
-        println!("{variable}, its own session: {answer}");
-        let refused = &answer["error"]["details"]["reason"];
-        assert_eq!(refused, "billing_unverified", "{answer}");
-        let both = [(&case.own, None), (&case.other, None)];
-        plan(&case.core, &case.project, &both, &[], false);
-        let id = &role.started["role"]["id"];
-        super::super::choice::choose(&case.core, id, &case.other);
-        let answer = role.relaunch(&mut lead, 1, resume()).await;
-        println!("{variable}, a move: {answer}");
-        let refused = &answer["error"]["details"]["reason"];
-        assert_eq!(refused, "billing_unverified", "{answer}");
-        role.assert_untouched(&case.core, 1);
-
-        let answer = lead.mutation("agent.start", new, Uuid::now_v7()).await;
-        println!("{variable}, a new agent: {answer}");
-        assert_eq!(reasons(&answer), json!([reason]), "{answer}");
-        if reason == "payer_unknown" {
-            names_the_file(&mut case, &answer, &file).await;
-            let listed = case.owner.req("control.approval.list", json!({})).await;
-            let terms = &ok(&listed)["approvals"][0]["subject"]["terms"];
-            Names::Address.is_named(&terms["paid_elsewhere"], &file);
+        match press {
+            Press::OwnSession => held_by_the_payer(&answer, &case.own),
+            Press::Move => {
+                let details = &answer["error"]["details"];
+                assert_eq!(details["account_id"], json!(case.other.id), "{answer}");
+                assert_eq!(details["reason"], "billing_unverified", "{answer}");
+            }
+            Press::NewAgent => {
+                assert_eq!(reasons(&answer), json!([reason]), "{answer}");
+                if reason == "payer_unknown" {
+                    names_the_file(&mut case, &answer, &file).await;
+                    let listed = case.owner.req("control.approval.list", json!({})).await;
+                    let terms = &ok(&listed)["approvals"][0]["subject"]["terms"];
+                    Names::Address.is_named(&terms["paid_elsewhere"], &file);
+                }
+            }
         }
+        role.assert_untouched(&case.core, 1);
         case.nobody_launched();
 
         fs::remove_file(file).unwrap();
-        let answer = role.relaunch(&mut lead, 1, resume()).await;
-        println!("{variable} is gone, a move: {answer}");
-        assert_account(ok(&answer), &case.other);
-        assert_eq!(case.launched().session, role.launch.session);
+        // The first request still waits for the person, so a new agent has a name of its own.
+        let answer = press.made(&case, &mut lead, &worker, "second").await;
+        println!("{press:?}, {variable} is gone: {answer}");
+        press.started(&case, &answer, role);
     }
+}
+
+/// Event: a lead sends a worker on in its own session, in a linked worktree.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_payer_in_the_main_checkouts_local_settings_holds_a_session_in_a_linked_worktree() {
+    held_in_a_worktree(Press::OwnSession).await;
+}
+
+/// Event: the same, and the session would go to the account that the person has chosen since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_payer_in_the_main_checkouts_local_settings_holds_a_move_in_a_linked_worktree() {
+    held_in_a_worktree(Press::Move).await;
+}
+
+/// Event: a lead asks for a new agent in a linked worktree, on an account that it names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_payer_in_the_main_checkouts_local_settings_holds_a_new_agent_in_a_linked_worktree() {
+    held_in_a_worktree(Press::NewAgent).await;
 }
 
 /// Event: the computer restarts, and the agent worked in a linked worktree. Nobody presses anything.
