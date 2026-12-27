@@ -74,7 +74,6 @@
   flex: 1 0 100%;
   min-inline-size: 0;
   padding-inline: 0;
-  overflow-wrap: anywhere;
 }
 
 .stopped-role > .restore-tab-note p {

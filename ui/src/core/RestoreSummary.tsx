@@ -73,6 +73,18 @@ function unavailable(entry: Session_RestoreEntry): string {
   }
 }
 
+/**
+ * Where a file or a variable hides who pays, the sentence that names it says both. That the agent has
+ * not started stands above the rows of the summary, and beside the button in the tab.
+ */
+function payerHidden(entry: Session_RestoreEntry): string {
+  const named = entry.paid_elsewhere;
+  return named?.path || named?.variable
+    ? strings.waiting.payer.unknown(named)
+    : text.payerHidden(entry.account_label);
+}
+
+/** What the summary and the agent's tab say of it. */
 function outcome(entry: Session_RestoreEntry): string {
   switch (entry.state) {
     case "continued":
@@ -93,7 +105,7 @@ function outcome(entry: Session_RestoreEntry): string {
     case "checking_payer":
       return text.checkingPayer;
     case "payer_hidden":
-      return text.payerHidden(entry.account_label);
+      return payerHidden(entry);
     case "payer_silent":
       return text.payerSilent(clientNames[entry.client]);
   }
@@ -171,19 +183,9 @@ export function CurrentRestoreSummary() {
 }
 
 export function RestoreTabNote(props: { entry: Session_RestoreEntry }) {
-  /**
-   * Where a file or a variable hides who pays, the sentence that names it says both. That the agent
-   * has stopped stands beside its button.
-   */
-  const words = () => {
-    const other = props.entry.paid_elsewhere;
-    return other?.path || other?.variable
-      ? strings.waiting.payer.unknown(other)
-      : outcome(props.entry);
-  };
   return (
     <div class="restore-tab-note muted" role="status">
-      <p>{words()}</p>
+      <p>{outcome(props.entry)}</p>
     </div>
   );
 }

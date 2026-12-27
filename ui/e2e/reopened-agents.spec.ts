@@ -161,12 +161,11 @@ for (const { width, language } of views)
       },
     );
 
-/** The tab of the stopped agent with this row, opened from the summary at 390 px in Russian. */
-async function opensTheTab(
+/** The row of the stopped agent in the summary, at 390 px in Russian. */
+async function opensTheSummary(
   page: Page,
   row: Session_RestoreEntry,
-  says: string,
-  launches: ControlSetup["launches"],
+  launches?: ControlSetup["launches"],
 ) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() =>
@@ -192,11 +191,18 @@ async function opensTheTab(
     ...setup,
   });
   await page.goto("/?section=overview");
-  await page
-    .locator(".section-page .restore-summary")
-    .getByRole("link")
-    .filter({ hasText: says })
-    .click();
+  return page.locator(".section-page .restore-summary").getByRole("link");
+}
+
+/** The tab of that agent, opened from its row. */
+async function opensTheTab(
+  page: Page,
+  row: Session_RestoreEntry,
+  says: string,
+  launches: ControlSetup["launches"],
+) {
+  const link = await opensTheSummary(page, row, launches);
+  await link.filter({ hasText: says }).click();
   const tab = page.locator(".project-panel-terminals");
   return {
     words: tab.locator(".restore-tab-note p"),
@@ -213,28 +219,66 @@ const wordsRead = async (page: Page) =>
     .filter(({ op }) => op === "agent.relaunch")
     .map(({ args }) => ({ role: args.role_id, read: args.payer_seen }));
 
+/** As long as the path of a project's own settings in a worktree gets. */
+const hidingFile = {
+  kind: "address" as const,
+  path: "/home/user/project/.worktrees/payment-gateway/dev-pay-1204-refund-history-2026/.claude/settings.local.json",
+};
+
+/** Event: a file or a variable hides who pays. The summary names it, whole, before any tab is opened. */
+for (const [what, named] of [
+  ["file", hidingFile],
+  ["variable", { kind: "address" as const, variable: "ANTHROPIC_BASE_URL" }],
+] as const)
+  test(
+    `the summary names the ${what} that hides who pays`,
+    { tag: "@chromium" },
+    async ({ page }, info) => {
+      const link = await opensTheSummary(page, {
+        ...line("payer_hidden"),
+        account_label: "Personal",
+        paid_elsewhere: named,
+      });
+      const hint = link.locator(".settings-link-hint");
+      await expect(hint).toHaveText([ru.waiting.payer.unknown(named)]);
+      await expect(hint).toContainText(
+        "path" in named ? named.path : named.variable,
+      );
+      await expect(link).toBeInViewport({ ratio: 1 });
+      // The words stay in their row, however long the path is.
+      expect(
+        await hint.evaluate((element) => {
+          const words = document.createRange();
+          words.selectNodeContents(element);
+          const row = element.closest("a")!.getBoundingClientRect();
+          return words.getBoundingClientRect().right <= row.right;
+        }),
+      ).toBe(true);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      await shot(page, {
+        path: info.outputPath(`ade-1004-payer_hidden-${what}-row-ru-390.png`),
+        animations: "disabled",
+      });
+    },
+  );
+
 /** Event: the project's settings hide who pays, and the person starts the agent all the same. */
 test(
   "a hidden payer is named with its file, and the press says that it was read",
   { tag: "@chromium" },
   async ({ page }, info) => {
-    const named = {
-      kind: "address" as const,
-      // As long as the path of a project's own settings in a worktree gets.
-      path: "/home/user/project/.worktrees/payment-gateway/dev-pay-1204-refund-history-2026/.claude/settings.local.json",
-    };
-    const says = ru.windowClose.payerHidden("Personal");
+    const says = ru.waiting.payer.unknown(hidingFile);
     const { words, anyway } = await opensTheTab(
       page,
       {
         ...line("payer_hidden"),
         account_label: "Personal",
-        paid_elsewhere: named,
+        paid_elsewhere: hidingFile,
       },
       says,
       ["started"],
     );
-    await expect(words).toHaveText([ru.waiting.payer.unknown(named)]);
+    await expect(words).toHaveText([says]);
     await expect(anyway).toBeInViewport({ ratio: 1 });
     // The press is consent to these words, so all of them are in sight with the button.
     await expect(words).toBeInViewport({ ratio: 1 });

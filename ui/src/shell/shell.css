@@ -1490,6 +1490,12 @@ article.project-page:has(> .project-head[data-compact]) {
   padding: var(--space-2) var(--space-3);
 }
 
+/* They can name a file, and a long name in its path has to break too. */
+.restore-summary .settings-link-hint,
+.restore-tab-note {
+  overflow-wrap: anywhere;
+}
+
 .restore-notices .restore-summary {
   margin-block-end: var(--space-3);
 }
