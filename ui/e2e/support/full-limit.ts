@@ -84,7 +84,7 @@ export async function openFullLimit(
     place === "global"
       ? ".global-roster-relaunch"
       : place === "agents"
-        ? ".roster-start"
+        ? `.roster-item:has([data-opener="roster:${tab.id}"])`
         : ".project-panel-overview",
   );
   const press = panel.getByRole("button", {
@@ -138,7 +138,7 @@ export async function openFullLimit(
   return {
     dialog,
     press,
-    progress,
+    panel,
     text,
     show,
     snapshot: { account: account.id, readAt },
