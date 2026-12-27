@@ -18,7 +18,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       RUST_BACKTRACE: "1"
-      ADE_1003_HEAD: 3b738c66f9429c7a184beb1d3f6f4910cc502ed9
+      ADE_1003_HEAD: 94242753322531b373b02b8cc1ddb8ff9f38f0d3
       ADE_1003_BASE: 69fb46a0cfbf97cd6100f611ba43335455eecd04
       ADE_1003_GROUP_80: 6de8ed21ae90639b23d467b3cc779cb34c8ad4ca
     steps:
@@ -30,16 +30,11 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - name: Install the same Linux packages as the quick core unit job
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - name: Keep runtime test files in memory as in the quick job
-        run: bash scripts/ci/tests-in-memory.sh
-      - name: Build the quick loopback tasks test binary for each tree
+      - name: Verify every tree's native loopback plan before building
         shell: bash
         run: |
           logs="$RUNNER_TEMP/ade-1003-dispatch-wake"
           mkdir -p "$logs"
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-1003-build"
           for tree in base head group80; do
             case "$tree" in
               base) sha="$ADE_1003_BASE" ;;
@@ -50,18 +45,40 @@ jobs:
             git worktree add --detach "$checkout" "$sha"
             (
               cd "$checkout"
-              bun install --frozen-lockfile
-              bun run build
               cargo metadata --locked --no-deps --format-version=1 > "$logs/$tree-metadata.json"
-              node --input-type=module - "$logs/$tree-metadata.json" <<'ARGS' > "$logs/$tree-cargo-args.txt"
+              node --input-type=module - "$logs/$tree-metadata.json" "$tree" <<'ARGS' > "$logs/$tree-cargo-args.txt"
           import assert from "node:assert/strict";
           import fs from "node:fs";
           import { rustTestCommands } from "./scripts/ci/rust-tests.mjs";
           const [args] = rustTestCommands(JSON.parse(fs.readFileSync(process.argv[2], "utf8")))["loopback-tasks"];
           const separator = args.indexOf("--");
-          assert.deepEqual(args.slice(separator + 1), ["tasks::", "ipc::control"]);
+          const standing = process.argv[3] === "group80"
+            ? ["--skip", "ipc::control::tests::account_plan::standing::"] : [];
+          console.error(process.argv[3], JSON.stringify(args));
+          assert.deepEqual(args.slice(0, separator), ["-p", "ade-core", "--features", "test-loopback,sandbox", "--lib"]);
+          assert.deepEqual(args.slice(separator + 1), ["tasks::", "ipc::control", ...standing]);
           console.log(args.slice(0, separator).join("\n"));
           ARGS
+            )
+          done
+          case_path=crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs
+          cmp "$RUNNER_TEMP/ade-1003-head/$case_path" "$RUNNER_TEMP/ade-1003-base/$case_path"
+          cmp "$RUNNER_TEMP/ade-1003-head/$case_path" "$RUNNER_TEMP/ade-1003-group80/$case_path"
+      - name: Install the same Linux packages as the quick core unit job
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - name: Keep runtime test files in memory as in the quick job
+        run: bash scripts/ci/tests-in-memory.sh
+      - name: Build the quick loopback tasks test binary for each tree
+        shell: bash
+        run: |
+          logs="$RUNNER_TEMP/ade-1003-dispatch-wake"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/ade-1003-build"
+          for tree in base head group80; do
+            checkout="$RUNNER_TEMP/ade-1003-$tree"
+            (
+              cd "$checkout"
+              bun install --frozen-lockfile
+              bun run build
               mapfile -t cargo_args < "$logs/$tree-cargo-args.txt"
               if ! cargo test --locked "${cargo_args[@]}" --no-run --message-format=json > "$logs/$tree-build.json"; then
                 jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' "$logs/$tree-build.json"
@@ -74,15 +91,13 @@ jobs:
             cp "$binary" "$probe_binary"
             test -x "$probe_binary"
             printf '%s\n' "$probe_binary" > "$logs/$tree-binary.txt"
-            printf 'Built %s %s\n' "$tree" "$sha"
+            printf 'Built %s %s\n' "$tree" "$(git -C "$checkout" rev-parse HEAD)"
           done
-          case_path=crates/ade-core/src/ipc/control/tests/account_plan/dispatch_wake.rs
-          cmp "$RUNNER_TEMP/ade-1003-head/$case_path" "$RUNNER_TEMP/ade-1003-base/$case_path"
-          cmp "$RUNNER_TEMP/ade-1003-head/$case_path" "$RUNNER_TEMP/ade-1003-group80/$case_path"
       - name: Run 30 isolated, five dispatch wake and five quick loopback tasks passes per tree
         shell: bash
         run: |
           logs="$RUNNER_TEMP/ade-1003-dispatch-wake"
+          export LC_ALL=C
           group=ipc::control::tests::account_plan::dispatch_wake::
           case_name="${group}codex_keeps_its_unread_task_at_its_own_limit_on_resume"
           failures=0
@@ -90,12 +105,16 @@ jobs:
             case "$scope" in
               alone) filters=("$case_name" --exact); repetitions=30 ;;
               group) filters=("$group"); repetitions=5 ;;
-              loopback-tasks) filters=(tasks:: ipc::control); repetitions=5 ;;
+              loopback-tasks)
+                filters=(tasks:: ipc::control --skip ipc::control::tests::account_plan::standing::)
+                repetitions=5
+                ;;
             esac
             for tree in base head group80; do
               binary=$(<"$logs/$tree-binary.txt")
               "$binary" "${filters[@]}" --list > "$logs/$tree-$scope-list.log"
-              count=$(grep -c ': test$' "$logs/$tree-$scope-list.log")
+              sed -n 's/: test$//p' "$logs/$tree-$scope-list.log" | sort > "$logs/$tree-$scope-names.log"
+              count=$(wc -l < "$logs/$tree-$scope-names.log")
               grep -Fx "$case_name: test" "$logs/$tree-$scope-list.log"
               case "$scope" in
                 alone) test "$count" -eq 1 ;;
@@ -104,12 +123,32 @@ jobs:
               esac
               printf '%s %s lists %d cases\n' "$tree" "$scope" "$count"
             done
+            # The broad shards have added cases. Compare an identical set of
+            # names so any drift in this workload comes from the tree's code.
+            if [[ "$scope" == loopback-tasks ]]; then
+              comm -12 "$logs/base-$scope-names.log" "$logs/head-$scope-names.log" |
+                comm -12 - "$logs/group80-$scope-names.log" > "$logs/$scope-common.log"
+            else
+              cmp "$logs/base-$scope-names.log" "$logs/head-$scope-names.log"
+              cmp "$logs/base-$scope-names.log" "$logs/group80-$scope-names.log"
+              cp "$logs/base-$scope-names.log" "$logs/$scope-common.log"
+            fi
+            mapfile -t common < "$logs/$scope-common.log"
+            count=${#common[@]}
+            grep -Fx "$case_name" "$logs/$scope-common.log"
+            if [[ "$scope" == loopback-tasks ]]; then test "$count" -gt 1000; fi
+            filters=(--exact "${common[@]}")
+            for tree in base head group80; do
+              binary=$(<"$logs/$tree-binary.txt")
+              "$binary" "${filters[@]}" --list | sed -n 's/: test$//p' | sort > "$logs/$tree-$scope-exact.log"
+              cmp "$logs/$scope-common.log" "$logs/$tree-$scope-exact.log"
+            done
+            printf '%s will run the same %d cases on each tree\n' "$scope" "$count"
             for ((attempt = 1; attempt <= repetitions; attempt++)); do
               for tree in base head group80; do
                 binary=$(<"$logs/$tree-binary.txt")
                 workdir="$RUNNER_TEMP/ade-1003-$tree/crates/ade-core"
                 log="$logs/$tree-$scope-$attempt.log"
-                count=$(grep -c ': test$' "$logs/$tree-$scope-list.log")
                 status=0
                 (cd "$workdir" && "$binary" "${filters[@]}" --color never) > "$log" 2>&1 || status=$?
                 named=$(grep -E "^test $case_name [.][.][.] (ok|FAILED)$" "$log" || true)
