@@ -5,6 +5,7 @@ pub(crate) mod billing_route;
 mod claude_question;
 pub(crate) mod claude_usage;
 pub mod codex;
+pub(crate) mod departure;
 mod detection;
 pub(crate) mod gate;
 mod generator;

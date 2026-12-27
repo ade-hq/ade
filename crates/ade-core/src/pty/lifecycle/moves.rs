@@ -425,6 +425,7 @@ fn skip_for(account_id: String, error: &Failure) -> AccountMoveSkip {
         reason,
         until,
         unanswered: None,
+        asked: None,
     }
 }
 
@@ -823,6 +824,7 @@ impl Manager {
                     confirm_spend: false,
                     billing: None,
                     permission: role.permission(),
+                    by_hand: false,
                 })
             });
             // The agent runs well where it is, and its session can still go back later. A new one
@@ -1364,6 +1366,9 @@ impl Manager {
                 confirm_spend,
                 billing,
                 permission: role.permission(),
+                by_hand: manual.is_some_and(|(receipt, _)| {
+                    managed_plan::is_person(&receipt.request.principal)
+                }),
             };
             if managed_transition {
                 service.admit_managed_move_target(&request)
@@ -1456,6 +1461,7 @@ impl Manager {
                             reason: MoveSkipReason::CodexTrustPending,
                             until: None,
                             unanswered: None,
+                            asked: None,
                         });
                     }
                 }
@@ -1533,6 +1539,7 @@ impl Manager {
                                         reason: MoveSkipReason::Unavailable,
                                         until: None,
                                         unanswered: None,
+                                        asked: None,
                                     });
                                     excluded.insert(account_id);
                                     continue;
@@ -2900,6 +2907,7 @@ impl Run {
             confirm_spend: false,
             billing,
             permission,
+            by_hand: self.by_person(),
         };
         if stopped {
             self.service.recheck_move_target(&request)

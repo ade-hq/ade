@@ -54,7 +54,7 @@ use crate::{
     pty::GateScope,
     store::account_plan::{AccountOverflowEntry, AccountPlan, AccountPlanEntry},
     supervisor::timestamp,
-    wire::accounts::{AccountClient, AccountProjectEntry, MoveState},
+    wire::accounts::{AccountClient, AccountProjectEntry, MoveState, parse_limit_timestamp},
 };
 
 use super::*;
@@ -1482,6 +1482,236 @@ async fn reboot_replaces_a_blocked_exact_account_using_the_same_session() {
     assert_no_launch(&core);
 }
 
+/// recovery.md, account eligibility: a recovery passes over an account that the role left at a
+/// limit, also one that the plan prefers and that shows room again within a quarter of an hour of
+/// the leave. It goes on the account that has room and was not left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_passes_over_the_account_left_on_a_limit_for_another_with_room() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_confirm_ms = 5000\nrecovery_watch_ms = 200\nrecovery_retry_ms = 10\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let third =
+        Account::register(&core, &mut owner, "third", AccountClient::ClaudeCode, false).await;
+    third.reading(&core, 40, now() + 3_600_000);
+    let accounts = [(&pair.first, None), (&pair.second, None), (&third, None)];
+    plan(&core, &pair.project, &accounts, &[], true);
+    let reset = now() + 3_600_000;
+    let (started, source, peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    reboot_policy(&mut owner, &started).await;
+    pair.first.reading(&core, 5, reset);
+    pair.second.reading(&core, 100, now() + 7_200_000);
+    drop(peer);
+    core.restart();
+    let successor = last_launch(&core);
+    assert_resume(&successor, &third, &source);
+    let terminal = json!({"id":started["terminal"]["id"], "generation":3});
+    let _proof = verified_claude(&core, &terminal, &successor, true).await;
+    let mut owner = core.owner().await;
+    wait_recovery(&mut owner, &pair.project, &started, "recovered").await;
+    assert_no_launch(&core);
+}
+
+/// The reset that the role's first account was left on.
+fn departure_reset(core: &Core, account: &Account) -> i64 {
+    let left = "SELECT until FROM account_departures WHERE account_id = ?1";
+    (core.db())
+        .query_row(left, params![account.id], |row| row.get(0))
+        .unwrap()
+}
+
+/// Restarts adehq while the role works on the second account of the pair, then at its limit until
+/// `own`, the first account left until its reset and showing room again. What the open episode
+/// then waits for: the time, the account and the start of a count towards its end.
+async fn waits_with_the_left_account(
+    core: &mut Core,
+    pair: &Pair,
+    moved: (Value, Client),
+    own: i64,
+) -> (Option<i64>, Option<String>, Option<i64>) {
+    let (started, peer) = moved;
+    let mut owner = core.owner().await;
+    reboot_policy(&mut owner, &started).await;
+    pair.second.reading(core, 100, own);
+    drop(peer);
+    core.restart();
+    let mut owner = core.owner().await;
+    let until = Instant::now() + BOUND;
+    loop {
+        let listed = owner
+            .req("role.list", json!({"project_id":pair.project}))
+            .await;
+        let roles = ok(&listed)["roles"].as_array().unwrap();
+        let role = (roles.iter())
+            .find(|role| role["id"] == started["role"]["id"])
+            .unwrap();
+        if role["recovery"]["waiting"] == "limit" {
+            break;
+        }
+        assert_no_launch(core);
+        assert!(Instant::now() < until, "waiting for the recovery: {role}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_no_launch(core);
+    let waits = "SELECT wait_due_at, account_id, wait_started_at FROM recovery_episodes
+                 WHERE closed_at IS NULL";
+    (core.db())
+        .query_row(waits, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+}
+
+/// A core whose recovery looks again at once, with a role moved off its first account at a limit
+/// that is announced to end at `reset`.
+async fn moved_off_the_first(reset: i64) -> (Core, Pair, Value, Client) {
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_retry_ms = 10\nrecovery_tick_ms = 50\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let (started, _, peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    pair.first.reading(&core, 5, reset);
+    (core, pair, started, peer)
+}
+
+/// recovery.md, account eligibility: where the account left on a limit is the only other one, the
+/// recovery waits for its reset, although the session's own account opens later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_whose_only_other_account_was_left_waits_for_that_reset() {
+    let reset = now() + 3_600_000;
+    let (mut core, pair, started, peer) = moved_off_the_first(reset).await;
+    let moved = (started, peer);
+    let waits = waits_with_the_left_account(&mut core, &pair, moved, now() + 7_200_000).await;
+    let left = departure_reset(&core, &pair.first);
+    // No start of a count towards an end: the wait is a dated one.
+    assert_eq!(waits, (Some(left), Some(pair.first.id.clone()), None));
+}
+
+/// Nothing can start on a left account that nobody is signed in to: its reset is no hour to wait
+/// for, and the recovery waits for its own account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_does_not_wait_for_a_left_account_that_nobody_is_signed_in_to() {
+    let reset = now() + 3_600_000;
+    let (mut core, pair, started, peer) = moved_off_the_first(reset).await;
+    let out = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_out')
+               WHERE id = ?1";
+    assert_eq!(core.db().execute(out, params![pair.first.id]).unwrap(), 1);
+    let own = now() + 7_200_000;
+    let moved = (started, peer);
+    let (due, account, _) = waits_with_the_left_account(&mut core, &pair, moved, own).await;
+    assert_eq!(account, Some(pair.second.id.clone()));
+    assert!(due.is_some_and(|due| due > departure_reset(&core, &pair.first)));
+}
+
+/// Extra charges are on for the left account: adehq never takes it by itself, so its reset is no
+/// hour to wait for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_does_not_wait_for_a_left_account_whose_extra_charges_are_on() {
+    let reset = now() + 3_600_000;
+    let (mut core, pair, started, peer) = moved_off_the_first(reset).await;
+    let paid = "UPDATE accounts SET overage = 'possible' WHERE id = ?1";
+    assert_eq!(core.db().execute(paid, params![pair.first.id]).unwrap(), 1);
+    let own = now() + 7_200_000;
+    let moved = (started, peer);
+    let (due, account, _) = waits_with_the_left_account(&mut core, &pair, moved, own).await;
+    assert_eq!(account, Some(pair.second.id.clone()));
+    assert!(due.is_some_and(|due| due > departure_reset(&core, &pair.first)));
+}
+
+/// The session's own account cannot take it any more and the only other one was left on a limit:
+/// the recovery does not end, it waits for that account's reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_that_its_own_account_would_end_waits_for_the_left_one() {
+    let reset = now() + 3_600_000;
+    let (mut core, pair, started, peer) = moved_off_the_first(reset).await;
+    let out = "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_out')
+               WHERE id = ?1";
+    assert_eq!(core.db().execute(out, params![pair.second.id]).unwrap(), 1);
+    let moved = (started, peer);
+    let waits = waits_with_the_left_account(&mut core, &pair, moved, now() + 7_200_000).await;
+    let left = departure_reset(&core, &pair.first);
+    assert_eq!(waits, (Some(left), Some(pair.first.id.clone()), None));
+}
+
+/// A hold on the left account that lasts past its reset is what the recovery waits for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_waits_past_the_reset_for_the_end_of_a_hold_on_the_left_account() {
+    let reset = now() + 1_800_000;
+    let (mut core, pair, started, peer) = moved_off_the_first(reset).await;
+    let held = holds::hold(&core, &pair.project, &pair.first).await;
+    let moved = (started, peer);
+    let waits = waits_with_the_left_account(&mut core, &pair, moved, now() + 7_200_000).await;
+    let until = parse_limit_timestamp(held["until"].as_str().unwrap()).unwrap();
+    assert!(until > departure_reset(&core, &pair.first));
+    assert_eq!(waits, (Some(until), Some(pair.first.id.clone()), None));
+}
+
+/// recovery.md, account eligibility: adehq is restarted while an agent runs on an account that has
+/// never given a number. Nothing is started on it again: the recovery waits for a reading.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reboot_starts_nobody_on_an_account_that_never_gave_a_number() {
+    let mut core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "recovery_retry_ms = 10\nrecovery_tick_ms = 50\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    plan(&core, &pair.project, &[(&pair.first, None)], &[], false);
+    let (started, source) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let peer = verified_claude(&core, &started["terminal"], &source, false).await;
+    reboot_policy(&mut owner, &started).await;
+    // The numbers that the registration gave are gone, from adehq and from the client's own file.
+    let gone = "DELETE FROM account_readings WHERE account_id = ?1";
+    core.db().execute(gone, params![pair.first.id]).unwrap();
+    let file = pair.first.home.join(".claude.json");
+    let kept = fs::read(&file).map_or_else(
+        |_| json!({}),
+        |text| serde_json::from_slice::<Value>(&text).unwrap(),
+    );
+    let mut kept = kept;
+    kept["cachedUsageUtilization"] = json!({});
+    fs::write(&file, kept.to_string()).unwrap();
+    drop(peer);
+    core.restart();
+    let mut owner = core.owner().await;
+    let until = Instant::now() + BOUND;
+    let waits = loop {
+        let listed = owner
+            .req("role.list", json!({"project_id":pair.project}))
+            .await;
+        let roles = ok(&listed)["roles"].as_array().unwrap();
+        let role = (roles.iter())
+            .find(|role| role["id"] == started["role"]["id"])
+            .unwrap();
+        if let Some(waits) = role["recovery"]["waiting"].as_str() {
+            break waits.to_owned();
+        }
+        assert_no_launch(&core);
+        assert!(Instant::now() < until, "waiting for the recovery: {role}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(waits, "reading");
+    assert!(
+        core.launches
+            .recv_timeout(Duration::from_millis(500))
+            .is_err()
+    );
+    assert!(terminal_generation(&core, &started["terminal"], 2).is_none());
+}
+
 /// The first message a launch carries.
 fn first_message(launch: &Launch) -> Option<&str> {
     let at = launch.args.iter().position(|arg| arg == "--")?;
@@ -1848,6 +2078,206 @@ async fn verified_reset_gives_one_idle_failback_to_the_preferred_account() {
         (move_states(&core, &terminal) == ["done", "done"]).then_some(())
     })
     .await;
+}
+
+/// As if the role had left the account `by` earlier.
+fn left_ago(core: &Core, account: &Account, by: i64) {
+    let moved =
+        "UPDATE account_moves SET finished_at = finished_at - ?1 WHERE from_account_id = ?2";
+    let ended = "UPDATE generations SET ended_at = ended_at - ?1
+                 WHERE json_extract(launch, '$.account_id') = ?2";
+    let mut changed = 0;
+    for statement in [moved, ended] {
+        changed += core
+            .db()
+            .execute(statement, params![by, account.id])
+            .unwrap();
+    }
+    assert!(changed > 0, "the role never left this account");
+}
+
+/// Before the announced reset the account that was left takes the agent back only on its own
+/// reading, made a quarter of an hour or more after the leave and well under the bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_early_reset_gives_the_idle_failback_on_room_to_spare_a_quarter_of_an_hour_on() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let reset = now() + 3_600_000;
+    let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    let current = json!({"id":first["terminal"]["id"], "generation":2});
+    let stays = |why: &str| {
+        let launch = core.launches.recv_timeout(Duration::from_millis(500));
+        assert!(launch.is_err(), "{why}");
+    };
+    pair.first.reading(&core, 20, reset);
+    idle(&core, &mut peer, &current, &second).await;
+    observe_clear(&core, &pair).await;
+    stays("room right after the leave");
+    left_ago(&core, &pair.first, 16 * 60_000);
+    pair.first.reading(&core, 85, reset);
+    observe_clear(&core, &pair).await;
+    stays("room with nothing to spare");
+    pair.first.reading(&core, 20, reset);
+    check_gates(&core, &pair.project);
+    let resumed = last_launch(&core);
+    assert_resume(&resumed, &pair.first, &second);
+    let terminal = json!({"id":first["terminal"]["id"], "generation":3});
+    let _proof = verified_claude(&core, &terminal, &resumed, true).await;
+    wait("the failback to settle", || {
+        (move_states(&core, &terminal) == ["done", "done"]).then_some(())
+    })
+    .await;
+    let mut picker = directory_test_picker(&core).await;
+    let asked = json!({"project_id":pair.project, "role_id":first["role"]["id"]});
+    let preview = picker.req("account.plan.preview", asked).await;
+    let outcome = &ok(&preview)["outcome"];
+    assert_eq!(outcome["early_return"], true, "{preview}");
+}
+
+/// From here on the client answers the question about the limits of the account in `folder` with
+/// `five_hour`, its used percent and reset, or not at all. Who is signed in it still says.
+fn answers_about(core: &Core, folder: &Path, five_hour: Option<(u64, i64)>) {
+    let program = core.root.path().canonicalize().unwrap().join("bin/claude");
+    core.machine
+        .move_program(&program, program.with_extension("saved"));
+    fs::write(&program, "").unwrap();
+    let folder = folder.canonicalize().unwrap();
+    core.machine.register_program(
+        &program,
+        Arc::new(move |ctx: ProcCtx, args| {
+            let home = ctx.environment().get(OsStr::new("CLAUDE_CONFIG_DIR"));
+            let home = home.map(PathBuf::from);
+            let asked_of_it = home
+                .as_ref()
+                .is_some_and(|home| home.canonicalize().unwrap() == folder);
+            if args == ["--version"] {
+                ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+            } else if claude_answers::asked(&args) {
+                if !asked_of_it {
+                    claude_answers::numbers(&ctx);
+                } else if let Some(five_hour) = five_hour {
+                    let limits = claude_answers::Limits {
+                        given: now(),
+                        five_hour,
+                        seven_day: None,
+                    };
+                    claude_answers::answer_with(&ctx, limits);
+                }
+            } else {
+                assert_eq!(args, ["auth", "status"]);
+                let status = json!({"authMethod":"claude.ai", "configDirectory":home});
+                ctx.write_out(status.to_string().as_bytes()).unwrap();
+            }
+        }),
+    );
+}
+
+/// Puts `account` at `percent` as read two minutes ago: older than the reading interval, so that
+/// a press asks again, and young enough to count as current.
+fn read_two_minutes_ago(core: &Core, account: &Account, percent: u8, reset: i64) {
+    account.reading_at(core, percent, reset, now() - 120_000);
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    let row = store.lock().unwrap().account(&account.id).unwrap().unwrap();
+    assert!(service.own_answer(row.account.limits.as_ref()).is_some());
+}
+
+/// Brings the moved session to the limit prompt of its account, the one state a person's move is
+/// admitted in. adehq does not move by itself from here on, so the press is the next move.
+async fn stands_at_limit(
+    core: &Core,
+    pair: &Pair,
+    peer: &mut Client,
+    terminal: &Value,
+    launch: &Launch,
+    reset: i64,
+) {
+    let accounts = [(&pair.first, None), (&pair.second, None)];
+    plan(core, &pair.project, &accounts, &[], false);
+    let failure = json!({"hook_event_name":"StopFailure", "error":"rate_limit",
+        "session_id":launch.session});
+    hook(peer, terminal, "StopFailure", failure).await;
+    wait("the rate-limit failure", || {
+        (adapter(core, terminal)?["binding"]["state"] == "at_limit").then_some(())
+    })
+    .await;
+    // Without a prompt id the line is no new answer: the account's reading keeps its room, and no
+    // gate ends the session before the press.
+    let window = json!({"used_percentage":100, "resets_at":reset / 1000});
+    let payload = json!({"session_id":launch.session, "rate_limits":{"five_hour":window}});
+    peer.send(&json!({"t":"ntf","op":"adapter.report","args":{
+        "terminal_id":terminal["id"], "generation":terminal["generation"],
+        "source":"claude_statusline", "event":null, "payload":payload,
+        "truncated":false, "payload_bytes":payload.to_string().len()
+    }}))
+    .await;
+    wait("the window at its limit", || {
+        (adapter(core, terminal)?["binding"]["limit"]["kind"] == "usage_limit").then_some(())
+    })
+    .await;
+    idle(core, peer, terminal, launch).await;
+}
+
+/// The person's move to the account that the role left is refused, and says what came of asking.
+async fn refused_as_left(owner: &mut Client, terminal: &Value, to: &Account, asked: &str) {
+    let args = json!({"terminal_id":terminal["id"], "expect_generation":terminal["generation"],
+        "to_account_id":to.id});
+    let refused = owner.mutation("account.move", args, Uuid::now_v7()).await;
+    let skipped = &refused["error"]["details"]["skipped"];
+    assert_eq!(skipped["reason"], "left_on_limit", "{refused}");
+    assert_eq!(skipped["asked"], asked, "{refused}");
+    assert!(skipped["until"].is_string(), "{refused}");
+}
+
+/// Room that was read before the role left says nothing of an early reset, also where it was read
+/// within the reading interval of the press: the move by hand is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hand_move_does_not_go_by_room_that_was_read_before_the_leave() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let reset = now() + 3_600_000;
+    let before = now();
+    let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    let current = json!({"id":first["terminal"]["id"], "generation":2});
+    stands_at_limit(&core, &pair, &mut peer, &current, &second, reset).await;
+    answers_about(&core, &pair.first.home, None);
+    pair.first.reading_at(&core, 50, reset, before);
+    refused_as_left(&mut owner, &current, &pair.first, "no_answer").await;
+}
+
+/// Room that was read after the leave, but not for this press: with the account silent at the
+/// press, the move by hand is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hand_move_does_not_go_by_room_that_the_press_did_not_get() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let reset = now() + 3_600_000;
+    let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    let current = json!({"id":first["terminal"]["id"], "generation":2});
+    stands_at_limit(&core, &pair, &mut peer, &current, &second, reset).await;
+    answers_about(&core, &pair.first.home, None);
+    left_ago(&core, &pair.first, 3 * 60_000);
+    read_two_minutes_ago(&core, &pair.first, 50, reset);
+    refused_as_left(&mut owner, &current, &pair.first, "no_answer").await;
+}
+
+/// The account answers the press in full and shows no room: the refusal says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hand_move_to_an_account_that_still_shows_no_room_says_that_it_was_checked() {
+    let core = Core::start_with_claude_managed_settings(SAFE_CLAUDE_MANAGED_SETTINGS);
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let reset = now() + 3_600_000;
+    let (first, second, mut peer) = move_at_gate(&core, &mut owner, &pair, reset).await;
+    let current = json!({"id":first["terminal"]["id"], "generation":2});
+    stands_at_limit(&core, &pair, &mut peer, &current, &second, reset).await;
+    answers_about(&core, &pair.first.home, Some((100, reset)));
+    // What is kept shows room, so only the answer to the press can say that there is none.
+    read_two_minutes_ago(&core, &pair.first, 50, reset);
+    refused_as_left(&mut owner, &current, &pair.first, "no_room").await;
 }
 
 fn pending_failback(core: &Core, started: &Value) -> bool {

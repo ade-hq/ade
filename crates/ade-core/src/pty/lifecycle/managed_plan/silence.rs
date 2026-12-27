@@ -81,6 +81,7 @@ pub(in crate::pty::lifecycle) fn mark(
             account_id,
             reason: MoveSkipReason::ReadingUnknown,
             until: next.map(timestamp),
+            asked: None,
             unanswered: Some(UnansweredSignIn {
                 client: row.account.client,
                 since: timestamp(first),

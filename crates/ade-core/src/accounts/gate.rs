@@ -807,6 +807,21 @@ pub(crate) fn start_blockers(
         .collect())
 }
 
+/// The lowest share of the account that the project may use, where one is set.
+pub(crate) fn share_percent(
+    store: &Store,
+    row: &AccountRecord,
+    project: Option<&str>,
+    at: i64,
+    fresh_ms: i64,
+) -> std::result::Result<Option<u8>, StoreError> {
+    Ok(checks(store, row, project, at, fresh_ms)?
+        .into_iter()
+        .filter(|check| matches!(check.kind, GateKind::ProjectShare | GateKind::FiveHourShare))
+        .map(|check| check.limit)
+        .min())
+}
+
 impl Service {
     /// Whether the vendor has said nothing yet of the account's limits, so that not knowing them
     /// does not hold a start that somebody asked for in a project on all accounts (accounts.md 3.4).
