@@ -634,6 +634,8 @@ type TeamChange =
 type TeamProbe = (change: TeamChange) => void;
 
 export type ControlSetup = {
+  /** The core accepts an account-bound agent in terminal.create. */
+  terminalAgentLaunch?: boolean;
   unreadWait?: "unread_wait" | "unread_wait_routing";
   branchPicker?: {
     offered?: boolean;
@@ -1117,6 +1119,7 @@ function controlBridge(setup: BridgeSetup) {
   const features = [
     "agents",
     "accounts",
+    ...(setup.terminalAgentLaunch ? ["terminal_agent_launch"] : []),
     ...(setup.unreadWait ? ["unread_wait"] : []),
     ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),
