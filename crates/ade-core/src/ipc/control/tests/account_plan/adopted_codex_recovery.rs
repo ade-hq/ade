@@ -11,7 +11,7 @@ enum Rollout {
     LinkedFile,
     LinkedDirectory,
     FreshSuccessor,
-    MeteredSuccessor,
+    MeteredSuccessor { wait_for_reset: bool },
     BrokenHandover,
     TargetHome,
     WithoutContext,
@@ -71,7 +71,18 @@ async fn a_refused_adopted_resume_hands_over_once_and_keeps_the_old_conversation
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_adopted_resume_tells_why_its_metered_successor_cannot_start() {
-    reboot(Rollout::MeteredSuccessor).await;
+    reboot(Rollout::MeteredSuccessor {
+        wait_for_reset: false,
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_adopted_resume_waits_for_a_free_reset_with_a_metered_successor() {
+    reboot(Rollout::MeteredSuccessor {
+        wait_for_reset: true,
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -162,7 +173,7 @@ async fn reboot(rollout: Rollout) {
     let fallback = matches!(
         rollout,
         Rollout::FreshSuccessor
-            | Rollout::MeteredSuccessor
+            | Rollout::MeteredSuccessor { .. }
             | Rollout::BrokenHandover
             | Rollout::TargetHome
             | Rollout::WithoutContext
@@ -206,7 +217,12 @@ async fn reboot(rollout: Rollout) {
     account.catalogue(&["gpt-6.2-sol"]);
     account.reading(&core, 20, now() + FIVE_HOURS);
     plan(&core, &project, &[(&account, None)], &[], true);
-    if matches!(rollout, Rollout::MeteredSuccessor) {
+    if matches!(
+        rollout,
+        Rollout::MeteredSuccessor {
+            wait_for_reset: false
+        }
+    ) {
         let pm = owner
             .mutation(
                 "agent.start",
@@ -268,7 +284,7 @@ async fn reboot(rollout: Rollout) {
         Rollout::Unindexed
         | Rollout::OtherIndexedProvider
         | Rollout::FreshSuccessor
-        | Rollout::MeteredSuccessor
+        | Rollout::MeteredSuccessor { .. }
         | Rollout::BrokenHandover
         | Rollout::TargetHome
         | Rollout::WithoutContext
@@ -290,7 +306,7 @@ async fn reboot(rollout: Rollout) {
                 rollout,
                 Rollout::OtherIndexedProvider
                     | Rollout::FreshSuccessor
-                    | Rollout::MeteredSuccessor
+                    | Rollout::MeteredSuccessor { .. }
                     | Rollout::BrokenHandover
                     | Rollout::TargetHome
                     | Rollout::WithoutContext
@@ -336,6 +352,39 @@ async fn reboot(rollout: Rollout) {
             ade_platform::fixture_fs::link_directory(&target, &sessions).unwrap();
         }
     }
+    let role_id = started["role"]["id"].as_str().unwrap();
+    let left = if matches!(
+        rollout,
+        Rollout::MeteredSuccessor {
+            wait_for_reset: true
+        }
+    ) {
+        let left =
+            Account::register(&core, &mut owner, "left", AccountClient::ClaudeCode, false).await;
+        let checked = owner
+            .req("account.check_sign_in", json!({"account_id":left.id}))
+            .await;
+        assert_eq!(ok(&checked)["account"]["sign_in"]["state"], "signed_in");
+        let reset = now() + FIVE_HOURS;
+        left.reading(&core, 100, reset);
+        // The old generation already left this subscription at its announced limit.
+        core.service()
+            .store_handle()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .apply(&[crate::store::Change::PutDeparture(
+                crate::store::Departure {
+                    role_key: role_id,
+                    account_id: &left.id,
+                    until: Some(reset),
+                },
+            )])
+            .unwrap();
+        Some((left, reset))
+    } else {
+        None
+    };
     let other = if fallback {
         let other = if matches!(rollout, Rollout::TargetHome) {
             Account::register(&core, &mut owner, "alternate", AccountClient::Codex, false).await
@@ -344,7 +393,7 @@ async fn reboot(rollout: Rollout) {
         };
         other.catalogue(&["gpt-6.2-sol"]);
         other.reading(&core, 20, now() + FIVE_HOURS);
-        if matches!(rollout, Rollout::MeteredSuccessor) {
+        if matches!(rollout, Rollout::MeteredSuccessor { .. }) {
             ok(&owner
                 .req(
                     "account.update",
@@ -354,13 +403,11 @@ async fn reboot(rollout: Rollout) {
                 )
                 .await);
         }
-        plan(
-            &core,
-            &project,
-            &[(&account, None), (&other, None)],
-            &[],
-            true,
-        );
+        let mut allowed = vec![(&account, None), (&other, None)];
+        if let Some((left, _)) = &left {
+            allowed.push((left, None));
+        }
+        plan(&core, &project, &allowed, &[], true);
         Some(other)
     } else {
         None
@@ -389,7 +436,33 @@ async fn reboot(rollout: Rollout) {
     let mut owner = core.owner().await;
 
     if let Some(other) = other {
-        let role_id = started["role"]["id"].as_str().unwrap();
+        if let Some((left, reset)) = left {
+            let store = core.service().store_handle().unwrap();
+            let episode = wait("a decision on the refused resume", || {
+                let episode = store
+                    .lock()
+                    .unwrap()
+                    .episode_of(role_id, generation)
+                    .unwrap()?;
+                (episode.wait_reason.is_some() || episode.closed_at.is_some()).then_some(episode)
+            })
+            .await;
+            assert_eq!(
+                episode.state,
+                crate::store::EpisodeState::Waiting,
+                "a metered successor must leave the recovery waiting for the free account's reset: {episode:?}"
+            );
+            assert_eq!(episode.wait_reason.as_deref(), Some("limit"));
+            assert_eq!(episode.wait_due_at, Some(reset));
+            assert_eq!(episode.account_id.as_deref(), Some(left.id.as_str()));
+            assert_eq!(episode.attempts, 0);
+            assert!(
+                launches.try_recv().is_err(),
+                "the metered Codex successor must not start"
+            );
+            assert_no_launch(&core);
+            return;
+        }
         if let Some((second, second_session)) = second {
             let service = core.service();
             let roles = [started, &second];
@@ -477,9 +550,12 @@ async fn reboot(rollout: Rollout) {
             assert!(launches.try_recv().is_err());
             return;
         }
-        if matches!(rollout, Rollout::MeteredSuccessor | Rollout::BrokenHandover) {
+        if matches!(
+            rollout,
+            Rollout::MeteredSuccessor { .. } | Rollout::BrokenHandover
+        ) {
             let last = wait_recovery(&mut owner, &project, started, "failed").await;
-            let expected = if matches!(rollout, Rollout::MeteredSuccessor) {
+            let expected = if matches!(rollout, Rollout::MeteredSuccessor { .. }) {
                 "successor_charges"
             } else {
                 "billing_route"
@@ -508,7 +584,7 @@ async fn reboot(rollout: Rollout) {
                 launches.try_recv().is_err(),
                 "a refused replacement was launched"
             );
-            if matches!(rollout, Rollout::MeteredSuccessor) {
+            if matches!(rollout, Rollout::MeteredSuccessor { .. }) {
                 assert_eq!(
                     last["successor_charges"]["possible"]["names"],
                     json!(["alternate"])
@@ -603,6 +679,12 @@ async fn reboot(rollout: Rollout) {
         let first =
             first_message(&started_on_other).expect("the first message names what happened");
         assert!(first.contains(expected), "{first}");
+        if !with_context {
+            assert!(
+                first.contains("the state of this worktree, and messages for the role."),
+                "{first}"
+            );
+        }
         assert!(!first.contains("resumed its session"), "{first}");
         write_codex_rollout(&other, &started_on_other);
         report_codex(
