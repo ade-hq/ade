@@ -42,10 +42,11 @@ import type {
   Common_Terminal,
 } from "../ipc/wire.generated";
 import { Dropdown, type DropdownOption } from "../shell/Dropdown";
-import { createPress } from "../shell/press";
+import { createPress, requireFreshEnter } from "../shell/press";
 import { strings } from "../strings";
 import { usePlanRead } from "../accounts/AccountPlanStatus";
 import {
+  accountCostHint,
   accountName,
   changedAccount,
   clientAtLimit,
@@ -110,6 +111,7 @@ export type HandoverSubmit = {
   refusal?: unknown;
   resolution?: ShownResolution;
   accountLine?: string;
+  accountCost?: string;
   /** «Остановить и применить сейчас» on a working agent: ask first. */
   interrupts: boolean;
 };
@@ -899,12 +901,18 @@ export function HandoverPanel(props: {
             ...wait,
             ...expectation,
           };
+    const accountId = args.account_id ?? args.expect_account_id;
+    const accountCost = local()
+      ? undefined
+      : (legacyWords()?.cost ??
+        accountCostHint(accounts().find((entry) => entry.id === accountId)));
     props.onSubmit({
       args,
       pack: fresh(),
       interrupts: running() && chosenWhen() === "now",
       resolution,
       accountLine: legacyWords()?.line,
+      accountCost,
       refusal:
         !local() && picked() === undefined
           ? refusedBeforePress(launch.preview(), agent().role_id)
@@ -979,7 +987,10 @@ export function HandoverPanel(props: {
     <form
       class="core-form role-tab-settings handover-panel"
       aria-labelledby={ids.title}
-      ref={(element) => props.ref?.(element)}
+      ref={(element) => {
+        props.ref?.(element);
+        requireFreshEnter(element);
+      }}
       onPointerDown={press.begin}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.defaultPrevented) return;

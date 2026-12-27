@@ -6,6 +6,7 @@ use crate::ipc::control::tests::account_plan::holds::{hold, lift};
 mod asked;
 mod status_line;
 mod unnamed_token;
+mod vendor_window;
 
 /// The ways in which an account cannot be asked: an organisation's settings in its folder, on every
 /// system, and Windows itself.

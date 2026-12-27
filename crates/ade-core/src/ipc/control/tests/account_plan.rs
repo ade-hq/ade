@@ -282,6 +282,9 @@ const SAYS_NOTHING: &str = "codex-says-nothing";
 /// In the account's folder: this Codex ends before it says anything about its limits.
 const TELLS_NO_LIMITS: &str = "codex-tells-no-limits";
 
+/// An override for the stand-in's answer to account/rateLimits/read.
+const CODEX_LIMIT_ANSWER: &str = "codex-limit-answer.json";
+
 /// In the account's folder: who this Codex says is signed in, instead of ChatGPT.
 const SIGNED_IN_WITH: &str = "codex-signed-in-with";
 
@@ -341,9 +344,14 @@ fn fake_codex_with(
                     "account/read" => codex_account(&ctx),
                     "account/rateLimits/read" if ctx.environment().get(OsStr::new("CODEX_HOME"))
                         .is_some_and(|home| Path::new(home).join(TELLS_NO_LIMITS).exists()) => return,
-                    "account/rateLimits/read" => json!({"rateLimits":{"limitId":"codex","primary":{
-                        "usedPercent":20,"windowDurationMins":300,"resetsAt":now()/1000+3600,
-                    }}}),
+                    "account/rateLimits/read" => ctx.environment().get(OsStr::new("CODEX_HOME"))
+                        .and_then(|home| fs::read(Path::new(home).join(CODEX_LIMIT_ANSWER)).ok())
+                        .map_or_else(
+                            || json!({"rateLimits":{"limitId":"codex","primary":{
+                                "usedPercent":20,"windowDurationMins":300,"resetsAt":now()/1000+3600,
+                            }}}),
+                            |answer| serde_json::from_slice(&answer).unwrap(),
+                        ),
                     "config/read" => match codex_settings(&ctx) {
                         Some(settings) => settings,
                         None => return,
