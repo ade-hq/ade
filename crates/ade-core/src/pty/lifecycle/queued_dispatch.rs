@@ -152,7 +152,7 @@ impl Manager {
         shared: &SharedStore,
         entry: &QueuedDispatch,
     ) -> Result<()> {
-        let (project_id, managed) = {
+        let (project_id, key, managed) = {
             let store = shared.lock().expect("store poisoned");
             let role = roles::live_role(&store, &entry.view.target_role_id)?;
             let row = roles::role_terminal(&store, &role)?;
@@ -173,13 +173,16 @@ impl Manager {
             }
             let managed = role.client == crate::wire::agents::AccountClient::ClaudeCode
                 && crate::pty::managed::inherited_mode(&store, &row.id, row.generation)?;
-            (role.project_id, managed)
+            (role.project_id, role.key, managed)
         };
         if managed {
             crate::claude::managed_package::prepare(service)?;
         }
+        // As on every start: only the agent's own turn is kept while its client is asked.
         let operations = self.project_role_operations(&project_id);
-        let _order = operations.lock().expect("role operations poisoned");
+        let own_turn = self.role_turn(&project_id, &key);
+        let _own_turn = own_turn.lock().expect("role turn poisoned");
+        let order = operations.lock().expect("role operations poisoned");
         let turn = roles::repository_turn(service, shared, &project_id)?;
         let (task, checkout, caller, role, row, binding, location, project, account, stopping) = {
             let store = shared.lock().expect("store poisoned");
@@ -247,6 +250,12 @@ impl Manager {
         };
         let session = self.session(&row)?;
         super::moves::refuse_moving(&session)?;
+        let before = {
+            let store = shared.lock().expect("store poisoned");
+            roles::Basis::read(self, &store, &role, &row, &location, true)?
+        };
+        drop(turn);
+        drop(order);
         let args = TaskAssignArgs {
             task_id: entry.args.task_id.clone(),
             purpose: entry.args.purpose,
@@ -364,6 +373,24 @@ impl Manager {
         let proof = proof.as_deref();
         let approval = launch.approval_check(&receipt, proof, account, true, Some(brief), payer);
         launch.approval = Some(approval);
+        let _order = operations.lock().expect("role operations poisoned");
+        let turn = roles::repository_turn(service, shared, &project_id)?;
+        {
+            let store = shared.lock().expect("store poisoned");
+            let role = roles::live_role(&store, &entry.view.target_role_id)?;
+            let row = roles::role_terminal(&store, &role)?;
+            let location =
+                roles::role_location(service, &store, &project_id, &roles::role_cwd(&row))?;
+            let registered = role.removed_at.is_none();
+            let now = roles::Basis::read(self, &store, &role, &row, &location, registered)?;
+            match before.stands(&now) {
+                Ok(()) => {}
+                // The next pass takes the agent as it is then.
+                Err(cause) if roles::changed_while_asked(&cause) => return Ok(()),
+                Err(_) => return Err(chain::conflict("changed")),
+            }
+        }
+        super::moves::refuse_moving(&session)?;
         let _fence = session.lifecycle.lock().expect("PTY lifecycle poisoned");
         if entry.idle_input.is_some() {
             {

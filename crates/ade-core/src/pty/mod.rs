@@ -134,6 +134,8 @@ struct Session {
     move_cancelled: AtomicBool,
     /// Stops of the role that wait until its turn ends.
     pending_stops: std::sync::atomic::AtomicUsize,
+    /// How often somebody stopped or removed the role. A start that asks a client meanwhile compares.
+    stops: std::sync::atomic::AtomicU64,
     /// The generation that ends to make room for the next one, while that one is not stored yet, and
     /// whether its agent was at rest.
     replaced: Mutex<Option<(u64, bool)>>,
@@ -296,6 +298,10 @@ impl Running {
 }
 
 impl Session {
+    fn stops(&self) -> u64 {
+        self.stops.load(Ordering::Acquire)
+    }
+
     /// The id of the move that owns the tab now.
     fn moving(&self) -> Option<String> {
         self.moving.lock().expect("PTY move poisoned").clone()
@@ -1021,6 +1027,7 @@ impl Manager {
             moving: Mutex::new(None),
             move_cancelled: AtomicBool::new(false),
             pending_stops: Default::default(),
+            stops: Default::default(),
             replaced: Mutex::default(),
             wait_changed: self.wait_changed.clone(),
         })

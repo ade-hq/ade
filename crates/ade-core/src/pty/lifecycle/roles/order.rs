@@ -1,0 +1,117 @@
+//! Starts one after another (accounts.md 5.3). A client that is asked can stay silent for a long
+//! time, so a start asks it without the project's order and keeps only the turn of its own agent.
+//! With the order again it goes on only if what it had read still stands.
+use super::*;
+
+/// What the order keeps of an agent. What an agent at work changes all the time is not part of it: the
+/// numbers of its use, its unread mail and the state of its session, which every start checks itself.
+pub(in crate::pty::lifecycle) struct Basis {
+    role: AdapterRole,
+    session: Option<(AccountClient, Option<String>)>,
+    tab: (String, u64, Option<i64>),
+    place: (ade_platform::CanonicalPath, Option<String>),
+    choice: Option<(AccountClient, String)>,
+    client: Option<AccountClient>,
+    stops: u64,
+    registered: bool,
+}
+
+impl Basis {
+    pub(in crate::pty::lifecycle) fn read(
+        manager: &Manager,
+        store: &Store,
+        role: &AdapterRole,
+        row: &TerminalRecord,
+        location: &Location,
+        registered: bool,
+    ) -> Result<Self> {
+        let session = role.session.as_ref();
+        let session = session.map(|session| (session.client, session.id.clone()));
+        let role = AdapterRole {
+            session: None,
+            history: Vec::new(),
+            state: AdapterRoleState::NeverStarted,
+            usage: None,
+            unread_mail: false,
+            unread_mail_count: None,
+            updated_at: String::new(),
+            ..role.clone()
+        };
+        let known = row.generation != 0;
+        Ok(Self {
+            tab: (row.id.clone(), row.generation, row.closed_at),
+            place: (location.cwd.clone(), location.worktree.clone()),
+            choice: store.role_choice(&role.id).map_err(store_failure)?,
+            client: if known {
+                store.chosen_client(&row.id).map_err(store_failure)?
+            } else {
+                None
+            },
+            stops: if known {
+                manager.session(row)?.stops()
+            } else {
+                0
+            },
+            registered,
+            session,
+            role,
+        })
+    }
+
+    /// Whether the start may go on. A stop or a removal that came meanwhile wins over it.
+    pub(in crate::pty::lifecycle) fn stands(self, now: &Self) -> Result<()> {
+        if self.registered && !now.registered {
+            return Err(not_found("role", &self.role.id));
+        }
+        if self.stops != now.stops {
+            return Err(error(
+                ErrorCode::Interrupted,
+                "The agent was stopped before it started",
+                false,
+                json!({"phase": "checking"}),
+            ));
+        }
+        let mut before = self.role;
+        let mut tab = self.tab;
+        if !self.registered && !now.registered {
+            // Each reading makes a new agent anew.
+            before.id.clone_from(&now.role.id);
+            before.created_at.clone_from(&now.role.created_at);
+        }
+        if tab.1 == 0 && now.tab.1 == 0 {
+            // So is a tab that no process has had yet, also of a saved role.
+            tab.0.clone_from(&now.tab.0);
+        }
+        let same = before == now.role
+            && self.session == now.session
+            && tab == now.tab
+            && self.place == now.place
+            && self.choice == now.choice
+            && self.client == now.client;
+        if same { Ok(()) } else { Err(changed()) }
+    }
+}
+
+const CHANGED: &str = "changed_while_asked";
+
+fn changed() -> Failure {
+    error(
+        ErrorCode::Conflict,
+        "The agent changed while its client was asked",
+        true,
+        json!({"reason": CHANGED}),
+    )
+}
+
+/// Nothing was started: the start chooses again by what stands now.
+pub(in crate::pty::lifecycle) fn changed_while_asked(cause: &Failure) -> bool {
+    cause.code == ErrorCode::Conflict && cause.details.get("reason") == Some(&json!(CHANGED))
+}
+
+impl Manager {
+    /// The turn of one agent among its own starts. It is taken before the project's order, never
+    /// within it.
+    pub(in crate::pty::lifecycle) fn role_turn(&self, project: &str, key: &str) -> Arc<Mutex<()>> {
+        self.project_role_operations(&format!("{project}/{key}"))
+    }
+}
