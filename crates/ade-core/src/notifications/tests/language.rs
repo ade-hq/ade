@@ -1058,3 +1058,50 @@ fn a_silent_client_is_named_with_the_next_question_and_after_the_last_one() {
         assert_eq!(last(AccountClient::ClaudeCode, language), stays);
     }
 }
+
+/// Event: a stopped agent did not go to the only other account. Its client has named a key, or the
+/// installed Claude Code is too old or blocked. No name is at hand once the account is gone.
+#[test]
+fn an_account_that_waits_for_the_person_is_told_by_its_name() {
+    use super::super::stopped::NotMoved;
+    use crate::wire::accounts::ClientVersion;
+    let named = Some("Work");
+    for (why, english, russian) in [
+        (
+            NotMoved::Key(named),
+            "The agent did not move to the account “Work”: Claude Code runs on an API key there, \
+             and the key would pay. If that suits you, start the agent yourself.",
+            "Агент не перешёл на аккаунт «Work»: Claude Code там работает по ключу API, и платить \
+             будет ключ. Если это вам подходит, запустите агента сами.",
+        ),
+        (
+            NotMoved::Key(None),
+            "The agent did not move to another account: Claude Code runs on an API key there, and \
+             the key would pay. If that suits you, start the agent yourself.",
+            "Агент не перешёл на другой аккаунт: Claude Code там работает по ключу API, и платить \
+             будет ключ. Если это вам подходит, запустите агента сами.",
+        ),
+        (
+            NotMoved::Version(ClientVersion::TooOld, named),
+            "The agent did not move to the account “Work”: the installed version of Claude Code \
+             does not tell how much of its limit is left. Update Claude Code to 2.1.318 or later, \
+             and adehq will check this account by itself.",
+            "Агент не перешёл на аккаунт «Work»: установленная версия Claude Code не сообщает, \
+             сколько лимита на нём осталось. Обновите Claude Code до 2.1.318 или новее, и adehq \
+             проверит этот аккаунт сам.",
+        ),
+        (
+            NotMoved::Version(ClientVersion::Blocked, named),
+            "The agent did not move to the account “Work”: with the installed version of Claude \
+             Code adehq cannot tell how much of its limit is left. If you need it now, start the \
+             agent yourself. Once the next version is installed, adehq will check this account by \
+             itself.",
+            "Агент не перешёл на аккаунт «Work»: с установленной версией Claude Code adehq не может \
+             узнать, сколько лимита на нём осталось. Если нужно, запустите агента сами. После \
+             установки следующей версии Claude Code adehq проверит этот аккаунт сам.",
+        ),
+    ] {
+        assert_eq!(why.text(Language::English), english);
+        assert_eq!(why.text(Language::Russian), russian);
+    }
+}

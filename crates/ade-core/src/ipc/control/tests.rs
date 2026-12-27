@@ -199,11 +199,16 @@ impl Core {
         let claude = bin.join("claude");
         fs::write(&claude, "").unwrap();
         let (send, launches) = mpsc::channel();
+        let installed = bin.join("claude-version");
         machine.register_program(
             claude,
             Arc::new(move |ctx: ProcCtx, args| {
                 if args == ["--version"] {
-                    ctx.write_out(b"2.1.341 (Claude Code)\n").unwrap();
+                    // Another version than the usual one, where a case has installed it.
+                    let version = fs::read_to_string(&installed);
+                    let version = version.unwrap_or_else(|_| "2.1.341".into());
+                    ctx.write_out(format!("{version} (Claude Code)\n").as_bytes())
+                        .unwrap();
                     return;
                 }
                 if args == ["auth", "status"] {
@@ -225,6 +230,11 @@ impl Core {
                     }
                     let method = method.as_deref().unwrap_or("claude.ai");
                     if method == "silent" {
+                        return;
+                    }
+                    if method == "open" {
+                        // The client says nothing and stays until it is ended.
+                        while matches!(ctx.sleep(Duration::from_millis(10)), Ok(None)) {}
                         return;
                     }
                     let status = if method == "untold" {

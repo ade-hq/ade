@@ -40,6 +40,8 @@ struct State {
     /// The sign-in has run out, and its renewal takes longer than a status waits.
     ran_out: bool,
     lost: bool,
+    /// How long the introduced client takes for its answer. None: it answers at once.
+    answers_after: Option<Duration>,
     /// How long after the answer of the introduced client a status ends. None: at once.
     status_ends: Option<Duration>,
     /// What the introduced client still has to do once its input is closed: the rest of a renewal.
@@ -139,6 +141,10 @@ impl Claude {
         };
         let answers = matches!(way, Introduced::Stays | Introduced::LeavesEarly);
         if answers {
+            let late = self.state().answers_after;
+            if late.is_some_and(|late| !matches!(ctx.sleep(late), Ok(None))) {
+                return;
+            }
             self.state().answered = Some(Instant::now());
             claude_answers::introduced(ctx, &request);
         }
@@ -191,6 +197,7 @@ fn account() -> (Fixture, Arc<Claude>, String) {
         beside: 0,
         ran_out: false,
         lost: false,
+        answers_after: None,
         status_ends: None,
         saves: None,
         answered: None,
@@ -301,6 +308,27 @@ fn the_introduced_client_does_not_leave_before_a_slow_status() {
         ["introduced", "status", "status ended", "closed"]
     );
     assert!(stayed >= ends, "it was let go after {stayed:?}");
+}
+
+/// Event: the introduced client answers late, and the status beside it does not answer. A start that
+/// waits for the two waits no longer than for one question.
+#[test]
+fn a_late_introduction_and_a_silent_status_share_the_time_of_one_question() {
+    let (mut fx, claude, id) = account();
+    claude.stands(Introduced::Stays);
+    {
+        let mut state = claude.state();
+        state.answers_after = Some(Duration::from_secs(1));
+        state.status_ends = Some(Duration::from_secs(4));
+    }
+    let before = stored(&mut fx, &id);
+    let asked = Instant::now();
+    fx.read("account.check_sign_in", json!({"account_id": id}));
+    let took = asked.elapsed();
+    println!("the check took {took:?}: {:?}", claude.log());
+    assert_eq!(claude.log(), ["introduced", "status"]);
+    assert_eq!(stored(&mut fx, &id), before, "nobody has answered");
+    assert!(took < Duration::from_millis(2_100), "it took {took:?}");
 }
 
 /// Event: the core stops while it holds the introduced client. It closes the input at once instead of

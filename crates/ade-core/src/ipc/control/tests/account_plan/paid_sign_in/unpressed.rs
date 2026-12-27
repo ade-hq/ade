@@ -600,6 +600,183 @@ async fn no_session_begins_after_a_stop_where_a_token_pays_by_now() {
     }
 }
 
+/// Event: an agent on Codex comes to the limit of its account. The client of the other one names a key,
+/// or nobody knows of extra charges past its plan. Nobody goes there, and the tab says which it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_codex_agent_that_goes_nowhere_says_whether_a_key_or_extra_charges_are_in_the_way() {
+    let mut came = Vec::new();
+    for by_key in [true, false] {
+        let mut case = Case::new(AccountClient::Codex).await;
+        let role = case.working().await;
+        let both = [(&case.own, None), (&case.other, None)];
+        plan(&case.core, &case.project, &both, &[], true);
+        trust_hooks(&case.core, &case.other);
+        if by_key {
+            case.since_the_reading(&case.other, Now::Key);
+        } else {
+            let row = ("subscription", "unknown", Some("chatgpt"));
+            stands(&case.core, &case.other, row);
+        }
+        case.own.reading(&case.core, 100, now() + HOUR);
+        check_gates(&case.core, &case.project);
+        let skipped = "SELECT skipped FROM account_move_blocks
+                       WHERE terminal_id = ?1 AND cleared_at IS NULL";
+        let skipped: String = wait("the reason why nobody moved", || {
+            (case.core.db())
+                .query_row(skipped, [role.terminal()["id"].as_str()], |row| row.get(0))
+                .ok()
+        })
+        .await;
+        println!("a key {by_key}: {skipped}");
+        case.nobody_launched();
+        let skipped: Vec<Value> = serde_json::from_str(&skipped).unwrap();
+        let other = json!(case.other.id);
+        let other = skipped.iter().find(|skip| skip["account_id"] == other);
+        came.push(other.unwrap()["reason"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(came, ["billing_route_unknown", "metered"]);
+}
+
+/// Event: the same, and the other account is on a plan of an organisation, for which the service gives
+/// no numbers. A session on it has told some a minute ago, or nobody has. adehq begins the new session
+/// by itself, so it goes there only by numbers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_session_goes_to_an_organisations_plan_only_by_numbers_told_just_now() {
+    let mut came = Vec::new();
+    for told in [true, false] {
+        let mut case = Case::new(AccountClient::ClaudeCode).await;
+        pack_git(&case.core, true);
+        let role = case.working().await;
+        let both = [(&case.own, None), (&case.other, None)];
+        plan(&case.core, &case.project, &both, &[], true);
+        let folder = case.other.home.join("projects/team-fixture");
+        fs::create_dir_all(&folder).unwrap();
+        let history = folder.join(format!("{}.jsonl", role.launch.session));
+        fs::write(history, b"another history\n").unwrap();
+        case.since_the_reading(&case.other, Now::Plan);
+        on_a_plan_without_numbers(&case.core, &case.other, told);
+        *case.answer.lock().unwrap() = Some(ORGANISATION);
+        case.own.reading(&case.core, 100, now() + HOUR);
+        check_gates(&case.core, &case.project);
+        wait("the stop at the limit", || {
+            let ended = "SELECT end_reason FROM generations WHERE terminal_id = ?1 AND n = 1";
+            let terminal = [role.terminal()["id"].as_str()];
+            (case.core.db())
+                .query_row(ended, terminal, |row| row.get::<_, Option<String>>(0))
+                .unwrap()
+        })
+        .await;
+        // Time for the start that would follow the stop.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let began = terminal_generation(&case.core, role.terminal(), 2).is_some();
+        println!("told {told}, a new session began: {began}");
+        if began {
+            assert_home(&case.launched(), &case.other);
+        }
+        case.nobody_launched();
+        came.push((told, began));
+    }
+    assert_eq!(came, [(true, true), (false, false)]);
+}
+
+/// Event: the same plan without numbers on the lead's own account, and the lead starts another agent
+/// there. Somebody asked for that start, so it only needs to be known who pays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lead_starts_another_agent_on_an_organisations_plan_without_numbers() {
+    let mut came = Vec::new();
+    for now_stands in [Now::Plan, Now::Key] {
+        let (case, mut lead) = a_lead_on_its_own_account().await;
+        case.since_the_reading(&case.own, now_stands);
+        on_a_plan_without_numbers(&case.core, &case.own, false);
+        if now_stands == Now::Plan {
+            *case.answer.lock().unwrap() = Some(ORGANISATION);
+        }
+        let answer = starts_another(&mut lead, &case.project).await;
+        println!("{now_stands:?}: {answer}");
+        let starts = answer["error"].is_null();
+        if starts {
+            assert_home(&case.launched(), &case.own);
+        }
+        case.nobody_launched();
+        came.push((now_stands, starts));
+    }
+    assert_eq!(came, [(Now::Plan, true), (Now::Key, false)]);
+}
+
+/// Event: a lead starts another agent, and the client of every account hangs. Each is given its time.
+/// Once the time of the whole start is over no further one is asked, so that the lead has its answer
+/// before its own call ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_start_asks_no_further_account_once_its_time_is_over() {
+    // Two seconds for each question, and three and a third for the whole start.
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        "vendor_command_timeout_ms = 2000\n",
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let mut owner = core.owner().await;
+    let pair = Pair::claude(&core, &mut owner, false).await;
+    let claude = AccountClient::ClaudeCode;
+    let third = Account::register(&core, &mut owner, "third", claude, false).await;
+    let accounts = [&pair.first, &pair.second, &third];
+    let all = accounts.map(|account| (account, None));
+    plan(&core, &pair.project, &all, &[], false);
+    let (_, launch) = core
+        .launch(&mut owner, &pair.project, &pair.first.id, "lead", "lead")
+        .await;
+    let mut lead = core.capability(&launch).await.0;
+    for account in accounts {
+        account.reading_at(&core, 20, now() + HOUR, now() - MINUTE);
+        fs::write(account.home.join("remote-settings.json"), "{}").unwrap();
+        fs::write(account.home.join("auth-method"), "open").unwrap();
+    }
+    core.service().accounts.proofs.age(MINUTE);
+    let began = Instant::now();
+    let answer = starts_another(&mut lead, &pair.project).await;
+    let took = began.elapsed();
+    let asked = |account: &Account| {
+        fs::read(account.home.join("asked")).map_or(0, |questions| questions.len())
+    };
+    let asked = accounts.map(asked);
+    println!("{asked:?} questions in {took:?}: {answer}");
+    assert_eq!(asked.iter().filter(|asked| **asked > 0).count(), 2);
+    let error = &answer["error"];
+    assert_eq!(error["code"], "conflict", "{answer}");
+    assert_eq!(error["details"]["reason"], "sign_in_unanswered", "{answer}");
+    assert_eq!(error["retryable"], true, "{answer}");
+    assert_no_launch(&core);
+}
+
+/// Event: a person has chosen an account for the agent, and since then its client names a key, or
+/// nobody knows of extra charges past its plan. The form and the refusal of an agent's press say
+/// which of the two it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chosen_account_is_refused_with_the_word_for_a_key_or_for_extra_charges() {
+    for (row, word) in [
+        (
+            ("subscription", "none", Some("api_key")),
+            "billing_unverified",
+        ),
+        (("subscription", "unknown", Some("claude.ai")), "metered"),
+    ] {
+        let (case, mut lead, role) = Case::with_an_agent(AccountClient::ClaudeCode).await;
+        let both = [(&case.own, None), (&case.other, None)];
+        plan(&case.core, &case.project, &both, &[], false);
+        super::super::choice::choose(&case.core, &role.started["role"]["id"], &case.other);
+        stands(&case.core, &case.other, row);
+        let shown = role.preview(&case.core, &case.project, "new").await;
+        println!("{word}: {shown}");
+        let choice = &shown["choice"];
+        assert_eq!(choice["account_id"], json!(case.other.id), "{shown}");
+        assert_eq!(choice["reason"], word, "{shown}");
+        let refused = role.relaunch(&mut lead, 1, json!({})).await;
+        println!("{word}: {refused}");
+        let details = &refused["error"]["details"];
+        assert_eq!(details["reason"], word, "{refused}");
+        case.nobody_launched();
+    }
+}
+
 /// Event: the computer restarts, and the agent's own account has the token of the person's
 /// subscription. The agent comes back there by itself, as by the plan's own sign-in, where the client
 /// names the token now. Where it names a key, or gives no answer, the stored token starts nobody, and
