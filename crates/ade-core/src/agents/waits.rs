@@ -171,13 +171,10 @@ pub(crate) fn read_with_mail(
     {
         wait = None;
     }
-    if matches!(
-        &wait,
-        Some(Waits {
-            reason: WaitReason::Permission | WaitReason::Question | WaitReason::HooksQuestion,
-            ..
-        })
-    ) || moves.running
+    if moves.running
+        || wait
+            .as_ref()
+            .is_some_and(|wait| wait.reason != WaitReason::Limit)
     {
         return Ok(wait.map(Reading::from));
     }

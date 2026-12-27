@@ -4137,7 +4137,6 @@ fn plan_launch(
     }
     let mut held_dispatch_for_reset = false;
     let mut released_undated_resume = false;
-    let mut pressed_at_undated_limit = false;
     let mail_prompt = if let (Some(output), Some(binding)) = (mail_prompt, options.resume) {
         let handle = service.store_handle().ok_or_else(internal)?;
         let mut store = handle.lock().expect("store poisoned");
@@ -4153,7 +4152,6 @@ fn plan_launch(
             && let Some(record) = store.account(&account.account_id).map_err(store_failure)?
         {
             if record.reads_undated_limits() {
-                pressed_at_undated_limit = true;
                 let since = stopped.since;
                 drop(store);
                 // The reader coalesces recent questions since the stop. Judge what it saved.
@@ -4259,7 +4257,7 @@ fn plan_launch(
     .map_err(|cause| not_launched(role.client, &cause))?;
     plan.generation.released_undated_resume = released_undated_resume;
     plan.generation.pressed_with_held_dispatch =
-        pressed_at_undated_limit && held_dispatch_for_reset;
+        options.gates == Gates::Pressed && held_dispatch_for_reset;
     if options.resume.is_some() && scenario.is_none() && codex_rights::asked_for(&role) {
         let rights = match options.codex_rights {
             Some(rights) => rights.clone(),

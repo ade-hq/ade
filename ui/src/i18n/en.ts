@@ -2888,8 +2888,10 @@ export const en = {
         `The ${program} limit is used up and its reset time is unknown. Letters are waiting. You can start the agent yourself.`,
       tab: (program: string) =>
         `It is unknown when the ${program} limit resets. Letters are waiting.`,
-      sender: (program: string) =>
-        `The letter is waiting: the agent is at its ${program} limit and the reset time is unknown.`,
+      sender: (program: string, reset?: string | null) =>
+        reset
+          ? `The letter is waiting: the agent is at its ${program} limit. It resets ${at(reset)}.`
+          : `The letter is waiting: the agent is at its ${program} limit and the reset time is unknown.`,
     },
     kinds: {
       proposals: "Proposals",
