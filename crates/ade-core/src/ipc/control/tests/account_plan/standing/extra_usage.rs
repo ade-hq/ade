@@ -193,13 +193,111 @@ async fn a_claude_switch_that_turns_on_after_admission_stops_the_spawn() {
         admitted.then_some(())
     })
     .await;
-    extra_usage_for(&vendor, &mut owner, &pair.second, true).await;
+    let before = vendor.asked_of(&pair.second);
+    vendor
+        .extra_usage
+        .lock()
+        .unwrap()
+        .insert(pair.second.home.clone(), true);
+    // The admitted generation is already counted as live. Read beside it while spawn is held.
+    let service = core.service();
+    let id = pair.second.id.clone();
+    tokio::task::spawn_blocking(move || service.read_limits_for_start(&id).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(vendor.asked_of(&pair.second), before + 1);
+    assert_eq!(notices(&core, &pair.second), 1);
     release.send(()).unwrap();
     gate.await.unwrap();
     let refused = start.await.unwrap();
     assert_eq!(refused["ok"], false, "{refused}");
     assert_no_launch(&core);
     assert_eq!(notices(&core, &pair.second), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn confirming_a_replacement_back_to_the_plan_renews_its_expired_answer() {
+    if !has_a_probe() {
+        return;
+    }
+    const FRESH_MS: i64 = 3_000;
+    let core = Core::start_fixture(
+        FakeContainment::Cgroup,
+        &format!("reading_min_interval_ms = 1\nlimit_fresh_ms = {FRESH_MS}\n"),
+        Some(SAFE_CLAUDE_MANAGED_SETTINGS),
+    );
+    let (core, vendor, mut owner, pair) = with_pair(core).await;
+    pack_git(&core, true);
+    vendor.updated.store(true, Ordering::SeqCst);
+    let (started, launch) = core
+        .launch(
+            &mut owner,
+            &pair.project,
+            &pair.first.id,
+            "worker",
+            "worker",
+        )
+        .await;
+    let terminal = &started["terminal"];
+    let mut peer = verified_claude(&core, terminal, &launch, false).await;
+    idle(&core, &mut peer, terminal, &launch).await;
+    pair.first.reading(&core, 100, now() + HOUR);
+    extra_usage_for(&vendor, &mut owner, &pair.second, false).await;
+    let response = owner
+        .mutation(
+            "agent.relaunch",
+            json!({
+                "role_id":started["role"]["id"], "expect_generation":1,
+                "by_plan":true, "session":"new", "expect_account_id":pair.second.id,
+                "handover":{"note":"skip", "confirm":true},
+            }),
+            Uuid::now_v7(),
+        )
+        .await;
+    let handover = &ok(&response)["handover"];
+    assert_eq!(handover["phase"], "confirming", "{response}");
+    assert_eq!(handover["to"]["account_id"], pair.second.id, "{response}");
+    let service = core.service();
+    let checked = service
+        .store_handle()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .account(&pair.second.id)
+        .unwrap()
+        .unwrap()
+        .charges
+        .evidence
+        .program
+        .unwrap()
+        .at;
+    wait("the replacement's answer has expired", || {
+        (now() > checked + FRESH_MS).then_some(())
+    })
+    .await;
+    assert!(terminal_generation(&core, terminal, 1).is_some());
+    assert_no_launch(&core);
+    let before = vendor.asked_of(&pair.second);
+
+    let confirm = json!({
+        "role_id":started["role"]["id"], "handover_id":handover["id"],
+        "action":"start", "pack_sha256":handover["pack_sha256"],
+    });
+    let confirmation = tokio::spawn(async move {
+        owner
+            .mutation("agent.handover_confirm", confirm, Uuid::now_v7())
+            .await
+    });
+    wait("confirmation asks the account it showed", || {
+        (vendor.asked_of(&pair.second) > before || confirmation.is_finished()).then_some(())
+    })
+    .await;
+    assert_eq!(vendor.asked_of(&pair.second), before + 1);
+    let replacement = last_launch(&core);
+    assert_home(&replacement, &pair.second);
+    let current = json!({"id":terminal["id"], "generation":2});
+    let _proof = verified_claude(&core, &current, &replacement, false).await;
+    ok(&confirmation.await.unwrap());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
