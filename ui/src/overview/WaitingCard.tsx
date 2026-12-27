@@ -28,7 +28,7 @@ import type { TeamSession } from "../team/session";
 import { AnswerForm } from "../team/TaskParts";
 import { KeyText } from "../team/parts";
 import { questionOf } from "../team/task-wire";
-import { moveBlockedText } from "../core/moves";
+import { cutTurnRefusalReset, moveBlockedText } from "../core/moves";
 import { agentWait, waitSentence } from "../waiting/agent-wait";
 import { noAnswer, saysHowLong } from "../waiting/raised";
 import { RowText, keepFocus, unreadAction } from "../waiting/WaitingRows";
@@ -289,7 +289,11 @@ export function WaitingCard(props: {
                   <li>
                     <button
                       type="button"
-                      class="ov-row ov-waiting-row"
+                      class={
+                        cutTurnRefusalReset(terminal)
+                          ? "ov-row ov-waiting-row ov-agent-wait"
+                          : "ov-row ov-waiting-row"
+                      }
                       onClick={() => props.onTerminal?.(terminal.id)}
                     >
                       <QuestionIcon />

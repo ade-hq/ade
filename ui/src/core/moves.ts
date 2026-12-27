@@ -417,9 +417,22 @@ function blockedText(
   return overloadEnded(terminal) ? text.moveStartAgain(title) : nowhere();
 }
 
+export function cutTurnRefusalReset(terminal: Common_Terminal) {
+  const signal = terminal.account_move_blocked?.evidence?.signal;
+  if (
+    signal === "claude_cut_turn_handover" ||
+    signal === "claude_cut_turn_codex_failed" ||
+    signal === "claude_cut_turn_antigravity_failed"
+  ) {
+    return (
+      terminal.agent?.limit?.resets_at ?? terminal.agent?.gate_stop?.resets_at
+    );
+  }
+}
+
 /** The same with what stopped the agent, for a place that has no other line on it. */
 export function moveBlockedText(terminal: Common_Terminal): string {
-  const { title, agent, account_move_blocked: block } = terminal;
+  const { title, account_move_blocked: block } = terminal;
   const signal = block?.evidence?.signal;
   const program =
     signal === "claude_cut_turn_codex_failed"
@@ -427,8 +440,8 @@ export function moveBlockedText(terminal: Common_Terminal): string {
       : signal === "claude_cut_turn_antigravity_failed"
         ? strings.accounts.clients.antigravity
         : undefined;
-  const reset = agent?.limit?.resets_at ?? agent?.gate_stop?.resets_at;
-  if (block && reset && (program || signal === "claude_cut_turn_handover")) {
+  const reset = cutTurnRefusalReset(terminal);
+  if (block && reset) {
     const reason = block.skipped[0]?.reason;
     const skip = (reason && moveSkipText(reason)) || text.moveNowhere;
     const namesProgram = Object.values(strings.accounts.clients).some((name) =>

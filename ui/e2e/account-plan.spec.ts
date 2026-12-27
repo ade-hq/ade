@@ -451,24 +451,28 @@ async function open(
     role_id: reviewer.id,
     state: "ended" as const,
   };
-  const observed: Read["limits"] = [
-    {
-      account_id: active.id,
-      gates: [
+  const current = reset ? claude : active;
+  const currentAccount = { account_id: current.id, client: current.client };
+  const observed: Read["limits"] = reset
+    ? []
+    : [
         {
-          kind: "project_share",
-          limit_percent: 30,
-          gate: {
-            state: "under",
-            percent: 24,
-            window: "seven_day",
-            resets_at: null,
-          },
-          vendor_percent: 61,
+          account_id: active.id,
+          gates: [
+            {
+              kind: "project_share",
+              limit_percent: 30,
+              gate: {
+                state: "under",
+                percent: 24,
+                window: "seven_day",
+                resets_at: null,
+              },
+              vendor_percent: 61,
+            },
+          ],
         },
-      ],
-    },
-  ];
+      ];
   await addCoreBridge<Setup>(page, bridge, {
     language,
     project: teamProject,
@@ -522,13 +526,15 @@ async function open(
       limits: observed,
     },
     previewWithoutNext: {
-      active: { account_id: active.id, client: active.client },
-      next: {
-        account_id: claude.id,
-        client: claude.client,
-        model: "claude-opus-4-8",
-        transition: "handover",
-      },
+      active: currentAccount,
+      next: reset
+        ? null
+        : {
+            account_id: claude.id,
+            client: claude.client,
+            model: "claude-opus-4-8",
+            transition: "handover",
+          },
       reason: null,
       retry_at: null,
       limits: observed,
@@ -537,29 +543,32 @@ async function open(
       outcome: null,
     },
     preview: {
-      active: { account_id: active.id, client: active.client },
-      next: options.heldUntil
-        ? null
-        : {
-            account_id: next.id,
-            client: next.client,
-            model: "gpt-5.6",
-            transition: "resume",
-          },
+      active: currentAccount,
+      next:
+        reset || options.heldUntil
+          ? null
+          : {
+              account_id: next.id,
+              client: next.client,
+              model: "gpt-5.6",
+              transition: "resume",
+            },
       reason: options.heldUntil ? "account_held" : null,
       retry_at: options.heldUntil ?? null,
       limits: observed,
       auto_move: true,
       skipped: [],
-      outcome: {
-        id: "01a254bc-f780-7004-8004-5eed00000040",
-        from_account_id: next.id,
-        to_account_id: active.id,
-        transition: "resume",
-        done: true,
-        share_percent: 30,
-        failure: null,
-      },
+      outcome: reset
+        ? null
+        : {
+            id: "01a254bc-f780-7004-8004-5eed00000040",
+            from_account_id: next.id,
+            to_account_id: active.id,
+            transition: "resume",
+            done: true,
+            share_percent: 30,
+            failure: null,
+          },
     },
   });
   await page.goto(path);
@@ -1210,6 +1219,36 @@ for (const language of ["ru", "en"] as const)
       await expect(waiting).toBeVisible();
       await waiting.scrollIntoViewIfNeeded();
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      const layout = await waiting.evaluate((element) => {
+        const box = element.getBoundingClientRect();
+        const range = new Range();
+        range.selectNodeContents(element);
+        const lines = [...range.getClientRects()].filter(
+          ({ width }) => width > 0,
+        );
+        const fits =
+          lines.length > 0 &&
+          lines.every(
+            (line) =>
+              line.left >= box.left - 1 &&
+              line.right <= box.right + 1 &&
+              line.top >= box.top - 1 &&
+              line.bottom <= box.bottom + 1,
+          );
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        while (walker.nextNode()) {
+          const text = walker.currentNode;
+          for (const word of (text.textContent ?? "").matchAll(/\p{L}+/gu)) {
+            range.setStart(text, word.index);
+            range.setEnd(text, word.index + word[0].length);
+            if (range.getClientRects().length > 1) {
+              return { fits, splitWord: word[0] };
+            }
+          }
+        }
+        return { fits, splitWord: null };
+      });
+      expect(layout).toEqual({ fits: true, splitWord: null });
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);
