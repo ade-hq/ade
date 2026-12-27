@@ -131,6 +131,7 @@ fn atomic_write(paths: &dyn Paths, destination: &Path, bytes: &[u8]) -> Result<(
             .and_then(|()| file.sync_all())
             .map_err(|e| PlatformError::io("write the instance record", e))?;
         drop(file);
+        // A reader that denies delete sharing can briefly block replacement.
         retry_record_io(|| fs::rename(&temp, destination))
             .map_err(|e| PlatformError::io("publish the instance record", e))
     })();
