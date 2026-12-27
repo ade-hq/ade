@@ -38,6 +38,7 @@ NO_LAUNCH = "assertion failed: core.launches.try_recv().is_err()"
 
 HALVES = {}
 GAPS = set()
+TRACED = {}
 
 
 class AllOf(tuple):
@@ -47,13 +48,15 @@ class AllOf(tuple):
         return super().__new__(cls, texts)
 
 
-def half(group, name, cases, edits=(), env=None, gap=False):
+def half(group, name, cases, edits=(), env=None, gap=False, trace=()):
     """cases: (end of the case's path, text its own panic has; several texts: any of them; "@file:line":
     the line of the assertion, where its message names nothing)."""
     assert name not in HALVES
     HALVES[name] = (group, cases, list(edits), env or {})
     if gap:
         GAPS.add(name)
+    if trace:
+        TRACED[name] = list(trace)
 
 
 # ADE-986: one switch for each road; with RED=<name> the road goes as before the change. The
@@ -144,7 +147,8 @@ half("987", "987-no-done-at", [(CODEX, "nobody went on for room")],
      [(PTY, ".and_then(|one| one.ended_well_at());", ".and_then(|one| one.read_through());")])
 half("987", "987-no-room-ends",
      [("room_before_the_awaited_reset_ends_the_limit", "Some(1797000000002)"),
-      ("room_in_the_accounts_own_answer_ends_a_limit_that_awaits_nothing", "Some(1797000000001)")],
+      ("room_in_the_accounts_own_answer_ends_a_limit_that_awaits_nothing",
+      AllOf("!standing.look(Some(&after), LIMIT + 1)", "@agents/standing.rs:715"))],
      [(STANDING, "room.filter(|_| !named)", "room.filter(|_| !named && false)")])
 
 # ADE-985: the author's changes and the cases' own words (runs 52043750923 and 52040520936).
@@ -186,12 +190,22 @@ half("985b", "985-no-metered", [("a_recovery_does_not_wait_for_a_left_account_wh
 CARRIES = "a_token_carries_the_agents_own_session_on_and_brings_no_agent_there"
 RESET_TOKEN = "a_reset_sends_an_agent_on_where_a_token_of_a_subscription_pays"
 OWN_RULE = "_ if whose == Whose::AgentsOwn && names_a_token(row, &live) => {}"
+ASKING = [
+    (ACCOUNTS + "sign_in.rs", "        let at = now();\n        let output = match self.claude_status_command(row, cwd) {",
+     "        eprintln!(\"probe: Claude Code is asked who is signed in\");\n        let at = now();\n        let output = match self.claude_status_command(row, cwd) {"),
+    (ACCOUNTS + "codex.rs", "    status_at(platform, row, cwd, timeout, at).filter(|answer| answer.state != SignInState::Unknown)\n",
+     "    eprintln!(\"probe: Codex is asked who is signed in\");\n    status_at(platform, row, cwd, timeout, at).filter(|answer| answer.state != SignInState::Unknown)\n"),
+]
 NOBODY_THERE = "nobody was started there"
 NOT_OWN = "_ if names_a_token(row, &live) => {}"
-half("969a", "969-token-own", [(CARRIES, '"no_account"'), (RESET_TOKEN, TIMEOUT)],
-     [(MOVES, OWN_RULE, "_ if row.account.id.is_empty() => {}")])
-half("969a", "969-token-anyone-by-time", [(CARRIES, "waiting for the reason why nothing moved")],
-     [(MOVES, OWN_RULE, NOT_OWN)])
+half("969a", "969-token-own",
+     [(CARRIES, AllOf('"no_account"', "billing_unverified", "@tests.rs:639")), (RESET_TOKEN, TIMEOUT)],
+     [(MOVES, OWN_RULE, "_ if row.account.id.is_empty() => {}")], trace=ASKING)
+# The rule in route() alone; the half below takes it together with the one in payer_checked.
+half("969a", "969-token-anyone-in-route",
+     [("a_lead_starts_no_other_agent_where_a_token_pays_by_now", NOBODY_THERE),
+      ("no_session_begins_after_a_stop_where_a_token_pays_by_now", NOBODY_THERE)],
+     [(MOVES, OWN_RULE, NOT_OWN)], gap=True)
 half("969a", "969-token-anyone",
      [("a_lead_starts_no_other_agent_where_a_token_pays_by_now", NOBODY_THERE),
       ("no_session_begins_after_a_stop_where_a_token_pays_by_now", NOBODY_THERE)],
@@ -218,26 +232,36 @@ half("969a", "969-organisation", [("on_a_plan_of_an_organisation_the_persons_wor
 # head: here one narrow removal for each rule.
 STANDS = "        self.route_stands(row, cwd, billing, whose)?;\n        let live = match row.account.client {"
 UNASKED = [(MOVES, STANDS, "        if matches!(start, Start::Unpressed | Start::Automatic) {\n            return Ok(());\n        }\n" + STANDS)]
-OWN_UNASKED = [(MOVES, STANDS, "        self.route_stands(row, cwd, billing, whose)?;\n        if matches!(start, Start::Again | Start::ByTime) {\n            return Ok(());\n        }\n        let live = match row.account.client {")]
+OWN_UNASKED = [(MOVES, STANDS, "        self.route_stands(row, cwd, billing, whose)?;\n        if start == Start::Unpressed && whose == Whose::AgentsOwn {\n            return Ok(());\n        }\n        let live = match row.account.client {")]
 ANSWERED = '{"ev":'
 half("969b", "969-unpressed-asks-nobody",
      [("a_reading_with_room_resumes_no_session_for_an_agent_where_a_key_pays_by_now", ANSWERED),
       ("a_reading_with_room_begins_no_session_for_an_agent_where_a_key_pays_by_now", ANSWERED),
       ("a_reading_with_room_begins_no_session_after_a_stop_where_a_key_pays_by_now", NO_LAUNCH),
-      ("a_folder_without_the_question_about_the_limits_is_not_asked_who_pays", ANSWERED),
-      ("no_qwen_session_goes_on_for_an_agent_where_the_projects_settings_choose_a_key", ANSWERED),
       ("an_answer_that_named_a_key_brings_no_agent_back_where_a_key_pays", ANSWERED),
       ("a_reading_with_room_takes_no_agent_to_an_account_that_a_key_pays", '"api_key", 1,')],
      UNASKED)
+UNASKABLE = "        if start != Start::ByHand && claude_usage::unaskable(row).is_some() {\n            return Ok(stored());\n        }\n"
+# The folder that gets no question about the limits is asked who pays all the same.
+half("969b", "969-folder-is-asked",
+     [("a_folder_without_the_question_about_the_limits_is_not_asked_who_pays",
+       AllOf('{"error":', "billing", "@tests.rs:639"))],
+     [(MOVES, "if crate::supervisor::duty::cannot_be_asked(row) && !claude_usage::told_since_refused(row) {", "if row.account.id.is_empty() {"),
+      (QUESTION, UNASKABLE, UNASKABLE.replace("return Ok(stored());", "let live = waited_turn().map(|turn| self.live_status(row, cwd, turn));\n            return Ok(live.unwrap_or(Live::NoAnswer));"))])
+half("969b", "969-qwen-settings",
+     [("no_qwen_session_goes_on_for_an_agent_where_the_projects_settings_choose_a_key",
+       AllOf(ANSWERED, "@unpressed.rs:1145"))],
+     [(BILLING, "qwen_subscription(settings).then_some(()).ok_or(Kind::Way)", "(qwen_subscription(settings) || settings.is_object()).then_some(()).ok_or(Kind::Way)")])
 half("969b", "969-own-restart-asks-nobody",
-     [("a_reading_with_room_restarts_no_agent_where_a_key_pays_by_now", ("waiting for metered", "waiting for the second look")),
-      ("a_restart_asks_for_the_limits_first_and_not_only_where_a_key_pays", ("nobody asked who pays", "waiting for the second look")),
+     [("a_reading_with_room_restarts_no_agent_where_a_key_pays_by_now", "waiting for metered"),
+      ("a_restart_asks_for_the_limits_first_and_not_only_where_a_key_pays", ("nobody asked who pays", "waiting for metered")),
       ("a_reset_sends_an_agent_in_the_persons_codex_folder_on_but_not_where_a_key_pays", "waiting for metered")],
-     OWN_UNASKED)
+     OWN_UNASKED, trace=ASKING)
 half("969b", "969-key-not-remembered", [("a_key_that_the_client_named_on_one_road_starts_nobody_on_the_others", ANSWERED)],
      [(QUESTION, "(*folder == row.file_id).then(|| live.clone())", "(*folder != row.file_id).then(|| live.clone())")])
-half("969b", "969-silent-goes-by-stored", [("unreadable_limits_leave_the_word_to_the_question_who_is_signed_in", ("Silent: {", '"code":"conflict"'))],
-     [(QUESTION, "Asked::Said(..) | Asked::NoAnswer => return Ok(Live::NoAnswer),", "Asked::Said(..) | Asked::NoAnswer => return Ok(stored()),")])
+half("969b", "969-silent-goes-by-stored",
+     [("unreadable_limits_leave_the_word_to_the_question_who_is_signed_in", AllOf("Silent: {", "@unpressed.rs:62"))],
+     [(QUESTION, "            Live::NoAnswer if alone => Live::Silent,", "            Live::NoAnswer if asks_who => stored(),\n            Live::NoAnswer if alone => Live::Silent,")])
 half("969b", "969-recovery-asks-no-more", [("a_silent_other_account_is_asked_again_and_never_ends_the_recovery", "waiting for the wait for the sign-in")],
      [(RECOVERY, "                        unanswered = Some(SIGN_IN_CHECK);\n                        excluded.insert(account.account.id);", "                        excluded.insert(account.account.id);"),
       (RECOVERY, "                unanswered = Some(SIGN_IN_CHECK);\n            } else if codex_rights::unanswered(&cause) {", "            } else if codex_rights::unanswered(&cause) {")])
@@ -249,8 +273,11 @@ OWN_TOKEN = [
 half("969b", "969-ended-agent-without-its-token",
      [("an_ended_agent_comes_back_on_its_own_token_only_where_the_client_names_it", TIMEOUT),
       ("by_the_time_an_agent_goes_on_where_the_client_names_its_token_now", TIMEOUT),
-      ("a_new_core_starts_no_key_by_the_time", TIMEOUT)],
+     ],
      OWN_TOKEN)
+half("969b", "969-no-plan-named",
+     [("a_new_core_starts_no_key_by_the_time", AllOf("no judgement after", "api_key", '~"kind":"failed","reason":"metered"', "@announced_reset.rs:1132"))],
+     [(RECOVERY, "                Some(account) if account.account.has_no_plan() => {\n                    Some(RecoveryEndReason::BillingRoute)\n                }\n", "")])
 # The case of the join itself (728cf1469).
 half("969b", "969-ontime", [("a_silent_client_is_not_replaced_by_the_stored_sign_in_before_the_reset", "a start on the stored sign-in of a client that said nothing")],
      [(RECOVERY, "            || duty::cannot_be_asked(&account)\n            || spare.is_some() && {", "            || spare.is_some() && {")])
@@ -367,9 +394,9 @@ def rust_case(group, case, env, logs, tag):
         return {"case": case, "error": f"{count} cases of this name"}
     log = f"{logs}/{tag}-{name.split('::')[-1][:80]}.log"
     rest_env[log] = {**env, "RUST_BACKTRACE": "1"}
-    text = cargo(group, target, ["--exact", name], log)
+    text = cargo(group, target, ["--exact", name] + (["--nocapture"] if env.get("TRACE") else []), log)
     at, message, frames = own_panic(text, name)
-    result = {"case": name, "passed": "1 passed; 0 failed" in text, "failed": "0 passed; 1 failed" in text,
+    result = {"case": name, "asked": text.count("probe: "), "printed": text, "passed": "1 passed; 0 failed" in text, "failed": "0 passed; 1 failed" in text,
               "at": at, "message": message, "frames": frames}
     if re.search(r"(?m)^error(\[E\d+\])?: ", text) and "test result:" not in text:
         result["error"] = "did not compile:\n" + "\n".join(re.findall(r"(?m)^error[^\n]*(?:\n[^\n]+){0,8}", text)[:4])
@@ -419,20 +446,33 @@ def run(group, logs):
     for name, (_, listed_cases, edits, env) in halves.items():
         print(f"== half {name}", flush=True)
         # Writing the same change again would only make Cargo build it again.
-        if applied != base + edits:
+        trace = TRACED.get(name, [])
+        asked = {}
+        if trace:
             restore()
-            wrong = apply(base + edits)
+            wrong = apply(base + trace)
+            if not wrong:
+                for number, (case, _) in enumerate(listed_cases):
+                    asked[case] = one_case(case, {**env, "TRACE": "1"}, f"with-trace-{name}-{number}").get("asked")
+            env = {**env, "TRACE": "1"}
+            applied = None
+        if applied != base + trace + edits:
+            restore()
+            wrong = apply(base + trace + edits)
             if wrong:
                 print("\n".join(wrong))
                 bad.append(name)
                 applied = None
                 continue
-            applied = base + edits
+            applied = base + trace + edits
         for number, (case, texts) in enumerate(listed_cases):
             result = one_case(case, env, f"{name}-{number}")
             where = [f"{at}:" for at in [result.get("at"), *result.get("frames", [])] if at]
 
             def there(text):
+                # "~text": the case printed it itself, run alone, before it fell.
+                if text.startswith("~"):
+                    return text[1:] in result.get("printed", "")
                 if text.startswith("@"):
                     return any(text[1:] + ":" in one for one in where)
                 return text in result.get("message", "")
@@ -444,12 +484,14 @@ def run(group, logs):
                 said = next((text for text in texts if there(text)), None)
             proven = bool(green.get(case) and result.get("failed") and said)
             stays = name in GAPS and bool(green.get(case) and result.get("passed"))
-            report.append({"half": name, **result, "expected": list(texts), "proven": proven, "gap": stays})
+            report.append({"half": name, **{key: value for key, value in result.items() if key != "printed"}, "expected": list(texts), "proven": proven, "gap": stays})
             print(f"{'PROVEN' if proven else 'GAP, stays green' if stays else 'NOT PROVEN'}: {case}")
             print(f"  green with it: {green.get(case)}; red without it: {result.get('failed')}; expected text: {said!r}")
             if result.get("error"):
                 print(result["error"])
             print(f"  at {result.get('at')} via {result.get('frames')}")
+            if trace:
+                print(f"  the client was asked {asked.get(case)} times with the protection, {result.get('asked')} without it")
             print("  " + result.get("message", "")[: 400 if proven else 2500].replace("\n", "\n  "), flush=True)
             if not proven and not stays:
                 bad.append(name)
@@ -465,7 +507,7 @@ def run(group, logs):
 if sys.argv[1] == "check":
     wrong = []
     for name, (group, _, edits, _) in HALVES.items():
-        wrong += [f"{name}: {line}" for line in apply(BASE.get(group, []) + edits, texts={})]
+        wrong += [f"{name}: {line}" for line in apply(BASE.get(group, []) + TRACED.get(name, []) + edits, texts={})]
     groups = {}
     for group, cases, _, _ in HALVES.values():
         count = groups.setdefault(group, [0, 0])
