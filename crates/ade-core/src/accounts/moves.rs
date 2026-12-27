@@ -409,9 +409,13 @@ impl Service {
 
     /// The same, and beside it what the client said last of its own sign-in. Neither hides the other.
     pub(crate) fn payers(&self, row: &AccountRecord, cwd: &Path, env: &Environment) -> Payers {
-        if row.account.has_no_plan() {
+        // Not `has_no_plan`, which is true as well where only the client names a key.
+        if row.account.kind != AccountKind::Subscription {
             return Payers::by_kind();
         }
+        // A stored key stays strict: a plan that is known only by its numbers does not lift it, so it
+        // counts here without a look at `names_the_plan`, which the token below has.
+        let key = self.accounts.proofs.names_a_key(row) || row.account.payer() == Payer::Key;
         let token = || {
             row.account.client != AccountClient::Codex
                 && self.signed_in_by_token(row)
@@ -419,7 +423,7 @@ impl Service {
         };
         Payers {
             settings: self.named_in_settings(row, cwd, env),
-            sign_in: if self.accounts.proofs.names_a_key(row) {
+            sign_in: if key {
                 Some(PaidElsewhere::by_key())
             } else {
                 token().then(PaidElsewhere::unnamed)
