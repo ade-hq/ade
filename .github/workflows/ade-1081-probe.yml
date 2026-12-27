@@ -1,4 +1,4 @@
-name: ADE-1081 undated limit probe
+name: ADE-1081 Clippy probe
 
 on:
   push:
@@ -7,16 +7,27 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
-  browser:
-    name: Project wait layouts in both browsers
+  clippy:
+    name: Clippy (${{ matrix.os }})
     if: github.repository == 'ade-hq/ade'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 18
-    env:
-      ADE_PLAYWRIGHT_CONTAINER: "1"
-      ADE_CONTAINER_ENGINE: docker
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: Keep line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -24,30 +35,33 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - name: Install pinned Bun
+      - name: Install pinned Bun and Ubuntu build libraries
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/hosted-setup.sh bun build
+      - name: Install pinned Bun on Windows
+        if: runner.os == 'Windows'
         run: bash scripts/ci/hosted-setup.sh bun
-      - name: Install locked dependencies
-        run: bun install --frozen-lockfile
-      - name: Build the page
-        run: bun run build
-      - name: Pull the pinned browser image
-        run: bash scripts/browser-e2e.sh --pull-image
-      - name: Check both browsers and capture the Russian phone frames
-        shell: bash
+      - name: Build the web assets embedded by the core
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Restore Cargo downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Run Clippy with warnings denied
         run: |
           mkdir -p artifacts
-          bun run e2e:browser ui/e2e/undated-limit.spec.ts --project=chromium --project=webkit --workers=2 \
-            2>&1 | tee artifacts/browser.log
-      - name: Check the existing team and global overview cases
-        shell: bash
-        run: |
-          bun run e2e:browser ui/e2e/agent-waits.spec.ts ui/e2e/notice-press.spec.ts --project=chromium --project=webkit --workers=2 --output=artifacts/browser-old --grep "a team.s overview lists every role that waits|ADE-996 undated limit row, tab and notice" \
-            2>&1 | tee artifacts/browser-old.log
-      - name: Upload browser logs and frames
+          bun run lint:rust 2>&1 | tee artifacts/clippy.log
+      - name: Upload the Clippy log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-1081-project-frames
-          path: artifacts/
+          name: ade-1081-clippy-${{ matrix.os }}
+          path: artifacts/clippy.log
           if-no-files-found: ignore
           retention-days: 7

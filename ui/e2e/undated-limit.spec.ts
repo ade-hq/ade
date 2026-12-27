@@ -138,13 +138,11 @@ for (const width of [390, 1200] as const) {
         expect(open!.x).toBeCloseTo(text!.x, 0);
       }
 
-      if (language === "ru" && width === 390) {
-        await card.scrollIntoViewIfNeeded();
+      if (language === "ru" && width === 390)
         await shot(page, {
           path: info.outputPath("ade-1081-project-ru-390.png"),
           animations: "disabled",
         });
-      }
 
       await publishTerminal(page, manual(first));
       await publishTerminal(page, manual(second));
@@ -165,13 +163,11 @@ for (const width of [390, 1200] as const) {
       const card = page.locator("section.ov-agent-waiting:visible");
       await expect(card.getByText(words.tab, { exact: true })).toBeVisible();
 
-      if (language === "ru" && width === 390) {
-        await card.scrollIntoViewIfNeeded();
+      if (language === "ru" && width === 390)
         await shot(page, {
           path: info.outputPath("ade-1081-agent-ru-390.png"),
           animations: "disabled",
         });
-      }
 
       await publishTerminal(page, manual(atLimit));
       await expect(
