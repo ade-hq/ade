@@ -17,6 +17,7 @@ import { dynamic } from "@solidjs/web";
 import { accountSettingsId } from "../accounts/AccountPlanStatus";
 import { currencyDigits } from "../accounts/spend-amount";
 import { ClientMark } from "../clients/ClientMark";
+import { ChevronRight } from "../shell/icons";
 import { followInApp, settingsHref } from "../shell/section-list";
 import { language, strings } from "../strings";
 import type {
@@ -1206,6 +1207,7 @@ export function LimitsView(props: {
         onClick={(event) => followInApp(event, detailsHref())}
       >
         {text.spendDetails}
+        <ChevronRight />
       </a>
     </div>
   );

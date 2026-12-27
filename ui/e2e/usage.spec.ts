@@ -5556,3 +5556,42 @@ test.describe("ADE-947 first phone screen with quota windows", () => {
     },
   );
 });
+
+test("ADE-947 keeps long matrix headings compact and readable by keyboard @webkit", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 900 });
+  const fixture = limitsPageFixture();
+  const label = fixture.limits.accounts[0]!.label;
+  await openCore(page, "section=limits", {
+    ...fixture,
+    spend: limitsLedger(fixture.limits.accounts, 1234),
+  });
+  const matrix = page.locator(".usage-matrix");
+  const sort = matrix.getByRole("button", { name: label, exact: true });
+  const heading = matrix.getByRole("columnheader", {
+    name: label,
+    exact: true,
+  });
+  await expect(sort).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  expect(
+    await heading.evaluate((element) => element.getBoundingClientRect().width),
+    "the long account heading fits a compact column",
+  ).toBeLessThanOrEqual(184);
+  await expect(sort).toHaveAttribute("title", label);
+  await expect(sort).toHaveAccessibleName(label);
+  expect(await sort.evaluate((element) => element.scrollWidth)).toBeGreaterThan(
+    await sort.evaluate((element) => element.clientWidth),
+  );
+
+  await matrix.getByRole("button", { name: "Итого", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(sort).toBeFocused();
+  await expect(sort).toHaveCSS("white-space", "normal");
+  expect(
+    await sort.evaluate((element) => element.scrollWidth),
+  ).toBeLessThanOrEqual(await sort.evaluate((element) => element.clientWidth));
+  await page.keyboard.press("Enter");
+  await expect(heading).toHaveAttribute("aria-sort", "descending");
+});

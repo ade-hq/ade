@@ -787,6 +787,11 @@
 
 .usage-spend-details {
   justify-self: start;
+  white-space: normal;
+}
+
+.usage-spend-details > .icon {
+  flex: none;
 }
 
 @media (max-width: 43.99rem) {
@@ -1075,6 +1080,23 @@
   color: inherit;
   font: inherit;
   cursor: pointer;
+}
+
+.usage-matrix-table thead th:nth-child(n + 3) > .usage-matrix-sort {
+  min-inline-size: 0;
+  max-inline-size: min(9rem, 25vi);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.usage-matrix-table
+  thead
+  th:nth-child(n + 3)
+  > .usage-matrix-sort:focus-visible {
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .usage-matrix-sort:not(:disabled):active {
