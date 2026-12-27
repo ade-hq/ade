@@ -1,4 +1,4 @@
-name: ADE-996 share and vendor-limit status-line comparison
+name: ADE-996 real reports at a vendor limit
 on:
   push:
     branches: ["real/DXVSI/probe-ade-996-event-evidence"]
@@ -13,38 +13,34 @@ env:
 
 jobs:
   trace:
-    name: Status line (${{ matrix.tree }}, ${{ matrix.os }})
+    name: ${{ matrix.label }} (${{ matrix.tree }})
     if: github.repository == 'ade-hq/ade'
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
           - tree: main77
-            os: ubuntu-24.04
+            label: Same reset with a new prompt
+            cases: stale_figures_with_a_new_prompt_id
             sha: 3bd91ed75a2824b7a77546f67aa5887feab68560
           - tree: main77
-            os: windows-2025
+            label: Missing week and held reply
+            cases: the_status_line_omits_the_full_week a_quota_reply_was_requested_before_the_stop
             sha: 3bd91ed75a2824b7a77546f67aa5887feab68560
-          - tree: group78
-            os: ubuntu-24.04
-            sha: 0ad5dd2e04bc3320e5d6f585ca480253ea980d69
-          - tree: group78
-            os: windows-2025
-            sha: 0ad5dd2e04bc3320e5d6f585ca480253ea980d69
           - tree: mend
-            os: ubuntu-24.04
+            label: Same reset with a new prompt
+            cases: stale_figures_with_a_new_prompt_id
             sha: b3e6b8cf1ee82c7c4fed426a35b138d19af0594b
           - tree: mend
-            os: windows-2025
+            label: Missing week and held reply
+            cases: the_status_line_omits_the_full_week a_quota_reply_was_requested_before_the_stop
             sha: b3e6b8cf1ee82c7c4fed426a35b138d19af0594b
     defaults:
       run:
         shell: bash
     steps:
-      - if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -63,30 +59,46 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - if: runner.os == 'Linux'
-        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
-      - if: runner.os == 'Windows'
-        run: bash scripts/ci/hosted-setup.sh bun
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - run: |
           bun install --frozen-lockfile
           bun run build
       - name: Compile the exact traced library and cases
         run: cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run
-      - name: Observe share and used-up recovery separately
+      - name: Run the share control and each real report scene
+        env:
+          SCENES: ${{ matrix.cases }}
         run: |
           failed=0
-          for scene in share_before_reset share_before_reset_without_forcing_due used_up_before_reset; do
+          for scene in share_falling_below_its_cap $SCENES; do
             log="ade-996-$scene.log"
             case="ipc::control::tests::account_plan::standing::stopped_work::own_stops::announced_reset::status_line::$scene"
             cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$case" -- --exact --nocapture > "$log" 2>&1 || failed=1
             cat "$log"
             grep -aEq '^running 1 test[[:space:]]*$' "$log" || failed=1
-            grep -aq 'ADE996 outcome case=' "$log" || failed=1
+            test "$(grep -ac 'ADE996 outcome scene=' "$log" || true)" = 2 || failed=1
+            if grep -aq 'ADE996 MONEY' "$log"; then failed=1; fi
+            if ! python -I - "$log" <<'PYCODE'
+          import re
+          import sys
+          from pathlib import Path
+          source = Path(sys.argv[1]).read_text(encoding="utf-8")
+          seen = re.findall(r"ADE996 stopped scene=(\w+) unaskable=(\w+) role=(\S+) sender=.*? account=(\S+)", source)
+          bad = False
+          for scene, unaskable, role, account in seen:
+              if scene != "Share" and f"ADE996 recovery pick own role={role} account={account} " in source:
+                  print(f"ADE996 MONEY: selected the used-up account scene={scene} unaskable={unaskable}")
+                  bad = True
+          sys.exit(bad)
+          PYCODE
+            then
+              failed=1
+            fi
           done
           test "$failed" = 0
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ade-996-status-${{ matrix.tree }}-${{ runner.os }}
+          name: ade-996-status-${{ matrix.tree }}-${{ strategy.job-index }}
           path: ade-996-*.log
           retention-days: 7

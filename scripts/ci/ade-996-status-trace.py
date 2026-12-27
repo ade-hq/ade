@@ -64,3 +64,9 @@ edit(recovery, "        match told {\n            Ok(()) => {}\n            Err(
         match told {
             Ok(()) => {}
             Err(RouteFailure::Wait(reason)) => return replace(wait(reason, None, false)),""")
+
+edit("accounts/claude_question.rs", "        if current.account.limits != row.account.limits\n            || ask != Ask::Beside",
+     """        eprintln!("ADE996 storing queried Claude reply account={id} at={at} sample={:?} same_reading={}",
+            answer.read_at, current.account.limits == row.account.limits);
+        if current.account.limits != row.account.limits
+            || ask != Ask::Beside""")
