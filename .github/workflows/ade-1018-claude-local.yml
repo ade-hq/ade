@@ -1,0 +1,49 @@
+name: ADE-1018 Claude Code local settings
+
+on:
+  push:
+    branches: [DXVSI/probe-ade-1018-claude-local]
+
+permissions:
+  contents: read
+
+jobs:
+  local-settings:
+    name: ${{ matrix.os }} Claude Code linked worktree
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CLAUDE_CODE_VERSION: "2.1.358"
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+      DISABLE_AUTOUPDATER: "1"
+      DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Private-content check
+        run: node scripts/check-public.mjs
+      - name: Install the same Claude Code release on both systems
+        run: |
+          npm install --registry https://registry.npmjs.org --prefix "$RUNNER_TEMP/ade-1018-cli" \
+            --no-audit --no-fund --no-package-lock "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+      - name: Read the marker without starting a conversation
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            bash_path="$(command -v bash)"
+            ADE_1018_GIT_BASH="$(cygpath -aw "${bash_path%.exe}.exe")"
+            export ADE_1018_GIT_BASH
+            test -f "$ADE_1018_GIT_BASH"
+          fi
+          node scripts/ci/ade-1018-claude-local.mjs
