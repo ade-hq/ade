@@ -10,9 +10,11 @@ CORE = "crates/ade-core/src/"
 DEPARTURE = CORE + "accounts/departure.rs"
 RECOVERY = CORE + "pty/lifecycle/roles/recovery.rs"
 GATES = CORE + "pty/lifecycle/gates.rs"
+MOVES = CORE + "accounts/moves.rs"
 DUTY = CORE + "supervisor/duty.rs"
 
 ONLY_OTHER = "a_recovery_whose_only_other_account_was_left_waits_for_that_reset"
+ENDED = "a_recovery_that_its_own_account_would_end_waits_for_the_left_one"
 HOLD = "a_recovery_waits_past_the_reset_for_the_end_of_a_hold_on_the_left_account"
 FAILBACK = "an_early_reset_gives_the_idle_failback_on_room_to_spare_a_quarter_of_an_hour_on"
 
@@ -45,7 +47,7 @@ HALVES = {
     ),
     "no-wait": (
         LIB,
-        [ONLY_OTHER, HOLD],
+        [ONLY_OTHER, HOLD, ENDED],
         [
             (
                 RECOVERY,
@@ -113,24 +115,29 @@ HALVES = {
         [
             (
                 DEPARTURE,
-                "let By::Itself { project } = by else {\n            return Ok(true);",
-                "let By::Itself { project } = by else {\n            return Ok(false);",
+                "By::Hand { since } => return Ok(since.is_none_or(|since| read_at >= since)),",
+                "By::Hand { since } => return Ok(since.is_some_and(|since| since == i64::MIN)),",
             )
         ],
     ),
-    "no-early-line": (
-        UI,
-        ["a return before the announced reset says so"],
-        [("ui/src/accounts/switch-line.ts", "if (outcome.early_return)", "if (outcome.early_return && !outcome)")],
+    "no-press": (
+        LIB,
+        ["a_hand_move_does_not_go_by_room_that_the_press_did_not_get"],
+        [(MOVES, "By::Hand { since }\n", "By::Hand { since: None }\n")],
     ),
-    "no-asked-words": (
-        UI,
-        ["says for a move by hand that the account was asked, and what came of it"],
+    "no-giveup": (
+        LIB,
+        ["a_recovery_that_its_own_account_would_end_waits_for_the_left_one"],
+        [(RECOVERY, "if nobody && !matches!(", "if nobody && reset == i64::MIN && !matches!(")],
+    ),
+    "no-metered": (
+        LIB,
+        ["a_recovery_does_not_wait_for_a_left_account_whose_extra_charges_are_on"],
         [
             (
-                "ui/src/core/moves.ts",
-                'if (reason === "left_on_limit" && "asked" in one) {',
-                'if (reason === "left_on_limit" && "asked" in one && !one) {',
+                RECOVERY,
+                "|| crate::accounts::moves::metered_refusal(&row).is_some()",
+                "|| (crate::accounts::moves::metered_refusal(&row).is_some() && reset == i64::MIN)",
             )
         ],
     ),

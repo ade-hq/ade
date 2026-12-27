@@ -22,7 +22,7 @@ use super::{
     recovery_reason::RecoveryEndReason,
 };
 use crate::{
-    accounts::{claude_usage, departure::By, gate, limits},
+    accounts::{claude_usage, departure, gate, limits},
     ipc::{control::grants::check_role_mutation, receipts::Receipt},
     notifications::{Language, recovery_words},
     pick::CAPACITY_BLOCK_MS,
@@ -1814,7 +1814,7 @@ pub(crate) fn left_is_back(
     if bound.reset <= now() {
         return Ok(false);
     }
-    let by = By::Itself {
+    let by = departure::By::Itself {
         project: Some(&episode.project_id),
     };
     service.reset_early(store, &episode.role_id, &bound.account, by)

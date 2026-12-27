@@ -119,8 +119,20 @@ impl Attempt {
     /// An account passed over because the role left it at a limit takes the role again at `reset`.
     /// A wait with no time, a past one or a later one gets that hour, so that it neither ends nor
     /// asks on before it. A wait for a hold or a sign-in keeps its reason: the person can end it.
-    fn or_left(self, account: &str, reset: i64, now: i64) -> Self {
+    /// `nobody`: the session's own account cannot take it and there was no other to choose. That
+    /// end waits for this account too, but for a missing client, which no account of it mends.
+    fn or_left(self, account: &str, reset: i64, now: i64, nobody: bool) -> Self {
         match self {
+            Self::GiveUp(reason)
+                if nobody && !matches!(reason, RecoveryEndReason::ClientNotInstalled) =>
+            {
+                Self::Wait {
+                    reason: "limit",
+                    until: Some(reset),
+                    evidence: true,
+                    account: Some(account.to_owned()),
+                }
+            }
             Self::Wait { reason: "busy", .. } => self,
             Self::Wait {
                 until: Some(until), ..
@@ -1052,6 +1064,7 @@ impl Manager {
             let kept = (spare, &mut *timed);
             let other =
                 self.recover_on_successor(service, store, &exact, episode, op_id, duty, kept)?;
+            let nobody = other.is_none();
             let own = match other {
                 Some(other) => otherwise.or_overloaded(other),
                 None => otherwise,
@@ -1068,7 +1081,8 @@ impl Manager {
                 })
             };
             // The earliest hour at which an account passed over can take the role again, among
-            // those of the plan that somebody is signed in to. A hold past the reset moves it.
+            // those of the plan that somebody is signed in to and that costs nothing extra. A hold
+            // past the reset moves it.
             let first = {
                 let db = store.lock().expect("store poisoned");
                 let mut first: Option<(i64, String)> = None;
@@ -1076,9 +1090,13 @@ impl Manager {
                     let Some(reset) = reset else {
                         continue;
                     };
+                    let Some(row) = db.account(&left).map_err(store_failure)? else {
+                        continue;
+                    };
                     if left == *source
                         || !planned(&left)
                         || duty::signed_out(&db, &left).map_err(store_failure)?
+                        || crate::accounts::moves::metered_refusal(&row).is_some()
                     {
                         continue;
                     }
@@ -1089,7 +1107,7 @@ impl Manager {
                 first
             };
             Ok(match first {
-                Some((reset, left)) => own.or_left(&left, reset, now()),
+                Some((reset, left)) => own.or_left(&left, reset, now(), nobody),
                 None => own,
             })
         };
