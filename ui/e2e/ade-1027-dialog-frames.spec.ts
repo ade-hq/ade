@@ -31,7 +31,13 @@ for (const [language, copy] of [
     const name = language === "ru" ? "Рабочий аккаунт" : "Work account";
     const account = { ...accounts[0]!, label: name };
     await addLateAnswers(page, read);
-    await addControlCore(page, { accounts: [account], available: true });
+    await addControlCore(page, {
+      accounts: [account],
+      available: true,
+      approvals: [],
+      sessions: [],
+      consents: [],
+    });
     await page.goto("/?section=settings&settings=accounts");
     await answerWith(page, read, { account_id: account.id, reading: null });
 
@@ -75,7 +81,7 @@ for (const [language, copy] of [
     expect(copy.accounts.extraCharges.lead.startsWith(fallback)).toBe(true);
     await expect(
       dialog.getByRole("radio", {
-        name: `${copy.accounts.extraCharges.answers.possible}. ${positive}`,
+        name: copy.accounts.extraCharges.answers.possible,
         exact: true,
       }),
     ).toBeVisible();
