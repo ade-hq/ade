@@ -466,10 +466,34 @@ async fn report_idle(peer: &mut Client, terminal: &Value, launch: &Launch) {
 
 async fn idle(core: &Core, peer: &mut Client, terminal: &Value, launch: &Launch) {
     report_idle(peer, terminal, launch).await;
-    wait("idle prompt", || {
-        (!adapter(core, terminal)?["binding"]["idle_confirmed_at"].is_null()).then_some(())
+    let idle = tokio::time::timeout(BOUND, async {
+        loop {
+            if adapter(core, terminal)
+                .is_some_and(|value| !value["binding"]["idle_confirmed_at"].is_null())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     })
     .await;
+    if idle.is_err() {
+        let (generation, state): (i64, String) = core
+            .db()
+            .query_row(
+                "SELECT generation, state FROM terminals WHERE id = ?1",
+                [terminal["id"].as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        let states = move_states(core, terminal);
+        let launch_waiting = core.launches.try_recv().is_ok();
+        eprintln!(
+            "idle wait expired: report_generation={}, generation={generation}, state={state}, moves={states:?}, launch_waiting={launch_waiting}",
+            terminal["generation"]
+        );
+        panic!("waiting for idle prompt");
+    }
 }
 
 fn check_gates(core: &Core, project: &str) {
