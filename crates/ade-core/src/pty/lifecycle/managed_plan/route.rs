@@ -910,6 +910,7 @@ impl Press {
                         new_project: false,
                     },
                     self.asked.clone(),
+                    None,
                 ),
             ) {
                 Ok(pick) => pick,
@@ -1079,7 +1080,7 @@ pub(in crate::pty::lifecycle) fn again(
         new_project: false,
     };
     // It goes on with the decision the replacement was admitted with.
-    choose_with(service, db, plan, request, review, cwd, (scan, None)).map(Some)
+    choose_with(service, db, plan, request, review, cwd, (scan, None, None)).map(Some)
 }
 
 /// What a form shows before the press: the person's choice and the account without it. It reads
