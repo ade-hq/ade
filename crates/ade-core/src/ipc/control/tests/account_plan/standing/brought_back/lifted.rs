@@ -169,6 +169,110 @@ async fn the_word_is_for_the_payer_that_the_person_was_shown() {
     assert_eq!(dialogue.told(), 1, "the word went over to another payer");
 }
 
+/// Events: the client names a key, and the person lets the agent go on. Then a settings file names
+/// another payer, while that key is still signed in. And the other way round: an address in the settings
+/// first, and then the client names a key. Neither hides the other: each asks for a press of its own, and
+/// after both the letters come.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_payer_of_the_settings_and_one_of_the_client_do_not_hide_each_other() {
+    for client_first in [true, false] {
+        println!("the client first {client_first}");
+        let (core, vendor, mut owner, pair) = fixture().await;
+        let Some(dialogue) = Dialogue::install(&core).await else {
+            return;
+        };
+        let role = starts(&core, &mut owner, &pair, &dialogue).await;
+        let names = if client_first {
+            Names::KeyCommand
+        } else {
+            Names::Address
+        };
+        let mut file = None;
+        for (told, client) in [(0, client_first), (1, !client_first)] {
+            if client {
+                client_names(&vendor, &mut owner, &pair, "api_key").await;
+            } else {
+                file = Some(names.written(&core, &pair.first));
+            }
+            later(&core, 2 * MINUTE);
+            letter(&core, &pair, &role);
+            some_looks().await;
+            some_looks().await;
+            assert_eq!(dialogue.told(), told, "one payer hides the other");
+            let why = held(&core, &role).await;
+            if client {
+                assert_eq!(why["paid_elsewhere"], json!({"kind": "key"}), "{why}");
+            } else {
+                names.is_named(&why["paid_elsewhere"], file.as_ref().unwrap());
+            }
+            ok(&press(&core, &role, &why).await);
+            is_told(&dialogue, told + 1).await;
+        }
+        letter(&core, &pair, &role);
+        is_told(&dialogue, 3).await;
+    }
+}
+
+/// Events: the client does not say who pays, and the tab says so. Then somebody signs in with a key. The
+/// person was asked about the sign-in before that, so the button of that line lets nothing through and
+/// the line is gone. The client is asked about the new one, and names the key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_on_silence_is_for_the_sign_in_that_was_asked_about() {
+    if ade_platform::host_os() == ade_platform::HostOs::Macos {
+        // The sign-in is in the keychain there, where adehq does not look.
+        return;
+    }
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let Some(dialogue) = Dialogue::install(&core).await else {
+        return;
+    };
+    let role = starts(&core, &mut owner, &pair, &dialogue).await;
+    *vendor.method.lock().unwrap() = Some("silent");
+    later(&core, 2 * MINUTE);
+    letter(&core, &pair, &role);
+    let mut silent = Value::Null;
+    for _ in 0..40 {
+        silent = held(&core, &role).await;
+        if silent.is_object() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(silent["id"].is_string(), "silence is not shown: {silent}");
+
+    signs_in_anew(&pair, "{ }");
+    let answer = press(&core, &role, &silent).await;
+    assert_eq!(
+        answer["error"]["details"]["reason"], "payer_changed",
+        "a press for another sign-in: {answer}"
+    );
+    some_looks().await;
+    some_looks().await;
+    assert_eq!(
+        dialogue.told(),
+        0,
+        "a letter on a sign-in that nobody knows"
+    );
+    let line = held(&core, &role).await;
+    assert_eq!(line, Value::Null, "a line about a sign-in that is gone");
+
+    *vendor.method.lock().unwrap() = Some("api_key");
+    later(&core, 2 * MINUTE);
+    let mut named = Value::Null;
+    for _ in 0..40 {
+        named = held(&core, &role).await;
+        if named.is_object() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(
+        named["paid_elsewhere"]["kind"], "key",
+        "the new one: {named}"
+    );
+    assert_eq!(dialogue.told(), 0, "a letter on the key");
+}
+
 /// Events: the client does not say who pays, and a letter waits. The tab says that nobody answered and
 /// names no payer. The person lets the agent go on. Then the client names a key: that is a change of
 /// its own, and the next letter waits.
@@ -248,6 +352,160 @@ async fn an_open_wait_hands_over_all_in_order_after_the_press() {
         (queued(&core, &role) == 0).then_some(())
     })
     .await;
+}
+
+/// The person starts the agent's session again on the same account, and it stands there at rest.
+async fn started_again(core: &Core, owner: &mut Client, pair: &Pair, role: &Role) -> Role {
+    let args = json!({"role_id": role.id, "expect_generation": role.terminal["generation"],
+        "session": "resume", "account_id": pair.first.id});
+    let answer = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    let terminal = ok(&answer)["terminal"].clone();
+    let launch = last_launch(core);
+    assert_eq!(launch.session, role.launch.session, "the same conversation");
+    let mut peer = verified_claude(core, &terminal, &launch, true).await;
+    idle(core, &mut peer, &terminal, &launch).await;
+    Role {
+        id: role.id.clone(),
+        terminal,
+        launch,
+        peer,
+    }
+}
+
+/// Events: a key pays, the person lets the agent go on, and its letter comes. The person stops the
+/// agent and starts it again on the same account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_word_ends_with_the_session() {
+    the_word_ends(Ends::Stopped).await;
+}
+
+/// The same where adehq itself is started again in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_word_ends_with_a_restart_of_adehq() {
+    the_word_ends(Ends::WithAdehq).await;
+}
+
+/// The same where adehq is started again and brings the agent back by itself. It does that only while
+/// the plan pays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_word_ends_where_adehq_brings_the_agent_back() {
+    the_word_ends(Ends::BroughtBack).await;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    Stopped,
+    WithAdehq,
+    BroughtBack,
+}
+
+/// adehq has started, and takes the agent back into its session.
+async fn comes_back(core: &Core, owner: &mut Client, pair: &Pair, role: &Role) -> Role {
+    let launch = last_launch(core);
+    assert_eq!(launch.session, role.launch.session, "the same conversation");
+    let generation = role.terminal["generation"].as_u64().unwrap() + 1;
+    let terminal = json!({"id": role.terminal["id"], "generation": generation});
+    let mut peer = verified_claude(core, &terminal, &launch, true).await;
+    let started = json!({"role": {"id": role.id}});
+    wait_recovery(owner, &pair.project, &started, "recovered").await;
+    idle(core, &mut peer, &terminal, &launch).await;
+    Role {
+        id: role.id.clone(),
+        terminal,
+        launch,
+        peer,
+    }
+}
+
+/// Where the key still pays at the second start, that start is the person's word for it, and the next
+/// letter comes. Where the plan pays again, nothing is left of the first word: the same key a moment
+/// later holds the next letter, and the button of the first session lets nothing through.
+async fn the_word_ends(how: Ends) {
+    let still: &[bool] = match how {
+        Ends::BroughtBack => &[false],
+        _ => &[true, false],
+    };
+    for &pays_still in still {
+        println!("the key pays still {pays_still}");
+        let (mut core, _vendor, mut owner, pair) = fixture().await;
+        let role = at_rest(&core, &mut owner, &pair).await;
+        let mut open = waits(&core, &role, 20_000).await;
+        let file = Names::Key.written(&core, &pair.first);
+        later(&core, 2 * MINUTE);
+        letter(&core, &pair, &role);
+        some_looks().await;
+        let first = held(&core, &role).await;
+        assert!(
+            first["paid_elsewhere"].is_object(),
+            "the first key: {first}"
+        );
+        ok(&press(&core, &role, &first).await);
+        let answer = in_time(&mut open, "the letter after the press").await;
+        assert_eq!(ok(&answer)["state"], "met", "after the press: {answer}");
+        wait("the first letter to be delivered", || {
+            (queued(&core, &role) == 0).then_some(())
+        })
+        .await;
+        drop(open);
+
+        if how == Ends::BroughtBack {
+            reboot_policy(&mut owner, &json!({"role": {"id": role.id}})).await;
+            // The next thing is the restart, and it finds the plan.
+            fs::remove_file(&file).unwrap();
+        }
+        if how == Ends::Stopped {
+            let end = json!({"role_id": role.id, "expect_generation": role.terminal["generation"],
+                "grace_ms": 0});
+            ok(&owner.mutation("agent.stop", end, Uuid::now_v7()).await);
+        } else {
+            drop(owner);
+            core.restart();
+            owner = core.owner().await;
+        }
+        let role = if how == Ends::BroughtBack {
+            comes_back(&core, &mut owner, &pair, &role).await
+        } else {
+            // Nobody looks at who pays while no session is there.
+            if !pays_still {
+                fs::remove_file(&file).unwrap();
+            }
+            started_again(&core, &mut owner, &pair, &role).await
+        };
+        let mut open = waits(&core, &role, 20_000).await;
+        if !pays_still {
+            assert_eq!(held(&core, &role).await, Value::Null, "on the plan again");
+            Names::Key.written(&core, &pair.first);
+        }
+        later(&core, 2 * MINUTE);
+        letter(&core, &pair, &role);
+        if pays_still {
+            let answer = in_time(&mut open, "the letter on the key of the start").await;
+            assert_eq!(
+                ok(&answer)["state"],
+                "met",
+                "the key of the start: {answer}"
+            );
+            assert_eq!(
+                held(&core, &role).await,
+                Value::Null,
+                "the key of the start"
+            );
+            continue;
+        }
+        some_looks().await;
+        assert!(still_open(&core, &role), "the word outlived its session");
+        assert_eq!(queued(&core, &role), 1, "the letter was handed over");
+        let next = held(&core, &role).await;
+        assert!(next["paid_elsewhere"].is_object(), "the next key: {next}");
+        assert_ne!(next["id"], first["id"], "each session has its own id");
+        let old = press(&core, &role, &first).await;
+        assert_eq!(old["error"]["code"], "conflict", "the old button: {old}");
+        some_looks().await;
+        assert!(still_open(&core, &role), "the old button let it through");
+        ok(&press(&core, &role, &next).await);
+        let answer = in_time(&mut open, "the letter after the second press").await;
+        assert_eq!(ok(&answer)["state"], "met", "the second press: {answer}");
+    }
 }
 
 /// What the core tells the agent of its own accord: a return, or the end of a run of CI.

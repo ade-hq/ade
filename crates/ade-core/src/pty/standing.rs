@@ -74,6 +74,7 @@ enum Pays {
 }
 
 /// The sign-in that an answer was given for.
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct SignedIn {
     folder: FileId,
     mark: Mark,

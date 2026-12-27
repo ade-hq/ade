@@ -636,8 +636,11 @@ type TeamProbe = (change: TeamChange) => void;
 
 export type ControlSetup = {
   unreadWait?: "unread_wait" | "unread_wait_routing";
-  /** The core takes `agent.go_on`, and records it and `agent.stop`. */
-  lettersHeld?: true | "refuses";
+  /**
+   * The core takes `agent.go_on`, and records it and `agent.stop`. `late`: it refuses the first press
+   * only once the second one is there, and answers that one no more.
+   */
+  lettersHeld?: true | "refuses" | "late";
   branchPicker?: {
     offered?: boolean;
     manualRead?: boolean;
@@ -937,6 +940,7 @@ function controlBridge(setup: BridgeSetup) {
       },
     });
   const heldRelaunches: (() => void)[] = [];
+  let latePress: number | undefined;
   if (setup.holdRelaunch)
     Object.assign(window, {
       ADE_RELEASE_RELAUNCH: (release: boolean) => {
@@ -1722,6 +1726,11 @@ function controlBridge(setup: BridgeSetup) {
         requests.push({ op, args });
         if (setup.lettersHeld === "refuses")
           return refuse(id, "conflict", { reason: "payer_changed" });
+        if (setup.lettersHeld === "late") {
+          if (latePress === undefined) latePress = id;
+          else refuse(latePress, "conflict", { reason: "payer_changed" });
+          return;
+        }
         const { letters_held: _, ...rest } = setup.terminals.find(
           (item) => item.id === args.terminal_id,
         )!;

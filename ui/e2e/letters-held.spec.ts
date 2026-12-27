@@ -68,7 +68,7 @@ async function open(
   page: Page,
   letters_held: Common_LettersHeld,
   [language, width]: readonly ["ru" | "en", number],
-  lettersHeld: true | "refuses" = true,
+  lettersHeld: true | "refuses" | "late" = true,
 ) {
   await page.setViewportSize({ width, height: 844 });
   const source = terminals.find(({ id }) => id === workerTerminal)!;
@@ -177,6 +177,8 @@ for (const language of ["ru", "en"] as const) {
         await page.setViewportSize({ width, height: 844 });
         await inSight(line, [button(text.goOn), button(text.stop)]);
         await shot(page, {
+          // What the wider window shows anew fades in.
+          animations: "disabled",
           path: info.outputPath(
             `letters-held-command-${language}-${String(width)}.png`,
           ),
@@ -211,6 +213,8 @@ for (const language of ["ru", "en"] as const) {
           await expect(button(text.goOn)).toBeVisible();
           await inSight(line, [button(text.goOn), button(text.stop)]);
           await shot(page, {
+            // What the wider window shows anew fades in.
+            animations: "disabled",
             path: info.outputPath(
               `letters-held-${kind}-${language}-${String(width)}.png`,
             ),
@@ -291,6 +295,64 @@ test(
     await button(words.ru.goOn).click();
     await expect(line.locator("p")).toContainText(words.ru.failed);
     await expect(button(words.ru.goOn)).toBeEnabled();
+  },
+);
+
+test(
+  "another key during a press does not make it one for the next payer",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { line, button, changes, lifts } = await open(page, held.key, [
+      "ru",
+      1280,
+    ]);
+    const goOn = button(words.ru.goOn);
+    await goOn.focus();
+    await goOn.hover();
+    await page.mouse.down();
+    await changes();
+    await expect(line).toHaveAttribute("data-letters-held", "payer:1:2");
+    await page.keyboard.press("Shift");
+    await goOn.hover();
+    await page.mouse.up();
+    expect(await lifts(), "a press for another payer").toHaveLength(0);
+
+    await goOn.click();
+    await expect
+      .poll(async () => (await lifts()).at(-1)?.args.id)
+      .toBe("payer:1:2");
+  },
+);
+
+test(
+  "a late refusal of the last press leaves the next one as it is",
+  { tag: "@chromium" },
+  async ({ page }) => {
+    const { line, button, changes, lifts, tab } = await open(
+      page,
+      held.key,
+      ["ru", 1280],
+      "late",
+    );
+    const goOn = button(words.ru.goOn);
+    await goOn.click();
+    await changes();
+    await expect(line).toHaveAttribute("data-letters-held", "payer:1:2");
+    await goOn.click();
+    await expect.poll(async () => (await lifts()).length).toBe(2);
+    // It comes after the refusal on the same connection.
+    await publishTerminal(page, {
+      ...tab,
+      letters_held: { ...held.token, id: "payer:1:2" },
+      background: { kind: "command", since: ago(3) },
+    });
+    await expect(line.locator("p")).toHaveText(
+      `${words.ru.token} ${words.ru.command}`,
+    );
+    await expect(goOn, "the press that is on its way").toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
   },
 );
 

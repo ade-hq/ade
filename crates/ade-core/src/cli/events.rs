@@ -152,11 +152,12 @@ fn own_end(end: Option<Instant>, now: Instant, wait_ms: u32) -> Option<u64> {
 }
 
 /// Whether the wait goes on after a slice that brought nothing. Its own end does not come while the
-/// core holds it back, but a single look is over at once.
-fn goes_on(slice: &Value, end: Option<Instant>, now: Instant, looks: bool) -> bool {
+/// core holds it back, but a single look is over at once. `asks`: the core knows of such an end and was
+/// not told of this one, so a late answer to an earlier slice says nothing of it.
+fn goes_on(slice: &Value, end: Option<Instant>, now: Instant, looks: bool, asks: bool) -> bool {
     slice["state"] == "timeout"
         && !looks
-        && (slice["held"] == true || end.is_none_or(|end| now < end))
+        && (slice["held"] == true || asks || end.is_none_or(|end| now < end))
 }
 
 /// The agent only looked, and would take it for an empty mailbox.
@@ -191,17 +192,18 @@ pub(super) async fn wait(
         let (deadline, wait_ms) = slice(end, now, held);
         let mut input = conditions.clone();
         // `ade` is replaced with an update, and the core goes on until its restart.
-        let known = &client.welcome.features;
-        if let Some(ms) = own_end(end, now, wait_ms).filter(|_| !looks)
-            && known.iter().any(|name| name == WAIT_END_FEATURE)
-        {
+        let known = (client.welcome.features.iter()).any(|name| name == WAIT_END_FEATURE);
+        let ends = own_end(end, now, wait_ms).filter(|_| known && !looks);
+        if let Some(ms) = ends {
             input["ends_in_ms"] = ms.into();
         }
+        let asks = known && end.is_some() && ends.is_none();
         // The end begins a turn of the agent, so while the core holds that back it does not come.
         let past_end = held && end != Some(deadline);
         match terminals::wait_slice(client, "event.wait", input, wait_ms, deadline).await {
-            Ok(result) if goes_on(&result, end, Instant::now(), looks) => {
-                held = result["held"] == true;
+            Ok(result) if goes_on(&result, end, Instant::now(), looks, asks) => {
+                // Past its own end the next slice names that end, and only its answer is the last word.
+                held = result["held"] == true || end.is_some_and(|end| Instant::now() >= end);
             }
             Ok(mut result) => {
                 if result["held"] == true {
@@ -367,17 +369,45 @@ mod tests {
     fn a_single_look_is_over_at_once_and_says_what_is_held() {
         let now = Instant::now();
         let mut held = json!({"state": "timeout", "held": true});
-        assert!(goes_on(&held, Some(now), now, false));
-        assert!(!goes_on(&held, Some(now), now, true), "a look that waits");
+        assert!(goes_on(&held, Some(now), now, false, false));
+        assert!(
+            !goes_on(&held, Some(now), now, true, false),
+            "a look that waits"
+        );
         say_it_is_held(&mut held);
         let note = held["note"].as_str().unwrap();
         assert!(note.contains("until a person lets you go on"), "{note}");
 
         let empty = json!({"state": "timeout"});
         let later = now + Duration::from_secs(5);
-        assert!(goes_on(&empty, Some(later), now, false));
-        assert!(!goes_on(&empty, Some(now), now, false));
-        assert!(!goes_on(&json!({"state": "met"}), None, now, false));
+        assert!(goes_on(&empty, Some(later), now, false, false));
+        assert!(!goes_on(&empty, Some(now), now, false, false));
+        assert!(!goes_on(&json!({"state": "met"}), None, now, false, false));
+    }
+
+    /// Event: the answer to an earlier slice comes only after the wait's own end, and another payer came
+    /// in between. The core was not told of that end, so the wait names it once more before it is over.
+    #[test]
+    fn a_late_answer_to_an_earlier_slice_does_not_end_the_wait() {
+        let begun = Instant::now();
+        let end = begun + Duration::from_secs(65);
+        assert_eq!(own_end(Some(end), begun, 60_000), None, "an earlier slice");
+        let late = end + Duration::from_secs(1);
+        let empty = json!({"state": "timeout"});
+        assert!(
+            goes_on(&empty, Some(end), late, false, true),
+            "ended without a word of the core"
+        );
+        let (_, wait_ms) = slice(Some(end), late, true);
+        assert_eq!(own_end(Some(end), late, wait_ms), Some(0), "the last slice");
+        assert!(!goes_on(&empty, Some(end), late, false, false));
+        assert!(!goes_on(
+            &json!({"state": "met"}),
+            Some(end),
+            late,
+            false,
+            true
+        ));
     }
 
     #[test]

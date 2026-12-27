@@ -27,12 +27,78 @@ use crate::{
         accounts::{
             AccountClient, AccountKind, AccountLimitReading, AccountOverage, AccountSignIn,
             HomeLocation, HomeState, LimitSource, LimitVerdict, MoveAsked, MoveSkipReason,
-            PaidElsewhere, Payer, SignInState, parse_limit_timestamp,
+            PaidElsewhere, PaidElsewhereKind, Payer, SignInState, parse_limit_timestamp,
         },
         agents::RolePermission,
         common::ErrorCode,
     },
 };
+
+/// All that names another payer than the plan for an account: what its settings, those of the project
+/// or the environment name, and what its client says of its own sign-in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Payers {
+    settings: Option<PaidElsewhere>,
+    sign_in: Option<PaidElsewhere>,
+}
+
+impl Payers {
+    /// By the kind that the person gave the account.
+    pub(crate) fn by_kind() -> Self {
+        Self {
+            settings: None,
+            sign_in: Some(PaidElsewhere::by_key()),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.settings.is_none() && self.sign_in.is_none()
+    }
+
+    pub(crate) fn has(&self, payer: &PaidElsewhere) -> bool {
+        self.settings.as_ref() == Some(payer) || self.sign_in.as_ref() == Some(payer)
+    }
+
+    /// The one to name first.
+    pub(crate) fn first(&self) -> Option<PaidElsewhere> {
+        self.settings.clone().or_else(|| self.sign_in.clone())
+    }
+
+    /// Drops what is not there any more.
+    pub(crate) fn stay_in(&mut self, now: &Self) {
+        if self.settings != now.settings {
+            self.settings = None;
+        }
+        if self.sign_in != now.sign_in {
+            self.sign_in = None;
+        }
+    }
+
+    /// Takes over this one of those that are `there`.
+    pub(crate) fn take(&mut self, payer: &PaidElsewhere, there: &Self) {
+        if there.settings.as_ref() == Some(payer) {
+            self.settings.clone_from(&there.settings);
+        } else {
+            self.sign_in = Some(payer.clone());
+        }
+    }
+
+    /// What of this is not in `agreed`: of the settings the same kind, by the same file or variable. Of
+    /// a key that took the place of another one nothing is seen, since none is read. While the settings
+    /// name an agreed key or token, the client that names one means that. Behind an address or an
+    /// unreadable file the sign-in counts for itself.
+    pub(crate) fn without_a_word(&self, agreed: &Self) -> Self {
+        use PaidElsewhereKind::{Address, Unreadable};
+        let known = self.settings == agreed.settings;
+        let meant = known
+            && (self.settings.as_ref())
+                .is_some_and(|named| !matches!(named.kind, Address | Unreadable));
+        Self {
+            settings: self.settings.clone().filter(|_| !known),
+            sign_in: (self.sign_in.clone()).filter(|_| !meant && self.sign_in != agreed.sign_in),
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) enum RouteFailure {
@@ -338,6 +404,26 @@ impl Service {
         match self.route_shown(row, cwd, env, CodexBilling::New, Whose::AgentsOwn) {
             Err(NoPlan::Named(named)) => Some(named),
             _ => None,
+        }
+    }
+
+    /// The same, and beside it what the client said last of its own sign-in. Neither hides the other.
+    pub(crate) fn payers(&self, row: &AccountRecord, cwd: &Path, env: &Environment) -> Payers {
+        if row.account.has_no_plan() {
+            return Payers::by_kind();
+        }
+        let token = || {
+            row.account.client != AccountClient::Codex
+                && self.signed_in_by_token(row)
+                && !self.token_in_settings(row, cwd, env)
+        };
+        Payers {
+            settings: self.named_in_settings(row, cwd, env),
+            sign_in: if self.accounts.proofs.names_a_key(row) {
+                Some(PaidElsewhere::by_key())
+            } else {
+                token().then(PaidElsewhere::unnamed)
+            },
         }
     }
 

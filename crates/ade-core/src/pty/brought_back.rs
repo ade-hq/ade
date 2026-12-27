@@ -16,12 +16,15 @@ use serde_json::json;
 
 use super::{
     Manager, Result, Running, Session, enter, input,
-    lifecycle::{SharedStore, check_own_account_pays, named_in_settings, paid_elsewhere},
+    lifecycle::{SharedStore, check_own_account_pays, paid_elsewhere, payers},
     standing::SignedIn,
     store_failure, terminal,
 };
 use crate::{
-    accounts::{claude_usage::PROOF_MS, moves::no_answer},
+    accounts::{
+        claude_usage::PROOF_MS,
+        moves::{Payers, no_answer},
+    },
     claude::Generation,
     ipc::{error, internal},
     store::{AccountRecord, Store, StoreError, TerminalRecord},
@@ -45,8 +48,6 @@ pub(crate) const ASKING_MS: i64 = 3_000;
 /// Who pays for the turns of a session.
 #[derive(Default)]
 pub(super) struct Payer {
-    /// What was known to pay in place of the plan as this generation began. It is the person's word.
-    at_start: Option<PaidElsewhere>,
     read: Mutex<Read>,
     /// What keeps the letters has changed, and those that wait have yet to say so.
     letters_differ: AtomicBool,
@@ -61,6 +62,13 @@ struct Read {
     elsewhere: Option<PaidElsewhere>,
     /// That is why the letters wait.
     keeps: bool,
+    /// All that names another payer now.
+    payers: Payers,
+    /// Those of them that have the person's word: what was known as this generation began, and what
+    /// they were shown at a press. Each only while it stays.
+    agreed: Payers,
+    /// Another one has come since that word, which is over with it.
+    over: bool,
     failed: bool,
     /// How often another payer has come during the work, and when the last one did.
     changes: u64,
@@ -72,6 +80,18 @@ struct Read {
 }
 
 impl Read {
+    /// What is there now, and what of it has nobody's word yet. A look that finds a payer gone ends the
+    /// word for it, so the same one is another change when it comes back.
+    fn finds(&mut self, payers: Payers) -> Option<PaidElsewhere> {
+        self.agreed.stay_in(&payers);
+        let new = payers.without_a_word(&self.agreed);
+        self.over = !payers.is_empty() && (self.over || !new.is_empty());
+        // The one that is shown already stays, or one change would be told as two.
+        let shown = self.elsewhere.take().filter(|shown| new.has(shown));
+        self.payers = payers;
+        shown.or_else(|| new.first())
+    }
+
     /// An open wait looks twice a second, so an older mark is of a wait that is gone.
     fn holds_event(&self) -> bool {
         (self.event_held_at).is_some_and(|at| (0..LOOK_AGAIN_MS).contains(&(now() - at)))
@@ -106,48 +126,15 @@ impl Payer {
         cwd: &Path,
     ) -> Self {
         let account = account.and_then(|id| store.account(id).ok().flatten());
+        let agreed = account.map(|row| payers(service, &row, cwd));
         Self {
-            at_start: account.and_then(|row| paid_elsewhere(service, &row, None, cwd)),
-            read: Mutex::default(),
+            read: Mutex::new(Read {
+                agreed: agreed.unwrap_or_default(),
+                ..Read::default()
+            }),
             letters_differ: AtomicBool::new(false),
         }
     }
-
-    /// Whether what pays there now has paid from the start: the same kind, by the same file or
-    /// variable. Of a key that took the place of another one nothing is seen, since none is read.
-    fn paid_from_the_start(
-        &self,
-        service: &Service,
-        row: &AccountRecord,
-        cwd: &Path,
-        elsewhere: &PaidElsewhere,
-    ) -> bool {
-        // The kind of the account is what the person called it, whenever they did.
-        if row.account.kind != AccountKind::Subscription {
-            return true;
-        }
-        self.at_start
-            .as_ref()
-            .is_some_and(|known| is_same(service, row, cwd, known, elsewhere))
-    }
-}
-
-/// Whether `elsewhere` is what was `known` to pay.
-fn is_same(
-    service: &Service,
-    row: &AccountRecord,
-    cwd: &Path,
-    known: &PaidElsewhere,
-    elsewhere: &PaidElsewhere,
-) -> bool {
-    // While the settings name the same key or token, the client that names a key means that one.
-    // Behind an address or an unreadable file the sign-in counts for itself.
-    let confirmed = !matches!(
-        known.kind,
-        PaidElsewhereKind::Address | PaidElsewhereKind::Unreadable
-    ) && *elsewhere == PaidElsewhere::by_key()
-        && named_in_settings(service, row, cwd).as_ref() == Some(known);
-    known == elsewhere || confirmed
 }
 
 /// The account of this generation and its tab. Nothing without an account.
@@ -199,12 +186,18 @@ fn look<'a>(
     let rests = adapter.brought_back && !process.person_wrote();
     let mut read = process.payer.read.lock().expect("payer poisoned");
     let at = now();
-    if at < read.again_at && read.rests == rests {
+    // A clock that was set back does not make the last look a later one.
+    let just_read = (1..=LOOK_AGAIN_MS).contains(&(read.again_at - at));
+    if just_read && read.rests == rests {
         return read;
     }
     let before = read.keeps.then(|| read.elsewhere.clone());
     read.failed = false;
     if rests {
+        // What pays from here on is seen also while nobody has written yet.
+        if let Ok(Some((row, tab))) = seat(store, terminal, adapter) {
+            read.finds(payers(service, &row, tab.cwd_canonical.as_path()));
+        }
         read.elsewhere = waits_for_a_person(service, store, terminal, adapter);
         read.word = None;
         read.keeps = read.elsewhere.is_some();
@@ -212,34 +205,31 @@ fn look<'a>(
         match seat(store, terminal, adapter) {
             // The provider of one conversation of Codex is no sign-in, and does not change.
             Ok(seat) => {
-                let found = seat.and_then(|(row, tab)| {
-                    let cwd = tab.cwd_canonical.as_path();
-                    let elsewhere = paid_elsewhere(service, &row, None, cwd)?;
-                    let known = process
-                        .payer
-                        .paid_from_the_start(service, &row, cwd, &elsewhere);
-                    let same =
-                        |known: &PaidElsewhere| is_same(service, &row, cwd, known, &elsewhere);
-                    let lifted = read
-                        .word
-                        .as_ref()
-                        .is_some_and(|word| word.payer.as_ref().is_some_and(same));
-                    let told = before
-                        .as_ref()
-                        .is_some_and(|kept| !read.rests && kept.as_ref().is_some_and(same));
-                    Some((elsewhere, !known, lifted, told))
+                let known = seat.map(|(row, tab)| {
+                    let payers = payers(service, &row, tab.cwd_canonical.as_path());
+                    // The kind of the account is what the person called it, whenever they did.
+                    if row.account.kind != AccountKind::Subscription {
+                        read.agreed = payers.clone();
+                        read.over = false;
+                    }
+                    payers
                 });
-                let changed = found.as_ref().is_some_and(|(_, changed, ..)| *changed);
-                let lifted = found.as_ref().is_some_and(|(_, _, lifted, _)| *lifted);
-                let told = found.as_ref().is_some_and(|(.., told)| *told);
+                let shown = read.elsewhere.clone();
+                let new = read.finds(known.unwrap_or_default());
+                read.keeps = read.over;
+                read.elsewhere = new.or_else(|| {
+                    let still = shown.filter(|shown| read.payers.has(shown));
+                    still.or_else(|| read.payers.first())
+                });
+                let told = before
+                    .as_ref()
+                    .is_some_and(|kept| !read.rests && *kept == read.elsewhere);
                 // The word was for one payer. It is over with the next one, and with the plan.
-                if !lifted
-                    && (changed || read.word.as_ref().is_some_and(|word| word.payer.is_some()))
-                {
+                let word = read.word.as_ref();
+                let payer = word.and_then(|word| word.payer.as_ref());
+                if read.keeps || payer.is_some_and(|payer| !read.payers.has(payer)) {
                     read.word = None;
                 }
-                read.keeps = changed && !lifted;
-                read.elsewhere = found.map(|(elsewhere, ..)| elsewhere);
                 if read.keeps && !told {
                     read.changes += 1;
                     read.since = at;
@@ -384,12 +374,17 @@ fn held(
         None => read.elsewhere.is_some(),
     };
     drop(read);
-    let since = service.pty.silent_since(&row.account.id)?;
+    let (since, _) = service.pty.silence(service, row)?;
     (!goes_on && !service.pty.plan_pays(service, row)).then(|| LettersHeld {
-        id: format!("payer_unanswered:{generation}:{since}"),
+        id: unanswered(generation, since),
         since: timestamp(since),
         paid_elsewhere: None,
     })
+}
+
+/// The line about a client that has said nothing since then.
+fn unanswered(generation: u64, since: i64) -> String {
+    format!("payer_unanswered:{generation}:{since}")
 }
 
 impl Running {
@@ -523,8 +518,15 @@ struct Question {
     about: Option<SignedIn>,
     /// When the client said that the plan pays, and for which sign-in.
     paid: Option<(i64, SignedIn)>,
-    /// Since when it has not said who pays.
-    silent_since: Option<i64>,
+    /// Since when it has not said who pays, and for which sign-in.
+    silent: Option<(i64, SignedIn)>,
+}
+
+/// What the client said, each with the sign-in that it was asked about.
+enum Said {
+    Plan(SignedIn),
+    Another(SignedIn),
+    Nothing(SignedIn),
 }
 
 impl Question {
@@ -615,9 +617,37 @@ impl Manager {
         Ok(held(service, row.as_ref(), &process, letters))
     }
 
-    fn silent_since(&self, account: &str) -> Option<i64> {
+    /// Since when the client has not said who pays, where the sign-in that it was asked about is still
+    /// the one in the folder. Of another one nobody has asked it yet.
+    fn silence(&self, service: &Service, row: &AccountRecord) -> Option<(i64, SignedIn)> {
         let questions = self.questions.0.lock().expect("questions poisoned");
-        questions.get(account)?.silent_since
+        let silent = questions.get(&row.account.id)?.silent.clone()?;
+        drop(questions);
+        let there = SignedIn::before(row, service.sign_in_mark(row));
+        Some(silent).filter(|(_, about)| *about == there)
+    }
+
+    /// A silence about a sign-in that is gone is over, and the tabs no longer say it.
+    fn forgets_old_silences(&self, service: &Service, store: &SharedStore) {
+        let silent: Vec<_> = {
+            let questions = self.questions.0.lock().expect("questions poisoned");
+            let silent = questions.iter().filter(|(_, one)| one.silent.is_some());
+            silent.map(|(account, _)| account.clone()).collect()
+        };
+        for account in silent {
+            let row = store.lock().expect("store poisoned").account(&account);
+            let Ok(Some(row)) = row else {
+                continue;
+            };
+            if self.silence(service, &row).is_none() {
+                let mut questions = self.questions.0.lock().expect("questions poisoned");
+                if let Some(question) = questions.get_mut(&account) {
+                    question.silent = None;
+                }
+                drop(questions);
+                self.payers_changed();
+            }
+        }
     }
 
     /// Handle agent.go_on: the letters and events that wait since the payer changed come now, and so
@@ -649,8 +679,16 @@ impl Manager {
         if read.word.as_ref().is_some_and(|word| word.about == args.id) {
             return Ok(GoOnResult {});
         }
-        let row = row.filter(|_| shown.is_some_and(|shown| shown.id == args.id));
-        let Some(row) = row else {
+        let shown = shown.filter(|shown| shown.id == args.id);
+        // Of a silent client the person was shown only the sign-in that it was asked about.
+        let signed_in = row.zip(shown).and_then(|(row, shown)| {
+            if shown.paid_elsewhere.is_some() {
+                return Some(SignedIn::before(&row, service.sign_in_mark(&row)));
+            }
+            let (since, about) = self.silence(service, &row)?;
+            (unanswered(process.generation, since) == args.id).then_some(about)
+        });
+        let Some(signed_in) = signed_in else {
             return Err(error(
                 ErrorCode::Conflict,
                 "Something else pays for the agent's work now",
@@ -658,11 +696,17 @@ impl Manager {
                 json!({"reason": "payer_changed"}),
             ));
         };
+        let payer = read.elsewhere.clone();
+        if let Some(payer) = payer.as_ref().filter(|_| read.keeps) {
+            let there = read.payers.clone();
+            read.agreed.take(payer, &there);
+        }
         read.word = Some(Word {
             about: args.id.clone(),
-            payer: read.elsewhere.clone(),
-            signed_in: SignedIn::before(&row, service.sign_in_mark(&row)),
+            payer,
+            signed_in,
         });
+        read.over = false;
         read.keeps = false;
         read.again_at = 0;
         drop(read);
@@ -732,6 +776,7 @@ impl Manager {
         for process in (self.all().into_iter()).filter_map(|session| session.running()) {
             process.forgets_an_event();
         }
+        self.forgets_old_silences(service, &store);
         let due: Vec<_> = {
             let mut questions = self.questions.0.lock().expect("questions poisoned");
             questions
@@ -745,7 +790,7 @@ impl Manager {
                 .collect()
         };
         for (account, (terminal, generation)) in due {
-            let Some((about, paid)) =
+            let Some(answer) =
                 self.asked_who_pays(service, &store, &account, &terminal, generation)
             else {
                 // Nobody was asked, so the next letter there need not wait for its turn.
@@ -762,12 +807,19 @@ impl Manager {
             let mut questions = self.questions.0.lock().expect("questions poisoned");
             let question = questions.entry(account.clone()).or_default();
             let said = question.settles();
-            let silent = about.is_none() && paid.is_none();
-            let began = question.silent_since;
-            question.silent_since = silent.then(|| began.unwrap_or_else(now));
-            let turned = question.silent_since != began;
-            question.about = about;
-            question.paid = paid.map(|signed_in| (now(), signed_in));
+            let before = question.silent.take();
+            (question.about, question.paid) = (None, None);
+            match answer {
+                Said::Plan(signed_in) => question.paid = Some((now(), signed_in)),
+                Said::Another(signed_in) => question.about = Some(signed_in),
+                Said::Nothing(about) => {
+                    let since = (before.as_ref())
+                        .filter(|(_, asked)| *asked == about)
+                        .map_or_else(now, |(since, _)| *since);
+                    question.silent = Some((since, about));
+                }
+            }
+            let turned = question.silent != before;
             drop(questions);
             self.reads_the_payer_again();
             if turned {
@@ -866,8 +918,6 @@ impl Manager {
         }
     }
 
-    /// The sign-in that the client was asked about, unless it said nothing, and the same one where it
-    /// says that the plan pays.
     fn asked_who_pays(
         &self,
         service: &Service,
@@ -875,7 +925,7 @@ impl Manager {
         account: &str,
         terminal: &str,
         generation: u64,
-    ) -> Option<(Option<SignedIn>, Option<SignedIn>)> {
+    ) -> Option<Said> {
         let (row, tab) = {
             let store = store.lock().expect("store poisoned");
             let row = store.account(account).ok().flatten();
@@ -886,14 +936,14 @@ impl Manager {
         }
         let before = service.sign_in_mark(&row);
         match check_own_account_pays(service, &row, "", tab.cwd_canonical.as_path()) {
-            Ok(()) => Some((None, Some(SignedIn::answered(service, &row, before)))),
+            Ok(()) => Some(Said::Plan(SignedIn::answered(service, &row, before))),
             Err(cause) if no_answer(&cause) => {
                 service.trace("changed_payer.unanswered");
-                Some((None, None))
+                Some(Said::Nothing(SignedIn::before(&row, before)))
             }
             Err(_) => {
                 service.trace("changed_payer.unpaid");
-                Some((Some(SignedIn::before(&row, before)), None))
+                Some(Said::Another(SignedIn::before(&row, before)))
             }
         }
     }
@@ -915,6 +965,14 @@ impl Manager {
         running.for_each(|process| {
             process.payer.read.lock().expect("payer poisoned").again_at = 0;
         });
+    }
+
+    /// As if the clock had been set back by this much since the last look at each payer.
+    #[cfg(test)]
+    pub(crate) fn sets_the_clock_back(&self, ms: i64) {
+        for process in (self.all().into_iter()).filter_map(|session| session.running()) {
+            process.payer.read.lock().expect("payer poisoned").again_at += ms;
+        }
     }
 
     /// Lets the next questions come as if this time had passed since the last ones.
