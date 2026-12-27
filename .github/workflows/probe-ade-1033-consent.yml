@@ -24,7 +24,10 @@ jobs:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: node scripts/check-public.mjs
-      - run: test "$(git rev-parse HEAD^)" = 7c864ec9cd56ec4d421c1df948c55623f6fedd5b
+      - name: Verify the probe and group 85 heads
+        run: |
+          test "$(git rev-parse HEAD^1)" = 43d514508d24ada3a8b16deb02e11e2a2d669f10
+          test "$(git rev-parse HEAD^2)" = 7c7712212a1e1af2c97761ff52334970edd1c605
       - name: Set up Bun and system libraries
         run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - name: Prepare the pinned source
@@ -56,7 +59,10 @@ jobs:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: node scripts/check-public.mjs
-      - run: test "$(git rev-parse HEAD^)" = 7c864ec9cd56ec4d421c1df948c55623f6fedd5b
+      - name: Verify the probe and group 85 heads
+        run: |
+          test "$(git rev-parse HEAD^1)" = 43d514508d24ada3a8b16deb02e11e2a2d669f10
+          test "$(git rev-parse HEAD^2)" = 7c7712212a1e1af2c97761ff52334970edd1c605
       - name: Set up Bun and system libraries
         run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
       - name: Prepare the pinned source
@@ -90,7 +96,10 @@ jobs:
           node-version: "24.23.0"
           package-manager-cache: false
       - run: node scripts/check-public.mjs
-      - run: test "$(git rev-parse HEAD^)" = 7c864ec9cd56ec4d421c1df948c55623f6fedd5b
+      - name: Verify the probe and group 85 heads
+        run: |
+          test "$(git rev-parse HEAD^1)" = 43d514508d24ada3a8b16deb02e11e2a2d669f10
+          test "$(git rev-parse HEAD^2)" = 7c7712212a1e1af2c97761ff52334970edd1c605
       - run: bash scripts/ci/hosted-setup.sh bun
       - run: bun install --frozen-lockfile
       - name: TypeScript
