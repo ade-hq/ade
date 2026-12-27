@@ -41,7 +41,7 @@ jobs:
           mkdir -p artifacts/ade-971
           name=ade_971_shutdown_observer_recovers_from_one_unreadable_record
           file=app/src-tauri/src/bridge.rs
-          git restore --source="$BASELINE" -- "$file"
+          git show --format= f5ebf4a11aa190c8dc75003cb92cc9e81a2b86e0 -- "$file" | git apply --reverse
           if cargo test --locked -p ade-desktop "$name" 2>&1 | tee artifacts/ade-971/observer-before.log; then
             echo 'Expected the old observer to stop on the unreadable record'
             exit 1
