@@ -32,16 +32,62 @@ jobs:
         run: bun run build
       - name: Compile the diagnostics cases
         id: compile
-        run: cargo test --locked -p ade-core --lib --test account_key_diagnostics --no-run
+        run: cargo test --locked -p ade-core --features test-loopback --lib --test account_key_diagnostics --test account_keys --no-run
       - name: Add receipt excludes the key
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: cargo test --locked -p ade-core --lib ipc::receipts::tests::account_key_add_receipt_hashes_only_public_arguments -- --exact
+        run: |
+          cargo test --locked -p ade-core --features test-loopback --lib ipc::receipts::tests::account_key_add_receipt_hashes_only_public_arguments -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
+          grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
       - name: Replace receipt excludes the key
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: cargo test --locked -p ade-core --lib ipc::receipts::tests::account_key_replace_receipt_hashes_only_public_arguments -- --exact
+        run: |
+          cargo test --locked -p ade-core --features test-loopback --lib ipc::receipts::tests::account_key_replace_receipt_hashes_only_public_arguments -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
+          grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
       - name: Wire diagnostics exclude the key
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: cargo test --locked -p ade-core --test account_key_diagnostics account_key_schema_failures_keep_the_submitted_key_out_of_the_wire_log -- --exact
+        run: |
+          cargo test --locked -p ade-core --features test-loopback --test account_key_diagnostics account_key_schema_failures_keep_the_submitted_key_out_of_the_wire_log -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
+          grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
       - name: Panic diagnostics exclude the key
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
-        run: cargo test --locked -p ade-core --test account_key_diagnostics account_key_decoder_error_debug_is_safe_to_put_in_a_panic_message -- --exact
+        run: |
+          cargo test --locked -p ade-core --features test-loopback --test account_key_diagnostics account_key_decoder_error_debug_is_safe_to_put_in_a_panic_message -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
+          grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+      - name: Migrate version 42 to 43 and add a key through the core
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: |
+          cargo test --locked -p ade-core --features test-loopback --test account_keys migration_43_allows_key_add_after_a_version_42_store -- --exact | tee "$RUNNER_TEMP/ade-924-case.log"
+          grep -Fx "running 1 test" "$RUNNER_TEMP/ade-924-case.log"
+      - name: Remove the receipt argument filter in the runner checkout
+        id: unfiltered
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+
+          path = Path("crates/ade-core/src/ipc/receipts.rs")
+          source = path.read_text()
+          start = source.index("    let public;\n", source.index("pub(crate) fn request("))
+          end = source.index("    Ok(Receipt {\n", start)
+          path.write_text(source[:start] + source[end:])
+          PYTHON
+          cargo test --locked -p ade-core --features test-loopback --lib --no-run
+      - name: Add receipt fails when the key can affect the digest
+        if: ${{ !cancelled() && steps.unfiltered.outcome == 'success' }}
+        run: |
+          log="$RUNNER_TEMP/ade-924-add-receipt-unfiltered.log"
+          if cargo test --locked -p ade-core --features test-loopback --lib ipc::receipts::tests::account_key_add_receipt_hashes_only_public_arguments -- --exact > "$log" 2>&1; then
+            exit 1
+          fi
+          grep -Fx "running 1 test" "$log"
+          grep -oF "the receipt digest must exclude the submitted key" "$log"
+          grep -F "0 passed; 1 failed" "$log"
+      - name: Replace receipt fails when the key can affect the digest
+        if: ${{ !cancelled() && steps.unfiltered.outcome == 'success' }}
+        run: |
+          log="$RUNNER_TEMP/ade-924-replace-receipt-unfiltered.log"
+          if cargo test --locked -p ade-core --features test-loopback --lib ipc::receipts::tests::account_key_replace_receipt_hashes_only_public_arguments -- --exact > "$log" 2>&1; then
+            exit 1
+          fi
+          grep -Fx "running 1 test" "$log"
+          grep -oF "the receipt digest must exclude the submitted key" "$log"
+          grep -F "0 passed; 1 failed" "$log"
