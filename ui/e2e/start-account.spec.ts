@@ -7881,13 +7881,13 @@ test.describe("ADE-1019 account quota", () => {
             ? [
                 "Осталось: неделя 90 %",
                 "Осталось: неделя 1 % · на 26 дек., 14:07",
-                "Лимит исчерпан, сброс 31 дек. в 08:00",
+                "Лимит исчерпан, сброс 31 дек. в\u00a008:00",
                 "Лимит неизвестен",
               ]
             : [
                 "Left: week 90%",
                 "Left: week 1% · as of Dec 26, 14:07",
-                "Limit reached, resets Dec 31 at 08:00",
+                "Limit reached, resets Dec 31 at\u00a008:00",
                 "Limit unknown",
               ];
         const first = list.getByRole("option").first();
