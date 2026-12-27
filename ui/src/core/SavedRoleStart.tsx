@@ -31,6 +31,7 @@ import {
   signedIn,
 } from "../wizard/creation";
 import { onReturn } from "../wizard/plan-check";
+import { supportsFullLimit } from "./FullLimitConfirmation";
 import { accountName, isSlowed } from "./launch-account";
 import {
   describeResolution,
@@ -70,7 +71,7 @@ export function SavedRoleStart(props: {
   const id = createUniqueId();
   const [attempt, recheck] = createSignal(0);
   const [result, setResult] = createSignal<
-    | { id: string; label: string; shown?: ShownResolution }
+    | { id: string; label: string; shown?: ShownResolution; atFull?: true }
     | { error: unknown }
     | null
   >(null);
@@ -166,8 +167,26 @@ export function SavedRoleStart(props: {
           });
         return;
       }
+      const refused = (error: unknown) => {
+        const details = error instanceof CoreError ? error.payload.details : {};
+        const id = details.account_id;
+        if (
+          input.planned &&
+          props.role.client === "claude_code" &&
+          supportsFullLimit(input.connected) &&
+          error instanceof CoreError &&
+          error.code === "account_unusable" &&
+          details.reason === "vendor_limit_reached" &&
+          typeof id === "string" &&
+          (request.account_id === id || error === input.plannedRefusal)
+        ) {
+          setResult({ id, label: accountName(accounts, id), atFull: true });
+        } else {
+          setResult({ error });
+        }
+      };
       if (input.plannedRefusal) {
-        setResult({ error: input.plannedRefusal });
+        refused(input.plannedRefusal);
         return;
       }
       if (input.plannedAccount) {
@@ -200,7 +219,7 @@ export function SavedRoleStart(props: {
           if (setup() && !defaultOffer() && signedIn(account)) close();
         },
         (error: unknown) => {
-          if (live) setResult({ error });
+          if (live) refused(error);
         },
       );
       return () => {
@@ -217,7 +236,10 @@ export function SavedRoleStart(props: {
     const checked = result();
     return checked &&
       "label" in checked &&
-      (accountChoice() || !launch.planned() || launch.account())
+      (checked.atFull ||
+        accountChoice() ||
+        !launch.planned() ||
+        launch.account())
       ? checked
       : null;
   };
@@ -278,7 +300,8 @@ export function SavedRoleStart(props: {
   };
   /** Nothing to set up here: the start waits for the reset. */
   const full = props.hold(() => {
-    const preview = accountChoice() ? undefined : launch.full();
+    const preview =
+      accountChoice() || ready()?.atFull ? undefined : launch.full();
     return (
       preview && {
         line: isSlowed(preview)
@@ -616,8 +639,9 @@ export function SavedRoleStart(props: {
                   .join(" ") || undefined
               }
               onClick={() => {
+                const resolved = ready();
                 launch.start(
-                  accountChoice(),
+                  resolved?.atFull ? resolved.id : accountChoice(),
                   needsModel() ? model().trim() : undefined,
                   legacy(),
                 );

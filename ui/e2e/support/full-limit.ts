@@ -21,6 +21,7 @@ export async function openFullLimit(
   mayPay: boolean,
   shown?: { name: string; resetAt: string; formattedReset: string },
   place: "global" | "agents" | "overview" = "global",
+  access: "click" | "keyboard" | "legacy" = "click",
 ) {
   const account = {
     ...accounts[0]!,
@@ -70,6 +71,7 @@ export async function openFullLimit(
       readAt,
       resetsAt: resetAt,
       mayChargeExtra: mayPay,
+      ...(access === "legacy" ? { legacy: true } : {}),
     },
   });
   await page.goto(
@@ -84,7 +86,7 @@ export async function openFullLimit(
     place === "global"
       ? ".global-roster-relaunch"
       : place === "agents"
-        ? ".roster-start"
+        ? `.roster-item:has([data-opener="roster:${tab.id}"])`
         : ".project-panel-overview",
   );
   const press = panel.getByRole("button", {
@@ -101,7 +103,12 @@ export async function openFullLimit(
     exact: true,
   });
   const show = async () => {
-    await press.click();
+    if (access === "keyboard") {
+      await press.focus();
+      await press.press("Enter");
+    } else {
+      await press.click();
+    }
     if (place !== "global") {
       await expect.poll(() => heldRelaunches(page)).toBe(1);
       expect(await heldRelaunches(page, true)).toBe(1);
@@ -134,11 +141,11 @@ export async function openFullLimit(
       dialog.getByRole("button", { name: text.cancel }),
     ).toBeFocused();
   };
-  await show();
+  if (access !== "legacy") await show();
   return {
     dialog,
     press,
-    progress,
+    panel,
     text,
     show,
     snapshot: { account: account.id, readAt },

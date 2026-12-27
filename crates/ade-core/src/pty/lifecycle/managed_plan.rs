@@ -1611,7 +1611,9 @@ pub(super) enum Asker {
 impl Asker {
     pub(super) fn of(store: &Store, principal: &Principal) -> Result<Self> {
         Ok(match gate::Gates::of(principal) {
-            gate::Gates::Pressed | gate::Gates::PressedAtFull(_) => Self::Person,
+            gate::Gates::Pressed
+            | gate::Gates::PressedWithoutFull
+            | gate::Gates::PressedAtFull(_) => Self::Person,
             gate::Gates::Asked | gate::Gates::AskedOnOwn => {
                 Self::Agent(own_account(store, principal)?)
             }

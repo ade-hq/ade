@@ -709,6 +709,7 @@ export type ControlSetup = {
     readAt: string;
     resetsAt?: string;
     mayChargeExtra?: boolean;
+    legacy?: true;
   };
   /** Hold the role snapshot until the case lets the core answer. */
   holdRoleList?: boolean;
@@ -1125,7 +1126,9 @@ function controlBridge(setup: BridgeSetup) {
   const features = [
     "agents",
     "accounts",
-    ...(setup.fullLimit ? ["confirm_full_limit"] : []),
+    ...(setup.fullLimit && !setup.fullLimit.legacy
+      ? ["confirm_full_limit"]
+      : []),
     ...(setup.unreadWait ? ["unread_wait"] : []),
     ...(setup.unreadWait === "unread_wait_routing" ? [setup.unreadWait] : []),
     ...(setup.available ? ["control"] : []),

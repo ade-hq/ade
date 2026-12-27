@@ -228,10 +228,10 @@ fn default_move_confirm_ms() -> u64 {
 pub struct Generation {
     pub binding: AdapterBinding,
     pub generation: u64,
-    /// When the core stopped this Claude generation at a vendor window.
+    /// The most recent vendor-limit stop, from the client or the core, even after this generation ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) vendor_gate_stopped_at: Option<i64>,
-    /// The full sample a person confirmed for this launch, until a later sample takes its place.
+    /// The full sample a person confirmed for this launch. Another session's status line cannot revoke it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) vendor_quota_confirmed_at: Option<i64>,
     /// Only the latest own turn and any status line that arrived before its Stop.
@@ -926,12 +926,19 @@ impl Generation {
 
     fn at_usage_limit(&mut self, resets_at: i64, at: i64) {
         let resets_at = Some(timestamp(resets_at));
+        let stop_at =
+            self.limit_stop.as_ref().map(|stop| stop.at).or_else(|| {
+                crate::wire::accounts::parse_limit_timestamp(&self.binding.state_since)
+            });
         // Only now is it known whether a turn of the client's own failed at another limit.
         if let Some((_, reset)) = self.notice_limit.take()
             && reset != resets_at
         {
             self.binding.state_since = timestamp(at);
         }
+        // The binding's limit is cleared on finish, but questions already underway still
+        // need the time of this stop.
+        self.vendor_gate_stopped_at = stop_at.max(self.vendor_gate_stopped_at);
         self.binding.limit = Some(AdapterLimit {
             kind: AdapterLimitKind::UsageLimit,
             resets_at,

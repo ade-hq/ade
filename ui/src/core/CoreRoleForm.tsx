@@ -1020,7 +1020,8 @@ export function CoreRoleForm(props: {
         <Show
           when={
             props.controls.action.running() &&
-            !props.controls.managedPreparing()
+            !props.controls.managedPreparing() &&
+            !props.controls.awaitingFullLimit()
           }
         >
           <Progress

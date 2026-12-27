@@ -555,3 +555,498 @@ async fn changing_charge_terms_reoffers_the_same_full_reading() {
         pair.first.home.as_os_str()
     );
 }
+
+fn resume_worker(worker: &Worker) -> Value {
+    json!({"role_id":worker.started["role"]["id"], "expect_generation":worker.terminal["generation"],
+           "session":"resume", "grace_ms":0})
+}
+
+fn refuse_launch(core: &Core) {
+    assert!(
+        core.launches.recv_timeout(BOUND).is_err(),
+        "the refused press must start nothing"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn confirmed_resume_still_obeys_the_plan_and_role_choice() {
+    let (core, pair, worker, reset) = stopped_with_nowhere_to_go(true).await;
+    let mut owner = core.owner().await;
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, None)],
+        &[],
+        false,
+    );
+    let read = now();
+    five_hour(&core, &pair.first, (100, reset), read);
+    let mut args = resume_worker(&worker);
+    let offered = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(
+        offered["error"]["details"]["confirm_full_limit"],
+        json!({"read_at":timestamp(read)}),
+        "{offered}"
+    );
+    args["expect_account_id"] = json!(pair.first.id);
+    args["confirm_full_limit"] = json!({"read_at":timestamp(read)});
+
+    crate::ipc::control::tests::account_plan::all_accounts::can_charge(&mut owner, &pair.first)
+        .await;
+    let costs = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(
+        costs["error"]["details"]["confirm_full_limit"],
+        json!({"read_at":timestamp(read),"may_charge_extra":true}),
+        "{costs}"
+    );
+    args["confirm_full_limit"]["confirm_extra_charge"] = json!(true);
+
+    under_lock(&core, || {
+        core.db().execute(
+            "UPDATE role_accounts SET account_id = ?1, chosen_by = 'person' WHERE role_id = ?2 AND client = 'claude_code'",
+            params![pair.second.id, worker.started["role"]["id"].as_str()],
+        ).unwrap()
+    });
+    let choice = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(
+        choice["error"]["details"]["reason"], "account_changed",
+        "{choice}"
+    );
+
+    under_lock(&core, || {
+        core.db().execute(
+            "UPDATE role_accounts SET account_id = ?1 WHERE role_id = ?2 AND client = 'claude_code'",
+            params![pair.first.id, worker.started["role"]["id"].as_str()],
+        ).unwrap()
+    });
+    plan(&core, &pair.project, &[(&pair.second, None)], &[], false);
+    let outside = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(
+        outside["error"]["details"]["reason"], "outside_plan",
+        "{outside}"
+    );
+    assert!(
+        outside["error"]["details"]["confirm_full_limit"].is_null(),
+        "{outside}"
+    );
+    refuse_launch(&core);
+
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, None)],
+        &[],
+        false,
+    );
+    let resumed = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(ok(&resumed)["terminal"]["generation"], 2, "{resumed}");
+    assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_carried_session_is_offered_its_own_account_when_the_plan_has_no_room() {
+    let (core, pair, worker, reset) = stopped_with_nowhere_to_go(true).await;
+    let mut owner = core.owner().await;
+    under_lock(&core, || {
+        core.db()
+            .execute(
+                "UPDATE role_accounts SET chosen_by = NULL WHERE role_id = ?1",
+                [worker.started["role"]["id"].as_str()],
+            )
+            .unwrap()
+    });
+    plan(
+        &core,
+        &pair.project,
+        &[(&pair.first, None), (&pair.second, None)],
+        &[],
+        false,
+    );
+    let read = now();
+    five_hour(&core, &pair.first, (100, reset), read);
+    let mut args = resume_worker(&worker);
+    let refused = owner
+        .mutation("agent.relaunch", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(
+        refused["error"]["details"]["account_id"], pair.first.id,
+        "{refused}"
+    );
+    assert_eq!(
+        refused["error"]["details"]["confirm_full_limit"],
+        json!({"read_at":timestamp(read)}),
+        "{refused}"
+    );
+    args["expect_account_id"] = json!(pair.first.id);
+    args["confirm_full_limit"] = json!({"read_at":timestamp(read)});
+    ok(&owner.mutation("agent.relaunch", args, Uuid::now_v7()).await);
+    assert_resume(&last_launch(&core), &pair.first, &worker.launch);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restored_limit_without_a_plan_cannot_be_confirmed() {
+    let (core, pair, worker, reset) = stopped_with_nowhere_to_go(true).await;
+    let mut owner = core.owner().await;
+    let read = now();
+    five_hour(&core, &pair.first, (100, reset), read);
+    under_lock(&core, || {
+        let db = core.db();
+        db.execute(
+            "DELETE FROM project_account_settings WHERE project_id = ?1",
+            [&pair.project],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO window_restore_limits (terminal_id, generation, resets_at) VALUES (?1, ?2, ?3)",
+            params![worker.terminal["id"].as_str(), worker.terminal["generation"].as_u64(), timestamp(reset)],
+        ).unwrap();
+    });
+    let mut args = resume_worker(&worker);
+    args["account_id"] = json!(pair.first.id);
+    let refused = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "restore_limit",
+        "{refused}"
+    );
+    assert!(refused["error"]["details"]["confirm_full_limit"].is_null());
+    refuse_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unnamed_or_plan_start_cannot_confirm_a_full_account() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let read = now();
+    for account in [&pair.first, &pair.second] {
+        of_an_organisation(account, true);
+        five_hour(&core, account, (100, far_reset()), read);
+    }
+    let mut args = json!({"project_id":pair.project, "role":{"key":"new","title":"New"},
+        "client":"claude_code", "cwd":{"kind":"project"}, "control":{"set":"worker"}});
+    let refused = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(refused["error"]["code"], "no_account", "{refused}");
+    assert!(
+        refused["error"]["details"]["confirm_full_limit"].is_null(),
+        "{refused}"
+    );
+    args["expect_account_id"] = json!(pair.first.id);
+    args["confirm_full_limit"] = json!({"read_at":timestamp(read)});
+    let unnamed = owner
+        .mutation("agent.start", args.clone(), Uuid::now_v7())
+        .await;
+    assert_eq!(
+        unnamed["error"]["details"]["pointer"], "/args/confirm_full_limit",
+        "{unnamed}"
+    );
+    args["by_plan"] = json!(true);
+    let planned = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_eq!(
+        planned["error"]["details"]["pointer"], "/args/confirm_full_limit",
+        "{planned}"
+    );
+    crate::ipc::control::tests::account_plan::all_accounts::works_on_all(&core, &pair.project);
+    for account in [&pair.first, &pair.second] {
+        ok(&owner
+            .req(
+                "account.update",
+                json!({"account_id":account.id,"overage":"unknown"}),
+            )
+            .await);
+    }
+    let args = json!({"project_id":pair.project, "role":{"key":"unnamed","title":"Unnamed"},
+        "client":"claude_code", "cwd":{"kind":"project"}, "control":{"set":"worker"}});
+    let unnamed = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_eq!(
+        unnamed["error"]["details"]["reason"], "vendor_limit_reached",
+        "{unnamed}"
+    );
+    assert!(
+        unnamed["error"]["details"]["confirm_full_limit"].is_null(),
+        "{unnamed}"
+    );
+    refuse_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confirmation_cannot_move_a_session_or_pay_by_key() {
+    let (core, pair, worker, reset) = stopped_with_nowhere_to_go(true).await;
+    let mut owner = core.owner().await;
+    let read = now();
+    five_hour(&core, &pair.first, (100, reset), read);
+    let mut args = resume_worker(&worker);
+    args["account_id"] = json!(pair.second.id);
+    args["confirm_full_limit"] = json!({"read_at":timestamp(read),"confirm_extra_charge":true});
+    let moved = owner.mutation("agent.relaunch", args, Uuid::now_v7()).await;
+    assert_eq!(
+        moved["error"]["details"]["pointer"], "/args/confirm_full_limit",
+        "{moved}"
+    );
+
+    under_lock(&core, || {
+        core.db().execute(
+            "UPDATE accounts SET sign_in = json_set(sign_in, '$.state', 'signed_in', '$.method', 'api_key') WHERE id = ?1",
+            [&pair.first.id],
+        ).unwrap()
+    });
+    let args = json!({"project_id":pair.project, "role":{"key":"new","title":"New"},
+        "client":"claude_code", "account_id":pair.first.id, "cwd":{"kind":"project"}, "control":{"set":"worker"},
+        "confirm_full_limit":{"read_at":timestamp(read),"confirm_extra_charge":true}});
+    let refused = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    assert_eq!(
+        refused["error"]["details"]["reason"], "billing_unverified",
+        "{refused}"
+    );
+    assert!(
+        refused["error"]["details"]["confirm_full_limit"].is_null(),
+        "{refused}"
+    );
+    refuse_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confirmed_agent_ignores_a_neighbouring_sessions_full_line() {
+    let (core, vendor, mut owner, pair) = fixture().await;
+    vendor.says(20, far_reset());
+    let (reporter, reporter_launch, mut reporter_peer) = second_reporter(&core, &pair.first).await;
+    of_an_organisation(&pair.first, true);
+    let read = now();
+    let reset = far_reset() / 1_000;
+    five_hour(&core, &pair.first, (100, reset * 1_000), read);
+    let args = json!({"project_id":pair.project, "role":{"key":"confirmed","title":"Confirmed"},
+        "client":"claude_code", "account_id":pair.first.id, "cwd":{"kind":"project"}, "control":{"set":"worker"},
+        "confirm_full_limit":{"read_at":timestamp(read)}});
+    let response = owner.mutation("agent.start", args, Uuid::now_v7()).await;
+    let terminal = &ok(&response)["terminal"];
+    let launch = last_launch(&core);
+    let mut peer = verified_claude(&core, terminal, &launch, false).await;
+    idle(&core, &mut peer, terminal, &launch).await;
+
+    for (id, rates) in [
+        (
+            "repeat",
+            json!({"five_hour":{"used_percentage":100,"resets_at":reset}}),
+        ),
+        (
+            "new-week",
+            json!({"five_hour":{"used_percentage":100,"resets_at":reset},
+                            "seven_day":{"used_percentage":100,"resets_at":reset + 86_400}}),
+        ),
+    ] {
+        send_status(
+            &mut reporter_peer,
+            &reporter["terminal"],
+            &reporter_launch,
+            id,
+            rates,
+        )
+        .await;
+        wait("the neighbouring session's line was processed", || {
+            (adapter(&core, &reporter["terminal"])?["last_status"][0] == id).then_some(())
+        })
+        .await;
+        let reading = stored(&core, &pair.first);
+        if id == "repeat" {
+            assert_eq!(
+                reading["read_at"],
+                timestamp(read),
+                "the repeat must not advance the full sample"
+            );
+        } else {
+            assert_eq!(
+                reading["windows"].as_array().unwrap().len(),
+                2,
+                "a new full window must still be stored"
+            );
+        }
+        check_gates(&core, &pair.project);
+        assert!(
+            terminal_generation(&core, terminal, 1).is_some(),
+            "a neighbouring session cannot revoke a confirmation"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_native_vendor_stop_keeps_its_time_after_the_generation_ends() {
+    let (core, _vendor, mut owner, pair) = fixture().await;
+    let sample = now();
+    let mut role = Role::limited(&core, &mut owner, &pair, "native-stop").await;
+    send_status(
+        &mut role.peer,
+        &role.terminal,
+        &role.launch,
+        "native-full",
+        json!({"five_hour":{"used_percentage":100,"resets_at":far_reset() / 1_000}}),
+    )
+    .await;
+    let stopped_at = wait("the native stop is known as a vendor limit", || {
+        let state = adapter(&core, &role.terminal)?;
+        (state["binding"]["limit"]["kind"] == "usage_limit").then(|| {
+            parse_limit_timestamp(state["binding"]["state_since"].as_str().unwrap()).unwrap()
+        })
+    })
+    .await;
+    let args =
+        json!({"role_id":role.id,"expect_generation":role.terminal["generation"],"grace_ms":0});
+    ok(&owner.mutation("agent.stop", args, Uuid::now_v7()).await);
+    stopped(&core, &role.terminal).await;
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    assert_eq!(
+        store
+            .lock()
+            .unwrap()
+            .claude_vendor_stop_since(&pair.first.id, sample)
+            .unwrap(),
+        Some(stopped_at),
+        "finishing the generation must keep the native vendor stop's cutoff"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_started_before_a_vendor_stop_cannot_release_it() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let mut worker = Worker::verified(&core, &mut owner, &pair).await;
+    worker
+        .reports(
+            "UserPromptSubmit",
+            json!({"prompt_id":"before-stop","prompt":"Finish the task"}),
+        )
+        .await;
+    wait("the worker is in a turn", || {
+        (adapter(&core, &worker.terminal)?["binding"]["state"] == "running").then_some(())
+    })
+    .await;
+
+    of_an_organisation(&pair.second, true);
+    five_hour(&core, &pair.second, (100, far_reset()), now());
+    let role = worker.started["role"]["id"].as_str().unwrap();
+    recovers_after_a_reset(&mut owner, &worker.started["role"]["id"]).await;
+
+    let sample = now() - MINUTE;
+    let reset = far_reset();
+    five_hour(&core, &pair.first, (100, reset), sample);
+    let kept = stored(&core, &pair.first);
+    vendor.says(20, reset);
+    vendor.silent.store(true, Ordering::SeqCst);
+    let asked = vendor.asked_of(&pair.first);
+    let service = core.service();
+    let reader = service.clone();
+    let id = pair.first.id.clone();
+    let pending =
+        tokio::task::spawn_blocking(move || reader.read_limits_beside_session(&id).unwrap());
+    wait("the question has reached the askable account", || {
+        (vendor.asked_of(&pair.first) == asked + 1).then_some(())
+    })
+    .await;
+    let reached = now();
+    wait("the stop will follow the question", || {
+        (now() > reached).then_some(())
+    })
+    .await;
+    worker
+        .reports("Stop", json!({"prompt_id":"before-stop"}))
+        .await;
+    report_idle(&mut worker.peer, &worker.terminal, &worker.launch).await;
+    check_gates(&core, &pair.project);
+    stopped(&core, &worker.terminal).await;
+    let store = service.store_handle().unwrap();
+    let stop = store
+        .lock()
+        .unwrap()
+        .claude_vendor_stop_since(&pair.first.id, sample)
+        .unwrap();
+    assert!(
+        stop.is_some_and(|stop| stop > reached),
+        "the cutoff must be the stop after the question: {stop:?}"
+    );
+    vendor.silent.store(false, Ordering::SeqCst);
+    let returned = pending.await.unwrap();
+    assert_eq!(
+        returned.reading.unwrap().read_at,
+        timestamp(sample),
+        "a question sent before the vendor stop must not replace the full reading"
+    );
+    assert_eq!(stored(&core, &pair.first), kept);
+
+    crate::supervisor::duty::tick(&service);
+    let episode = wait("recovery has evaluated the stopped worker", || {
+        let episode = store.lock().unwrap().open_episode(role).unwrap()?;
+        episode.checked_at.is_some().then_some(episode)
+    })
+    .await;
+    assert_eq!(episode.attempts, 0);
+    refuse_launch(&core);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_neighbours_repeat_cannot_discard_a_question_asked_after_the_stop() {
+    if !has_a_probe() {
+        return;
+    }
+    let (core, vendor, mut owner, pair) = fixture().await;
+    let worker = Worker::idle(&core, &mut owner, &pair).await;
+    vendor.says(20, far_reset());
+    let (reporter, launch, mut peer) = second_reporter(&core, &pair.first).await;
+    let reset = far_reset() / 1_000;
+    let sample = now() - MINUTE;
+    five_hour(&core, &pair.first, (100, reset * 1_000), sample);
+    check_gates(&core, &pair.project);
+    stopped(&core, &worker.terminal).await;
+    let service = core.service();
+    let store = service.store_handle().unwrap();
+    let stop = store
+        .lock()
+        .unwrap()
+        .claude_vendor_stop_since(&pair.first.id, sample)
+        .unwrap()
+        .unwrap();
+    wait("the next question follows the vendor stop", || {
+        (now() > stop).then_some(())
+    })
+    .await;
+    vendor.says(20, reset * 1_000);
+    vendor.silent.store(true, Ordering::SeqCst);
+    let asked = vendor.asked_of(&pair.first);
+    let reader = service.clone();
+    let id = pair.first.id.clone();
+    let pending =
+        tokio::task::spawn_blocking(move || reader.read_limits_beside_session(&id).unwrap());
+    wait("the question has reached the askable account", || {
+        (vendor.asked_of(&pair.first) == asked + 1).then_some(())
+    })
+    .await;
+    send_status(
+        &mut peer,
+        &reporter["terminal"],
+        &launch,
+        "repeat-during-question",
+        json!({"five_hour":{"used_percentage":100,"resets_at":reset}}),
+    )
+    .await;
+    wait("the neighbouring session's repeat was processed", || {
+        (adapter(&core, &reporter["terminal"])?["last_status"][0] == "repeat-during-question")
+            .then_some(())
+    })
+    .await;
+    vendor.silent.store(false, Ordering::SeqCst);
+    let reading = pending.await.unwrap().reading.unwrap();
+    assert_eq!(
+        reading.windows[0].used_percent,
+        Some(20.into()),
+        "a neighbour's cached full line must not displace the answer asked after the vendor stop"
+    );
+    assert_eq!(reading.source, LimitSource::ClaudeUsageControl);
+}

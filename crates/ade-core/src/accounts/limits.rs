@@ -557,35 +557,35 @@ impl Service {
             return Ok(None);
         }
         let (windows, complete) = claude_windows(rate_limits);
-        let mut revokes_confirmation = false;
+        let revokes = began_at
+            .zip(*confirmed_at)
+            .is_some_and(|(began, confirmed)| {
+                began >= confirmed && windows.iter().any(|window| full_claude_window(window, at))
+            });
+        if revokes {
+            *confirmed_at = None;
+        }
         if let Some(kept) = row.account.limits.as_ref()
-            && confirmed_at.is_some()
-            && *confirmed_at == parse_limit_timestamp(&kept.read_at)
+            && began_at.is_none()
             && kept
                 .windows
                 .iter()
                 .any(|window| full_claude_window(window, at))
-        {
-            revokes_confirmation = windows.iter().any(|window| {
+            && !windows.iter().any(|window| {
                 full_claude_window(window, at)
-                    && (began_at.is_some()
-                        || !kept.windows.iter().any(|old| {
-                            full_claude_window(old, at)
-                                && old.name == window.name
-                                && old.resets_at == window.resets_at
-                        }))
-            });
-            if revokes_confirmation {
-                *confirmed_at = None;
-            } else if began_at.is_none() {
-                // The start can draw cached figures before the vendor has answered a turn.
-                return Ok(None);
-            }
+                    && !kept.windows.iter().any(|old| {
+                        full_claude_window(old, at)
+                            && old.name == window.name
+                            && old.resets_at == window.resets_at
+                    })
+            })
+        {
+            // A cached line cannot advance the cutoff for a question or another session's turn.
+            return Ok(None);
         }
         if lowers_full_claude_window(&row, &windows, at) {
             let Some(began_at) = began_at else {
-                // A newly named full window can revoke the bypass without erasing the held one.
-                return Ok(revokes_confirmation.then_some(row.account.id));
+                return Ok(None);
             };
             let Some(sample_at) = row
                 .account
@@ -599,7 +599,7 @@ impl Service {
                 .claude_vendor_stop_since(&row.account.id, sample_at)?
                 .unwrap_or(sample_at);
             if began_at <= cutoff {
-                return Ok(None);
+                return Ok(revokes.then_some(row.account.id));
             }
         }
         let reading =
@@ -607,7 +607,7 @@ impl Service {
                 .limits
                 .reading(LimitSource::ClaudeStatusline, windows, complete, at);
         if !save_told(store, &mut row, reading, at)? {
-            return Ok(None);
+            return Ok(revokes.then_some(row.account.id));
         }
         let id = row.account.id.clone();
         self.publish_account(row, false);

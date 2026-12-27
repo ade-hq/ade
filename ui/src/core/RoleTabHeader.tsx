@@ -1296,6 +1296,7 @@ export function RoleTabHeader(props: {
         agent().role_id,
       );
       const mayConfirmFull =
+        agent().client === "claude_code" &&
         refusal?.payload.details.reason === "vendor_limit_reached" &&
         supportsFullLimit(props.controls.client());
       if (refusal && !mayConfirmFull) {
@@ -1593,6 +1594,7 @@ export function RoleTabHeader(props: {
     setRestarted(false);
     const mayConfirmFull =
       !request.pack &&
+      agent().client === "claude_code" &&
       request.refusal instanceof CoreError &&
       request.refusal.payload.details.reason === "vendor_limit_reached" &&
       supportsFullLimit(props.controls.client());

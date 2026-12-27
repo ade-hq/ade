@@ -530,8 +530,8 @@ pub(in crate::pty::lifecycle) fn check_pressed_resume_limit(
     };
     if let Some(account) = &account
         && matches!(gates, gate::Gates::Pressed | gate::Gates::PressedAtFull(_))
-        && account.account.limits.is_some()
-        && crate::supervisor::duty::cannot_be_asked(account)
+        && gate::can_offer_full_confirmation(service, store, account, row.project_id.as_deref(), at)
+            .map_err(store_failure)?
     {
         // Let the current account and project checks decide this press, including whether it
         // still needs confirmation. The saved restore date describes an earlier reading.
