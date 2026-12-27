@@ -18,7 +18,18 @@ fn export_frames() {
     let bytes = fs::read(arg("ADE_FRAME_BYTES")).unwrap();
     let ends: Vec<usize> =
         serde_json::from_slice(&fs::read(arg("ADE_FRAME_ENDS")).unwrap()).unwrap();
-    let mut screen = Screen::new(size, MAX_HISTORY);
+    let resumed = std::env::var_os("ADE_FRAME_RESUMED").is_some();
+    let history = if resumed {
+        super::DEFAULT_HISTORY
+    } else {
+        MAX_HISTORY
+    };
+    let mut screen = Screen::new(size, history);
+    let checkpoints: Vec<usize> = std::env::var("ADE_FRAME_CHECKPOINTS")
+        .ok()
+        .map_or_else(Vec::new, |value| serde_json::from_str(&value).unwrap());
+    let mut crossed_110 = false;
+    let mut crossed_limit = false;
     let out = arg("ADE_FRAME_RESULT");
     let mut grids = BufWriter::new(File::create(Path::new(&out).join("grids.jsonl")).unwrap());
     let mut next = 0;
@@ -45,11 +56,26 @@ fn export_frames() {
                 }
             }
         }
+        let history_len = native.scrollback_len();
+        let checkpoint = resumed
+            && (checkpoints.contains(&end)
+                || (!crossed_110 && history_len > 110)
+                || (!crossed_limit && screen.left() > history));
+        crossed_110 |= history_len > 110;
+        crossed_limit |= screen.left() > history;
+        if checkpoint {
+            fs::write(
+                Path::new(&out).join(format!("snapshot-{end}.bin")),
+                screen.snapshot(history, 2 * 1024 * 1024),
+            )
+            .unwrap();
+        }
         let frame = json!([
             end,
             native.cursor_position(),
             native.alternate_screen(),
-            nonblank
+            nonblank,
+            [history_len, screen.left(), screen.cut(), checkpoint]
         ]);
         serde_json::to_writer(&mut grids, &frame).unwrap();
         grids.write_all(b"\n").unwrap();

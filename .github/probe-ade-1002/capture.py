@@ -178,4 +178,5 @@ def run(binary, out, root):
         sys.exit("The full synthetic answer was not observed in the PTY")
 
 
-run(sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]))
+if __name__ == "__main__":
+    run(sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]))

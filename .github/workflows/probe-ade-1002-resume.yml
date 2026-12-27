@@ -1,0 +1,109 @@
+name: ADE-1002 resumed Antigravity at 294 by 54
+on:
+  push:
+    branches: ["real/DXVSI/dev-ade-1002-antigravity-resume"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  BASE: 3bd91ed75a2824b7a77546f67aa5887feab68560
+  TABS: c7288b0c3a1b3ddcfbacf821879986aed6c3d327
+  FIX: 91c320ea6573091a15810e51f5537e8e2ef04d79
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+jobs:
+  replay:
+    name: Record and compare a resumed Antigravity conversation
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - name: Verify the vendor binary and capture at 294 by 54
+        run: |
+          mkdir "$RUNNER_TEMP/ade-capture"
+          bundle="$RUNNER_TEMP/ade-capture/antigravity.tgz"
+          cd "$RUNNER_TEMP/ade-capture"
+          curl --fail --location --silent --show-error --retry 3 --proto '=https' \
+            https://github.com/google-antigravity/antigravity-cli/releases/download/1.6.4/agy_cli_linux_x64.tar.gz \
+            -o "$bundle"
+          printf '%s  %s\n' 67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0 "$bundle" |
+            sha256sum --check --strict
+          tar -xzf "$bundle" antigravity
+          sudo unshare --net -- bash -c 'ip link set lo up && exec sudo -u "$0" -- "$@"' "$(id -un)" \
+            python3 "$GITHUB_WORKSPACE/.github/probe-ade-1002/resume.py" \
+            "$RUNNER_TEMP/ade-capture/antigravity" "$RUNNER_TEMP/ade-capture/raw" "$RUNNER_TEMP/ade-capture/scratch"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-1002-resumed-antigravity-streams
+          path: ${{ runner.temp }}/ade-capture/raw
+          if-no-files-found: warn
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: bun install --frozen-lockfile
+      - name: Check Clippy on the exact cursor head
+        id: clippy
+        run: |
+          bun run build
+          tree="$RUNNER_TEMP/cursor-fixed"
+          git worktree add --detach "$tree" "$FIX"
+          test "$(git -C "$tree" rev-parse HEAD)" = "$FIX"
+          cp -R ui/dist "$tree/ui/dist"
+          cd "$tree"
+          CARGO_TARGET_DIR="$RUNNER_TEMP/cursor-target" \
+            cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+      - name: Build frame exporters for the three exact revisions
+        id: build
+        if: "!cancelled() && steps.clippy.outcome == 'success'"
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/cursor-target"
+          for variant in fixed tabs base; do
+            case "$variant" in fixed) sha=$FIX ;; tabs) sha=$TABS ;; base) sha=$BASE ;; esac
+            tree="$RUNNER_TEMP/cursor-$variant"
+            if [[ $variant != fixed ]]; then
+              git worktree add --detach "$tree" "$sha"
+              cp -R ui/dist "$tree/ui/dist"
+            fi
+            test "$(git -C "$tree" rev-parse HEAD)" = "$sha"
+            target="$tree/crates/ade-core/src/pty"
+            cp .github/probe-ade-1002/frames.rs "$target/ade_1002_frames.rs"
+            cat >> "$target/screen.rs" <<'RS'
+
+          #[cfg(test)]
+          #[path = "ade_1002_frames.rs"]
+          mod ade_1002_frames;
+          RS
+            (
+              cd "$tree"
+              cargo test --locked -p ade-core --features test-loopback,sandbox --lib --no-run \
+                --message-format=json-render-diagnostics > "$RUNNER_TEMP/cursor-$variant.json"
+            )
+            exe=$(jq -r 'select(.target.name? == "ade_core" and .profile.test and .executable != null) | .executable' \
+              "$RUNNER_TEMP/cursor-$variant.json")
+            test -x "$exe"
+            cp "$exe" "$RUNNER_TEMP/cursor-$variant-screen"
+          done
+      - name: Compare synchronized frames and returned snapshots
+        run: |
+          mkdir -p artifacts/resumed
+          node ui/e2e/ade-1002-resumed.mjs "$RUNNER_TEMP/ade-capture/raw/resumed" artifacts/resumed \
+            "$RUNNER_TEMP/cursor-base-screen" "$RUNNER_TEMP/cursor-tabs-screen" "$RUNNER_TEMP/cursor-fixed-screen"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ade-1002-resumed-antigravity-comparison
+          path: artifacts/resumed/resumed-summary.json
+          if-no-files-found: warn
