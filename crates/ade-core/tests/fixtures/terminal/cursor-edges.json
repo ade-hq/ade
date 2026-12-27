@@ -19,7 +19,14 @@
       "cursor": [1, 8],
       "rows": ["ABCDEFGH", ""],
       "erasedRows": [1],
-      "plain": ["ABCDEFGH"]
+      "plain": ["ABCDEFGH"],
+      "next": {
+        "output": "XY",
+        "cursor": [2, 2],
+        "rows": ["ABCDEFGH", "", "XY"],
+        "erasedRows": [1],
+        "plain": ["ABCDEFGH", "", "XY"]
+      }
     },
     {
       "output": "XY",
@@ -85,7 +92,14 @@
       "cursor": [0, 8],
       "rows": [""],
       "plain": [],
-      "erasedRows": [0]
+      "erasedRows": [0],
+      "next": {
+        "output": "XY",
+        "cursor": [1, 2],
+        "rows": ["", "XY"],
+        "plain": ["", "XY"],
+        "erasedRows": [0]
+      }
     },
     {
       "output": "XY",
@@ -102,7 +116,15 @@
       "rows": [""],
       "plain": [],
       "erasedRows": [0],
-      "alternate": true
+      "alternate": true,
+      "next": {
+        "output": "XY",
+        "cursor": [1, 2],
+        "rows": ["", "XY"],
+        "plain": ["", "XY"],
+        "erasedRows": [0],
+        "alternate": true
+      }
     },
     {
       "output": "XY",
@@ -119,7 +141,15 @@
       "cursor": [0, 8],
       "rows": [""],
       "plain": [],
-      "erasedRows": [0]
+      "erasedRows": [0],
+      "next": {
+        "output": "XY",
+        "cursor": [1, 2],
+        "rows": ["", "XY"],
+        "plain": ["", "XY"],
+        "erasedRows": [0],
+        "inverse": [1, 0]
+      }
     },
     {
       "output": "XY",

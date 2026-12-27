@@ -202,6 +202,7 @@ impl vt100::Callbacks for Callbacks {
         let response = match (prefix, intermediate, params, command) {
             (Some(b'!'), None, _, 'p') => {
                 self.autowrap = true;
+                self.warn_once(UnknownCommand::Csi(prefix, intermediate, command));
                 return;
             }
             (None, None, [[5]], 'n') => b"\x1b[0n".to_vec(),
@@ -1641,6 +1642,21 @@ mod tests {
             check(&mut screen, step, &format!("{name} live step {index}"));
             let snapshot = String::from_utf8(screen.snapshot(MAX_HISTORY, LIMIT)).unwrap();
             assert!(!snapshot.contains(links::VS16_MARK));
+            for row in &step.rows {
+                if let Row::Glyphs(glyphs) = row {
+                    for glyph in glyphs.iter().filter(|glyph| glyph.contains(links::VS16)) {
+                        assert!(snapshot.contains(glyph), "{name} snapshot step {index}");
+                        assert!(
+                            screen
+                                .plain_lines(MAX_HISTORY)
+                                .1
+                                .iter()
+                                .any(|line| line.contains(glyph)),
+                            "{name} plain text step {index}"
+                        );
+                    }
+                }
+            }
             if name == "linked_variation_selector_keeps_the_base_width" {
                 assert!(snapshot.contains("\x1b]8;;https://example.com/report\x1b\\"));
             }
@@ -1740,6 +1756,29 @@ mod tests {
     #[test]
     fn soft_reset_reenables_autowrap() {
         check_cursor_edge_case("soft_reset_reenables_autowrap");
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let writer = file.reopen().unwrap();
+        let subscriber =
+            crate::log::subscriber(tracing::level_filters::LevelFilter::WARN, move || {
+                writer.try_clone().unwrap()
+            });
+        tracing::subscriber::with_default(subscriber, || {
+            let mut screen = Screen::new(NARROW, 0);
+            for _ in 0..2 {
+                replies(&mut screen, b"\x1b[?7l");
+                assert!(!screen.parser.callbacks().autowrap);
+                replies(&mut screen, b"\x1b[!p");
+                assert!(screen.parser.callbacks().autowrap);
+            }
+        });
+        let log = std::fs::read_to_string(file.path()).unwrap();
+        assert_eq!(
+            log.matches("unhandled terminal command").count(),
+            1,
+            "{log}"
+        );
+        assert!(log.contains("CSI !p"), "{log}");
     }
 
     #[test]
