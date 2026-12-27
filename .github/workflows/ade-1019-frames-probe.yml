@@ -1,4 +1,4 @@
-name: ADE-1019 account quota title probe
+name: ADE-1019 PM quota frames
 
 on:
   push:
@@ -8,19 +8,11 @@ on:
 permissions:
   contents: read
 
-env:
-  ADE_1019_UI_TREE: ac743a216b8689ea51abab27da896a2812498f57
-
 jobs:
-  browser:
-    name: ADE-1019 WebKit ${{ matrix.mode }}
+  frames:
     if: github.repository == 'ade-hq/ade'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [title, title-red]
     env:
       ADE_PLAYWRIGHT_CONTAINER: "1"
       ADE_CONTAINER_ENGINE: docker
@@ -32,75 +24,77 @@ jobs:
         with:
           node-version: "24.23.0"
           package-manager-cache: false
-      - name: Check public content
+      - name: Check public content and the exact product UI tree
         run: |
           node scripts/check-public.mjs
-          test "$(git rev-parse HEAD:ui)" = "$ADE_1019_UI_TREE"
-      - name: Install Bun
-        run: bash scripts/ci/hosted-setup.sh bun
-      - name: Restore the old combobox title on the red runner
-        if: matrix.mode == 'title-red'
+          test "$(git rev-parse HEAD:ui)" = ac743a216b8689ea51abab27da896a2812498f57
+      - name: Install Bun and build the checked-out product
         run: |
-          node --input-type=module <<'JS'
-          import { readFileSync, writeFileSync } from "node:fs";
-          const path = "ui/src/shell/Dropdown.tsx";
-          const source = readFileSync(path, "utf8");
-          const title = "title={controlDescription()}";
-          if (source.split(title).length !== 2)
-            throw new Error("Expected one combobox title for the red probe");
-          writeFileSync(path, source.replace(title, "title={description()}"));
-          JS
-      - name: Build the checked-out page
-        run: |
+          bash scripts/ci/hosted-setup.sh bun
           bun install --frozen-lockfile
           bun run build
           bash scripts/browser-e2e.sh --pull-image
-      - name: Run the quota case and check the title assertion
-        shell: bash
-        env:
-          EXPECT_RED: ${{ matrix.mode == 'title-red' && '1' || '0' }}
+      - name: Open each account list at its final viewport before capture
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const path = "ui/e2e/start-account.spec.ts";
+          let source = readFileSync(path, "utf8");
+          function replaceOnce(before, after) {
+            if (source.split(before).length !== 2)
+              throw new Error("Expected one frame case anchor");
+            source = source.replace(before, after);
+          }
+          replaceOnce(
+            '  const languages = process.env.ADE_1019_FRAMES\n    ? (["ru", "en"] as const)\n    : (["en"] as const);\n  for (const language of languages)',
+            '  const frames = (["ru", "en"] as const).flatMap((language) =>\n    [390, 1200].map((width) => ({ language, width })),\n  );\n  for (const { language, width } of frames)',
+          );
+          replaceOnce(
+            'Opening the account list reads stored quota without a request, ${language} @webkit',
+            'Opening the account list reads stored quota without a request, ${language} at ${width} @webkit',
+          );
+          replaceOnce(
+            'const view = await open(page, language, 390, scene, "agents");',
+            'const view = await open(page, language, width, scene, "agents");',
+          );
+          replaceOnce(
+            'const before = await sentToAccounts(page);\n        await field.click();',
+            'if (width === 1200)\n          await field.evaluate((button) => button.scrollIntoView({ block: "center" }));\n        const before = await sentToAccounts(page);\n        await field.click();',
+          );
+          const start = source.indexOf("        for (const width of process.env.ADE_1019_FRAMES");
+          const end = source.indexOf('        await list.getByRole("option", { name: "Willow"', start);
+          if (start < 0 || end < 0) throw new Error("Expected the open frame capture");
+          source = source.slice(0, start) + [
+            '        for (const hint of await list.locator(".dropdown-option-hint").all())',
+            '          await expect(hint).toBeInViewport({ ratio: 1 });',
+            '        await shot(page, {',
+            '          path: info.outputPath(`ade-1019-pm-open-${language}-${width}.png`),',
+            '        });',
+            '',
+            '',
+          ].join("\n") + source.slice(end);
+          replaceOnce('ade-1019-chosen-${language}.png', 'ade-1019-pm-chosen-${language}-${width}.png');
+          writeFileSync(path, source);
+          JS
+      - name: Capture and count the four WebKit cases
         run: |
           mkdir -p artifacts/probe
-          status=0
           bash scripts/browser-e2e.sh --project=webkit --workers=1 --retries=0 \
             --reporter=json --trace=retain-on-failure \
             --grep 'Opening the account list reads stored quota without a request' \
-            ui/e2e/start-account.spec.ts > artifacts/probe/results.json || status=$?
-          test "$status" -eq "$EXPECT_RED"
-          node --input-type=module <<'JS'
-          import { readFileSync } from "node:fs";
-          import { stripVTControlCharacters } from "node:util";
-          const report = JSON.parse(readFileSync("artifacts/probe/results.json", "utf8"));
-          const { expected, skipped, unexpected, flaky } = report.stats;
-          const red = Number(process.env.EXPECT_RED);
-          if (expected !== 1 - red || skipped !== 0 || unexpected !== red || flaky !== 0)
-            throw new Error("Unexpected result counts for the one quota case");
-          if (!red) {
-            console.log("The quota case passed with the conditional title.");
-            process.exit(0);
-          }
-          function failures(suites) {
-            return suites.flatMap((suite) => [
-              ...(suite.specs ?? []).flatMap((spec) =>
-                spec.tests.flatMap((test) => test.results.flatMap((result) => result.errors ?? [])),
-              ),
-              ...failures(suite.suites ?? []),
-            ]);
-          }
-          const errors = failures(report.suites).map(({ message }) =>
-            stripVTControlCharacters(message ?? ""),
-          );
-          const intended = errors.some((message) =>
-            message.includes("An unknown quota must not set the combobox title") &&
-            message.includes("Received: \"Limit unknown\"")
-          );
-          if (!intended) throw new Error("The restored title did not fail the title assertion");
-          console.log("The title assertion rejected the restored unknown-quota title.");
-          JS
+            ui/e2e/start-account.spec.ts > artifacts/probe/results.json
+          jq -e '.stats | .expected == 4 and .unexpected == 0 and .flaky == 0 and .skipped == 0' artifacts/probe/results.json
+          for language in ru en; do
+            for width in 390 1200; do
+              for view in open chosen; do
+                test -n "$(find artifacts/browser -type f -name "ade-1019-pm-${view}-${language}-${width}.png" -size +0c -print -quit)"
+              done
+            done
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ always() }}
         with:
-          name: ade-1019-webkit-${{ matrix.mode }}
+          name: ade-1019-pm-frames
           path: |
             artifacts/browser
             artifacts/probe
