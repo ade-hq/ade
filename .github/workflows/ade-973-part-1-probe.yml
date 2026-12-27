@@ -22,20 +22,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: "24.23.0"
           package-manager-cache: false
+      - name: Install Linux packages and Bun
+        run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus
       - name: Build Part 1
         id: build
         run: |
-          test "$(git rev-parse HEAD^)" = "$ADE_CONTROL_HEAD"
-          test "$(git rev-parse HEAD^^)" = "$ADE_FIXED_HEAD"
+          git merge-base --is-ancestor "$ADE_CONTROL_HEAD" HEAD
+          test "$(git rev-parse "$ADE_CONTROL_HEAD^")" = "$ADE_FIXED_HEAD"
           git switch --detach "$ADE_FIXED_HEAD"
           git log -1 --format='%H %s'
-          bash scripts/ci/hosted-setup.sh bun build keyring user-bus
           bun install --frozen-lockfile
           bun run build
           bash scripts/browser-e2e.sh --pull-image
