@@ -347,13 +347,6 @@ impl Service {
         row.account.payer_ref = payer_ref;
         let mut store = handle.lock().expect("store poisoned");
         let saved = (|| {
-            row.account.is_default = !store
-                .registered_accounts()
-                .map_err(|cause| {
-                    self.fail_account_write(&mut store, &receipt, &progress, store_error(cause))
-                })?
-                .iter()
-                .any(|other| other.account.client == args.client);
             let result = object(KeyAdded {
                 account: row.account.clone(),
                 payer: Payer::Key,

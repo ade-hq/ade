@@ -1092,6 +1092,29 @@ fn an_openai_key_shows_its_organization_and_cannot_start_without_a_limit() {
     vendor.finish();
 }
 
+#[test]
+fn adding_the_first_key_account_does_not_make_it_the_default() {
+    let root = tempfile::tempdir().unwrap();
+    let key = synthetic_key();
+    let vendor = Vendor::openai(vec![(&key, 200)]);
+    let (mut core, _, mut stream) = start(root.path(), &vendor);
+    let added = write(
+        &core,
+        &mut *stream,
+        "account.key_add",
+        Uuid::now_v7(),
+        json!({"client": "codex", "key": key}),
+    );
+    assert_eq!(added["result"]["account"]["is_default"], false);
+    let listed = core.request(&mut *stream, 3, "account.list", json!({"client": "codex"}));
+    let accounts = listed["result"]["accounts"].as_array().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0]["id"], added["result"]["account"]["id"]);
+    assert_eq!(accounts[0]["is_default"], false);
+    core.stop(&mut *stream);
+    vendor.finish();
+}
+
 struct CodexOnPath {
     delegate: Arc<dyn Shells>,
     codex: PathBuf,
