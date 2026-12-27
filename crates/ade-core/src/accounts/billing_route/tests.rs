@@ -33,7 +33,12 @@ impl Files {
 
     fn claude(&self, written: impl AsRef<[u8]>, token: bool) -> Shown {
         fs::write(self.path("settings.json"), written).unwrap();
-        claude_config(&self.fs, self.root.path(), "settings.json", token)
+        claude_config(
+            &self.fs,
+            self.root.path(),
+            "settings.json",
+            ClaudeSettingsUse::Existing { token },
+        )
     }
 
     fn codex(&self, written: &str) -> Shown {
@@ -333,13 +338,34 @@ fn owned_key_refuses_macos_preferences(client: AccountClient, relative: &[&str])
 }
 
 #[test]
-fn claude_refuses_settings_with_a_policy_helper() {
+fn an_owned_claude_key_names_settings_with_a_policy_helper() {
+    let files = Files::new();
+    let root = files.root.path();
+    let config = root.join("settings.json");
+    fs::write(
+        &config,
+        json!({"policyHelper": {"path": VALUE}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        owned_key_settings(
+            &files.fs,
+            AccountClient::ClaudeCode,
+            root,
+            root,
+            &Environment::new(),
+            &[]
+        ),
+        Err(in_file(Kind::Way, &config)),
+    );
+}
+
+#[test]
+fn a_claude_subscription_still_accepts_settings_with_a_policy_helper() {
     let files = Files::new();
     let settings = json!({"policyHelper": {"path": VALUE}}).to_string();
-    assert_eq!(
-        files.claude(settings, false),
-        Err(in_file(Kind::Way, &files.path("settings.json"))),
-    );
+    assert_eq!(files.claude(&settings, false), Ok(()));
+    assert_eq!(files.claude(&settings, true), Ok(()));
 }
 
 #[test]
@@ -738,9 +764,10 @@ fn a_file_that_cannot_be_read_is_named_without_a_word_of_it() {
 
     fs::remove_file(files.path("settings.json")).unwrap();
     fs::create_dir(files.path("settings.json")).unwrap();
-    let folder = claude_config(&files.fs, files.root.path(), "settings.json", true);
+    let usage = ClaudeSettingsUse::Existing { token: true };
+    let folder = claude_config(&files.fs, files.root.path(), "settings.json", usage);
     files.names(folder, "settings.json", Kind::Unreadable);
-    let absent = claude_config(&files.fs, files.root.path(), "absent.json", true);
+    let absent = claude_config(&files.fs, files.root.path(), "absent.json", usage);
     assert_eq!(absent, Ok(()));
 }
 
