@@ -261,10 +261,10 @@ pub(super) fn refuse_ambiguous_full(
         match gate::asked_refusal(service, store, &row, project_id, at, gates)
             .map_err(store_failure)?
         {
-            Some(other) if other.details.contains_key("confirm_full_limit") => {
-                if another.is_none() {
-                    another = Some(other);
-                }
+            Some(other)
+                if another.is_none() && other.details.contains_key("confirm_full_limit") =>
+            {
+                another = Some(other);
             }
             None => {
                 failure.message = "Choose an eligible account for this start".into();

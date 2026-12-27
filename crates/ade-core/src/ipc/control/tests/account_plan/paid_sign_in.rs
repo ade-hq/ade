@@ -1142,11 +1142,17 @@ fn stale_full_codex(case: &Case) -> i64 {
     );
     let read = now() - 360_000;
     case.own.reading_at(&case.core, 100, read + HOUR, read);
-    assert_eq!(case.core.db().execute(
-        "UPDATE account_readings SET reading = json_set(reading, '$.codex_credits',
-            json('{"balance":0,"unlimited":false}')) WHERE account_id = ?1",
-        [&case.own.id],
-    ).unwrap(), 1);
+    assert_eq!(
+        case.core
+            .db()
+            .execute(
+                r#"UPDATE account_readings SET reading = json_set(reading, '$.codex_credits',
+            json('{"balance":0,"unlimited":false}')) WHERE account_id = ?1"#,
+                [&case.own.id],
+            )
+            .unwrap(),
+        1
+    );
     read
 }
 
