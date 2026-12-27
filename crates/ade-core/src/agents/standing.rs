@@ -229,6 +229,21 @@ pub(crate) fn shows_room(reading: &AccountLimitReading, read_at: i64) -> bool {
         })
 }
 
+/// An undated stop needs a new answer from the account's reader.
+pub(crate) fn room_after_stop(
+    reading: &AccountLimitReading,
+    evidence_at: Option<i64>,
+    since: i64,
+) -> bool {
+    evidence_at.is_some_and(|at| at > since)
+        && reading.verdict != LimitVerdict::Unknown
+        && !matches!(
+            reading.source,
+            LimitSource::ClaudeStatusline | LimitSource::QwenQuotaError
+        )
+        && parse_limit_timestamp(&reading.read_at).is_some_and(|sample| shows_room(reading, sample))
+}
+
 /// Whether the reading proves that the reset at `resets_at` has come, where nobody knows any more
 /// which windows were used up.
 pub(crate) fn proves_reset(
@@ -324,7 +339,7 @@ impl Standing {
     pub(crate) fn carried(generation: u64, limit: &CarriedLimit) -> Self {
         Self {
             limit_of: Some(limit.generation),
-            known_reset: Some(limit.resets_at),
+            known_reset: limit.resets_at,
             ..Self::new(generation, limit.since)
         }
     }
@@ -367,7 +382,13 @@ impl Standing {
                 && reading.verdict != LimitVerdict::Unknown
         });
         let full = own.filter(|(reading, _, _)| reading.windows.iter().any(used_up));
-        let room = own.filter(|(reading, sample, _)| shows_room(reading, *sample));
+        let room = own.filter(|(reading, sample, evidence)| {
+            if self.known_reset.is_none() {
+                room_after_stop(reading, Some(*evidence), self.since)
+            } else {
+                shows_room(reading, *sample)
+            }
+        });
         if self.proved_at.is_some() {
             // adehq does not go on for this room. A used-up window and room after it are a new end
             // of the limit.
@@ -865,7 +886,7 @@ mod tests {
         let carried = CarriedLimit {
             generation: 1,
             since: LIMIT,
-            resets_at: RESET,
+            resets_at: Some(RESET),
             by_person: false,
         };
         let mut standing = Standing::carried(2, &carried);
@@ -1089,7 +1110,7 @@ mod tests {
         let carried = CarriedLimit {
             generation: 1,
             since: LIMIT,
-            resets_at: RESET,
+            resets_at: Some(RESET),
             by_person: false,
         };
         for asked_at in [None, Some(RESET - 1), Some(RESET), Some(RESET + 1)] {

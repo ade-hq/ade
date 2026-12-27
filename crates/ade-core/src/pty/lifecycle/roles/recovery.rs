@@ -16,7 +16,7 @@ use crate::{
     pick::{Hold, PolicyError, Purpose},
     store::{
         AccountRecord, Episode, EpisodeState, HistoryRow, RecoveryPolicy, RecoveryWrite,
-        account_plan::EffectiveAccountPlan,
+        StoreError, account_plan::EffectiveAccountPlan,
     },
     supervisor::{
         duty::{self, MAX_ATTEMPTS},
@@ -34,6 +34,45 @@ use crate::{
 
 /// The role's session is open in a plain terminal: it goes on when that one has ended.
 pub(crate) const SESSION_OPEN: &str = "session_open";
+
+/// The session's own verified stop can only be lifted by evidence at or after it.
+fn room_predates_stop(
+    store: &Store,
+    episode: &Episode,
+    account: &AccountRecord,
+) -> std::result::Result<bool, StoreError> {
+    let terminal = &episode.terminal_id;
+    let generation = episode.current_generation;
+    let Some(reading) = account.account.limits.as_ref() else {
+        return Ok(false);
+    };
+    if !store.recovery_mark(terminal, generation)?.at_limit
+        || !store
+            .claude_account(terminal, generation)?
+            .is_some_and(|bound| bound.account_id == account.account.id)
+    {
+        return Ok(false);
+    }
+    let ended = store
+        .claude_generation(terminal, generation)?
+        .and_then(|state| {
+            if state.binding.client == AccountClient::Codex {
+                crate::agents::codex_binding::own_turn_ended_at(&state)
+            } else {
+                state.turn.end.as_ref().map(|end| end.at)
+            }
+        });
+    let since = match ended {
+        Some(ended) => Some(ended),
+        None => store
+            .generation(terminal, generation)?
+            .and_then(|row| row.ended_at),
+    };
+    Ok(store
+        .limit_evidence_at(&account.account.id, reading)?
+        .zip(since)
+        .is_some_and(|(evidence, since)| evidence < since))
+}
 
 /// Crash episodes with admitted launches per role in a rolling day.
 const CRASH_EPISODES: u32 = 3;
@@ -572,6 +611,17 @@ impl Admission {
             .map_err(|_| refused("account"))?;
         if route_key(&account) != self.route {
             return Err(refused("account"));
+        }
+        if self.purpose == Purpose::Start && !self.by_time {
+            let unresolved = store
+                .undated_limit(&self.episode.terminal_id, self.episode.current_generation)
+                .map_err(store_failure)?
+                .is_some_and(|(id, _)| id == self.account_id);
+            if unresolved
+                || room_predates_stop(store, &self.episode, &account).map_err(store_failure)?
+            {
+                return Err(refused("reading"));
+            }
         }
         let account = self.judged(service, &account);
         let verdict = match self.purpose {
@@ -1239,7 +1289,26 @@ impl Manager {
         // The client whose numbers have no time is still held in the folder, and nothing newer
         // comes from it.
         let told = unknown && ran && service.undated_verdict(&account).is_some();
-        if !told && !heard.limits && (unknown || unknown_gate(&account)?) {
+        let (unresolved, due, older) = {
+            let db = store.lock().expect("store poisoned");
+            let unresolved = db
+                .undated_limit(&episode.terminal_id, episode.current_generation)
+                .map_err(store_failure)?
+                .is_some_and(|(id, _)| id == account.account.id);
+            let due = if unresolved {
+                db.undated_limit_due(&account.account.id)
+                    .map_err(store_failure)?
+            } else {
+                None
+            };
+            (
+                unresolved,
+                due,
+                room_predates_stop(&db, episode, &account).map_err(store_failure)?,
+            )
+        };
+        if !told && due.is_none() && !heard.limits && (unknown || older || unknown_gate(&account)?)
+        {
             heard.open = Some(Question::Limits(account.account.id.clone()));
             return Ok(Attempt::busy(source));
         }
@@ -1274,6 +1343,9 @@ impl Manager {
             .resets_at
             .filter(|reset| *reset > now());
         let verdict = service.start_verdict(&account);
+        if unresolved || (verdict == LimitVerdict::Room && older && !by_time) {
+            return replace(wait("limit", due, due.is_some()));
+        }
         let undated = verdict == LimitVerdict::Unknown && ran;
         if verdict == LimitVerdict::Unknown {
             match service.undated_verdict(&account).filter(|_| undated) {

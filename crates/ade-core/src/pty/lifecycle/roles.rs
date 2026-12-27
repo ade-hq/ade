@@ -3357,7 +3357,7 @@ impl Manager {
                             });
                     Some(UnreadDispatchAfterReset {
                         by_itself,
-                        at: Some(timestamp(limit.resets_at)),
+                        at: limit.resets_at.map(timestamp),
                     })
                 } else {
                     None
@@ -4136,30 +4136,44 @@ fn plan_launch(
         check_transcript(&home, session)?;
     }
     let mut held_dispatch_for_reset = false;
+    let mut pressed_undated_resume = false;
     let mail_prompt = if let (Some(output), Some(binding)) = (mail_prompt, options.resume) {
         let store = service.store_handle().ok_or_else(internal)?;
         let store = store.lock().expect("store poisoned");
+        if options.gates == Gates::Pressed {
+            pressed_undated_resume = store
+                .account(&account.account_id)
+                .map_err(store_failure)?
+                .is_some_and(|row| row.keeps_undated_limit() && !row.reads_undated_limits());
+        }
         let mail = read_dispatch_mail(&store, &role.id)?;
         if mail.is_some() {
             let limit = store
                 .limit_left_by_session(&row.id, row.generation, binding, Some(&account.account_id))
                 .map_err(store_failure)?;
-            if let Some(limit) = limit {
+            if let Some(limit) =
+                limit.filter(|limit| limit.resets_at.is_some() || !pressed_undated_resume)
+            {
                 // The explicit resume is the person's try after the announced time. Account
                 // admission still decides whether this launch can take place.
-                let can_continue = if limit.resets_at <= now() {
-                    true
-                } else if let Some(reading) = store
-                    .account(&account.account_id)
-                    .map_err(store_failure)?
-                    .and_then(|account| account.account.limits)
-                {
-                    let answer_at = store
-                        .limit_evidence_at(&account.account_id, &reading)
-                        .map_err(store_failure)?;
-                    crate::agents::standing::proves_reset(&reading, answer_at, limit.resets_at)
-                } else {
-                    false
+                let can_continue = match limit.resets_at {
+                    Some(reset) if reset <= now() => true,
+                    Some(reset) => {
+                        if let Some(reading) = store
+                            .account(&account.account_id)
+                            .map_err(store_failure)?
+                            .and_then(|account| account.account.limits)
+                        {
+                            let answer_at = store
+                                .limit_evidence_at(&account.account_id, &reading)
+                                .map_err(store_failure)?
+                                .filter(|at| *at >= limit.since);
+                            crate::agents::standing::proves_reset(&reading, answer_at, reset)
+                        } else {
+                            false
+                        }
+                    }
+                    None => false,
                 };
                 held_dispatch_for_reset = !can_continue;
                 if can_continue {
@@ -4228,6 +4242,7 @@ fn plan_launch(
         None => client.adapter.launch(request, env, row.updated_at),
     }
     .map_err(|cause| not_launched(role.client, &cause))?;
+    plan.generation.pressed_undated_resume = pressed_undated_resume;
     if options.resume.is_some() && scenario.is_none() && codex_rights::asked_for(&role) {
         let rights = match options.codex_rights {
             Some(rights) => rights.clone(),

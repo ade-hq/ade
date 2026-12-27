@@ -341,10 +341,12 @@ impl Store {
         state.profile.require_current()?;
         let account = plan.recorded["account_id"].as_str();
         state.carried_limit = self.limit_still_stood_at(terminal, &state, account)?;
-        if matches!(
-            state.binding.client,
-            AccountClient::Codex | AccountClient::Antigravity
-        ) {
+        if state.unfinished_undated_carry().is_some()
+            || matches!(
+                state.binding.client,
+                AccountClient::Codex | AccountClient::Antigravity
+            )
+        {
             // These clients first report their session when a turn starts.
             state.takes_up_limit(now());
         }
@@ -391,7 +393,9 @@ impl Store {
         if launch.prompt_passed() || launch.continuation.is_some() {
             return Ok(None);
         }
-        self.limit_left_by(terminal, launch, account)
+        Ok(self
+            .limit_left_by(terminal, launch, account)?
+            .filter(|limit| !launch.pressed_undated_resume || limit.resets_at.is_some()))
     }
 
     /// The limit that the session of this launch stood at when it last worked, on this account.
@@ -419,19 +423,29 @@ impl Store {
         binding: &AdapterSession,
         account: Option<&str>,
     ) -> Result<Option<CarriedLimit>, StoreError> {
-        let reading = if binding.client == AccountClient::ClaudeCode {
-            None
-        } else {
-            account
-                .map(|id| self.account(id))
-                .transpose()?
-                .flatten()
-                .and_then(|row| row.account.limits)
+        let record = account.map(|id| self.account(id)).transpose()?.flatten();
+        let keeps_undated = record
+            .as_ref()
+            .is_none_or(super::AccountRecord::keeps_undated_limit);
+        let reading = record.as_ref().and_then(|row| row.account.limits.as_ref());
+        let evidence_at = match (account, reading) {
+            (Some(id), Some(reading)) => self.limit_evidence_at(id, reading)?,
+            _ => None,
         };
         let read_reset = |since| {
             reading
-                .as_ref()
+                .filter(|_| binding.client != AccountClient::ClaudeCode)
                 .and_then(|reading| crate::agents::standing::read_reset(reading, since))
+        };
+        let codex = binding.client == AccountClient::Codex;
+        let still_waits = |limit: CarriedLimit| {
+            if limit.resets_at.is_some() {
+                return Some(limit);
+            }
+            let room = reading.is_some_and(|reading| {
+                crate::agents::standing::room_after_stop(reading, evidence_at, limit.since)
+            });
+            (keeps_undated && !room).then_some(limit)
         };
         let mut by_person = false;
         let mut resets_at = None;
@@ -453,7 +467,6 @@ impl Store {
                     && !self.ended_by_move(&row)?);
             let bound = self.claude_account(terminal, n)?;
             let same = bound.is_some_and(|bound| Some(bound.account_id.as_str()) == account);
-            let codex = past.binding.client == AccountClient::Codex;
             let ended = if codex {
                 crate::agents::codex_binding::own_turn_ended_at(&past)
             } else {
@@ -465,14 +478,16 @@ impl Store {
                 && past.binding.state == AdapterState::AtLimit
             {
                 if let Some(carried) = past.carried() {
-                    return Ok(Some(carried.clone()));
+                    let mut limit = carried.clone();
+                    limit.resets_at = limit.resets_at.or_else(|| read_reset(limit.since));
+                    return Ok(still_waits(limit));
                 }
                 let since = crate::wire::accounts::parse_limit_timestamp(&past.binding.state_since);
                 return Ok(since.and_then(|since| {
                     let resets_at = past
                         .limit_reset(i64::MIN)
-                        .or_else(|| read_reset(ended.unwrap_or(since)))?;
-                    Some(CarriedLimit {
+                        .or_else(|| read_reset(ended.unwrap_or(since)));
+                    still_waits(CarriedLimit {
                         generation: n,
                         since,
                         resets_at,
@@ -481,6 +496,24 @@ impl Store {
                 }));
             }
             if same {
+                if let Some(carried) = past.unfinished_undated_carry().filter(|carried| {
+                    past.ended_in != Some(AdapterState::AtLimit)
+                        || past.turn.end.as_ref().is_none_or(|end| {
+                            end.at <= carried.since
+                                || end.outcome != crate::agents::turn_end::TurnOutcome::Failed
+                        })
+                }) {
+                    let mut carried = carried.clone();
+                    carried.by_person |= by_person;
+                    carried.resets_at = read_reset(carried.since);
+                    return Ok(still_waits(carried));
+                }
+                if past.pressed_undated_resume
+                    && row.end_reason != Some(EndReason::SpawnFailed)
+                    && past.ended_in != Some(AdapterState::AtLimit)
+                {
+                    return Ok(None);
+                }
                 resets_at = resets_at.or(mark.resets_at);
             }
             // A Codex launch can record its turn's end in the rollout without a prompt hook.
@@ -494,8 +527,8 @@ impl Store {
             }
             let since = ended.or(row.ended_at);
             return Ok(since.and_then(|since| {
-                let resets_at = resets_at.or_else(|| read_reset(since))?;
-                Some(CarriedLimit {
+                let resets_at = resets_at.or_else(|| read_reset(since));
+                still_waits(CarriedLimit {
                     generation: n,
                     since,
                     resets_at,

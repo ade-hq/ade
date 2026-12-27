@@ -181,6 +181,30 @@ pub(crate) fn read_with_mail(
     {
         return Ok(wait.map(Reading::from));
     }
+    if let Some((account, limit)) = store.undated_limit(tab.id, tab.generation)? {
+        if store.undated_limit_handed_off(&account)? {
+            let kind = if store.undated_limit_due(&account)?.is_some() {
+                ""
+            } else {
+                "manual:"
+            };
+            return Ok(Some(
+                Waits {
+                    id: format!(
+                        "{UNDATED_LIMIT_WAIT}{kind}{}:{}",
+                        limit.generation, limit.since
+                    ),
+                    reason: WaitReason::Limit,
+                    since: timestamp(limit.since),
+                    obstacle: None,
+                    paid_elsewhere: None,
+                    by_room: false,
+                }
+                .into(),
+            ));
+        }
+        return Ok(None);
+    }
     match resumed_idle(store, tab)?.or(wait) {
         Some(wait) => Ok(Some(wait.into())),
         None => unread(store, tab, adapter),
@@ -350,6 +374,8 @@ pub(crate) fn permission_id(generation: u64, asked: &Asked, since: i64) -> Strin
 pub(crate) fn limit_reset_id(generation: u64, since: i64) -> String {
     format!("limit_reset:{generation}:{since}")
 }
+
+pub(crate) const UNDATED_LIMIT_WAIT: &str = "limit_undated:";
 
 /// Until when a dialogue at its limit goes on by adehq's line, where the person allowed that.
 fn line_bound(tab: &Tab) -> Option<i64> {

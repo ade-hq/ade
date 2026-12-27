@@ -1894,6 +1894,21 @@ impl Manager {
     }
 
     pub(crate) fn follow_limit_account(&self, service: &Service, store: &Store, account: &str) {
+        let publish_resolved = || -> std::result::Result<(), StoreError> {
+            if store.undated_limit_handed_off(account)? {
+                for (id, generation, _, _) in store.undated_limit_candidates(Some(account))? {
+                    if store.undated_limit(&id, generation)?.is_none()
+                        && let Some(row) = store.terminal(&id)?
+                    {
+                        let _ = self.publish_updated(service, store, row);
+                    }
+                }
+            }
+            Ok(())
+        };
+        if publish_resolved().is_err() {
+            service.trace("recovery.undated_limit_publish_failed");
+        }
         match self.limit_tabs_for_account(store, account) {
             Ok(tabs) => self.refresh_limit_tabs(service, store, &tabs),
             Err(_) => service.trace("account.limit_notice_follow_failed"),

@@ -1167,9 +1167,24 @@ fn schedule_wait(
     (began, seen, read): (i64, Option<i64>, Option<i64>),
     at: i64,
 ) -> Result<()> {
+    let undated_due = if reason == "limit"
+        && evidence
+        && let Some(account) = account.as_deref()
+        && store
+            .undated_limit(&episode.terminal_id, episode.current_generation)?
+            .is_some_and(|(bound, _)| bound == account)
+    {
+        store
+            .undated_limit_due(account)?
+            .filter(|due| Some(*due) == until)
+    } else {
+        None
+    };
     // A wait for a sign-in shows no time. It keeps the known end of another account all the same:
     // until then the day is not counted, and the next look comes by it.
-    let shown = |until: Option<i64>| until.filter(|_| !matches!(reason, "sign_in" | SIGN_IN_CHECK));
+    let shown = |until: Option<i64>| {
+        until.filter(|_| undated_due.is_none() && !matches!(reason, "sign_in" | SIGN_IN_CHECK))
+    };
     // The next step of the looks for which no time is known: 1, 5, then 15 minutes.
     let next_step = |episode: &mut Episode| {
         let step = (episode.probe as usize).min(PROBE_DELAYS_MS.len() - 1);
@@ -1187,7 +1202,13 @@ fn schedule_wait(
     let behind = until.filter(|until| reason == "reading" && *until <= began);
     // One that has come since the attempt began is due now.
     let until = until.filter(|until| *until > began);
-    let due = if evidence && let Some(until) = until {
+    let due = if let Some(next) = undated_due {
+        // The account keeps asking after the handoff. Its room may come after the usual
+        // episode deadline, and the ordinary recovery checks still decide then.
+        episode.wait_started_at = None;
+        episode.deadline_at = episode.deadline_at.max(next.saturating_add(DAY_MS));
+        next
+    } else if evidence && let Some(until) = until {
         // A known future reset: wait for it, looking again now and then.
         episode.wait_started_at = None;
         // The row of a kept try names the reset of the account that was left: nothing is made

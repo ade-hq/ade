@@ -2,10 +2,62 @@
 
 use std::{borrow::Cow, sync::Arc};
 
-use super::{Language, Notifications, client_name};
-use crate::{supervisor::Service, wire::agents::AccountClient};
+use super::{Asks, Language, Notifications, client_name};
+use crate::{remote, supervisor::Service, wire::agents::AccountClient};
 
 impl Notifications {
+    pub(crate) fn recovery_waiting_for_reset(
+        &self,
+        service: &Arc<Service>,
+        client: AccountClient,
+        reader: bool,
+        count: usize,
+        single: Option<(&str, &str)>,
+        target: (&str, &str),
+    ) {
+        service.trace("notifications.recovery_waiting_for_reset");
+        let language = Language::chosen(service);
+        let program = client_name(client);
+        let text = match (language, reader) {
+            (Language::English, true) => format!(
+                "The {program} limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also start the agent earlier."
+            ),
+            (Language::Russian, true) => format!(
+                "Лимит {program} исчерпан, время сброса неизвестно. Письма ждут, adehq проверяет сам. Можно запустить агента и раньше."
+            ),
+            (Language::English, false) => format!(
+                "The {program} limit is used up and its reset time is unknown. Letters are waiting. You can start the agent yourself."
+            ),
+            (Language::Russian, false) => format!(
+                "Лимит {program} исчерпан, время сброса неизвестно. Письма ждут. Вы можете запустить агента сами."
+            ),
+        };
+        self.recovery_waiting_for_account(service, (language, text), count, single, target);
+    }
+
+    fn recovery_waiting_for_account(
+        &self,
+        service: &Arc<Service>,
+        (language, text): (Language, String),
+        count: usize,
+        single: Option<(&str, &str)>,
+        (terminal, project): (&str, &str),
+    ) {
+        let title = match (single, language) {
+            (Some((agent, project)), _) => format!("{agent}, {project}"),
+            (None, Language::English) => format!("Agents waiting: {count}"),
+            (None, Language::Russian) => format!("Агенты ждут: {count}"),
+        };
+        let (_, label) = Asks::TurnEnded.words(language);
+        self.deliver_labelled(
+            service,
+            (title, text),
+            service.remote.terminal_link(terminal, project),
+            label,
+            Some(remote::terminal_address(terminal, project)),
+        );
+    }
+
     /// The names are `None` where the record cannot be read. The link opens the role's tab.
     pub(crate) fn recovery_failed(
         &self,

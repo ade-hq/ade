@@ -91,6 +91,7 @@ import {
   payerUnknown,
   refusedAgain,
   restartObstacle,
+  undatedLimitWait,
 } from "../waiting/agent-wait";
 import { RestoreTabNote, restoreResetTime } from "./RestoreSummary";
 import { DeafMark, useDeafFor } from "./DeafMark";
@@ -1138,6 +1139,15 @@ export function RoleTabHeader(props: {
   const limitNoteId = createUniqueId();
   const limitNote = () => {
     if (props.sandbox) return undefined;
+    if (undatedLimitWait(props.terminal.waits))
+      return {
+        line: strings.waiting.undatedLimit.tab(
+          strings.accounts.clients[props.terminal.agent?.client ?? "codex"],
+        ),
+        restore: false,
+        limit: true,
+        describes: false,
+      };
     // ADE-483: once the limit has reset, the line names what still bars the
     // start, which the button only describes.
     if (restoreLimit())

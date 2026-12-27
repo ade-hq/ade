@@ -375,11 +375,20 @@ const waitIcon: Record<Common_Waits["reason"], () => JSX.Element> = {
  * What an agent's tab waits with. A request of its dialogue is answered here;
  * everything else opens the tab, where alone it can be dealt with.
  */
-export function AgentRow(props: AgentRowProps & { wait: Common_Waits }) {
+export function AgentRow(
+  props: AgentRowProps & { wait: Common_Waits; undatedLimitCount?: number },
+) {
   const asks = () =>
     props.wait.reason === "permission" || props.wait.reason === "question";
   const inDialogue = () => answeredInDialogue(props.terminal);
   const Icon = () => waitIcon[props.wait.reason]();
+  const title = () => {
+    const count = props.undatedLimitCount;
+    if (count === undefined) return waitTitle(props.terminal, props.wait);
+    return count > 1
+      ? text.undatedLimit.many(count)
+      : `${props.terminal.title}, ${props.project}`;
+  };
   return (
     <Show
       when={asks() && inDialogue()}
@@ -387,11 +396,11 @@ export function AgentRow(props: AgentRowProps & { wait: Common_Waits }) {
         <LinkRow
           id={props.terminal.id}
           icon={<Icon />}
-          title={waitTitle(props.terminal, props.wait)}
+          title={title()}
           // What to do is its last word.
           whole={props.wait.reason === "unread"}
           where={[
-            props.project,
+            props.undatedLimitCount === undefined ? props.project : undefined,
             // Where the title says it, no reason under it says it again.
             refusedAgain(props.wait)
               ? undefined

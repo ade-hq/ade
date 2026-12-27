@@ -2879,6 +2879,17 @@ export const en = {
   },
   /** «Обзор»: what waits for the owner over all projects. */
   waiting: {
+    undatedLimit: {
+      many: (count: number) => `Agents waiting: ${count}`,
+      advice: (program: string) =>
+        `The ${program} limit is used up and its reset time is unknown. Letters are waiting, and adehq keeps checking. You can also start the agent earlier.`,
+      adviceWithoutReader: (program: string) =>
+        `The ${program} limit is used up and its reset time is unknown. Letters are waiting. You can start the agent yourself.`,
+      tab: (program: string) =>
+        `It is unknown when the ${program} limit resets. Letters are waiting.`,
+      sender: (program: string) =>
+        `The letter is waiting: the agent is at its ${program} limit and the reset time is unknown.`,
+    },
     kinds: {
       proposals: "Proposals",
       questions: "Questions",

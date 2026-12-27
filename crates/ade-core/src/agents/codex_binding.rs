@@ -410,20 +410,38 @@ pub(crate) fn follow_rollout(state: &mut Generation, at: i64) -> Option<i64> {
         .began
         .filter(|began| bound_at(state).is_some_and(|bound| *began > bound) && *began <= at);
     if follows_rollout(state, &rollout) {
-        let carried = state.carried_limit.is_some();
-        if carried || rollout.shown == AdapterState::AtLimit {
+        let stood_at_carry = state.carried().is_some();
+        let carry = state.carried_limit.as_ref();
+        if carry.is_some() || rollout.shown == AdapterState::AtLimit {
             let recorded = parse_limit_timestamp(&rollout.recorded);
             if bound_at(state).is_none_or(|bound| recorded.is_none_or(|at| at < bound)) {
                 return began;
             }
         }
-        if carried {
-            state.binding.limit = None;
+        let carried = carry.is_some();
+        let since = carry
+            .filter(|one| one.resets_at.is_none())
+            .map(|one| one.since);
+        follow_turn(state, &rollout);
+        let clears = carried
+            && since.is_none_or(|since| {
+                state.ended_well_at().is_some_and(|at| at > since)
+                    || rollout.shown == AdapterState::AtLimit
+            });
+        if clears {
             state.carried_limit = None;
+        }
+        if state.carried_limit.is_some() && rollout.shown == AdapterState::WaitingInput {
+            if !stood_at_carry {
+                state.takes_up_limit(at);
+            }
+            return began;
+        }
+        if clears || stood_at_carry {
+            state.binding.limit = None;
             state.binding.state_since = crate::supervisor::timestamp(at);
         }
-        follow_turn(state, &rollout);
-        if carried || rollout.shown != state.binding.state {
+        if clears || stood_at_carry || rollout.shown != state.binding.state {
             state.state(rollout.shown, at);
         }
     }
@@ -635,7 +653,7 @@ mod tests {
         state.carried_limit = Some(crate::claude::CarriedLimit {
             generation: 1,
             since: bound - 10_000,
-            resets_at: bound - 1_000,
+            resets_at: Some(bound - 1_000),
             by_person: false,
         });
         state.takes_up_limit(bound - 500);

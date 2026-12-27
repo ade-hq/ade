@@ -148,8 +148,7 @@ pub(crate) struct Turn {
     /// prompt, a tool or a request comes after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) end: Option<TurnEnd>,
-    /// When the last turn of Codex that was done ended. Unlike `end` it outlives the next turn:
-    /// Codex has no `Stop`, and a limit that cuts that turn must not hide it.
+    /// When the last successful turn ended. Unlike `end` it outlives a later interrupted turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) done_at: Option<i64>,
     /// What the last report of an end named, and nothing of an earlier one.
@@ -249,6 +248,9 @@ impl Turn {
     }
 
     fn end_as(&mut self, at: i64, outcome: TurnOutcome, code: Option<&str>) {
+        if outcome == TurnOutcome::Done {
+            self.done_at = self.done_at.max(Some(at));
+        }
         self.end = Some(TurnEnd {
             at,
             outcome,

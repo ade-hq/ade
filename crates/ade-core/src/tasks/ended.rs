@@ -318,7 +318,7 @@ impl Look<'_> {
                 .and_then(|limit| limit.resets_at.as_deref())
                 .map(millis)
                 .transpose()?
-                .or_else(|| self.adapter.carried().map(|carried| carried.resets_at)),
+                .or_else(|| self.adapter.carried().and_then(|carried| carried.resets_at)),
         };
         // Once the reset has passed, the core first finds out whether the agent stands after it.
         let decides = until

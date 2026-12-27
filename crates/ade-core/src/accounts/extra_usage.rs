@@ -100,6 +100,14 @@ impl SignInScope {
 pub(crate) struct Evidence {
     pub(crate) program: Option<Observation>,
     sign_in: Option<SignInScope>,
+    /// Presence records the handoff notice, even when this client has no quota reader.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) undated_limit_wait: Option<UndatedLimitWait>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct UndatedLimitWait {
+    pub(crate) due_at: Option<i64>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
