@@ -9309,6 +9309,16 @@ for (const [language, width] of liveChargeSizes) {
       await expect(
         status.getByText(words.accounts.plan.checking, { exact: true }),
       ).toHaveCount(0);
+      const blockedStatus = status.getByRole("status");
+      await expect(
+        blockedStatus.filter({
+          hasText: words.accounts.plan.apiKeyOnAccount(key.label),
+        }),
+        "The API-key status must name the blocked account",
+      ).toBeVisible();
+      await expect(blockedStatus.filter({ hasText: active.label })).toHaveCount(
+        0,
+      );
       await shot(page, {
         path: info.outputPath(`ade-1068-${language}-${width}-key.png`),
       });
@@ -9379,7 +9389,10 @@ for (const [language, width] of liveChargeSizes) {
       await expect(
         status
           .getByRole("status")
-          .filter({ hasText: words.accounts.plan.signedOut }),
+          .filter({
+            hasText: words.accounts.plan.signInToAccount(spare.label),
+          }),
+        "The sign-in status must name the blocked account",
       ).toBeVisible();
       await shot(page, {
         path: info.outputPath(`ade-1068-${language}-${width}-signed-out.png`),
