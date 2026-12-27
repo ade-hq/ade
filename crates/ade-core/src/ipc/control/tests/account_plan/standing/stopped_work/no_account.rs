@@ -935,7 +935,7 @@ async fn the_limit_tab_follows_a_successor_without_a_retry_date() {
     service
         .pty
         .test_enforce_gate_scope(&service, GateScope::Project(pair.project.clone()));
-    if let Some(order) = order {
+    if let Some(ref order) = order {
         eprintln!("ADE1071 followed the plan before the final drain ({order})");
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
