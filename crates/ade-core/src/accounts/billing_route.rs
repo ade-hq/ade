@@ -192,6 +192,14 @@ pub(super) fn antigravity_version(
 
     let client = AccountClient::Antigravity;
     let program = detection::program(&service.platform, client, env).ok_or(Version)?;
+    // The model list records its version under the canonical executable path.
+    let program = service
+        .platform
+        .paths
+        .canonicalize(&program)
+        .map_err(|_| Version)?
+        .as_path()
+        .to_owned();
     let observed =
         service
             .accounts
