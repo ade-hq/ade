@@ -190,7 +190,8 @@ fn codex_setup_requires_a_click_and_keeps_folder_trust_with_the_selected_launche
         .account_home
         .with_file_name(".local")
         .join("bin/codex");
-    assert_eq!(setup["launcher"], json!(expected));
+    let launcher = PathBuf::from(setup["launcher"].as_str().unwrap());
+    assert_eq!(launcher, expected);
     let changed = ok(fixture.read(
         "dialogue.configure_codex",
         json!({"terminal_id": terminal,
