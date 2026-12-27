@@ -8458,7 +8458,7 @@ export const ru: typeof en = {
         superseded: "роль запустили снова",
         authority_changed: "сменился ответственный",
         policy_off: "переключатель выключен",
-        billing_route: "аккаунт не будет списывать с подписки",
+        billing_route: "не удалось подтвердить оплату по подписке",
         home: "папка аккаунта недоступна",
         outside_authority: "сессией владеет запуск вне adehq",
         core_restart: "adehq перезапустился во время проверки",

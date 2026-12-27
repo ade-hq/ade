@@ -8423,7 +8423,7 @@ export const en = {
         superseded: "the role started again",
         authority_changed: "the authority changed",
         policy_off: "the switch was turned off",
-        billing_route: "the account would not bill its subscription",
+        billing_route: "subscription billing could not be verified",
         home: "the account's folder is not usable",
         outside_authority: "a launcher outside adehq owns the session",
         core_restart: "adehq restarted during the check",
