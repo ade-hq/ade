@@ -435,7 +435,7 @@ impl Store {
                  AND json_extract(data, '$.move_refusal') IS NOT NULL
              ORDER BY n DESC LIMIT 1",
             params![task, assignment, enum_text(stop.reason)?, stop.at],
-            |row| row.get(0),
+            |row| Ok(row.get(0)?),
         )
     }
 
