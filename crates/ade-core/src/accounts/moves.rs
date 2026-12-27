@@ -137,6 +137,12 @@ pub(crate) fn no_answer(refusal: &crate::wire::common::Error<ErrorCode>) -> bool
     refusal.details.contains_key(UNANSWERED)
 }
 
+/// Whether this refusal says that nobody is signed in.
+pub(crate) fn signed_out(refusal: &crate::wire::common::Error<ErrorCode>) -> bool {
+    let skipped = refusal.details.get("skipped");
+    skipped.is_some_and(|skipped| skipped["reason"] == json!(MoveSkipReason::SignedOut))
+}
+
 /// Where the next step for this account would ask nobody and go by what is stored, although its
 /// client has just been asked: whether that one said nothing.
 pub(crate) fn asked_alone(refusal: &crate::wire::common::Error<ErrorCode>) -> Option<bool> {

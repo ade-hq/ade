@@ -222,7 +222,8 @@ impl Proofs {
         })
     }
 
-    fn before_login(&self, row: &AccountRecord, given: i64) -> bool {
+    /// Whether a sign-in to the account ended after `given`.
+    pub(crate) fn before_login(&self, row: &AccountRecord, given: i64) -> bool {
         self.logins
             .lock()
             .expect("logins poisoned")

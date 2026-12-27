@@ -363,6 +363,10 @@ export const ru: typeof en = {
       account
         ? `Не запущен: лимиты аккаунта «${account}» неизвестны`
         : "Не запущен: лимиты аккаунта неизвестны",
+    signedOut: (account: string | null) =>
+      account
+        ? `Не запущен: в аккаунте «${account}» не выполнен вход`
+        : "Не запущен: в аккаунте не выполнен вход",
     payerSilent: (client: string) =>
       `Не запущен: ${client} не ответил, кто платит`,
     dismissSummary: "Скрыть сводку",

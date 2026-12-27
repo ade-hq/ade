@@ -9,7 +9,10 @@ use serde_json::json;
 use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
 
 use crate::{
-    accounts::{gate::limits_are_unknown, moves::no_answer},
+    accounts::{
+        gate::limits_are_unknown,
+        moves::{no_answer, signed_out},
+    },
     events::ConnectionId,
     ipc::{Receipt, error, internal, object},
     pty::window_close::{Payer, Returned, active_limit, capture},
@@ -51,14 +54,23 @@ pub(super) struct Reopened {
     since: Option<i64>,
     /// The one notice of this opening is out.
     noticed: bool,
-    /// How often the client of an account has said nothing, and when it is asked again.
-    silent: HashMap<String, (usize, i64)>,
+    /// The accounts whose client has not named a payer yet.
+    silent: HashMap<String, Unnamed>,
     /// The tabs of the agents that adehq itself is starting just now, with the generation that waited.
     /// Their next generation is no start by the person.
     returning: HashSet<(String, u64)>,
     /// A test holds an outcome here before it is stored.
     #[cfg(test)]
     held: Option<std::sync::Arc<HeldOutcome>>,
+}
+
+/// A client that said nothing, or that nobody is signed in.
+#[derive(Default)]
+struct Unnamed {
+    tries: usize,
+    asked: i64,
+    /// When it is asked again. A sign-in to the account comes before that.
+    again: i64,
 }
 
 #[cfg(test)]
@@ -73,6 +85,8 @@ pub(crate) struct HeldOutcome {
 /// What became of one agent, with its line.
 enum Line {
     Told(RestoreEntry),
+    /// It says why the agent stands, and the agent waits on.
+    Stands(RestoreEntry),
     None,
     Waits,
 }
@@ -423,7 +437,7 @@ impl Service {
             restored.sort_by_key(|(place, ..)| *place);
             for (place, entry, line) in restored {
                 match line {
-                    Line::Told(line) => summary.push((place, line)),
+                    Line::Told(line) | Line::Stands(line) => summary.push((place, line)),
                     Line::Waits => waiting.push((place, entry)),
                     Line::None => {}
                 }
@@ -496,9 +510,19 @@ impl Service {
             }
         }
         {
+            let rows: HashMap<_, _> = {
+                let store = store.lock().expect("store poisoned");
+                let row = |id: &str| store.account(id).ok().flatten();
+                (accounts.iter())
+                    .filter_map(|(id, _)| Some((*id, row(id)?)))
+                    .collect()
+            };
             let reopened = self.reopened.lock().expect("reopened poisoned");
             accounts.retain(|(id, _)| {
-                (reopened.silent.get(*id)).is_none_or(|(_, again)| *again <= now())
+                (reopened.silent.get(*id)).is_none_or(|unnamed| {
+                    let signed_in = |row| self.accounts.proofs.before_login(row, unnamed.asked);
+                    unnamed.again <= now() || rows.get(id).is_some_and(signed_in)
+                })
             });
         }
         if accounts.is_empty() {
@@ -597,8 +621,8 @@ impl Service {
     pub(crate) fn age_reopened(&self, by: i64) {
         let mut reopened = self.reopened.lock().expect("reopened poisoned");
         reopened.since = reopened.since.map(|since| since - by);
-        for (_, again) in reopened.silent.values_mut() {
-            *again -= by;
+        for unnamed in reopened.silent.values_mut() {
+            unnamed.again -= by;
         }
     }
 
@@ -646,8 +670,14 @@ impl Service {
         if row.is_none_or(|row| row.generation != entry.generation) {
             return self.restore_from_close(store, entry, Payer::Unasked);
         }
-        self.restore_line(store, entry, RestoreOutcome::Unavailable { reason: None })
-            .map(Line::Told)
+        let signed_out = told.as_ref().is_err_and(signed_out);
+        let reason = signed_out.then_some(UnavailableReason::SignedOut);
+        let line = self.restore_line(store, entry, RestoreOutcome::Unavailable { reason })?;
+        Ok(if signed_out {
+            Line::Stands(line)
+        } else {
+            Line::Told(line)
+        })
     }
 
     fn is_returning(&self, entry: &RestoreRole) -> bool {
@@ -696,17 +726,23 @@ impl Service {
         let Some(first) = waiting.first() else {
             return Ok(());
         };
+        let asked = now();
         let told = self.pty.ask_who_pays(self, store, first);
+        let silent = told.as_ref().is_err_and(no_answer);
         {
             let mut reopened = self.reopened.lock().expect("reopened poisoned");
-            if told.as_ref().is_err_and(no_answer) {
-                let (tries, again) = reopened.silent.entry(account.into()).or_default();
-                *again = now() + ASK_AGAIN_MS[(*tries).min(ASK_AGAIN_MS.len() - 1)];
-                *tries += 1;
-                self.trace("window_close.payer_unanswered");
-                return Ok(());
+            if silent || told.as_ref().is_err_and(signed_out) {
+                let unnamed = reopened.silent.entry(account.into()).or_default();
+                let pause = ASK_AGAIN_MS[unnamed.tries.min(ASK_AGAIN_MS.len() - 1)];
+                (unnamed.asked, unnamed.again) = (asked, now() + pause);
+                unnamed.tries += 1;
+            } else {
+                reopened.silent.remove(account);
             }
-            reopened.silent.remove(account);
+        }
+        if silent {
+            self.trace("window_close.payer_unanswered");
+            return Ok(());
         }
         for entry in waiting {
             self.returns(store, opening, entry, || self.judged(store, entry, &told))?;
@@ -715,7 +751,7 @@ impl Service {
     }
 
     fn settle_return(
-        &self,
+        self: &std::sync::Arc<Self>,
         store: &std::sync::Mutex<Store>,
         opening: &str,
         entry: &RestoreRole,
@@ -726,24 +762,35 @@ impl Service {
         if self.window_close_pending() {
             return Ok(());
         }
-        let line = match line {
-            Line::Told(line) => Some(line),
-            Line::None => None,
+        let (line, stands) = match line {
+            Line::Told(line) => (Some(line), false),
+            Line::Stands(line) => (Some(line), true),
+            Line::None => (None, false),
             Line::Waits => return Ok(()),
         };
         #[cfg(test)]
         let held = self.wait_while_held(entry);
-        let settled =
-            store
-                .lock()
-                .expect("store poisoned")
-                .settle_restore(opening, entry, line.as_ref())?;
+        let settled = {
+            let store = store.lock().expect("store poisoned");
+            match &line {
+                Some(line) if stands => store.tell_waiting(opening, entry, line)?,
+                line => store.settle_restore(opening, entry, line.as_ref())?,
+            }
+        };
         #[cfg(test)]
         if let Some(held) = held {
             (held.settled).store(true, std::sync::atomic::Ordering::SeqCst);
         }
         if settled {
             self.publish_reopened();
+        }
+        if settled && stands {
+            // The person has to sign in, so the notice does not wait for this agent.
+            let summary = store.lock().expect("store poisoned").restore_summary()?;
+            let checked = |line: &RestoreEntry| line.outcome == RestoreOutcome::CheckingPayer;
+            if !summary.iter().flatten().any(checked) {
+                self.notice_reopened(store);
+            }
         }
         Ok(())
     }

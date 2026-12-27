@@ -347,6 +347,10 @@ export const en = {
       account
         ? `Not started: the limits of “${account}” are unknown`
         : "Not started: the account's limits are unknown",
+    signedOut: (account: string | null) =>
+      account
+        ? `Not started: the account “${account}” is not signed in`
+        : "Not started: the account is not signed in",
     payerSilent: (client: string) =>
       `Not started: ${client} did not say who pays`,
     dismissSummary: "Dismiss summary",

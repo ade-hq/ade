@@ -96,6 +96,28 @@ test("unknown limits are named with their account and are no lost session", () =
   );
 });
 
+test("an account without a sign-in is named, and its agent has not started", () => {
+  const signedOut = {
+    role_id: "01a254bc-f780-7001-8001-000000000003",
+    project_id: "01a254bc-f780-7001-8001-000000000001",
+    terminal_id: "01a254bc-f780-7001-8001-000000000004",
+    generation: 1,
+    title: "Worker",
+    client: "claude_code" as const,
+    account_label: "Personal",
+    state: "unavailable" as const,
+    reason: "signed_out" as const,
+  };
+  expect(stands(signedOut)).toBe(true);
+  expect(countRestores([signedOut])).toMatchObject({ silent: 1, skipped: 0 });
+  expect(ru.windowClose.signedOut("Personal")).toBe(
+    "Не запущен: в аккаунте «Personal» не выполнен вход",
+  );
+  expect(en.windowClose.signedOut("Personal")).toBe(
+    "Not started: the account “Personal” is not signed in",
+  );
+});
+
 test.each([
   [{ checking: 1 }, "Проверяем 1 агента", "Checking 1 agent"],
   [{ checking: 2 }, "Проверяем 2 агентов", "Checking 2 agents"],

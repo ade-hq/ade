@@ -62,6 +62,8 @@ function unavailable(entry: Session_RestoreEntry): string {
       return text.keyPays;
     case "limits_unknown":
       return text.limitsUnknown(entry.account_label);
+    case "signed_out":
+      return text.signedOut(entry.account_label);
     default:
       return text.unavailable;
   }

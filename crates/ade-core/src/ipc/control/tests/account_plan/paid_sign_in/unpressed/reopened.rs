@@ -434,6 +434,54 @@ async fn unknown_limits_and_a_lost_session_have_their_own_rows_codex() {
     stand_for_their_own_reasons(AccountClient::Codex).await;
 }
 
+/// Event: the client says that nobody is signed in to the account when adehq is opened again. The rows
+/// say so and nobody starts. The person signs in, and the same sessions go on, once each: one by the
+/// person's press before adehq has asked again, and the other by that question.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agents_without_a_sign_in_go_on_once_the_person_has_signed_in() {
+    let client = AccountClient::ClaudeCode;
+    let mut case = Case::of_a_window(client).await;
+    let pressed = Resting::new(&case, "pressed", &case.own).await;
+    let waits = Resting::new(&case, "waits", &case.own).await;
+    let _window = case.closes().await;
+    case.since_the_reading(&case.own, Now::Plan);
+    let says = case.own.home.join(CLAUDE_SIGNED_IN_WITH);
+    fs::write(&says, NAMES_NOBODY).unwrap();
+    case.core.restart();
+    let service = case.hears_notices();
+    let mut owner = case.core.owner().await;
+    for agent in [&pressed, &waits] {
+        assert_eq!(agent.line(&case.core).await, "unavailable");
+        let row = agent.row(&mut owner).await.unwrap();
+        assert_eq!(row["reason"], "signed_out", "{row}");
+    }
+    let shown = || service.notifications.test_shown();
+    wait("the notice", || (!shown().is_empty()).then_some(())).await;
+    // It is asked again, and the rows stay.
+    let before = questions(&case.own);
+    service.age_reopened(2 * MINUTE);
+    wait("the next question", || {
+        (questions(&case.own) > before).then_some(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let row = waits.row(&mut owner).await.unwrap();
+    assert_eq!(row["reason"], "signed_out", "{row}");
+    case.nobody_launched();
+
+    fs::write(&says, methods(client).0).unwrap();
+    let press = pressed.is_pressed(&case, &case.own).await;
+    case.come_back(&[&pressed]).await;
+    ok(&press.await.unwrap());
+    pressed.waits_no_more(&mut owner).await;
+    service.age_reopened(10 * MINUTE);
+    case.come_back(&[&waits]).await;
+    assert_eq!(waits.line(&case.core).await, "continued");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    case.nobody_launched();
+    assert_eq!(shown().len(), 1, "{:?}", shown());
+}
+
 async fn dismissed(owner: &mut Client) {
     let answer = owner.req("core.dismiss_restore_summary", json!({})).await;
     ok(&answer);

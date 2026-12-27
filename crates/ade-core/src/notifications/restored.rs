@@ -113,6 +113,22 @@ fn state(entry: &RestoreEntry, language: Language) -> (usize, String) {
                 ),
             )
         }
+        RestoreOutcome::Unavailable {
+            reason: Some(UnavailableReason::SignedOut),
+        } => {
+            let name = entry.account_label.as_deref();
+            (
+                6,
+                name.map_or_else(
+                    || "not started: the account is not signed in".into(),
+                    |name| format!("not started: the account “{name}” is not signed in"),
+                ),
+                name.map_or_else(
+                    || "не запущен: в аккаунте не выполнен вход".into(),
+                    |name| format!("не запущен: в аккаунте «{name}» не выполнен вход"),
+                ),
+            )
+        }
         RestoreOutcome::Unavailable { reason: None } => (
             4,
             "could not restore the session".into(),

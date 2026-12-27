@@ -162,7 +162,7 @@
             "payer_silent"
           ]
         },
-        "reason": { "enum": ["key", "limits_unknown"] },
+        "reason": { "enum": ["key", "limits_unknown", "signed_out"] },
         "resets_at": {
           "anyOf": [
             {

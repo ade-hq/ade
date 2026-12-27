@@ -298,6 +298,8 @@ pub enum UnavailableReason {
     Key,
     /// Nothing says whether the account has room.
     LimitsUnknown,
+    /// The client says that nobody is signed in. The agent goes on once somebody is.
+    SignedOut,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

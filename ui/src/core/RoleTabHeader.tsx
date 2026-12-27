@@ -15,8 +15,10 @@ import { RestartIcon, SwapIcon } from "../team/icons";
 import { createMinuteClock, createStopClock, holderMark } from "../team/stop";
 import { backgroundWords } from "./background";
 import { useControlActions } from "./ApprovalRows";
+import { followInApp, settingsHref } from "../shell/section-list";
 import {
   AccountPlanStatus,
+  accountSettingsId,
   roleTitle,
   useRoleAccountPlan,
 } from "../accounts/AccountPlanStatus";
@@ -547,8 +549,13 @@ export function RoleTabHeader(props: {
   /** ADE-1004: adehq has closed the agent and brings it back once its client says who pays. */
   const waitsForPayer = () => {
     const state = props.startOnly ? undefined : restored()?.state;
-    return state === "checking_payer" || state === "payer_silent";
+    return (
+      state === "checking_payer" || state === "payer_silent" || signedOut()
+    );
   };
+  /** Nobody is signed in to the agent's account, and it goes on once somebody is. */
+  const signedOut = () =>
+    !props.startOnly && restored()?.reason === "signed_out";
   const restoreLimit = () => props.terminal.restore_limit;
   const [removing, setRemoving] = createSignal(false);
   /** The account the move dialog names; empty names its first target. */
@@ -1879,7 +1886,7 @@ export function RoleTabHeader(props: {
           () => Boolean(startHint()),
         )();
       })}
-      primary
+      primary={!signedOut()}
       compact
     />
   );
@@ -1927,6 +1934,21 @@ export function RoleTabHeader(props: {
   const restoreNote = () => (
     <Show when={restored()}>
       {(entry) => <RestoreTabNote entry={entry()} />}
+    </Show>
+  );
+  const signInHref = () => {
+    const id = resumeAccount();
+    const accounts = settingsHref("accounts");
+    return id ? `${accounts}#${accountSettingsId(id)}` : accounts;
+  };
+  const signInAction = () => (
+    <Show when={signedOut()}>
+      <RoleAction
+        label={strings.accounts.signInButton}
+        run={(event) => followInApp(event, signInHref())}
+        primary
+        compact
+      />
     </Show>
   );
   /** A letter that lies unread is no state that the header names. */
@@ -2607,11 +2629,19 @@ export function RoleTabHeader(props: {
           <div class="role-tab-lead">
             <Switch>
               <Match when={lead() === "stop"}>{stopAction()}</Match>
-              <Match when={!props.stoppedStartMount}>{startAction()}</Match>
+              <Match when={!props.stoppedStartMount}>
+                {signInAction()}
+                {startAction()}
+              </Match>
             </Switch>
           </div>
           <Show when={props.stoppedStartMount} keyed>
-            {(mount) => <Portal mount={mount}>{startAction()}</Portal>}
+            {(mount) => (
+              <Portal mount={mount}>
+                {signInAction()}
+                {startAction()}
+              </Portal>
+            )}
           </Show>
           <Show when={props.onDialog}>
             {(open) => (

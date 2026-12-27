@@ -197,6 +197,41 @@ impl Store {
         Ok(true)
     }
 
+    /// Says of one agent that still waits why it stands. It stays on the list. `false`: as
+    /// `settle_restore`, or the person has started it.
+    pub(crate) fn tell_waiting(
+        &self,
+        opening: &str,
+        waiting: &RestoreRole,
+        line: &RestoreEntry,
+    ) -> Result<bool, StoreError> {
+        let own = |role: &RestoreRole| {
+            role.terminal_id == waiting.terminal_id && role.generation == waiting.generation
+        };
+        let waits = self.restore_list()?.is_some_and(|list| {
+            list.committed && list.opening.as_deref() == Some(opening) && list.roles.iter().any(own)
+        });
+        let stands = self
+            .terminal(&waiting.terminal_id)?
+            .is_some_and(|row| row.generation == waiting.generation);
+        if !waits || !stands {
+            return Ok(false);
+        }
+        let (mut summary, dismissed) = self.running_summary()?;
+        let place = summary
+            .iter()
+            .position(|one| one.terminal_id == waiting.terminal_id);
+        match place {
+            Some(place) if summary[place] == *line => return Ok(false),
+            Some(place) => summary[place] = line.clone(),
+            // The person has read this line and dismissed it.
+            None if dismissed => return Ok(false),
+            None => summary.push(line.clone()),
+        }
+        self.save_restore_summary(&summary, false)?;
+        Ok(true)
+    }
+
     /// Says of the agents that still wait that their clients are silent. Whether a line has changed.
     /// The person reads it once, also after they have dismissed the summary that said "checking".
     pub(crate) fn tell_silent_payers(&self) -> Result<bool, StoreError> {
