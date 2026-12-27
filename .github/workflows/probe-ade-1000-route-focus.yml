@@ -1,0 +1,46 @@
+name: ADE-1000 route focus proof
+on:
+  push:
+    branches: ["real/DXVSI/probe-ade-1000-route-focus"]
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: Route focus in Chromium and WebKit
+    if: github.repository == 'ade-hq/ade'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      ADE_PLAYWRIGHT_CONTAINER: "1"
+      ADE_CONTAINER_ENGINE: docker
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+      ADE_CASE: opening another project cancels the full-limit question
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun
+      - name: Prepare the exact delivery source
+        id: prepare
+        run: |
+          git rev-parse HEAD^
+          git diff --exit-code HEAD^ HEAD -- crates ui contracts
+          bun install --frozen-lockfile
+          bun run build
+          bash scripts/browser-e2e.sh --pull-image
+      - name: Run the case in WebKit
+        run: bun run e2e:browser --project=webkit ui/e2e/full-limit.spec.ts --grep "$ADE_CASE"
+      - name: Run the same case in Chromium
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          sed -i '/"opening another project cancels the full-limit question",/{n;s/@webkit/@chromium/;}' ui/e2e/full-limit.spec.ts
+          git diff --numstat -- ui/e2e/full-limit.spec.ts | grep -Ex '1[[:space:]]+1[[:space:]]+ui/e2e/full-limit.spec.ts'
+          bun run e2e:browser --project=chromium ui/e2e/full-limit.spec.ts --grep "$ADE_CASE"
