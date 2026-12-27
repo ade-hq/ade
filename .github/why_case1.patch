@@ -1,0 +1,73 @@
+diff --git a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
+index cb670a034..a7c5c44a6 100644
+--- a/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
++++ b/crates/ade-core/src/ipc/control/tests/account_plan/standing/stopped_work/orderly_stop/silent_sign_in/by_name.rs
+@@ -31,12 +31,15 @@ fn reads(team: &Team, words: &str) -> usize {
+     shown.iter().filter(|text| text.contains(words)).count()
+ }
+ 
+-fn at_its_limit(team: &Team) {
++/// The reset of that limit.
++fn at_its_limit(team: &Team) -> i64 {
++    let reset = now() + 3 * HOUR;
+     team.core.service().accounts.proofs.age(MINUTE);
+     under_lock(&team.core, || {
+-        team.pair.first.reading(&team.core, 100, now() + 3 * HOUR);
++        team.pair.first.reading(&team.core, 100, reset);
+     });
+     check_gates(&team.core, &team.pair.project);
++    reset
+ }
+ 
+ async fn is_stopped(team: &Team, work: &Work) {
+@@ -57,15 +60,16 @@ fn second(team: &Team, role: &Role) -> Value {
+ 
+ /// Event: the only other account would cost money. Its client has named a key since the last start,
+ /// or it is stored as a key, or nobody knows of extra charges past its plan. Only the first is news
+-/// to the person. The plan's own list has its words for each of them.
++/// to the person. The tab says nothing of that account, since the agent does not wait for it: it has
++/// the limit of the agent's own account with its reset. The plan's own list has a word for each.
+ #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+ async fn only_a_key_that_the_client_named_is_told_by_the_name_of_the_account() {
+-    for (stands, on_the_tab, in_the_plan, letters) in [
+-        ("named", "billing_route_unknown", "billing_unverified", 1),
+-        ("stored", "billing_route_unknown", "metered", 0),
+-        ("charges", "metered", "metered", 0),
++    for (stands, in_the_plan, letters) in [
++        ("named", "billing_unverified", 1),
++        ("stored", "metered", 0),
++        ("charges", "metered", 0),
+     ] {
+-        let (team, role, work) = works().await;
++        let (mut team, role, work) = works().await;
+         let account = "UPDATE accounts SET kind = ?2, overage = ?3 WHERE id = ?1";
+         let (kind, overage) = match stands {
+             "stored" => ("api_key", "none"),
+@@ -79,16 +83,23 @@ async fn only_a_key_that_the_client_named_is_told_by_the_name_of_the_account() {
+         if stands == "named" {
+             client_says(&team.pair.second, "api_key");
+         }
+-        at_its_limit(&team);
++        let reset = at_its_limit(&team);
+         is_stopped(&team, &work).await;
+-        let left_out = second(&team, &role);
++        let project = json!({"project_id": team.pair.project});
++        let tabs = ok(&team.owner.req("terminal.list", project).await)["terminals"].clone();
++        let tabs = tabs.as_array().unwrap();
++        let tab = tabs.iter().find(|tab| tab["id"] == role.terminal["id"]);
++        let tab = tab.unwrap();
+         let args = json!({"project_id": team.pair.project, "target": "new_agent",
+             "client": "claude_code"});
+         let mut picker = directory_test_picker(&team.core).await;
+         let shown = ok(&picker.req("account.plan.preview", args).await).clone();
+-        println!("{stands}: {left_out}, the plan: {shown}");
++        println!("{stands}: {tab}, the plan: {shown}");
+         assert_no_launch(&team.core);
+-        assert_eq!(left_out["reason"], on_the_tab, "{stands}: {left_out}");
++        assert!(tab["account_move_blocked"].is_null(), "{stands}: {tab}");
++        let stop = &tab["agent"]["gate_stop"];
++        assert_eq!(stop["gate"], "vendor_limit", "{stands}: {tab}");
++        assert_eq!(stop["resets_at"], timestamp(reset), "{stands}: {tab}");
+         let id = json!(team.pair.second.id);
+         let listed = shown["skipped"].as_array().unwrap();
+         let listed = listed.iter().find(|skip| skip["account_id"] == id);
