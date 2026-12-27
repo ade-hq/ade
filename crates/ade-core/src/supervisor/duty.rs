@@ -152,7 +152,7 @@ impl Duty {
         taken.insert(account.to_owned());
     }
 
-    /// Whether a start was admitted on the account in this pass. Starts on one account go one
+    /// Whether a recovery started on the account in this pass. Starts on one account go one
     /// pass apart (recovery.md, account eligibility).
     pub(crate) fn taken(&self, account: &str) -> bool {
         let taken = self.taken.lock().expect("recovery starts poisoned");
