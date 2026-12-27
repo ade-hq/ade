@@ -25,16 +25,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 4
+          fetch-depth: 6
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24.23.0"
           package-manager-cache: false
+      - name: Install pinned Bun
+        run: bash scripts/ci/hosted-setup.sh bun
       - name: Prepare the exact review source
         run: |
-          test "$(git rev-parse HEAD^)" = 47a4135f528825261f68cf372cd3f0ec8e8e3755
-          git diff --exit-code HEAD^ HEAD -- crates ui contracts
-          bash scripts/ci/hosted-setup.sh bun
+          git merge-base --is-ancestor 47a4135f5 HEAD
+          git diff --exit-code 47a4135f5 HEAD -- crates ui contracts scripts
           bun install --frozen-lockfile
           bun run build
           bash scripts/browser-e2e.sh --pull-image
@@ -67,7 +68,7 @@ jobs:
       - name: Each previously uncovered action sends on the held Enter
         run: |
           files=(ui/src/core/{PastSessions,ProjectTerminals,RoleTabHeader}.tsx ui/src/dialogue/ManagedApproval.tsx)
-          git diff HEAD^^ HEAD^ -- "${files[@]}" | git apply -R
+          git diff 47a4135f5^ 47a4135f5 -- "${files[@]}" | git apply -R
           bun run build
           log="$RUNNER_TEMP/launch-negative.log"
           if bun run e2e:browser --project="$ENGINE" --reporter=line --retries=0 \
