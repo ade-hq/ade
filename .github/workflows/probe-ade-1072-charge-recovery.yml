@@ -1,0 +1,92 @@
+name: ADE-1072 recovery charge wait
+on:
+  push:
+    branches: ["DXVSI/probe-ade-1072-charge-recovery"]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_TERM_COLOR: never
+  CLAUDE: ipc::control::tests::account_plan::standing::charge_recovery::silent_charge_read_retries_once_for_two_recoveries_after_a_restart
+  CODEX: ipc::control::tests::account_plan::standing::charge_recovery::a_codex_reply_without_credits_waits_and_confirmed_credits_end_the_wait
+jobs:
+  recovery:
+    name: Recovery (${{ matrix.check }})
+    if: github.repository == 'ade-hq/ade'
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [fixed, claude-closes, codex-closes, per-role, no-backoff, no-notice, no-clean-wake]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24.23.0"
+          package-manager-cache: false
+      - run: bash scripts/ci/hosted-setup.sh bun build keyring user-bus sandbox
+      - run: mkdir -p ui/dist
+      - run: bash scripts/ci/tests-in-memory.sh
+      - name: Clippy and targeted recovery cases
+        if: matrix.check == 'fixed'
+        shell: bash
+        run: |
+          cargo clippy --locked -p ade-core --features test-loopback,sandbox --all-targets -- -D warnings
+          for test in "$CLAUDE" "$CODEX" \
+            ipc::control::tests::account_plan::paid_sign_in::unpressed::by_task::unknown_charges::unknown_charges_keep_recovery_from_starting_after_a_reboot \
+            ipc::control::tests::account_plan::standing::stopped_work::orderly_stop::silent_sign_in::by_name::an_agent_that_would_cost_money_after_a_restart_is_told_with_that_word; do
+            log=$(mktemp)
+            cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$test" -- --exact --nocapture | tee "$log"
+            grep -qF "test $test ... ok" "$log"
+          done
+      - name: Change one recovery rule and require its assertion to fail
+        if: matrix.check != 'fixed'
+        shell: bash
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, writeFileSync } from 'node:fs';
+          const role = 'crates/ade-core/src/pty/lifecycle/roles/recovery.rs';
+          const duty = 'crates/ade-core/src/supervisor/duty.rs';
+          const closes = [role, 'return replace(wait(EXTRA_CHARGES_UNANSWERED, reset, false));',
+            'return replace(Attempt::GiveUp(RecoveryEndReason::Metered));'];
+          const patches = {
+            'claude-closes': closes,
+            'codex-closes': closes,
+            'per-role': [duty, 'wait.next_at > at && !reset.is_some_and',
+              'wait.asked_by == episode && wait.next_at > at && !reset.is_some_and'],
+            'no-backoff': [duty, 'const CHARGE_RECHECK_MS: i64 = 300_000;', 'const CHARGE_RECHECK_MS: i64 = 60_000;'],
+            'no-notice': [duty, 'const CHARGE_WAIT_NOTICE_MS: i64 = 30 * 60_000;', 'const CHARGE_WAIT_NOTICE_MS: i64 = 31 * 60_000;'],
+            'no-clean-wake': [role, '        if matches!(exact.refusal, Some(RecoveryEndReason::Metered)) {',
+              '        if episode.wait_reason.as_deref() == Some(EXTRA_CHARGES_UNANSWERED) && exact.refusal.is_none() {\n            return Ok(wait(EXTRA_CHARGES_UNANSWERED, None, false));\n        }\n        if matches!(exact.refusal, Some(RecoveryEndReason::Metered)) {'],
+          };
+          const [file, from, to] = patches[process.env.CHECK];
+          const text = readFileSync(file, 'utf8');
+          if (text.split(from).length !== 2) throw Error(`Control did not match in ${file}`);
+          writeFileSync(file, text.replace(from, to));
+          NODE
+          test=$CLAUDE
+          case "$CHECK" in
+            claude-closes) marker='silence keeps the recovery open' ;;
+            codex-closes) test=$CODEX; marker='a missing credits block keeps recovery open' ;;
+            per-role) marker='one initial question for both roles' ;;
+            no-backoff) marker='left: 60000' ;;
+            no-notice) marker='one notice for both roles' ;;
+            no-clean-wake) marker='the agent came back on a clean answer' ;;
+          esac
+          log=$(mktemp)
+          set +e
+          cargo test --locked -p ade-core --features test-loopback,sandbox --lib "$test" -- --exact --nocapture 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ] && grep -qF "test $test ... FAILED" "$log" && grep -qF "$marker" "$log"; then
+            echo "Observed the named assertion failure for $CHECK."
+            exit 1
+          fi
+          echo "::error::The control did not fail on $marker."
+          exit 2
