@@ -597,6 +597,8 @@ fn a_failed_recovery_gives_the_reason_in_the_words_of_the_window_and_never_a_cod
                 "Install it, then press Start.",
                 "Установите его и нажмите «Запустить».",
             )
+        } else if *code == "extra_charges_unchecked" {
+            ("Start the agent yourself.", "Запустите агента сами.")
         } else {
             ("Resume it when ready.", "Возобновите его, когда нужно.")
         };
