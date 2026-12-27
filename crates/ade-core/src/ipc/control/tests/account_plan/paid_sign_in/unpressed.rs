@@ -1466,10 +1466,12 @@ async fn no_codex_session_of_an_agent_goes_to_the_persons_choice_where_codex_say
 
 /// Event: a session of Codex would move to another account, at the press of a person or an agent or by
 /// adehq itself, and Codex there answers in each of its ways. Each answer has its own refusal. Silence
-/// is marked for an agent, whose command names it, and for adehq, which asks again.
+/// is marked for an agent, whose command names it, and for adehq, which asks again. An account whose
+/// numbers are full is refused for them, and its silence is not marked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_answer_of_codex_about_another_account_has_its_own_refusal() {
     use crate::accounts::moves::{BillingCheck, TargetRequest, no_answer};
+    const SILENT_AND_FULL: &str = "silent, its numbers full";
     let mut case = Case::new(AccountClient::Codex).await;
     let role = case.working().await;
     let both = [(&case.own, None), (&case.other, None)];
@@ -1477,9 +1479,19 @@ async fn each_answer_of_codex_about_another_account_has_its_own_refusal() {
     let says = case.other.home.join(SIGNED_IN_WITH);
     let (mut came, mut expected) = (Vec::new(), Vec::new());
     for by in ["a person", "an agent", "adehq"] {
-        for answer in ["silent", "apiKey", NOBODY, ANOTHER_PROVIDER, "chatgpt"] {
+        for answer in [
+            "silent",
+            SILENT_AND_FULL,
+            "apiKey",
+            NOBODY,
+            ANOTHER_PROVIDER,
+            "chatgpt",
+        ] {
+            let used = if answer == SILENT_AND_FULL { 100 } else { 20 };
+            case.other.reading(&case.core, used, now() + HOUR);
             fs::write(&says, answer).unwrap();
-            *case.answer.lock().unwrap() = (answer != "silent").then_some("chatgpt");
+            let silent = ["silent", SILENT_AND_FULL].contains(&answer);
+            *case.answer.lock().unwrap() = (!silent).then_some("chatgpt");
             let key = role.started["role"]["id"].as_str().unwrap().to_owned();
             let (source, target) = (case.own.id.clone(), case.other.id.clone());
             let project = case.project.clone();
@@ -1515,6 +1527,9 @@ async fn each_answer_of_codex_about_another_account_has_its_own_refusal() {
             came.push((by, answer, told));
             let refusal = match answer {
                 "silent" if by != "a person" => json!(["no_move_target", "reading_unknown", true]),
+                SILENT_AND_FULL if by != "a person" => {
+                    json!(["no_move_target", "reading_full", false])
+                }
                 NOBODY => json!(["no_move_target", "signed_out", false]),
                 "chatgpt" => json!("goes there"),
                 _ => json!(["metered_target", null, false]),
