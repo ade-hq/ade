@@ -990,6 +990,16 @@ mod tests {
     const NARROW: Size = Size { cols: 24, rows: 4 };
 
     #[test]
+    fn backward_tab_rewrites_the_same_cell_after_snapshot_replay() {
+        let screen = printed(NARROW, "0123456789abcdefghi\x1b[2ZX");
+        let returned = view(&screen.snapshot(MAX_HISTORY, LIMIT), NARROW);
+
+        // xterm moves from column 19 to 16, then to 8, before writing X.
+        assert_eq!(texts(&returned)[0], "01234567X9abcdefghi");
+        assert_eq!(returned.cursor_position(), (0, 9));
+    }
+
+    #[test]
     fn a_return_restores_the_colours_of_the_history_and_none_past_their_cells() {
         // The last colour of the history is still open when the screen starts.
         let output = format!("{STYLED}\x1b[45mopen\r\nfour\r\nrows\r\nof\x1b[m\r\nscreen");
